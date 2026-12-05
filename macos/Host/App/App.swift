@@ -283,6 +283,7 @@ final class DeviceCatalog {
     var scanned = false
     var isScanning = false
     var scanError: String?
+    private(set) var cardBorders = DeviceCardBorders()
     private let sessions: MirrorSessions
 
     init(sessions: MirrorSessions) { self.sessions = sessions }
@@ -302,6 +303,8 @@ final class DeviceCatalog {
         do {
             let updated = try await DeviceDiscovery.scan()
             guard !Task.isCancelled else { return }
+            var random = SystemRandomNumberGenerator()
+            cardBorders.assign(to: updated.map(\.id) + sessions.waitingDevices.map(\.id), using: &random)
             devices = updated
             sessions.sync(updated)
             scanError = nil

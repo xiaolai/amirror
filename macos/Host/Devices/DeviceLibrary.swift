@@ -157,6 +157,8 @@ struct DevicePicker: View {
         let active = sessions.active.contains(device.id)
         let recording = sessions.recording.contains(device.id)
         let shape = RoundedRectangle(cornerRadius: DeviceLibraryMetrics.cardRadius)
+        let selected = selection == device.id
+        let borderColor = catalog.cardBorders[device.id]?.color ?? Color.secondary
 
         return HStack(spacing: DeviceLibraryMetrics.cardSpacing) {
             Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
@@ -188,7 +190,7 @@ struct DevicePicker: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(selection == device.id ? .isSelected : [])
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction(named: Text("Select Device")) { selectDevice(device.id) }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
@@ -220,11 +222,10 @@ struct DevicePicker: View {
                         radius: DeviceLibraryMetrics.cardShadowRadius, y: DeviceLibraryMetrics.cardShadowOffset)
         }
         .overlay {
-            if selection == device.id {
-                shape.strokeBorder(Color.accentColor, lineWidth: DeviceLibraryMetrics.selectionStroke)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            shape.strokeBorder(borderColor, lineWidth: selected
+                               ? DeviceLibraryMetrics.selectionStroke : DeviceLibraryMetrics.cardStroke)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .contentShape(shape)
         .onTapGesture { selectDevice(device.id) }
@@ -255,5 +256,19 @@ struct DevicePicker: View {
     private func showMirror(_ device: MirrorDevice) {
         if sessions.active.contains(device.id) { sessions.focus(device.id) }
         else { sessions.start(device) }
+    }
+}
+
+private extension DeviceCardHue {
+    var color: Color {
+        let systemColor: NSColor = switch self {
+        case .blue: .systemBlue
+        case .teal: .systemTeal
+        case .green: .systemGreen
+        case .orange: .systemOrange
+        case .pink: .systemPink
+        case .purple: .systemPurple
+        }
+        return Color(nsColor: systemColor)
     }
 }
