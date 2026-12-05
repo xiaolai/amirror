@@ -27,7 +27,11 @@ The native toolbar provides Back, Home, Recent Apps, All Apps and a frame toggle
 
 New profiles use Follow active screen. For a Razr that identifies its outer panel, the app uses the reported hinge posture and panel metadata to select the cover when closed, including when the public Android display list omits it. When Android reports physical sizes for both Razr panels, their mirror windows use the same scale. The cover stays close to the inner screen’s width and becomes shorter when folded. On a foldable, the mirror can switch to a cover or inner display when Android reports one unambiguous active panel; a device may also reconfigure its existing logical display. The title area shows the reported posture when available. A pinned display or active recording stays on its chosen display. Android determines which cover-screen apps are available.
 
-The main mirror toolbar also has **Keep on Top**, **Phone Screen Off / On**, and **Mac Text Input**. To type Chinese or another composed script, click the receiving Android field, open Mac Text Input and choose candidates using your normal Mac input source. Each committed phrase travels through the phone clipboard; Android fields must accept paste. Separate app windows use the standard scrcpy keyboard.
+The main mirror toolbar also has **Keep on Top**, **Phone Screen Off / On**, and **Mac Text Input**. To type Chinese or another composed script, click the receiving Android field, open Mac Text Input and choose candidates using your normal Mac input source. Each committed phrase travels through the phone clipboard. Android fields must accept paste.
+
+In a separate app window, choose **Mac Input** in the title bar, click an Android field and type directly. Use your usual macOS input source, including Pinyin or Shuangpin, and select candidates near the clicked field. Committing text replaces the phone’s shared clipboard and requests a paste in this window, even when automatic clipboard sharing is off. Other apps on that phone can see the clipboard contents where Android permits it, and clipboard sharing can sync them back to the Mac.
+
+For password fields, games, and other fields that reject paste or need physical keys, switch to **Android Keys** in the title bar. Use the standard scrcpy keyboard or the Android on-screen keyboard, if available. The last mode you choose is used for new separate app windows.
 
 ## Text clipboard
 

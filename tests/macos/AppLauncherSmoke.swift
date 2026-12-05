@@ -20,7 +20,11 @@ struct AppLauncherSmoke {
         precondition(!LaunchableApp.validPackage("org.bad;false"))
         precondition(!LaunchableApp.validPackage("org.$(id)"))
         precondition(AppLaunchTools.virtualDisplay(in: "[server] INFO: New display: 1600x1200/160 (id=12)") == 12)
+        precondition(AppLaunchTools.virtualDisplay(in: "[server] INFO: New display: 1600x1200/160 (id=12)\r") == 12)
         precondition(AppLaunchTools.virtualDisplay(in: "On original display (id=0)") == nil)
+        precondition(AppLaunchTools.virtualDisplay(in: "[server] INFO: New display: 1600x1200/160 (id=0)") == nil)
+        precondition(AppLaunchTools.virtualDisplay(in: "[server] INFO: New display: 1600x1200/160 (id=2147483648)") == nil)
+        precondition(AppLaunchTools.virtualDisplay(in: "other log New display: 1600x1200/160 (id=12)") == nil)
 
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
