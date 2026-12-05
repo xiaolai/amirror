@@ -188,6 +188,14 @@ struct TransferView: View {
                     Button("Retry Failed") { retry() }.disabled(transferControlsDisabled)
                 }
                 Spacer()
+                    .overlay(alignment: .trailing) {
+                        if !transferControlsDisabled && !items.isEmpty && selection.isEmpty {
+                            Text("Select a file to save it to your Mac.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 if !transferControlsDisabled && !selection.isEmpty {
                     FileDragHandle(device: device, folder: folder, items: items.filter { selection.contains($0.name) })
                         .frame(width: MirrorMetrics.toolbarTarget, height: MirrorMetrics.toolbarTarget)
