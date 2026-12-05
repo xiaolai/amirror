@@ -18,6 +18,17 @@ Enable **Developer options → USB debugging** on Android. Plug in the phone, un
 
 Use your Mac keyboard to type on the phone, transfer files, capture screenshots, or record video. The [user and build guide](docs/guide.md) covers clipboard sharing, foldable displays, optional Android helpers, and building from source.
 
+## Repository layout
+
+Run `./build.sh [output]` from the repository root. The output directory defaults to `dist`.
+
+- [macos/Host/](macos/Host/) contains the macOS app, with Swift and C sources grouped by feature.
+- [macos/ViewerChrome/](macos/ViewerChrome/) builds the viewer dylib. Both macOS targets compile the Android key definitions in [macos/Shared/](macos/Shared/).
+- [macos/Resources/](macos/Resources/) holds the app icon, bundle metadata, signing entitlements, and text clipboard helper.
+- [android/](android/) contains the notification and image clipboard companions and the build script that signs them.
+- [packaging/](packaging/) contains packaging tools, the pinned third-party asset manifest, and bundled notices.
+- [tests/](tests/) contains macOS smoke tests and Android emulator fixtures. [docs/](docs/) holds the user and developer guides.
+
 ## License
 
-amirror uses the [ISC license](LICENSE). Bundled third-party software retains its [own licenses](ThirdPartyTools/NOTICE.txt).
+amirror uses the [ISC license](LICENSE). Bundled third-party software retains its [own licenses](packaging/third-party/NOTICE.txt).

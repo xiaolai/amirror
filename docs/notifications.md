@@ -22,6 +22,8 @@ flag. Notification titles and bodies stay out of the poll. Opening the reply com
 requires separate consent to share the conversation title and Android-side validation of the
 active notification and reply action.
 
-Run the host delivery fixtures with `NotificationDelivery.swift` and
-`Tests/NotificationDeliverySmoke.swift` compiled together using `swiftc`.
-`Notifications/Tests/smoke.py` exercises the Android listener on a dedicated emulator.
+Run the host delivery fixtures with
+[NotificationDelivery.swift](../macos/Host/Notifications/NotificationDelivery.swift) and
+[NotificationDeliverySmoke.swift](../tests/macos/NotificationDeliverySmoke.swift) compiled together
+using `swiftc`. The [Android fixture](../tests/android/notifications/smoke.py) exercises the
+listener on a dedicated emulator.

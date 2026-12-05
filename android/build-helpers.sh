@@ -33,6 +33,6 @@ if [[ ! -e "$keystore" ]]; then
 fi
 [[ -s "$keystore" && -s "$password" ]] || { echo "Android signing identity is incomplete." >&2; exit 1; }
 NOTIFICATION_KEYSTORE="$keystore" NOTIFICATION_KEY_ALIAS="$alias_name" NOTIFICATION_KEY_PASS_FILE="$password" \
-  bash Notifications/build.sh "$work/notification-companion.apk"
-bash ImageClipboard/build.sh "$work/ImageClipboardHelper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
+  bash notifications/build.sh "$work/notification-companion.apk"
+bash image-clipboard/build.sh "$work/ImageClipboardHelper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
 install -m 644 "$work/notification-companion.apk" "$work/ImageClipboardHelper.apk" "$destination/"

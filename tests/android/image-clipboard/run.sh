@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
+fixture=tests/android/image-clipboard
 adb="${1:?Usage: run.sh <adb> <isolated ADB port> <emulator-serial>}"
 port="${2:?}"
 serial="${3:?}"
@@ -25,17 +26,17 @@ password=isolated-fixture-only
 signing=(--ks "$stage/test.jks" --ks-pass "pass:$password")
 keytool -genkeypair -keystore "$stage/test.jks" -storepass "$password" -keypass "$password" \
     -alias synthetic -keyalg RSA -dname CN=SyntheticClipboard -validity 3
-ImageClipboard/build.sh "$stage/Helper.apk" "${signing[@]}"
+android/image-clipboard/build.sh "$stage/Helper.apk" "${signing[@]}"
 mkdir -p "$stage/classes" "$stage/dex"
-javac --release 11 -classpath "$platform" -d "$stage/classes" ImageClipboard/tests/Probe.java
+javac --release 11 -classpath "$platform" -d "$stage/classes" "$fixture/Probe.java"
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" --min-api 29 --lib "$platform" --output "$stage/dex" "$stage/classes.jar"
-"$tools/aapt2" link -I "$platform" --manifest ImageClipboard/tests/AndroidManifest.xml -o "$stage/fixture.apk"
+"$tools/aapt2" link -I "$platform" --manifest "$fixture/AndroidManifest.xml" -o "$stage/fixture.apk"
 (cd "$stage/dex" && zip -q -0 "$stage/fixture.apk" classes.dex)
 "$tools/zipalign" -f 4 "$stage/fixture.apk" "$stage/fixture-aligned.apk"
 "$tools/apksigner" sign "${signing[@]}" --out "$stage/Recipient.apk" "$stage/fixture-aligned.apk"
 "$tools/apksigner" verify "$stage/Recipient.apk"
-xcrun swiftc -swift-version 6 ImageClipboard.swift Tests/ImageClipboardSmoke.swift -o "$stage/Smoke"
+xcrun swiftc -swift-version 6 macos/Host/Clipboard/ImageClipboard.swift tests/macos/ImageClipboardSmoke.swift -o "$stage/Smoke"
 smoke() { "$stage/Smoke" "$1" "$adb" "$port" "$serial" "${@:2}"; }
 
 probe() {

@@ -7,6 +7,6 @@ mkdir -p "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 plist=$(mktemp)
 trap 'rm -f "$plist"' EXIT
-xcrun actool "$source_dir/AppIcon.icon" --compile "$output" \
+xcrun actool "$source_dir/../macos/Resources/AppIcon.icon" --compile "$output" \
     --platform macosx --minimum-deployment-target 14.0 --target-device mac \
     --app-icon AppIcon --output-partial-info-plist "$plist" --output-format human-readable-text
