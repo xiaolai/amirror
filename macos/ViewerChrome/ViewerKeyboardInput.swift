@@ -28,9 +28,14 @@ final class ViewerKeyboardInput: NSObject {
 
     static let modeHelp = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
 
+    enum EventRoute {
+        case sdl, sdlShortcut, appKit, consumed
+    }
+
     private static let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
     private static let leftOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELALTKEYMASK))
-    private static let fullscreenKey = String(UnicodeScalar(NSF11FunctionKey)!)
+    private static let rightOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICERALTKEYMASK))
+    private static let escapeCharacter = 0x1B
     private static var eventRoutingInstalled = false
     private let preferences = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard
     private let session: Session
@@ -45,26 +50,45 @@ final class ViewerKeyboardInput: NSObject {
     private var binding: Task<Void, Never>?
     private var messages: AsyncStream<Data>.Continuation?
     private var worker: Task<Void, Never>?
-    private var capturedKeys: Set<UInt16> = []
+    private var capturedKeys: [UInt16: EventRoute] = [:]
 
     // SDL3Application translates keys before calling AppKit's sendEvent, where
     // local monitors run. Intercept at SDL's entry point so composition is exclusive.
-    static func installEventRouting(_ route: @escaping (NSEvent) -> Bool) -> Bool {
+    static func installEventRouting(_ route: @escaping (NSEvent) -> EventRoute) -> Bool {
         if eventRoutingInstalled { return true }
         let selector = #selector(NSApplication.sendEvent(_:))
         guard let app = NSApp, let cls = NSClassFromString("SDL3Application"), app.isKind(of: cls),
-              let method = class_getInstanceMethod(cls, selector) else { return false }
+              let method = class_getInstanceMethod(cls, selector),
+              let parent = class_getSuperclass(cls),
+              let appKitMethod = class_getInstanceMethod(parent, selector) else { return false }
         typealias SendEvent = @convention(c) (AnyObject, Selector, NSEvent) -> Void
         let original = unsafeBitCast(method_getImplementation(method), to: SendEvent.self)
+        let appKit = unsafeBitCast(method_getImplementation(appKitMethod), to: SendEvent.self)
         let block: @convention(block) (AnyObject, NSEvent) -> Void = { app, event in
             MainActor.assumeIsolated {
-                if !route(event) { original(app, selector, event) }
+                switch route(event) {
+                case .sdl: original(app, selector, event)
+                case .sdlShortcut: original(app, selector, shortcutEvent(event))
+                case .appKit: appKit(app, selector, event)
+                case .consumed: break
+                }
             }
         }
         // Install on SDL's class so KVO subclasses inherit the same hook.
         class_replaceMethod(cls, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
         eventRoutingInstalled = true
         return true
+    }
+
+    private static func shortcutEvent(_ event: NSEvent) -> NSEvent {
+        // Keep SDL's physical modifier state. Its text translator should see H,
+        // for example, rather than the Option-produced character ˙.
+        guard let characters = event.charactersIgnoringModifiers, event.characters != characters else { return event }
+        return NSEvent.keyEvent(with: event.type, location: event.locationInWindow,
+                                modifierFlags: event.modifierFlags, timestamp: event.timestamp,
+                                windowNumber: event.windowNumber, context: nil, characters: characters,
+                                charactersIgnoringModifiers: characters, isARepeat: event.isARepeat,
+                                keyCode: event.keyCode) ?? event
     }
 
     init(window: NSWindow, session: Session) {
@@ -150,16 +174,20 @@ final class ViewerKeyboardInput: NSObject {
         if remember { preferences.set(mode.rawValue, forKey: session.preference) }
         if mode == .android {
             discardComposition()
-            if let window, window.firstResponder === editor { window.makeFirstResponder(previousResponder) }
+            restoreResponder()
+        } else {
+            focusEditorIfReady()
         }
     }
 
     @objc private func resignedKey() {
         capturedKeys.removeAll()
         discardComposition()
+        restoreResponder()
     }
 
     private func discardComposition() {
+        guard editor.hasMarkedText() else { return }
         let send = editor.send
         editor.send = nil
         editor.inputContext?.discardMarkedText()
@@ -168,64 +196,101 @@ final class ViewerKeyboardInput: NSObject {
         editor.send = send
     }
 
-    func consumes(_ event: NSEvent) -> Bool {
-        guard let window else { return false }
+    func focusEditorIfReady() {
+        guard mode == .mac, let window, window.isKeyWindow, window.attachedSheet == nil,
+              session == .standalone || editor.anchor != nil, window.firstResponder !== editor else { return }
+        previousResponder = window.firstResponder
+        window.makeFirstResponder(editor)
+    }
+
+    private func restoreResponder() {
+        guard let window, window.firstResponder === editor else { return }
+        if !window.makeFirstResponder(previousResponder) {
+            window.makeFirstResponder(nil)
+        }
+        previousResponder = nil
+    }
+
+    func route(_ event: NSEvent) -> EventRoute {
+        guard let window else { return .sdl }
         // The click which makes a mirror key can arrive before AppKit activates it.
         if event.type == .leftMouseDown, let content = window.contentView {
             let point = content.convert(event.locationInWindow, from: nil)
             if content.bounds.contains(point) {
                 discardComposition()
                 editor.anchor = point
-                editor.inputContext?.invalidateCharacterCoordinates()
+                editor.resizePreedit()
+                focusEditorIfReady()
             }
-            return false
+            return .sdl
         }
-        guard window.isKeyWindow else { return false }
-        if event.type == .keyUp { return capturedKeys.remove(event.keyCode) != nil }
-        if event.type == .flagsChanged, mode == .mac, window.firstResponder === editor {
-            _ = editor.inputContext?.handleEvent(event)
-        }
-        guard event.type == .keyDown else { return false }
+        guard event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged else { return .sdl }
+        guard window.isKeyWindow, window.attachedSheet == nil else { return .appKit }
+        if event.type == .flagsChanged { return .sdl }
         let modifiers = event.modifierFlags.intersection(Self.modifiers)
         let key = event.charactersIgnoringModifiers?.lowercased()
-        if modifiers == .command, key == "q" {
-            capturedKeys.insert(event.keyCode)
-            if !event.isARepeat { window.performClose(nil) }
-            return true
+        // Match SDL's fallback when a synthetic event has only the aggregate Option flag.
+        let leftOption = session == .fullDevice && modifiers.contains(.option) &&
+            (event.modifierFlags.contains(Self.leftOption) || !event.modifierFlags.contains(Self.rightOption))
+        if event.type == .keyUp {
+            if let route = capturedKeys.removeValue(forKey: event.keyCode) {
+                return window.firstResponder === editor ? route : .consumed
+            }
+            return leftOption ? .sdlShortcut : .sdl
         }
         if event.isARepeat {
-            guard capturedKeys.contains(event.keyCode) else { return false }
-            if mode == .android { return true }
-        }
-        guard mode == .mac, window.attachedSheet == nil else {
-            return capturedKeys.contains(event.keyCode)
-        }
-        let leftOptionPaste = session == .fullDevice && modifiers == .option && event.modifierFlags.contains(Self.leftOption)
-        if key == "v", modifiers == .command || leftOptionPaste {
-            if !event.isARepeat {
-                discardComposition()
-                editor.paste(nil)
-                capturedKeys.insert(event.keyCode)
+            if let route = capturedKeys[event.keyCode] {
+                return window.firstResponder === editor ? route : .consumed
             }
+            // Its initial down went to SDL. Keep the repeat there even if a
+            // click has since moved first responder to the inline editor.
+            discardComposition()
+            restoreResponder()
+            return leftOption ? .sdlShortcut : .sdl
+        }
+        if modifiers == .command, key == "q" {
+            capturedKeys[event.keyCode] = .consumed
+            window.performClose(nil)
+            return .consumed
+        }
+        let leftOptionPaste = leftOption && modifiers == .option
+        guard mode == .mac else {
+            return leftOption ? .sdlShortcut : .sdl
+        }
+        if key == "v", modifiers == .command || leftOptionPaste {
+            discardComposition()
+            editor.paste(nil)
+            capturedKeys[event.keyCode] = .consumed
+            return .consumed
+        }
+        if leftOption || !modifiers.intersection([.command, .control]).isEmpty ||
+            (session == .fullDevice && editor.anchor == nil) || isSDLKey(key, modifiers: modifiers) {
+            discardComposition()
+            restoreResponder()
+            return leftOption ? .sdlShortcut : .sdl
+        }
+        focusEditorIfReady()
+        let route: EventRoute = window.firstResponder === editor ? .appKit : .consumed
+        capturedKeys[event.keyCode] = route
+        return route
+    }
+
+    private func isSDLKey(_ key: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard let character = key?.unicodeScalars.first else { return false }
+        let value = Int(character.value)
+        if value == NSF11FunctionKey { return true }
+        guard !editor.hasMarkedText() else { return false }
+        switch value {
+        case NSF1FunctionKey...NSF35FunctionKey, NSHomeFunctionKey, NSEndFunctionKey,
+             NSPageUpFunctionKey, NSPageDownFunctionKey, NSInsertFunctionKey, Self.escapeCharacter:
             return true
+        case NSUpArrowFunctionKey...NSRightArrowFunctionKey:
+            // Modified arrows operate on the Android selection. During preedit,
+            // the Mac input method gets them for candidate navigation.
+            return !modifiers.intersection([.option, .shift]).isEmpty
+        default:
+            return false
         }
-        guard modifiers.intersection([.command, .control]).isEmpty else {
-            return capturedKeys.contains(event.keyCode)
-        }
-        // The full-device viewer already uses Left Option as a scrcpy shortcut
-        // modifier. Right Option remains available for Mac input sources.
-        if session == .fullDevice,
-           editor.anchor == nil || event.modifierFlags.contains(Self.leftOption) || key == Self.fullscreenKey {
-            return capturedKeys.contains(event.keyCode)
-        }
-        if window.firstResponder !== editor {
-            previousResponder = window.firstResponder
-            guard window.makeFirstResponder(editor) else { return false }
-        }
-        if editor.handleInput(event) {
-            capturedKeys.insert(event.keyCode)
-        }
-        return capturedKeys.contains(event.keyCode)
     }
 
     private func enqueue(_ data: Data) {
@@ -275,26 +340,9 @@ final class ViewerKeyboardInput: NSObject {
 @MainActor
 private final class InlineMirrorTextView: MirrorTextView {
     var anchor: NSPoint?
-    private var forwardCommand = false
 
     // The preedit overlay is transparent to clicks. SDL still receives every mouse event.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func keyDown(with event: NSEvent) {}
-    override func keyUp(with event: NSEvent) {}
-
-    func handleInput(_ event: NSEvent) -> Bool {
-        forwardCommand = false
-        let handled = inputContext?.handleEvent(event) == true
-        return handled && !forwardCommand
-    }
-
-    override func doCommand(by selector: Selector) {
-        if hasMarkedText() || Self.androidKey(for: selector) != nil {
-            super.doCommand(by: selector)
-        } else {
-            forwardCommand = true
-        }
-    }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)

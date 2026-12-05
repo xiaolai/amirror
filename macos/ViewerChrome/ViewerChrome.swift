@@ -62,13 +62,17 @@ private final class ViewerInstaller: NSObject {
     }
 
     @objc private func appeared(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { attach(window) }
+        guard let window = notification.object as? NSWindow else { return }
+        attach(window)
+        keyboards[ObjectIdentifier(window)]?.focusEditorIfReady()
     }
 
     private func attach(_ window: NSWindow) {
         let id = ObjectIdentifier(window)
         guard window.isVisible, isSDLWindow(window) else { return }
-        let route: (NSEvent) -> Bool = { [weak self] in self?.routeKeyboardEvent($0) ?? false }
+        let route: (NSEvent) -> ViewerKeyboardInput.EventRoute = { [weak self] in
+            self?.routeKeyboardEvent($0) ?? .sdl
+        }
         if keyboards[id] == nil, ViewerKeyboardInput.installEventRouting(route) {
             keyboards[id] = ViewerKeyboardInput(window: window, session: isStandalone ? .standalone : .fullDevice)
         }
@@ -79,10 +83,19 @@ private final class ViewerInstaller: NSObject {
         DispatchQueue.main.async { [weak controller] in controller?.install() }
     }
 
-    private func routeKeyboardEvent(_ event: NSEvent) -> Bool {
-        // Panels and sheets keep their AppKit input contexts, including key-up.
-        guard let window = event.window ?? NSApp.keyWindow else { return false }
-        return keyboards[ObjectIdentifier(window)]?.consumes(event) ?? false
+    private func routeKeyboardEvent(_ event: NSEvent) -> ViewerKeyboardInput.EventRoute {
+        switch event.type {
+        case .keyDown, .keyUp, .flagsChanged:
+            // SDL dispatches according to its own keyboard focus, independently
+            // of the AppKit window receiving the event.
+            guard let window = NSApp.keyWindow else { return .appKit }
+            return keyboards[ObjectIdentifier(window)]?.route(event) ?? .appKit
+        case .leftMouseDown:
+            guard let window = event.window else { return .sdl }
+            return keyboards[ObjectIdentifier(window)]?.route(event) ?? .sdl
+        default:
+            return .sdl
+        }
     }
 
     @objc private func closed(_ notification: Notification) {
