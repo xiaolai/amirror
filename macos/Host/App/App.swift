@@ -8,10 +8,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     let notificationBridge = NotificationBridge()
 
     lazy var catalog = DeviceCatalog(sessions: sessions)
+    lazy var updates = AppUpdates(
+        canRelaunch: { [weak self] in
+            guard let self else { return false }
+            return !self.stoppingForQuit && !self.sessions.hasRecordingActivity && !FileTransferActivity.isBusy
+        },
+        terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false }
+    )
     private var polling: Task<Void, Never>?
     private var sessionAlerts: [String] = []
     private var presentingSessionAlerts = false
     private var requestedQuitFromStatusMenu = false
+    private var requestedUpdateQuit = false
     private var stoppingForQuit = false
     private var closeWindowMonitor: Any?
 
@@ -47,6 +55,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.sessions.errorMessage = message
         }
         ClipboardShortcut.shared.restore()
+        updates.start()
         polling = Task {
             while !Task.isCancelled {
                 await catalog.refresh()
@@ -103,9 +112,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func quitFromStatusMenu() {
+        // Sparkle can apply an already prepared update when its host exits.
+        guard !updates.sparkleSession else {
+            updates.showUpdaterBusy()
+            return
+        }
         requestedQuitFromStatusMenu = true
         NSApp.terminate(nil)
         requestedQuitFromStatusMenu = false
+    }
+
+    private func quitForUpdate() -> Bool {
+        guard !stoppingForQuit else { return false }
+        requestedUpdateQuit = true
+        defer { requestedUpdateQuit = false }
+        NSApp.terminate(nil)
+        return stoppingForQuit
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -126,7 +148,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard requestedQuitFromStatusMenu, !stoppingForQuit else { return .terminateCancel }
+        guard !stoppingForQuit else { return .terminateCancel }
+        if requestedUpdateQuit {
+            requestedUpdateQuit = false
+            guard !sessions.hasRecordingActivity, FileTransferActivity.reserveForUpdate() else {
+                return .terminateCancel
+            }
+        } else {
+            guard requestedQuitFromStatusMenu, !updates.sparkleSession else { return .terminateCancel }
+        }
         stoppingForQuit = true
         let failures = shutdown()
         for failure in failures {
@@ -156,6 +186,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shutdown() -> [RecordingSaveFailure] {
+        updates.stop()
         polling?.cancel()
         sessions.reportError = nil
         notificationBridge.shutdown()
@@ -223,7 +254,8 @@ struct AmirrorApp: App {
         }
 
         MenuBarExtra("amirror", systemImage: "rectangle.on.rectangle") {
-            DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, quit: delegate.quitFromStatusMenu)
+            DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
+                       quit: delegate.quitFromStatusMenu)
         }
         .menuBarExtraStyle(.menu)
     }
@@ -423,6 +455,7 @@ private final class DeviceCatalog {
 private struct DeviceMenu: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
+    let updates: AppUpdates
     let quit: () -> Void
 
     var body: some View {
@@ -446,6 +479,8 @@ private struct DeviceMenu: View {
         }
         Divider()
         OpenDevicesButton()
+        UpdateMenu(updates: updates)
+        Divider()
         Button("Quit amirror", action: quit)
     }
 }

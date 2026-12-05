@@ -9,6 +9,14 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 3. For Wi-Fi, open **Connect Device** (⌘K). On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
 4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → amirror Help** for shortcuts and troubleshooting.
 
+## Update amirror
+
+Open the amirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while amirror is running. This setting starts off and stays as you set it across launches.
+
+For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch.
+
+For a Homebrew installation, choose **Copy Upgrade Command** and paste it into Terminal to run `brew upgrade --cask xiaolai/tap/amirror`.
+
 ## Mirror window
 
 Mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.

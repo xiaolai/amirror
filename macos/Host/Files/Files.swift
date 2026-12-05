@@ -1,5 +1,37 @@
 import AppKit
+import os
 import SwiftUI
+
+enum FileTransferActivity {
+    private struct State {
+        var count = 0
+        var updating = false
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static var isBusy: Bool { state.withLock { $0.count > 0 } }
+
+    static func begin() -> Bool {
+        state.withLock {
+            guard !$0.updating else { return false }
+            $0.count += 1
+            return true
+        }
+    }
+
+    static func end() {
+        state.withLock { $0.count -= 1 }
+    }
+
+    static func reserveForUpdate() -> Bool {
+        state.withLock {
+            guard $0.count == 0, !$0.updating else { return false }
+            $0.updating = true
+            return true
+        }
+    }
+}
 
 struct DeviceFilesActions: View {
     let device: MirrorDevice
@@ -100,8 +132,7 @@ struct TransferView: View {
                 guard connected && !transferring && !loading && listingError == nil else { return false }
                 let files = urls.filter(\.isFileURL)
                 guard !files.isEmpty else { return false }
-                upload(files)
-                return true
+                return upload(files)
             }
             Divider()
             if !jobs.isEmpty {
@@ -190,7 +221,8 @@ struct TransferView: View {
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK { upload(panel.urls) }
     }
-    private func upload(_ urls: [URL]) {
+    @discardableResult
+    private func upload(_ urls: [URL]) -> Bool {
         begin(urls.map { FileJob(folder: folder, route: .upload($0)) })
     }
     private func save(_ selected: Set<String>) {
@@ -203,19 +235,22 @@ struct TransferView: View {
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         begin(selected.sorted().map { FileJob(folder: folder, route: .download($0, destination.appendingPathComponent($0))) })
     }
-    private func begin(_ new: [FileJob]) {
-        guard !transferring && !new.isEmpty else { return }
+    @discardableResult
+    private func begin(_ new: [FileJob]) -> Bool {
+        guard !transferring, !new.isEmpty, FileTransferActivity.begin() else { return false }
         jobs = new
         run()
+        return true
     }
     private func retry() {
+        guard !transferring, jobs.contains(where: \.failed), FileTransferActivity.begin() else { return }
         for i in jobs.indices where jobs[i].failed { jobs[i].state = .waiting }
         run()
     }
     private func run() {
-        guard !transferring else { return }
         transferring = true
         transferTask = Task {
+            defer { FileTransferActivity.end() }
             for i in jobs.indices {
                 guard case .waiting = jobs[i].state else { continue }
                 if Task.isCancelled {

@@ -82,12 +82,19 @@ final class MirrorSessions {
     }
 
     var hasViewerProcess: Bool { processes.values.contains { $0.isRunning } }
+    var hasRecordingActivity: Bool {
+        !recording.isEmpty || displayChecks.values.contains { $0.recording } ||
+            transitions.values.contains {
+                if case .reopen(_, .some) = $0 { return true }
+                return false
+            }
+    }
     @ObservationIgnored private var files: [String: Recording] = [:]
     @ObservationIgnored private var transitions: [String: Transition] = [:]
     @ObservationIgnored private var recovery: [String: Recovery] = [:]
     @ObservationIgnored private var started: [String: ContinuousClock.Instant] = [:]
 
-    @ObservationIgnored private var displayChecks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var displayChecks: [String: (recording: Bool, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var showingDisplay: [String: Int] = [:]
 
     private enum Transition { case close, reopen(MirrorDevice, URL?), follow(MirrorDevice, Int) }
@@ -118,13 +125,13 @@ final class MirrorSessions {
             return
         }
         active.insert(device.id)
-        displayChecks.removeValue(forKey: device.id)?.cancel()
-        displayChecks[device.id] = Task { @MainActor in
+        displayChecks.removeValue(forKey: device.id)?.task.cancel()
+        displayChecks[device.id] = (movie != nil, Task { @MainActor in
             let display = await awakeDisplay(device) ?? 0
             guard !Task.isCancelled else { return }
             displayChecks.removeValue(forKey: device.id)
             launch(device, movie: movie, display: display)
-        }
+        })
     }
 
     nonisolated static func readAwakeDisplay(_ device: MirrorDevice) async -> Int? {
@@ -147,15 +154,15 @@ final class MirrorSessions {
             return
         }
         active.insert(device.id)
-        displayChecks.removeValue(forKey: device.id)?.cancel()
-        displayChecks[device.id] = Task { @MainActor in
+        displayChecks.removeValue(forKey: device.id)?.task.cancel()
+        displayChecks[device.id] = (movie != nil, Task { @MainActor in
             let controls = AndroidControls(adbPath: DeviceDiscovery.adbPath, serial: device.serial,
                                            serverPort: device.port, display: display)
             let geometry = try? await controls.foldMirrorGeometry()
             guard !Task.isCancelled else { return }
             displayChecks.removeValue(forKey: device.id)
             launchViewer(device, movie: movie, display: display, geometry: geometry)
-        }
+        })
     }
 
     private func launchViewer(_ device: MirrorDevice, movie: URL?, display: Int, geometry: FoldMirrorGeometry?) {
@@ -243,7 +250,7 @@ final class MirrorSessions {
     private func ended(_ device: MirrorDevice, _ child: Process) {
         let id = device.id
         guard processes[id] === child else { return }
-        displayChecks.removeValue(forKey: id)?.cancel()
+        displayChecks.removeValue(forKey: id)?.task.cancel()
         showingDisplay.removeValue(forKey: id)
         processes.removeValue(forKey: id)
         active.remove(id)
@@ -282,7 +289,7 @@ final class MirrorSessions {
             let id = device.id
             guard let child = processes[id], let visible = showingDisplay[id], displayChecks[id] == nil,
                   transitions[id] == nil, !recording.contains(id), MirrorProfile.read(id).display < 0 else { continue }
-            displayChecks[id] = Task { @MainActor in
+            displayChecks[id] = (false, Task { @MainActor in
                 let next = await awakeDisplay(device)
                 guard !Task.isCancelled else { return }
                 displayChecks.removeValue(forKey: id)
@@ -290,7 +297,7 @@ final class MirrorSessions {
                       !recording.contains(id), MirrorProfile.read(id).display < 0 else { return }
                 transitions[id] = .follow(device, next)
                 if child.isRunning { child.interrupt() }
-            }
+            })
         }
         for device in waitingDevices {
             let id = device.id
@@ -324,7 +331,7 @@ final class MirrorSessions {
 
     func change(_ device: MirrorDevice, movie: URL?) {
         cancelRecovery(device.id)
-        displayChecks.removeValue(forKey: device.id)?.cancel()
+        displayChecks.removeValue(forKey: device.id)?.task.cancel()
         guard let child = processes[device.id] else {
             if device.online { launch(device, movie: movie) }
             return
@@ -364,7 +371,7 @@ final class MirrorSessions {
 
     func stop(_ id: String) {
         cancelRecovery(id)
-        displayChecks.removeValue(forKey: id)?.cancel()
+        displayChecks.removeValue(forKey: id)?.task.cancel()
         if processes[id] == nil { active.remove(id) }
         transitions[id] = processes[id] == nil ? nil : .close
         if let child = processes[id], child.isRunning { child.interrupt() }

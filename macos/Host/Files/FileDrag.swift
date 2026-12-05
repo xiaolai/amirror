@@ -16,8 +16,13 @@ private final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate, @
     }
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL,
                              completionHandler: @escaping (Error?) -> Void) {
+        guard FileTransferActivity.begin() else {
+            completionHandler(CocoaError(.userCancelled))
+            return
+        }
         let callback = Completion(handler: completionHandler)
         Task {
+            defer { FileTransferActivity.end() }
             do {
                 try await PhoneFiles.receive(item.name, on: device, to: url, in: folder, replaceExisting: false)
                 callback.handler(nil)
