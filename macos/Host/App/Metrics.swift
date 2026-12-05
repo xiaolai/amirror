@@ -8,6 +8,12 @@ enum MirrorMetrics {
     static let minimumHeight: CGFloat = 285
     static let itemSpacing: CGFloat = 12
     static let labelSpacing: CGFloat = 3
-    static let toolbarTarget: CGFloat = 28
+    static let iconButtonTarget: CGFloat = 28
+    // Follow scrcpy’s get_preferred_display_bounds() for an initial folded mirror.
+    static let foldedScreenMargin: CGFloat = 48
+    static let settingsMinimumWidth: CGFloat = 400
+    static let settingsIdealWidth: CGFloat = 490
+    static let settingsMinimumHeight: CGFloat = 360
+    static let settingsIdealHeight: CGFloat = 520
     static let messageInset: CGFloat = 14
 }

@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import CryptoKit
 import Observation
@@ -63,6 +64,13 @@ struct RecordingSaveFailure {
     }
 }
 
+struct MirrorIssue: Identifiable {
+    let id = UUID()
+    let device: MirrorDevice
+    let message: String
+    let recoveryFile: URL?
+}
+
 @MainActor @Observable
 final class MirrorSessions {
     private static let recordingLog = Logger(subsystem: "local.adbmirror.mac", category: "Recording")
@@ -70,12 +78,18 @@ final class MirrorSessions {
     private(set) var recording: Set<String> = []
     private(set) var waitingDevices: [MirrorDevice] = []
     var reconnecting: Set<String> { Set(waitingDevices.map(\.id)) }
-    var errorMessage: String? {
-        didSet {
-            if let errorMessage { reportError?(errorMessage) }
-        }
+    private(set) var issues: [MirrorIssue] = []
+
+    func report(_ message: String, for device: MirrorDevice, recoveryFile: URL? = nil) {
+        // Keep recovery files available even if a subsequent connection error arrives.
+        issues.removeAll { $0.device.id == device.id && $0.recoveryFile == nil }
+        issues.append(MirrorIssue(device: device, message: message, recoveryFile: recoveryFile))
+        AccessibilityNotification.Announcement("\(device.name): \(message)").post()
     }
-    @ObservationIgnored var reportError: ((String) -> Void)?
+
+    func dismissIssue(_ id: UUID) {
+        issues.removeAll { $0.id == id }
+    }
     @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
     @ObservationIgnored private var processes: [String: Process] = [:] {
         didSet { viewerProcessesChanged?() }
@@ -110,6 +124,11 @@ final class MirrorSessions {
          awakeDisplay: @escaping @Sendable (MirrorDevice) async -> Int? = MirrorSessions.readAwakeDisplay) {
         executablePath = scrcpy
         self.awakeDisplay = awakeDisplay
+    }
+
+    func showOrStart(_ device: MirrorDevice) {
+        if active.contains(device.id) { focus(device.id) }
+        else { start(device) }
     }
 
     func start(_ device: MirrorDevice) {
@@ -169,7 +188,7 @@ final class MirrorSessions {
         guard let executable = executablePath else {
             cancelRecovery(device.id)
             active.remove(device.id)
-            errorMessage = "The bundled scrcpy executable is missing. Reinstall amirror and try again."
+            report("The bundled scrcpy executable is missing. Reinstall amirror and try again.", for: device)
             return
         }
         let child = Process()
@@ -189,7 +208,7 @@ final class MirrorSessions {
             let key = "mirror.scale." + hash
             let stored = UserDefaults.standard.object(forKey: key) as? Double
             // Same usable-area margin as scrcpy's get_preferred_display_bounds().
-            let usable = screen.visibleFrame.insetBy(dx: 48, dy: 48).size
+            let usable = screen.visibleFrame.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: MirrorMetrics.foldedScreenMargin).size
             if let width = geometry.windowWidth(available: usable, savedScale: stored) {
                 child.arguments?.append("--window-width=\(width)")
                 env["ADB_MIRROR_SCALE_KEY"] = key
@@ -224,7 +243,7 @@ final class MirrorSessions {
         } catch {
             cancelRecovery(device.id)
             active.remove(device.id)
-            errorMessage = "Couldn’t start scrcpy. \(error.localizedDescription)"
+            report("Couldn’t start scrcpy. \(error.localizedDescription)", for: device)
         }
     }
 
@@ -255,7 +274,7 @@ final class MirrorSessions {
         processes.removeValue(forKey: id)
         active.remove(id)
         if let failure = finishRecording(id) {
-            errorMessage = "Recording could not be saved. \(failure.reason)"
+            report("Recording could not be saved. \(failure.reason)", for: device, recoveryFile: failure.recoveryFile)
         }
         let uptime = started.removeValue(forKey: id)?.duration(to: .now) ?? .zero
         let transition = transitions.removeValue(forKey: id)
@@ -280,8 +299,9 @@ final class MirrorSessions {
             }
         }
         cancelRecovery(id)
-        errorMessage = status == 2 ? "\(device.name) disconnected. Reconnect it and choose Mirror." :
-            "Couldn’t mirror \(device.name). Unlock and authorize it, then check the display selection and video quality in Mirror Settings."
+        report(status == 2 ? "Disconnected. Reconnect the device and choose Mirror." :
+            "Couldn’t mirror this device. Unlock and authorize it, then check the display selection and video quality in Mirror Settings.",
+            for: device)
     }
 
     func sync(_ devices: [MirrorDevice]) {
@@ -304,7 +324,7 @@ final class MirrorSessions {
             guard var retry = recovery[id], processes[id] == nil else { continue }
             if retry.deadline <= .now || retry.attempts >= 3 {
                 cancelRecovery(id)
-                errorMessage = "Couldn’t reconnect to \(device.name). Check USB or wireless debugging, then choose Mirror again."
+                report("Couldn’t reconnect. Check USB or wireless debugging, then choose Mirror again.", for: device)
                 continue
             }
             guard retry.earliest <= .now, let connected = devices.first(where: { $0.id == id && $0.online }) else { continue }
@@ -321,15 +341,19 @@ final class MirrorSessions {
     }
 
     func configure(_ device: MirrorDevice, _ profile: MirrorProfile) {
-        var previous = MirrorProfile.read(device.id)
+        let previous = MirrorProfile.read(device.id)
         guard profile != previous else { return }
         profile.save(device.id)
         if !profile.reconnect { cancelRecovery(device.id) }
-        // Apply an awake-only change the next time the full-device mirror opens.
-        previous.keepsPhoneScreenAwake = profile.keepsPhoneScreenAwake
-        if previous != profile, active.contains(device.id), !recording.contains(device.id) {
+        if profile.requiresViewerRestart(from: previous), active.contains(device.id),
+           !isPreparingOrRecording(device.id) {
             change(device, movie: nil)
         }
+    }
+
+    func isPreparingOrRecording(_ id: String) -> Bool {
+        if case .reopen(_, .some) = transitions[id] { return true }
+        return recording.contains(id) || displayChecks[id]?.recording == true
     }
 
     func change(_ device: MirrorDevice, movie: URL?) {

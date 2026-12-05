@@ -193,15 +193,14 @@ final class AndroidAppLauncher {
             catch {
                 guard !quitting else { return }
                 try await onPhone(app, device, sessions)
-                sessions.errorMessage = "Opened \(app.name) in the phone mirror because Android could not open its separate window."
+                sessions.report("Opened \(app.name) in the phone mirror because Android could not open its separate window.", for: device)
             }
         } else { try await onPhone(app, device, sessions) }
     }
 
     private func onPhone(_ app: LaunchableApp, _ device: MirrorDevice, _ sessions: MirrorSessions) async throws {
         try await AppLaunchTools.start(app, on: device, display: await sessions.screenshotDisplay(device))
-        if sessions.active.contains(device.id) { sessions.focus(device.id) }
-        else { sessions.start(device) }
+        sessions.showOrStart(device)
     }
 
     private func newWindow(_ app: LaunchableApp, device: MirrorDevice) async throws {

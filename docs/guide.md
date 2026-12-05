@@ -21,7 +21,7 @@ For a Homebrew installation, choose **Copy Upgrade Command** and paste it into T
 
 Mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.
 
-Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit amirror** in the menu bar icon menu to exit.
+Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit amirror** in the menu bar icon menu to exit. If a file transfer is queued or running, amirror asks before interrupting it. Mirror feedback appears on the device’s card in **Devices**.
 
 The native toolbar provides Back, Home, Recent Apps, All Apps and a frame toggle. All Apps depends on the Android launcher exposing an app drawer. New windows open with the frame hidden unless you have saved a frame style for that device. Click the phone icon to show the frame and its volume and power keys. The display area supports scrcpy shortcuts, gestures and drag and drop. Frame styles are original illustrations of device families. Choose a style, including no frame, in the device’s Mirror Settings.
 
@@ -30,6 +30,8 @@ New profiles use Follow active screen. For a Razr that identifies its outer pane
 The main mirror toolbar also has **Keep on Top**, **Phone Screen Off / On**, and a **Keyboard** menu. The menu shows a checkmark beside the current input mode and is available from the toolbar overflow when space is tight. If inline composition is unavailable, focus the Android field and choose **Open Typing Panel…** from the **Keyboard** menu to compose in a separate window.
 
 Full-device mirrors and separate app windows default to **Mac Input**. Click an Android text field and type with your usual macOS input source, including Pinyin or Shuangpin. Select candidates near the clicked field. Committing text replaces the phone’s shared clipboard and requests a paste on the mirrored display, even when automatic clipboard sharing is off. Other apps on that phone can see the clipboard contents where Android permits it, and clipboard sharing can sync them back to the Mac.
+
+Press **Shift–Command–K** from a device mirror or a separate app window to open **Mac Controls**. Use the arrow keys and Return to choose a command, or Escape to close the menu. Choose **Keyboard → Focus Android Display** in a full-device mirror to return to the phone. In a separate app window, the shortcut opens the Keyboard menu directly. Mac Controls also makes volume and power available when the phone frame is hidden.
 
 For password fields, games, and other fields that reject paste or need physical keys, switch to **Android Keys** from the **Keyboard** menu or the title-bar picker in a separate app window. Use the standard scrcpy keyboard or the Android on-screen keyboard, if available. Full-device mirrors and separate app windows remember their last mode independently.
 

@@ -17,7 +17,7 @@ struct AppLauncherMenu: View {
                     Button(app.name) {
                         Task {
                             do { try await AndroidAppLauncher.shared.launch(app, on: device, separateWindow: false, sessions: sessions) }
-                            catch { sessions.errorMessage = error.localizedDescription }
+                            catch { sessions.report(error.localizedDescription, for: device) }
                         }
                     }
                 }
@@ -59,13 +59,15 @@ struct AppLauncherView: View {
             .onChange(of: query) { if !filtered.contains(where: { $0.id == selection }) { selection = nil } }
             Divider()
             HStack {
-                if launching { ProgressView().controlSize(.small) }
+                if launching { ProgressView("Opening app…").controlSize(.small) }
                 if let issue { Text(issue).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
                 Spacer()
-                Button("Open on Phone") { launch(false) }.keyboardShortcut(.defaultAction)
-                Button("Separate Window") { launch(true) }
+                Group {
+                    Button("Open on Phone") { launch(false) }.keyboardShortcut(.defaultAction)
+                    Button("Separate Window") { launch(true) }
+                }
+                .disabled(selected == nil || launching)
             }
-            .disabled(selected == nil || launching)
             .padding(MirrorMetrics.messageInset)
         }
         .navigationTitle("Apps — \(device.name)")
@@ -90,9 +92,12 @@ struct AppLauncherView: View {
                         let saved = favorites.contains(app.id)
                         Button { AndroidAppLauncher.shared.toggle(app, deviceID: device.id) } label: {
                             Image(systemName: saved ? "star.fill" : "star")
+                                .frame(width: MirrorMetrics.iconButtonTarget, height: MirrorMetrics.iconButtonTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(saved ? "Remove \(app.name) from favorites" : "Favorite \(app.name)")
+                        .help(saved ? "Remove from Favorites" : "Add to Favorites")
                     }
                     .contentShape(Rectangle())
                     .tag(app.id)

@@ -93,8 +93,7 @@ public final class BridgeProvider extends ContentProvider {
     private JSONObject read(List<String> path) throws IOException, JSONException {
         Context context = getContext();
         if (path.size() == 2 && path.get(1).equals("catalog")) {
-            return new JSONObject().put("instance", instance)
-                    .put("access", MirrorListener.granted(context)).put("apps", apps(context));
+            return MirrorListener.accessStatus(context).put("instance", instance).put("apps", apps(context));
         }
         if (path.size() >= 3 && validID(path.get(2))) {
             String id = path.get(2);

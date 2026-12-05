@@ -213,12 +213,13 @@ struct ConnectView: View {
     @State private var message: String?
     @State private var paired = false
     @State private var followup: String?
-    @State private var attempting = false
+    @State private var progress: String?
     @State private var job: Task<Void, Never>?
     @AppStorage(SavedEndpoints.key) private var savedData = Data()
 
     private var saved: [SavedEndpoint] { SavedEndpoints.decode(savedData) }
     private var endpoint: ADBEndpoint? { ADBEndpoint(method == .pair ? pairAddress : connectAddress) }
+    private var attempting: Bool { progress != nil }
 
     private var methodPicker: some View {
         Picker("Connection method", selection: $method) {
@@ -255,18 +256,18 @@ struct ConnectView: View {
                         } else if let image = qr.image {
                             HStack {
                                 Spacer()
-                                Image(decorative: image, scale: 1)
+                                Image(image, scale: 1, label: Text("Wireless debugging pairing QR code"))
                                     .interpolation(.none).resizable()
                                     .frame(width: ConnectMetrics.qrSide, height: ConnectMetrics.qrSide)
                                     .padding(ConnectMetrics.qrMargin)
                                     .background(.white)
-                                    .accessibilityLabel("Wireless debugging pairing QR code")
                                 Spacer()
                             }
                         }
                         if !expired && !attempting {
                             Text("Waiting for scan…").foregroundStyle(.secondary)
                         }
+                        Button("Pair with a Code Instead") { method = .pair }
                     case .nearby:
                         if paired { Label("Paired with this Mac", systemImage: "checkmark.circle") }
                         if let followup { Text(followup).font(.callout) }
@@ -298,11 +299,23 @@ struct ConnectView: View {
                     case .pair:
                         Text("Open Developer options → Wireless debugging → Pair device with pairing code. Keep the pairing screen open.")
                         LabeledContent("Pairing address") { TextField("Host and pairing port", text: $pairAddress) }
+                        if endpoint == nil {
+                            Text("Enter the host and pairing port shown on the phone, separated by a colon.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         LabeledContent("Pairing code") { SecureField("Six digits", text: $code) }
+                        if !ADBConnection.validCode(code) {
+                            Text("Enter exactly six digits from the current pairing screen.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                     case .connect:
                         if paired { Label("Paired with this Mac", systemImage: "checkmark.circle") }
                         Text("Use the connection port on Android’s main Wireless debugging screen, or an authorized private-network address.")
                         LabeledContent("Connection address") { TextField("Hostname or IP and port", text: $connectAddress) }
+                        if endpoint == nil {
+                            Text("Enter a hostname or IP address followed by a colon and a port from 1 to 65535. Put IPv6 addresses in brackets.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         LabeledContent("Save as") { TextField("Optional device name", text: $endpointName) }
                         if !saved.isEmpty {
                             Divider()
@@ -319,10 +332,12 @@ struct ConnectView: View {
                                         endpointName = entry.name
                                         if let target = ADBEndpoint(entry.address) { startConnection(target) }
                                     }
+                                    .accessibilityLabel("Retry connecting to \(entry.name)")
                                     Button {
                                         savedData = (try? JSONEncoder().encode(saved.filter { $0.id != entry.id })) ?? Data()
                                     } label: { Image(systemName: "minus.circle") }
                                     .accessibilityLabel("Forget " + entry.name)
+                                    .help("Forget \(entry.name)")
                                 }
                             }
                         }
@@ -337,7 +352,7 @@ struct ConnectView: View {
             }
             if let message { Text(message).font(.callout) }
             HStack {
-                if attempting { ProgressView().controlSize(.small) }
+                if let progress { ProgressView(progress).controlSize(.small) }
                 Spacer()
                 Button("Close") { close() }.keyboardShortcut(.cancelAction)
                 if method == .pair || method == .connect {
@@ -357,7 +372,8 @@ struct ConnectView: View {
             }
         }
         .padding(ConnectMetrics.inset)
-        .frame(width: ConnectMetrics.width, height: ConnectMetrics.height, alignment: .topLeading)
+        .frame(minWidth: ConnectMetrics.minimumWidth, idealWidth: ConnectMetrics.idealWidth,
+               minHeight: ConnectMetrics.minimumHeight, idealHeight: ConnectMetrics.idealHeight, alignment: .topLeading)
         .task(id: method.rawValue + qr.name) { await discover() }
         .onDisappear { job?.cancel(); code = "" }
     }
@@ -400,19 +416,19 @@ struct ConnectView: View {
 
     private func startPairing(_ peer: ADBEndpoint, secret: String) {
         guard !attempting else { return }
-        attempting = true
+        progress = "Pairing with the phone…"
         paired = false
         followup = nil
-        message = "Pairing with the phone…"
+        message = nil
         job = Task {
-            defer { attempting = false; job = nil }
+            defer { progress = nil; job = nil }
             do {
                 let adb = DeviceDiscovery.adbPath
                 let guid = try await ADBConnection.handshake(endpoint: peer, secret: secret, adb: adb)
                 try Task.checkCancellation()
                 paired = true
                 onConnected()
-                message = "Paired. Looking for the phone’s connection service…"
+                progress = "Paired. Looking for the phone’s connection service…"
                 do {
                     if try await ADBConnection.finishPairing(guid: guid, adb: adb) {
                         try Task.checkCancellation()
@@ -441,17 +457,18 @@ struct ConnectView: View {
         if !name.isEmpty {
             savedData = SavedEndpoints.save(.init(name: name, address: target.address), in: saved)
         }
-        attempting = true
-        message = "Connecting…"
+        progress = name.isEmpty ? "Connecting…" : "Connecting to \(name)…"
+        message = nil
         job = Task {
-            defer { attempting = false; job = nil }
+            defer { progress = nil; job = nil }
             do {
                 try await ADBConnection.perform(endpoint: target, code: nil, adb: DeviceDiscovery.adbPath)
                 try Task.checkCancellation()
                 onConnected()
                 dismiss()
             } catch {
-                if !Task.isCancelled { message = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                message = name.isEmpty ? error.localizedDescription : "Couldn’t connect to \(name). \(error.localizedDescription)"
             }
         }
     }

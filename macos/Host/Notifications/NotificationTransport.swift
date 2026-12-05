@@ -4,15 +4,18 @@ import Foundation
 struct NotificationAndroidApp: Codable, Identifiable, Sendable {
     let id: String
     let name: String
+
+    var displayName: String { name.isEmpty ? id : name }
 }
 
 struct NotificationCatalog: Decodable, Sendable {
     let instance: UUID
     let access: Bool
+    let ready: Bool?
     let apps: [NotificationAndroidApp]
 }
 
-struct NotificationReplyRecipient: Decodable, Sendable {
+struct NotificationReplyRecipient: Decodable, Equatable, Sendable {
     let app: String
     let title: String
 
@@ -30,15 +33,25 @@ struct NotificationReplyRecipient: Decodable, Sendable {
     }
 }
 
+enum NotificationReplyLimits {
+    // Matches BridgeProvider.REPLY_BYTES. The write stream carries UTF-8.
+    static let bytes = 4096
+
+    static func accepts(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf8.count <= bytes
+    }
+}
+
 enum NotificationTransport {
     enum Failure: LocalizedError {
-        case unavailable, packageMissing, installRequired, replyFailed
+        case unavailable, packageMissing, installRequired, unsupported, replyFailed
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: "The notification companion isn't available on the selected device."
+            case .unavailable: "Couldn’t contact the notification companion. Check the device connection and refresh."
             case .packageMissing: "This build doesn't include the Android notification companion."
             case .installRequired: "Install the bundled Android notification companion on the selected device."
+            case .unsupported: "The notification companion requires Android 12 or later."
             case .replyFailed: "Android did not confirm the reply."
             }
         }
@@ -48,6 +61,9 @@ enum NotificationTransport {
                                                     authority: "local.adbmirror.notifications",
                                                     provider: ".BridgeProvider")
     private static let endpoint = "content://\(trust.authority)/v2"
+    private static let minimumAndroidAPI = 31
+    static let maxSources = 128
+    private static let maxSourceBytes = 24000
 
     private static var bundledAPK: URL? {
         Bundle.main.url(forResource: "notification-companion", withExtension: "apk")
@@ -60,7 +76,9 @@ enum NotificationTransport {
     }
 
     static func catalog(_ device: MirrorDevice) async throws -> NotificationCatalog {
-        try JSONDecoder().decode(NotificationCatalog.self, from: await read(device, "catalog"))
+        guard bundledAPK != nil else { throw Failure.packageMissing }
+        try await checkAndroidVersion(device)
+        return try JSONDecoder().decode(NotificationCatalog.self, from: await read(device, "catalog"))
     }
 
     static func install(_ device: MirrorDevice) async throws {
@@ -72,6 +90,7 @@ enum NotificationTransport {
                                                                serial: device.serial) else {
             throw Failure.unavailable
         }
+        try await checkAndroidVersion(device, transport: transport)
         if !device.isEmulator {
             let data = try await run(device, ["shell", "-T", "getprop ro.serialno"], transport: transport)
             let serial = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,14 +110,28 @@ enum NotificationTransport {
         guard try JSONDecoder().decode(NotificationCatalog.self, from: data).instance == instance else {
             throw Failure.unavailable
         }
-        _ = try await runTrusted(device, ["am", "start", "--user", target.user,
-            "-a", "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"], target: target)
+        do {
+            let result = try await runTrusted(device, ["am", "start", "--user", target.user,
+                "-a", "android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS",
+                "--es", "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                "local.adbmirror.notifications/.MirrorListener"], target: target, includeDiagnostics: true)
+            if !String(decoding: result, as: UTF8.self).contains("Error:") { return }
+        } catch Failure.unavailable {
+            // Android Settings can omit the per-companion destination on some devices.
+        }
+        let fallback = try await runTrusted(device, ["am", "start", "--user", target.user,
+            "-a", "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"], target: target, includeDiagnostics: true)
+        guard !String(decoding: fallback, as: UTF8.self).contains("Error:") else { throw Failure.unavailable }
+    }
+
+    static func fitsSourceLimit(_ apps: Set<String>) -> Bool {
+        apps.count <= maxSources && apps.joined(separator: ",").utf8.count <= maxSourceBytes
     }
 
     static func poll(_ device: MirrorDevice, instance: UUID, session: UUID,
                      apps: Set<String>, replies: Bool) async throws -> NotificationPoll {
         let allow = apps.isEmpty ? "-" : apps.sorted().joined(separator: ",")
-        guard allow.utf8.count <= 24000, apps.count <= 128,
+        guard fitsSourceLimit(apps),
               apps.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*/) != nil }) else {
             throw Failure.unavailable
         }
@@ -121,7 +154,7 @@ enum NotificationTransport {
     static func reply(_ text: String, device: MirrorDevice, instance: UUID, session: UUID, token: UUID) async throws {
         struct Result: Decodable { let status: String }
         let input = Data(text.utf8)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, input.count <= 4096 else {
+        guard NotificationReplyLimits.accepts(text) else {
             throw Failure.replyFailed
         }
         let ids = "\(segment(session))/\(segment(token))"
@@ -144,10 +177,19 @@ enum NotificationTransport {
         ["content", verb, "--uri", "\(endpoint)/\(path)", "--user", user]
     }
 
+    private static func checkAndroidVersion(_ device: MirrorDevice, transport: String? = nil) async throws {
+        let data = try await run(device, ["shell", "-n", "-T", "getprop ro.build.version.sdk"],
+                                 transport: transport, includeDiagnostics: true)
+        guard let version = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        else { throw Failure.unavailable }
+        guard version >= minimumAndroidAPI else { throw Failure.unsupported }
+    }
+
     private static func selectedTarget(_ device: MirrorDevice, transport: String? = nil) async throws -> Target {
         guard let apk = bundledAPK else { throw Failure.packageMissing }
-        guard let digest = AndroidProviderTrust.digest(of: apk) else { throw Failure.installRequired }
-        let data = try await run(device, ["shell", "-n", "-T", "am get-current-user"], transport: transport)
+        guard let digest = AndroidProviderTrust.digest(of: apk) else { throw Failure.packageMissing }
+        let data = try await run(device, ["shell", "-n", "-T", "am get-current-user"],
+                                 transport: transport, includeDiagnostics: true)
         let value = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let user = Int32(value), user >= 0 else { throw Failure.unavailable }
         let prefix = "phone/"
@@ -170,16 +212,19 @@ enum NotificationTransport {
     }
 
     private static func runTrusted(
-        _ device: MirrorDevice, _ command: [String], target: Target, transport: String? = nil, input: Data? = nil
+        _ device: MirrorDevice, _ command: [String], target: Target, transport: String? = nil, input: Data? = nil,
+        includeDiagnostics: Bool = false
     ) async throws -> Data {
         let script = trust.command(user: target.user, digest: target.digest, serial: target.serial, operation: command)
         let shell = input == nil ? ["shell", "-n", "-T", script] : ["shell", "-T", script]
-        return try await run(device, shell, transport: transport, input: input)
+        return try await run(device, shell, transport: transport, input: input, includeDiagnostics: includeDiagnostics)
     }
 
     private static func run(_ device: MirrorDevice, _ arguments: [String], selectSerial: Bool = true,
-                            transport: String? = nil, input: Data? = nil, timeout: Double = 5) async throws -> Data {
-        guard device.online, (1...65535).contains(device.port) else { throw Failure.unavailable }
+                            transport: String? = nil, input: Data? = nil, timeout: Double = 5,
+                            includeDiagnostics: Bool = false) async throws -> Data {
+        guard device.online else { throw AndroidProviderTrust.ConnectionIssue.disconnected }
+        guard (1...65535).contains(device.port) else { throw Failure.unavailable }
         try Task.checkCancellation()
         return try await Task.detached(priority: .utility) {
             let process = Process()
@@ -189,9 +234,9 @@ enum NotificationTransport {
             else if selectSerial { target += ["-s", device.serial] }
             process.arguments = target + arguments
             process.environment = DeviceDiscovery.localADBEnvironment
-            process.standardError = FileHandle.nullDevice
             let output = Pipe()
             process.standardOutput = output
+            process.standardError = includeDiagnostics ? output : FileHandle.nullDevice
 
             var sender: FileHandle?
             var receiver: FileHandle?
@@ -228,7 +273,12 @@ enum NotificationTransport {
             }
             process.waitUntilExit()
             if process.terminationStatus == AndroidProviderTrust.mismatchExit { throw Failure.installRequired }
-            guard process.terminationStatus == 0 else { throw Failure.unavailable }
+            guard process.terminationStatus == 0 else {
+                if includeDiagnostics, let issue = AndroidProviderTrust.connectionIssue(in: String(decoding: data, as: UTF8.self)) {
+                    throw issue
+                }
+                throw Failure.unavailable
+            }
             return data
         }.value
     }

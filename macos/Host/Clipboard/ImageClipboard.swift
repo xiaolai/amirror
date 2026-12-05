@@ -9,6 +9,9 @@ enum ImageClipboard {
     static let maxSourceBytes = 24 * 1024 * 1024
     static let maxDimension = 4096
     static let maxPixels = 12_000_000
+    private static let minimumAndroidAPI = 29
+    // Android waits four seconds for window focus. Leave time for launch and readback.
+    private static let statusTimeout: Duration = .seconds(6)
 
     struct Target: Hashable, Sendable {
         let adbPath: String
@@ -66,10 +69,16 @@ enum ImageClipboard {
 
     /// Querying helper availability does not read the Mac pasteboard.
     static func helperAvailable(on target: Target, apk: URL? = nil) async throws -> Bool {
-        guard let digest = AndroidProviderTrust.digest(of: apk ?? bundledAPK) else { return false }
+        guard let digest = AndroidProviderTrust.digest(of: apk ?? bundledAPK) else {
+            throw Failure("The optional Android image clipboard helper is missing from this build.")
+        }
+        try await checkAndroidVersion(on: target)
         let user = try await currentUser(target)
         do {
-            return try await status("protocol", user: user, digest: digest, target: target) == protocolVersion
+            guard let version = try await status("protocol", user: user, digest: digest, target: target) else {
+                throw Failure("The Android image clipboard helper did not respond. Check the device connection and refresh.")
+            }
+            return version == protocolVersion
         } catch AndroidProviderTrust.Mismatch.unverified {
             return false
         }
@@ -96,6 +105,7 @@ enum ImageClipboard {
                 throw Failure("The selected Android device is no longer connected.")
             }
         }
+        try await checkAndroidVersion(on: target, transport: transport)
         let user = try await currentUser(target, transport: transport)
         let result = try await run(["install", "--user", user, "-r", apk.path], on: target,
                                    transport: transport, timeout: 60)
@@ -206,13 +216,24 @@ enum ImageClipboard {
         let result = try await run(["shell", "-n", "-T", "am get-current-user"], on: target, transport: transport)
         let value = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard result.exitCode == 0, let user = Int32(value), user >= 0 else {
-            throw Failure("Could not reach the selected Android device. Check its ADB connection.")
+            if let issue = AndroidProviderTrust.connectionIssue(in: result.output) { throw issue }
+            throw Failure("Could not determine the active Android user. Check the device connection and try again.")
         }
         return String(user)
     }
 
+    private static func checkAndroidVersion(on target: Target, transport: String? = nil) async throws {
+        let result = try await run(["shell", "-n", "-T", "getprop ro.build.version.sdk"], on: target,
+                                   transport: transport)
+        guard result.exitCode == 0, let api = Int(result.output.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            if let issue = AndroidProviderTrust.connectionIssue(in: result.output) { throw issue }
+            throw Failure("Could not check the Android version. Check the device connection and refresh.")
+        }
+        guard api >= minimumAndroidAPI else { throw Failure("Image clipboard requires Android 10 or later.") }
+    }
+
     private static func waitFor(_ expected: String, token: String, user: String, digest: String, target: Target) async throws -> Bool {
-        let end = ContinuousClock.now.advanced(by: .seconds(6))
+        let end = ContinuousClock.now.advanced(by: statusTimeout)
         repeat {
             if try await status("status", token: token, user: user, digest: digest, target: target) == expected { return true }
             try await Task.sleep(for: .milliseconds(150))
@@ -310,6 +331,29 @@ enum ImageClipboard {
 struct AndroidProviderTrust {
     enum Mismatch: Error { case unverified }
     static let mismatchExit: Int32 = 77
+
+    enum ConnectionIssue: LocalizedError {
+        case unauthorized, disconnected
+
+        var errorDescription: String? {
+            switch self {
+            case .unauthorized: "Authorize USB debugging on Android, then refresh."
+            case .disconnected: "Reconnect the Android device, then refresh."
+            }
+        }
+    }
+
+    static func connectionIssue(in diagnostics: String) -> ConnectionIssue? {
+        let messages = diagnostics.split(whereSeparator: \.isNewline).map { $0.lowercased() }
+        if messages.contains(where: { $0.hasPrefix("adb:") && $0.contains("unauthorized") }) {
+            return .unauthorized
+        }
+        if messages.contains(where: { $0.hasPrefix("adb:") && ($0.contains("offline") ||
+            $0.contains("not found") || $0.contains("no devices") || $0.contains("failed to connect")) }) {
+            return .disconnected
+        }
+        return nil
+    }
 
     let package: String
     let authority: String

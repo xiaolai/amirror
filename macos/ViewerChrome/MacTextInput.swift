@@ -6,18 +6,17 @@ import Darwin
 final class MacTextInputPanel: NSPanel, NSWindowDelegate {
     private weak var viewer: NSWindow?
     private let editor = MirrorTextView()
-    private let target: MirrorInputTarget
-    private var input: AsyncStream<Data>.Continuation?
-    private var worker: Task<Void, Never>?
+    private let delivery: MirrorTextDelivery
 
-    init?(viewer: NSWindow) {
+    init?(viewer: NSWindow, feedback: ViewerFeedback) {
         guard let target = MirrorInputTarget() else { return nil }
-        self.target = target
         self.viewer = viewer
+        self.delivery = MirrorTextDelivery(target: target, feedback: feedback)
         let content = NSRect(origin: .zero, size: ChromeMetrics.textPanelSize)
         super.init(contentRect: content, styleMask: [.titled, .closable, .utilityWindow],
                    backing: .buffered, defer: false)
         title = "Mac Text Input"
+        feedback.prefer(self)
         isReleasedWhenClosed = false
         isExcludedFromWindowsMenu = true
         collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
@@ -52,7 +51,7 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate {
             position(relativeTo: viewer)
             viewer.addChildWindow(self, ordered: .above)
         }
-        editor.send = { [weak self] in self?.enqueue($0) }
+        editor.send = { [weak self] in self?.delivery.enqueue($0) }
         makeKeyAndOrderFront(nil)
         makeFirstResponder(editor)
     }
@@ -60,10 +59,16 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate {
     private func position(relativeTo viewer: NSWindow) {
         let parent = viewer.frame
         let visible = viewer.screen?.visibleFrame ?? parent
-        let width = min(frame.width, visible.width)
+        let preferred = frameRect(forContentRect: NSRect(origin: .zero, size: ChromeMetrics.textPanelSize)).size
+        let width = min(preferred.width, visible.width)
+        let height = min(preferred.height, visible.height)
         let x = max(visible.minX, min(parent.midX - width / 2, visible.maxX - width))
-        let y = max(visible.minY, parent.minY - frame.height)
-        setFrame(NSRect(x: x, y: y, width: width, height: frame.height), display: false)
+        let y = max(visible.minY, min(parent.minY - height, visible.maxY - height))
+        setFrame(NSRect(x: x, y: y, width: width, height: height), display: false)
+    }
+
+    func reposition() {
+        if isVisible, let viewer { position(relativeTo: viewer) }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -76,24 +81,78 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate {
     }
 
     func endViewerSession() {
-        stop()
+        delivery.stop()
         if isVisible { close() }
     }
+}
 
-    private func stop() {
+/// Keep a pending message when AppKit already has a sheet attached to the viewer.
+@MainActor
+final class ViewerFeedback: NSObject {
+    private weak var window: NSWindow?
+    private weak var preferredWindow: NSWindow?
+    private var pending: (title: String, detail: String)?
+
+    init(window: NSWindow) {
+        self.window = window
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetEnded),
+                                               name: NSWindow.didEndSheetNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetEnded),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    func prefer(_ window: NSWindow) { preferredWindow = window }
+
+    func clear() { pending = nil }
+
+    func present(_ title: String, detail: String = "") {
+        pending = (title, detail)
+        showPending()
+    }
+
+    @objc private func sheetEnded() {
+        DispatchQueue.main.async { [weak self] in self?.showPending() }
+    }
+
+    private func showPending() {
+        guard let pending, let window, window.isVisible else { return }
+        let host = preferredWindow.flatMap { $0.isVisible ? $0 : nil } ?? window
+        guard host.attachedSheet == nil else { return }
+        self.pending = nil
+        let alert = NSAlert()
+        alert.messageText = pending.title
+        alert.informativeText = pending.detail
+        alert.beginSheetModal(for: host)
+    }
+}
+
+@MainActor
+final class MirrorTextDelivery {
+    private let target: MirrorInputTarget
+    private let feedback: ViewerFeedback
+    private var input: AsyncStream<Data>.Continuation?
+    private var worker: Task<Void, Never>?
+
+    init(target: MirrorInputTarget, feedback: ViewerFeedback) {
+        self.target = target
+        self.feedback = feedback
+    }
+
+    func stop() {
         input?.finish()
         input = nil
         worker?.cancel()
         worker = nil
     }
 
-    private func enqueue(_ data: Data) {
-        guard isVisible, data.count <= MirrorInputTarget.maximumTextBytes + 1 else {
-            if isVisible { reportFailure("Text exceeds the 262,130-byte clipboard limit.") }
+    func enqueue(_ data: Data) {
+        guard data.count <= MirrorInputTarget.maximumTextBytes + 1 else {
+            reportFailure("This text exceeds Android’s clipboard size limit. Try a shorter selection.")
             return
         }
         if input == nil {
-            let (messages, continuation) = AsyncStream<Data>.makeStream()
+            let (messages, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(128))
             input = continuation
             worker = Task.detached(priority: .userInitiated) { [weak self, target] in
                 do {
@@ -104,21 +163,18 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate {
                 }
             }
         }
-        input?.yield(data)
+        if case .dropped = input?.yield(data) {
+            reportFailure("Android is still receiving earlier keystrokes. Retype any missing input.")
+        }
     }
 
     private func deliveryFailed() {
         stop()
-        reportFailure("Check that Android is connected and unlocked, then retype any missing input.")
+        reportFailure("Check that Android is connected and unlocked, then retype any missing input. If the field rejects paste, use Android Keys and the phone’s keyboard.")
     }
 
     private func reportFailure(_ detail: String) {
-        let host: NSWindow? = isVisible ? self : viewer
-        guard let host, host.isVisible, host.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = "Android text delivery failed"
-        alert.informativeText = detail
-        alert.beginSheetModal(for: host)
+        feedback.present("Android text delivery failed", detail: detail)
     }
 }
 

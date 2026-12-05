@@ -39,6 +39,12 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
         let expires: ContinuousClock.Instant
     }
 
+    private struct ReplyWindow {
+        let window: NSWindow
+        let draft: NotificationReplyDraft
+        let recipient: NotificationReplyRecipient
+    }
+
     private static let preferenceKey = "notificationBridge.devicePolicies.v1"
     nonisolated private static let prefix = "android-bridge."
     private static let replyCategory = "android-bridge.reply"
@@ -54,7 +60,8 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
     private var devices: [String: MirrorDevice] = [:]
     @ObservationIgnored private var workers: [String: Worker] = [:]
     @ObservationIgnored private var alerts: [String: Alert] = [:]
-    @ObservationIgnored private var replyWindow: (id: String, window: NSWindow)?
+    @ObservationIgnored private var replyWindows: [String: ReplyWindow] = [:]
+    @ObservationIgnored private var sourceApps: [String: [NotificationAndroidApp]] = [:]
     @ObservationIgnored private var center: UNUserNotificationCenter?
     @ObservationIgnored private weak var sessions: MirrorSessions?
     @ObservationIgnored private var refreshDevices: (@MainActor () async -> [MirrorDevice])?
@@ -118,6 +125,13 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
     func status(for device: MirrorDevice) -> Status? { status[Self.key(device)] }
     func replyDidFail(for device: MirrorDevice) -> Bool { replyFailed.contains(Self.key(device)) }
 
+    func retry(for device: MirrorDevice, catalog: NotificationCatalog) {
+        let key = Self.key(device)
+        guard policies[key]?.instance == catalog.instance, eligible(key) == device else { return }
+        sourceApps[key] = catalog.apps
+        reconcile()
+    }
+
     func setEnabled(_ enabled: Bool, for device: MirrorDevice, catalog: NotificationCatalog?) async -> Bool {
         var policy = policy(for: device)
         if enabled {
@@ -146,8 +160,9 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
         var policy = policy(for: device)
         guard policy.instance == catalog.instance, catalog.apps.contains(where: { $0.id == app.id }) else { return }
         if allowed {
-            guard policy.apps.count < 128 else { return }
-            policy.apps.insert(app.id)
+            let updated = policy.apps.union([app.id])
+            guard NotificationTransport.fitsSourceLimit(updated) else { return }
+            policy.apps = updated
         } else {
             policy.apps.remove(app.id)
         }
@@ -194,11 +209,16 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
                 await NotificationTransport.pause(worker.device, instance: worker.instance, session: worker.session)
             }
         }
+        sourceApps[key] = nil
         status[key] = nil
         clear(alerts.keys.filter { alerts[$0]?.deviceKey == key })
     }
 
     private func listen(device: MirrorDevice, key: String, instance: UUID, session: UUID, policy: Policy) async {
+        if let catalog = try? await NotificationTransport.catalog(device), catalog.instance == instance,
+           isCurrent(key, session) {
+            sourceApps[key] = catalog.apps
+        }
         while isCurrent(key, session) {
             do {
                 let poll = try await NotificationTransport.poll(device, instance: instance, session: session,
@@ -238,7 +258,7 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
         let canReply = replies && event.reply
         let content = UNMutableNotificationContent()
         content.title = devices[key]?.name ?? "Android"
-        content.subtitle = event.app
+        content.subtitle = sourceName(event.app, deviceKey: key)
         content.body = "Open the device to view it."
         event.configureDelivery(content)
         content.userInfo = ["route": Self.route(key, instance)]
@@ -263,13 +283,18 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
 
     private func clear(_ ids: [String]) {
         guard !ids.isEmpty else { return }
-        for id in ids { alerts[id] = nil }
-        if let replyWindow, ids.contains(replyWindow.id) {
-            self.replyWindow = nil
-            replyWindow.window.close()
+        for id in ids {
+            alerts[id] = nil
+            if let draft = replyWindows[id]?.draft, draft.phase == .editing {
+                draft.phase = .expired
+            }
         }
         center?.removePendingNotificationRequests(withIdentifiers: ids)
         center?.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    private func sourceName(_ appID: String, deviceKey: String) -> String {
+        sourceApps[deviceKey]?.first(where: { $0.id == appID })?.displayName ?? appID
     }
 
     private static func key(_ device: MirrorDevice) -> String { digest(device.id) }
@@ -304,57 +329,95 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate, NSWi
     }
 
     private func composeReply(id: String) async {
-        if let replyWindow, replyWindow.id == id, replyWindow.window.isVisible {
+        if let replyWindow = replyWindows[id] {
             replyWindow.window.makeKeyAndOrderFront(nil)
             return
         }
-        guard let alert = alerts[id], alert.canReply, alert.expires > .now,
-              isCurrent(alert.deviceKey, alert.session), let worker = workers[alert.deviceKey] else { return }
+        guard let (alert, worker) = replyTarget(id) else { return }
         guard let recipient = try? await NotificationTransport.recipient(worker.device, instance: worker.instance,
             session: alert.session, token: alert.token), recipient.app == alert.app else {
             clear([id])
             replyFailed.insert(alert.deviceKey)
             return
         }
-        guard let current = alerts[id], current.expires > .now,
-              isCurrent(alert.deviceKey, alert.session) else { return }
-        if let previous = replyWindow {
-            if previous.id == id {
-                previous.window.makeKeyAndOrderFront(nil)
-                return
-            }
-            clear([previous.id])
+        guard replyTarget(id) != nil else { return }
+        if let previous = replyWindows[id] {
+            previous.window.makeKeyAndOrderFront(nil)
+            return
         }
-        let view = NotificationReplyView(deviceName: worker.device.name, recipient: recipient,
-            cancel: { [weak self] in self?.clear([id]) },
-            send: { [weak self] text in Task { await self?.sendReply(text, id: id) } })
+        let draft = NotificationReplyDraft()
+        let view = NotificationReplyView(deviceName: worker.device.name,
+            appName: sourceName(alert.app, deviceKey: alert.deviceKey), recipient: recipient, draft: draft,
+            close: { [weak self] in self?.replyWindows[id]?.window.performClose(nil) },
+            send: { [weak self] in Task { await self?.sendReply(id: id) } })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "Reply on Android"
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        replyWindow = (id, window)
+        replyWindows[id] = ReplyWindow(window: window, draft: draft, recipient: recipient)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let replyWindow, notification.object as? NSWindow === replyWindow.window else { return }
-        self.replyWindow = nil
-        clear([replyWindow.id])
+        guard let window = notification.object as? NSWindow,
+              let id = replyWindows.first(where: { $0.value.window === window })?.key else { return }
+        replyWindows[id] = nil
+        clear([id])
     }
 
-    private func sendReply(_ text: String, id: String) async {
+    private func replyTarget(_ id: String) -> (Alert, Worker)? {
         guard let alert = alerts[id], alert.canReply, alert.expires > .now,
-              isCurrent(alert.deviceKey, alert.session), let worker = workers[alert.deviceKey] else { return }
-        clear([id])
+              isCurrent(alert.deviceKey, alert.session), let worker = workers[alert.deviceKey] else { return nil }
+        return (alert, worker)
+    }
+
+    private func sendReply(id: String) async {
+        guard let replyWindow = replyWindows[id], case .editing = replyWindow.draft.phase,
+              NotificationReplyLimits.accepts(replyWindow.draft.text) else { return }
+        let draft = replyWindow.draft
+        guard let (alert, worker) = replyTarget(id) else {
+            draft.phase = .expired
+            return
+        }
+        let text = draft.text
+        draft.validationError = nil
+        draft.phase = .sending
+        do {
+            let recipient = try await NotificationTransport.recipient(worker.device, instance: worker.instance,
+                session: alert.session, token: alert.token)
+            guard recipient == replyWindow.recipient, replyTarget(id) != nil else {
+                draft.phase = .expired
+                clear([id])
+                return
+            }
+        } catch is DecodingError {
+            draft.phase = .expired
+            clear([id])
+            return
+        } catch {
+            if replyTarget(id) == nil {
+                draft.phase = .expired
+            } else {
+                draft.phase = .editing
+                draft.validationError = "Couldn’t verify the conversation on Android. Check the device connection and try again."
+            }
+            return
+        }
+
         do {
             try await NotificationTransport.reply(text, device: worker.device, instance: worker.instance,
                 session: alert.session, token: alert.token)
             replyFailed.remove(alert.deviceKey)
+            replyWindows[id] = nil
+            clear([id])
+            replyWindow.window.close()
         } catch {
             replyFailed.insert(alert.deviceKey)
+            draft.phase = .unconfirmed
+            clear([id])
         }
     }
 

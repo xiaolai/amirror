@@ -12,11 +12,14 @@ tools="$sdk/build-tools/36.0.0"
 platform="$sdk/platforms/android-34/android.jar"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/classes" "$stage/dex"
-javac --release 11 -classpath "$platform" -d "$stage/classes" src/mirror/clipboard/image/*.java
+mkdir -p "$stage/classes" "$stage/dex" "$stage/generated"
+"$tools/aapt2" compile --dir res -o "$stage/resources.zip"
+"$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml --java "$stage/generated" \
+    -o "$stage/resources.apk" "$stage/resources.zip"
+javac --release 11 -classpath "$platform" -d "$stage/classes" \
+    "$stage/generated/mirror/clipboard/image/R.java" src/mirror/clipboard/image/*.java
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" --min-api 29 --lib "$platform" --output "$stage/dex" "$stage/classes.jar"
-"$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml -o "$stage/resources.apk"
 cp "$stage/resources.apk" "$stage/unsigned.apk"
 (cd "$stage/dex" && zip -q -0 "$stage/unsigned.apk" classes.dex)
 "$tools/zipalign" -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"

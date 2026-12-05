@@ -80,9 +80,16 @@ public final class MirrorListener extends NotificationListenerService {
         }
     }
 
-    static boolean granted(Context context) {
+    private static boolean granted(Context context) {
         return context.getSystemService(NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(context, MirrorListener.class));
+    }
+
+    static JSONObject accessStatus(Context context) throws JSONException {
+        synchronized (LOCK) {
+            boolean access = granted(context);
+            return new JSONObject().put("access", access).put("ready", access && listener != null);
+        }
     }
 
     @Override public void onListenerConnected() {

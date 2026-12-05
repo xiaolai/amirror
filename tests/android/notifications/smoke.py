@@ -77,7 +77,7 @@ def no_events(reason):
 
 if args.phase in {"before-grant", "after-revoke"}:
     fixture("denied")
-    assert not catalog["access"]
+    assert not catalog["access"] and not catalog["ready"]
     fixture("post", id=1, reply="yes")
     assert poll() == {"access": False, "ready": False, "events": []}
     print(f"PASS {args.phase}: ordinary app denied, Android grant required")
@@ -91,6 +91,7 @@ else:
         time.sleep(.3)
     else:
         raise AssertionError("Android notification listener did not bind")
+    assert read("catalog")["ready"], "catalog should show that the notification listener is connected"
 
     fixture("post", id=2, reply="yes")
     assert not poll("-")["events"], "empty allowlist must block all alerts"

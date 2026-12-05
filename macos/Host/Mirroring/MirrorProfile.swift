@@ -52,6 +52,12 @@ struct MirrorProfile: Codable, Equatable {
         set { frameStyle = newValue }
     }
 
+    func requiresViewerRestart(from previous: Self) -> Bool {
+        preferredFrame != previous.preferredFrame || display != previous.display ||
+            quality != previous.quality || fps != previous.fps ||
+            sharedClipboard != previous.sharedClipboard || audio != previous.audio
+    }
+
     var arguments: [String] {
         var options = quality.arguments + ["--max-fps=\(fps)", "--display-id=\(max(0, display))"]
         if !sharedClipboard { options.append("--no-clipboard-autosync") }

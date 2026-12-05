@@ -7,8 +7,8 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <application android:label="amirror Notifications" android:allowBackup="false">
-        <service android:name=".MirrorListener" android:exported="false"
+    <application android:label="@string/app_name" android:allowBackup="false">
+        <service android:name=".MirrorListener" android:label="@string/listener_name" android:exported="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

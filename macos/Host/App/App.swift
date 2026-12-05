@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import SwiftUI
 import Observation
@@ -17,8 +18,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false }
     )
     private var polling: Task<Void, Never>?
-    private var sessionAlerts: [String] = []
-    private var presentingSessionAlerts = false
     private var confirmingStatusMenuQuit = false
     private var requestedQuitFromStatusMenu = false
     private var requestedUpdateQuit = false
@@ -38,9 +37,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose),
                                                name: NSWindow.willCloseNotification, object: nil)
         updateDockVisibility()
-        sessions.reportError = { [weak self] message in
-            self?.presentSessionError(message)
-        }
         notificationBridge.openApp = { [weak self] app, device in
             guard let self else { return }
             try await AndroidAppLauncher.shared.launch(LaunchableApp(id: app.id, name: app.name), on: device,
@@ -53,8 +49,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ClipboardShortcut.shared.devices = { [weak self] in self?.catalog.devices ?? [] }
         ClipboardShortcut.shared.report = { [weak self] message in
-            NSSound.beep()
-            self?.sessions.errorMessage = message
+            self?.catalog.clipboardIssue = message
+            AccessibilityNotification.Announcement(message).post()
         }
         ClipboardShortcut.shared.restore()
         updates.start()
@@ -64,25 +60,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 notificationBridge.updateDevices(catalog.scanError == nil ? catalog.devices : [])
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
             }
-        }
-    }
-
-    private func presentSessionError(_ message: String) {
-        sessionAlerts.append(message)
-        guard !presentingSessionAlerts else { return }
-        presentingSessionAlerts = true
-        // Defer AppKit presentation until the originating menu action or session callback returns.
-        Task { @MainActor in
-            defer { presentingSessionAlerts = false }
-            while !sessionAlerts.isEmpty {
-                let alert = NSAlert()
-                alert.messageText = "Mirror session"
-                alert.informativeText = sessionAlerts.removeFirst()
-                alert.addButton(withTitle: "OK")
-                NSApp.activate()
-                alert.runModal()
-            }
-            sessions.errorMessage = nil
         }
     }
 
@@ -115,10 +92,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func quitFromStatusMenu() {
         guard !stoppingForQuit, !confirmingStatusMenuQuit else { return }
+        confirmingStatusMenuQuit = true
+        defer { confirmingStatusMenuQuit = false }
         if updates.sparkleSession {
-            confirmingStatusMenuQuit = true
-            defer { confirmingStatusMenuQuit = false }
             guard updates.confirmQuitDuringUpdate() else { return }
+        } else if FileTransferActivity.isBusy {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Quit amirror?"
+            alert.informativeText = "Quitting interrupts queued or active file transfers."
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Quit amirror")
+            NSApp.activate()
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            // An update may have become active while the transfer confirmation was open.
+            if updates.sparkleSession, !updates.confirmQuitDuringUpdate() { return }
         }
         requestedQuitFromStatusMenu = true
         defer { requestedQuitFromStatusMenu = false }
@@ -191,7 +179,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func shutdown() -> [RecordingSaveFailure] {
         updates.stop()
         polling?.cancel()
-        sessions.reportError = nil
         notificationBridge.shutdown()
         AndroidAppLauncher.shared.stopAll()
         return sessions.stopAll()
@@ -221,12 +208,12 @@ struct AmirrorApp: App {
         }
 
         WindowGroup("Transfer Files", id: "transfer", for: String.self) { $deviceID in
-            TransferWindow(device: delegate.catalog.devices.first(where: { $0.id == deviceID && $0.online })).id(deviceID)
+            TransferWindow { delegate.catalog.onlineDevice(deviceID) }.id(deviceID)
         }
         .defaultSize(width: MirrorMetrics.windowWidth, height: MirrorMetrics.windowHeight)
 
         WindowGroup("Android Apps", id: "apps", for: String.self) { $deviceID in
-            if let device = delegate.catalog.devices.first(where: { $0.id == deviceID && $0.online }) {
+            if let device = delegate.catalog.onlineDevice(deviceID) {
                 AppLauncherView(device: device, sessions: delegate.sessions).id(device.id)
             } else {
                 ContentUnavailableView("Device disconnected", systemImage: "cable.connector")
@@ -235,8 +222,9 @@ struct AmirrorApp: App {
         .defaultSize(width: MirrorMetrics.windowWidth, height: MirrorMetrics.windowHeight)
 
         WindowGroup("Android Notifications", id: "notifications", for: String.self) { $deviceID in
-            if let device = delegate.catalog.devices.first(where: { $0.id == deviceID && $0.online }) {
+            if let device = delegate.catalog.onlineDevice(deviceID) {
                 NotificationSettings(device: device, bridge: delegate.notificationBridge)
+                    .id(device)
                     .navigationTitle("Notifications — " + device.name)
             } else {
                 ContentUnavailableView("Device disconnected", systemImage: "cable.connector")
@@ -244,7 +232,7 @@ struct AmirrorApp: App {
         }
         .defaultSize(width: MirrorMetrics.windowWidth, height: MirrorMetrics.windowHeight)
 
-        Window("Import Passwords", id: "password-import") {
+        Window("Password Import Guide", id: "password-import") {
             GooglePasswordImportView()
         }
         .windowResizability(.contentSize)
@@ -257,7 +245,9 @@ struct AmirrorApp: App {
             CommandGroup(replacing: .help) { HelpButton() }
         }
 
-        MenuBarExtra("amirror", systemImage: "rectangle.on.rectangle") {
+        let hasFeedback = !delegate.sessions.issues.isEmpty || delegate.catalog.clipboardIssue != nil
+        MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
+                     systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
             DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
                        quit: delegate.quitFromStatusMenu)
         }
@@ -283,10 +273,16 @@ final class DeviceCatalog {
     var scanned = false
     var isScanning = false
     var scanError: String?
+    var clipboardIssue: String?
     private(set) var cardBorders = DeviceCardBorders()
     private let sessions: MirrorSessions
 
     init(sessions: MirrorSessions) { self.sessions = sessions }
+
+    func onlineDevice(_ id: String?) -> MirrorDevice? {
+        guard scanError == nil else { return nil }
+        return devices.first { $0.id == id && $0.online }
+    }
 
     func menuName(for device: MirrorDevice) -> String {
         let duplicate = devices.contains { $0.online && $0.name == device.name && $0.id != device.id }
@@ -332,7 +328,7 @@ private struct DeviceMenu: View {
                 let active = sessions.active.contains(device.id)
                 let name = catalog.menuName(for: device)
                 Button {
-                    if active { sessions.focus(device.id) } else { sessions.start(device) }
+                    sessions.showOrStart(device)
                 } label: {
                     Label(active ? "Show \(name)" : "Mirror \(name)",
                           systemImage: device.isEmulator ? "macwindow" : "smartphone")
@@ -342,6 +338,9 @@ private struct DeviceMenu: View {
         }
         Divider()
         OpenDevicesButton()
+        if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
+            Text("Device feedback is available in Devices.")
+        }
         UpdateMenu(updates: updates)
         Divider()
         Button("Quit amirror", action: quit)

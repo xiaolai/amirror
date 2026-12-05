@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @_silgen_name("ADBMirrorSetScreenPower")
 private func setMirrorScreenPower(_ on: Bool) -> Bool
@@ -19,9 +18,17 @@ private final class ViewerInstaller: NSObject {
     func watch() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard modifiers == .command, event.charactersIgnoringModifiers == "q" else { return event }
-            if !event.isARepeat { (NSApp.keyWindow ?? event.window)?.performClose(nil) }
-            return nil
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if modifiers == .command, key == "q" {
+                if !event.isARepeat { (NSApp.keyWindow ?? event.window)?.performClose(nil) }
+                return nil
+            }
+            if modifiers == [.command, .shift], key == "k", let window = NSApp.keyWindow,
+               let controller = self.installed[ObjectIdentifier(window)], self.keyboards[ObjectIdentifier(window)] == nil {
+                if !event.isARepeat { controller.presentControls() }
+                return nil
+            }
+            return event
         }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(appeared(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
@@ -70,15 +77,18 @@ private final class ViewerInstaller: NSObject {
     private func attach(_ window: NSWindow) {
         let id = ObjectIdentifier(window)
         guard window.isVisible, isSDLWindow(window) else { return }
+        guard keyboards[id] == nil, installed[id] == nil else { return }
+        let feedback = ViewerFeedback(window: window)
         let route: (NSEvent) -> ViewerKeyboardInput.EventRoute = { [weak self] in
             self?.routeKeyboardEvent($0) ?? .sdl
         }
         if keyboards[id] == nil, ViewerKeyboardInput.installEventRouting(route) {
-            keyboards[id] = ViewerKeyboardInput(window: window, session: isStandalone ? .standalone : .fullDevice)
+            keyboards[id] = ViewerKeyboardInput(window: window, session: isStandalone ? .standalone : .fullDevice,
+                                                feedback: feedback)
         }
         guard !isStandalone, installed[id] == nil, let controls = AndroidControls() else { return }
         // Install after SDL has completed making its native window visible.
-        let controller = ViewerController(window: window, controls: controls, keyboard: keyboards[id])
+        let controller = ViewerController(window: window, controls: controls, keyboard: keyboards[id], feedback: feedback)
         installed[id] = controller
         DispatchQueue.main.async { [weak controller] in controller?.install() }
     }
@@ -126,28 +136,12 @@ private enum NavigationItem: String, CaseIterable {
     var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier("mirror." + rawValue) }
 }
 
-private struct ToolbarGlyph: View {
-    let item: NavigationItem
-    let perform: () -> Void
-
-    var body: some View {
-        Button(action: perform) {
-            Image(systemName: item.symbol)
-                .font(.body.weight(.medium))
-                .frame(width: ChromeMetrics.actionSize, height: ChromeMetrics.actionSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(item.label)
-        .help(item.label)
-    }
-}
-
 @MainActor
-private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation {
+private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation, NSMenuDelegate {
     private weak var window: NSWindow?
     private weak var keyboard: ViewerKeyboardInput?
     private let controls: AndroidControls
+    private let feedback: ViewerFeedback
     private let shell: ChassisView
     private var chassis: ChassisPanel?
     private var crown: NSTitlebarAccessoryViewController?
@@ -155,19 +149,25 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
     private var fullScreen = false
     private var macTextPanel: MacTextInputPanel?
     private var unpinnedLevel: NSWindow.Level?
+    private static let controlsItem = NSToolbarItem.Identifier("mirror.controls")
     private static let keyboardItem = NSToolbarItem.Identifier("mirror.keyboard")
     private static let pinItem = NSToolbarItem.Identifier("mirror.pin")
     private static let screenItem = NSToolbarItem.Identifier("mirror.screenPower")
+    private let keyboardMenu = NSMenu(title: "Keyboard")
+    private let controlsMenu = NSMenu(title: "Mac Controls")
+    private let screenMenu = NSMenu(title: "Phone Screen")
+    private var lastScreenRequest: String?
     private var polling: Task<Void, Never>?
     private var posture = PhonePosture.unknown
     private var resizePanelInches: CGSize?
     private let scaleKey: String?
     private let panelInches: CGSize?
 
-    init(window: NSWindow, controls: AndroidControls, keyboard: ViewerKeyboardInput?) {
+    init(window: NSWindow, controls: AndroidControls, keyboard: ViewerKeyboardInput?, feedback: ViewerFeedback) {
         self.window = window
         self.controls = controls
         self.keyboard = keyboard
+        self.feedback = feedback
         let env = ProcessInfo.processInfo.environment
         let model = env["ADB_MIRROR_MODEL"] ?? window.title
         scaleKey = env["ADB_MIRROR_SCALE_KEY"]
@@ -181,6 +181,11 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
         self.showFrame = style == "auto" || silhouette != nil
         self.shell = ChassisView(silhouette: silhouette ?? DeviceSilhouette(model: model))
         super.init()
+        keyboard?.makeControlsMenu = { [weak self] in
+            let menu = NSMenu(title: "Mac Controls")
+            self?.populateControlsMenu(menu)
+            return menu
+        }
     }
 
     func install() {
@@ -259,6 +264,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
         macTextPanel?.endViewerSession()
         macTextPanel = nil
         polling?.cancel()
+        feedback.clear()
         NotificationCenter.default.removeObserver(self)
         if let chassis { window?.removeChildWindow(chassis); chassis.orderOut(nil) }
         self.chassis = nil
@@ -322,6 +328,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
     }
 
     @objc private func syncGeometry() {
+        macTextPanel?.reposition()
         guard showFrame, !fullScreen, let window, window.isVisible, !window.isMiniaturized,
               let content = window.contentView, let chassis else { return }
         let video = window.convertToScreen(content.convert(content.bounds, to: nil))
@@ -334,7 +341,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        NavigationItem.allCases.map(\.identifier) + [Self.keyboardItem, Self.pinItem, Self.screenItem]
+        [Self.controlsItem] + NavigationItem.allCases.map(\.identifier) + [Self.keyboardItem, Self.pinItem, Self.screenItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -343,48 +350,100 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        if id == Self.keyboardItem {
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.label = "Keyboard"
-            item.toolTip = ViewerKeyboardInput.modeHelp
-            item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: item.label)
-            let menu = NSMenu(title: item.label)
-            for mode in ViewerKeyboardInput.Mode.allCases {
-                let choice = menuAction(mode.title, action: #selector(selectKeyboardMode(_:)))
-                choice.tag = mode.rawValue
-                choice.isEnabled = validateMenuItem(choice)
-                menu.addItem(choice)
-            }
-            menu.addItem(.separator())
-            menu.addItem(menuAction("Open Typing Panel…", action: #selector(showMacTextInput)))
-            item.menu = menu
+        if id == Self.controlsItem {
+            let item = toolbarMenu(id, menu: controlsMenu, symbol: "ellipsis.circle", help: ViewerKeyboardInput.controlsHelp)
+            item.visibilityPriority = .high
             return item
+        }
+        if id == Self.keyboardItem {
+            let help = [keyboard?.inputStatus, ViewerKeyboardInput.modeHelp].compactMap { $0 }.joined(separator: "\n")
+            return toolbarMenu(id, menu: keyboardMenu, symbol: "keyboard", help: help)
         }
         if id == Self.pinItem {
             return toolbarButton(id, label: "Keep on Top", symbol: "pin", action: #selector(togglePin))
         }
         if id == Self.screenItem {
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.label = "Phone Screen"
-            item.image = NSImage(systemSymbolName: "display", accessibilityDescription: item.label)
-            let menu = NSMenu()
-            menu.addItem(menuAction("Turn Phone Screen Off", action: #selector(turnScreenOff)))
-            menu.addItem(menuAction("Turn Phone Screen On", action: #selector(turnScreenOn)))
-            item.menu = menu
-            return item
+            return toolbarMenu(id, menu: screenMenu, symbol: "display", help: "Ask Android to turn its screen off or on while mirroring.")
         }
         guard let action = NavigationItem.allCases.first(where: { $0.identifier == id }) else { return nil }
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.label = action.label
-        item.paletteLabel = action.label
-        item.visibilityPriority = action == .frame ? .low : .high
-        let view = NSHostingView(rootView: ToolbarGlyph(item: action) { [weak self] in self?.perform(action) })
-        item.view = view
-        let menu = NSMenuItem(title: action.label, action: #selector(overflow(_:)), keyEquivalent: "")
-        menu.target = self
-        menu.representedObject = action.rawValue
-        item.menuFormRepresentation = menu
+        let symbol = action == .frame && showFrame ? "iphone.radiowaves.left.and.right" : action.symbol
+        let item = toolbarButton(id, label: action.label, symbol: symbol, action: #selector(performNavigation(_:)))
+        if action == .frame {
+            item.toolTip = showFrame ? "Hide Phone Frame" : "Show Phone Frame"
+            item.visibilityPriority = .low
+        }
+        item.menuFormRepresentation = navigationMenuItem(action)
         return item
+    }
+
+    private func toolbarMenu(_ id: NSToolbarItem.Identifier, menu: NSMenu, symbol: String, help: String) -> NSMenuToolbarItem {
+        let item = NSMenuToolbarItem(itemIdentifier: id)
+        item.label = menu.title
+        item.toolTip = help
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: menu.title)
+        menu.delegate = self
+        menuNeedsUpdate(menu)
+        item.menu = menu
+        return item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        switch menu {
+        case controlsMenu: populateControlsMenu(menu)
+        case keyboardMenu: populateKeyboardMenu(menu)
+        case screenMenu: populateScreenMenu(menu)
+        default: break
+        }
+    }
+
+    private func populateControlsMenu(_ menu: NSMenu) {
+        for item in NavigationItem.allCases { menu.addItem(navigationMenuItem(item)) }
+        menu.addItem(.separator())
+        for (label, control) in [("Volume Up", PhoneControl.volumeUp), ("Volume Down", .volumeDown), ("Power", .power)] {
+            let item = menuAction(label, action: #selector(sendSideButton(_:)))
+            item.representedObject = control.rawValue
+            menu.addItem(item)
+        }
+        let screenMenu = NSMenu(title: "Phone Screen")
+        populateScreenMenu(screenMenu)
+        let screen = NSMenuItem()
+        screen.title = screenMenu.title
+        screen.submenu = screenMenu
+        menu.addItem(screen)
+        menu.addItem(menuAction("Keep on Top", action: #selector(togglePin)))
+        menu.addItem(.separator())
+        let keyboardMenu = NSMenu(title: "Keyboard")
+        populateKeyboardMenu(keyboardMenu)
+        let input = NSMenuItem()
+        input.title = keyboardMenu.title
+        input.submenu = keyboardMenu
+        menu.addItem(input)
+        let close = menuAction("Close Mirror Window", action: #selector(closeMirror))
+        close.keyEquivalent = "q"
+        menu.addItem(close)
+    }
+
+    private func populateKeyboardMenu(_ menu: NSMenu) {
+        if let keyboard { keyboard.populateKeyboardMenu(menu) }
+        menu.addItem(menuAction("Open Typing Panel…", action: #selector(showMacTextInput)))
+    }
+
+    private func populateScreenMenu(_ menu: NSMenu) {
+        menu.addItem(menuAction("Turn Phone Screen Off", action: #selector(turnScreenOff)))
+        menu.addItem(menuAction("Turn Phone Screen On", action: #selector(turnScreenOn)))
+        if let lastScreenRequest {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: lastScreenRequest, action: nil, keyEquivalent: "")
+        }
+    }
+
+    func presentControls() {
+        guard let content = window?.contentView else { return }
+        let menu = NSMenu(title: "Mac Controls")
+        populateControlsMenu(menu)
+        let top = content.isFlipped ? content.bounds.minY : content.bounds.maxY
+        menu.popUp(positioning: nil, at: NSPoint(x: content.bounds.midX, y: top), in: content)
     }
 
     private func toolbarButton(_ id: NSToolbarItem.Identifier, label: String,
@@ -406,22 +465,26 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard item.action == #selector(selectKeyboardMode(_:)),
-              let mode = ViewerKeyboardInput.Mode(rawValue: item.tag) else { return true }
-        item.state = mode == (keyboard?.mode ?? .android) ? .on : .off
-        return mode == .android || keyboard?.supportsMacInput == true
+        if item.action == #selector(performNavigationMenuItem(_:)), item.representedObject as? String == NavigationItem.frame.rawValue {
+            item.state = showFrame ? .on : .off
+        }
+        if item.action == #selector(togglePin) { item.state = unpinnedLevel == nil ? .off : .on }
+        return true
     }
 
-    @objc private func selectKeyboardMode(_ item: NSMenuItem) {
-        guard let mode = ViewerKeyboardInput.Mode(rawValue: item.tag) else { return }
-        keyboard?.selectMode(mode)
+    private func navigationMenuItem(_ action: NavigationItem) -> NSMenuItem {
+        let menu = menuAction(action.label, action: #selector(performNavigationMenuItem(_:)))
+        menu.representedObject = action.rawValue
+        return menu
     }
+
+    @objc private func closeMirror() { window?.performClose(nil) }
 
     @objc private func showMacTextInput() {
         guard let window else { return }
-        if macTextPanel == nil { macTextPanel = MacTextInputPanel(viewer: window) }
+        if macTextPanel == nil { macTextPanel = MacTextInputPanel(viewer: window, feedback: feedback) }
         guard let macTextPanel else {
-            showError("The typing panel is unavailable for this mirror session.")
+            feedback.present("The typing panel is unavailable for this mirror session.")
             return
         }
         macTextPanel.focusEditor()
@@ -452,35 +515,47 @@ private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemVal
 
     private func setPhoneScreenPower(_ on: Bool) {
         guard setMirrorScreenPower(on) else {
-            showError("The mirror could not request a phone screen power change.")
+            lastScreenRequest = nil
+            feedback.present("The mirror could not request a phone screen power change.")
             return
+        }
+        let status = on ? "Screen on request sent" : "Screen off request sent"
+        lastScreenRequest = status
+        if let window {
+            NSAccessibility.post(element: window, notification: .announcementRequested,
+                                 userInfo: [.announcement: status, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
 
-    private func showError(_ message: String) {
-        guard let window, window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.beginSheetModal(for: window)
+    @objc private func performNavigationMenuItem(_ item: NSMenuItem) {
+        if let name = item.representedObject as? String, let action = NavigationItem(rawValue: name) { perform(action) }
     }
 
-    @objc private func overflow(_ item: NSMenuItem) {
-        if let name = item.representedObject as? String, let action = NavigationItem(rawValue: name) { perform(action) }
+    @objc private func performNavigation(_ item: NSToolbarItem) {
+        if let action = NavigationItem.allCases.first(where: { $0.identifier == item.itemIdentifier }) { perform(action) }
+    }
+
+    @objc private func sendSideButton(_ item: NSMenuItem) {
+        if let rawValue = item.representedObject as? String, let control = PhoneControl(rawValue: rawValue) { send(control) }
     }
 
     private func perform(_ item: NavigationItem) {
         if let action = item.action { send(action) }
-        else { showFrame.toggle(); applyFrame() }
+        else {
+            showFrame.toggle()
+            applyFrame()
+            let toolbarItem = window?.toolbar?.items.first { $0.itemIdentifier == item.identifier }
+            let label = showFrame ? "Hide Phone Frame" : "Show Phone Frame"
+            toolbarItem?.toolTip = label
+            toolbarItem?.image = NSImage(systemSymbolName: showFrame ? "iphone.radiowaves.left.and.right" : item.symbol,
+                                         accessibilityDescription: label)
+        }
     }
 
     private func send(_ command: PhoneControl) {
         Task { [weak self, controls] in
             do { try await controls.send(command) }
-            catch {
-                guard let window = self?.window, window.attachedSheet == nil else { return }
-                let alert = NSAlert(error: error)
-                await alert.beginSheetModal(for: window)
-            }
+            catch { self?.feedback.present("Android did not complete the command", detail: error.localizedDescription) }
         }
     }
 }

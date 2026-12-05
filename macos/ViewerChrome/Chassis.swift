@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 enum DeviceSilhouette: String {
     case phone, pixel, tablet, flip, book
@@ -32,14 +31,14 @@ final class ReceiverLip: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(white: 0.105, alpha: 1).setFill()
+        ChassisPalette.lip.setFill()
         bounds.fill()
-        NSColor(white: 0.23, alpha: 1).setFill()
+        ChassisPalette.lipHighlight.setFill()
         NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
         let slot = NSRect(x: bounds.midX - ChromeMetrics.slotWidth / 2,
                           y: bounds.midY - ChromeMetrics.slotHeight / 2,
                           width: ChromeMetrics.slotWidth, height: ChromeMetrics.slotHeight)
-        NSColor(white: 0.045, alpha: 1).setFill()
+        ChassisPalette.receiver.setFill()
         NSBezierPath(roundedRect: slot, xRadius: slot.height / 2, yRadius: slot.height / 2).fill()
     }
 }
@@ -86,10 +85,11 @@ final class ChassisView: NSView {
     override func layout() {
         super.layout()
         let m = ChromeMetrics.self
-        let h = min(m.railButtonHeight, bounds.height / 8)
+        let h = min(m.railButtonHeight, bounds.height * m.railButtonHeightFraction)
         let top = bounds.height * (1 - m.controlTopFraction)
         for (i, key) in keys.enumerated() {
-            let shift = CGFloat(i) * (h + m.railButtonGap) + (i == 2 ? h / 2 : 0)
+            let shift = CGFloat(i) * (h + m.railButtonGap)
+                + (actions[i] == .power ? h * m.powerButtonOffsetFraction : 0)
             key.frame = NSRect(x: bounds.maxX - m.sideReach - silhouette.rail, y: top - h - shift,
                                width: m.sideReach + silhouette.rail, height: h)
         }
@@ -98,35 +98,32 @@ final class ChassisView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let m = ChromeMetrics.self
         let shell = bounds.insetBy(dx: m.sideReach, dy: 0).insetBy(dx: 0.5, dy: 0.5)
-        let radius = min(silhouette.radius(posture), shell.height / 3)
+        let radius = min(silhouette.radius(posture), shell.height * m.maximumCornerRadiusFraction)
         let outline = NSBezierPath(roundedRect: shell, xRadius: radius, yRadius: radius)
-        NSGradient(colors: [.init(white: 0.21, alpha: 1), .init(white: 0.55, alpha: 1),
-                            .init(white: 0.20, alpha: 1), .init(white: 0.10, alpha: 1)])?
-            .draw(in: outline, angle: -70)
-        NSColor(white: 0.65, alpha: 0.8).setStroke()
+        ChassisPalette.shellGradient?.draw(in: outline, angle: ChassisPalette.shellGradientAngle)
+        ChassisPalette.outline.setStroke()
         outline.lineWidth = 1
         outline.stroke()
         let lip = NSBezierPath(roundedRect: shell.insetBy(dx: m.bevel, dy: m.bevel),
                                xRadius: max(1, radius - m.bevel), yRadius: max(1, radius - m.bevel))
-        NSColor(white: 0.105, alpha: 1).setFill()
+        ChassisPalette.lip.setFill()
         lip.fill()
 
         if silhouette == .flip && posture != .folded {
             for x in [shell.minX, shell.maxX - silhouette.rail] {
                 let hinge = NSRect(x: x, y: shell.midY, width: silhouette.rail, height: m.hingeWidth)
-                NSColor(white: 0.50, alpha: 1).setFill()
+                ChassisPalette.hinge.setFill()
                 hinge.fill()
             }
         } else if silhouette == .book && posture != .folded {
-            NSColor(white: 0.50, alpha: 1).setFill()
+            ChassisPalette.hinge.setFill()
             NSRect(x: shell.midX - m.hingeWidth / 2, y: shell.minY, width: m.hingeWidth, height: m.bottom).fill()
         }
 
         for key in keys {
             let button = NSRect(x: shell.maxX - 1, y: key.frame.minY, width: m.railButtonWidth, height: key.frame.height)
             let path = NSBezierPath(roundedRect: button, xRadius: m.bevel, yRadius: m.bevel)
-            NSGradient(colors: [.init(white: 0.55, alpha: 1), .init(white: 0.22, alpha: 1)])?
-                .draw(in: path, angle: 0)
+            ChassisPalette.buttonGradient?.draw(in: path, angle: 0)
         }
     }
 }

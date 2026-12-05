@@ -22,6 +22,10 @@ struct OptionalHelperTrustSmoke {
         precondition(AndroidProviderTrust.transportID(in: selected + "\n" + other, serial: "device-one") == "18")
         precondition(AndroidProviderTrust.transportID(in: selected + "\n" + selected, serial: "device-one") == nil)
         precondition(AndroidProviderTrust.transportID(in: other, serial: "device-one") == nil)
+        precondition(AndroidProviderTrust.connectionIssue(in: "adb: device unauthorized.") == .unauthorized)
+        precondition(AndroidProviderTrust.connectionIssue(in: "adb: device offline") == .disconnected)
+        precondition(AndroidProviderTrust.connectionIssue(in: "adb: device 'device-one' not found") == .disconnected)
+        precondition(AndroidProviderTrust.connectionIssue(in: "Error while contacting companion") == nil)
         for helper in [image, notifications] {
             let path = "package:/data/app/~~test==/selected-123==/base.apk"
             let component = helper.package + "/" + helper.provider
@@ -80,6 +84,15 @@ struct OptionalHelperTrustSmoke {
             let invalid = try recipient(title)
             precondition(!invalid.hasValidTitle)
         }
+        let fullReply = String(repeating: "🙂", count: NotificationReplyLimits.bytes / 4)
+        precondition(NotificationReplyLimits.accepts(fullReply))
+        precondition(!NotificationReplyLimits.accepts(fullReply + "a"))
+        precondition(!NotificationReplyLimits.accepts(" \n "))
+        let fullCatalog = Set((1...NotificationTransport.maxSources).map { "example.app.\($0)" })
+        precondition(NotificationTransport.fitsSourceLimit(fullCatalog))
+        precondition(!NotificationTransport.fitsSourceLimit(fullCatalog.union(["example.extra"])))
+        let largeCatalog = Set(fullCatalog.map { $0 + String(repeating: "x", count: 200) })
+        precondition(!NotificationTransport.fitsSourceLimit(largeCatalog))
         print("Optional helper trust and notification recipient fixtures passed.")
     }
 

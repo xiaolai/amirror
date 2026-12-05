@@ -307,7 +307,7 @@ private final class AmirrorSparkleDriver: SPUStandardUserDriver {
                 alert.messageText = "amirror \(appcastItem.displayVersionString) is ready to install"
                 alert.informativeText = "amirror will relaunch to finish the update."
                 alert.addButton(withTitle: "Install and Relaunch")
-                alert.addButton(withTitle: "Cancel Update")
+                alert.addButton(withTitle: "Cancel Update").keyEquivalent = "\u{1b}"
                 NSApp.activate()
                 reply(alert.runModal() == .alertFirstButtonReturn ? .install : .skip)
             }

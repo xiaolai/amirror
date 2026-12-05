@@ -12,9 +12,19 @@ import android.os.PersistableBundle;
 import java.io.IOException;
 
 public final class PublishActivity extends Activity {
+    // The Mac waits six seconds for launch, focus and clipboard readback.
+    private static final long WINDOW_FOCUS_TIMEOUT_MS = 4_000;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable finishWithoutFocus = this::finish;
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        new Handler(Looper.getMainLooper()).postDelayed(this::finish, 4000);
+        main.postDelayed(finishWithoutFocus, WINDOW_FOCUS_TIMEOUT_MS);
+    }
+
+    @Override protected void onDestroy() {
+        main.removeCallbacks(finishWithoutFocus);
+        super.onDestroy();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -25,7 +35,7 @@ public final class PublishActivity extends Activity {
             if (getSystemService(KeyguardManager.class).isDeviceLocked()) return;
             ClipboardStore.publish(this, token);
             Uri uri = ClipboardStore.uri(token);
-            ClipData clip = ClipData.newUri(getContentResolver(), "amirror Image", uri);
+            ClipData clip = ClipData.newUri(getContentResolver(), getString(R.string.clip_label), uri);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
             clip.getDescription().setExtras(extras);

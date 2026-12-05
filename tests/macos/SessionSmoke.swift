@@ -67,6 +67,15 @@ struct SessionSmoke {
         settings.display = 1
         settings.save(id)
         precondition(MirrorProfile.read(id) == settings && settings.arguments.contains("--no-audio"))
+        var equivalent = MirrorProfile()
+        equivalent.sharedClipboard = true
+        equivalent.preferredFrame = .plain
+        precondition(!equivalent.requiresViewerRestart(from: MirrorProfile()))
+        equivalent.reconnect = false
+        equivalent.keepsPhoneScreenAwake = true
+        precondition(!equivalent.requiresViewerRestart(from: MirrorProfile()))
+        equivalent.sharedClipboard = false
+        precondition(equivalent.requiresViewerRestart(from: MirrorProfile()))
         let sessions = MirrorSessions(scrcpy: tool.path)
         func until(_ condition: () -> Bool) async throws {
             for _ in 0..<300 {
@@ -120,7 +129,13 @@ struct SessionSmoke {
         try await awaitReady()
         precondition(sessions.stopAll().isEmpty)
         precondition(FileManager.default.fileExists(atPath: quitMovie.path))
-        precondition(sessions.errorMessage == nil)
+        precondition(sessions.issues.isEmpty)
+        let failedLaunch = MirrorSessions(scrcpy: "/nonexistent-amirror-test-executable")
+        failedLaunch.start(usb)
+        precondition(failedLaunch.issues.count == 1 && failedLaunch.issues.first?.device.id == id)
+        let failedIssue = failedLaunch.issues[0]
+        failedLaunch.dismissIssue(failedIssue.id)
+        precondition(failedLaunch.issues.isEmpty)
         let forced = MirrorSessions(scrcpy: tool.path)
         let termMovie = folder.appendingPathComponent("term.mp4")
         let partialMovie = folder.appendingPathComponent("partial.mp4")

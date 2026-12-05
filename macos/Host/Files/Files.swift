@@ -3,6 +3,8 @@ import os
 import SwiftUI
 
 enum FileTransferActivity {
+    static let updateMessage = "An amirror update is about to install. Try the transfer again after the update."
+
     private struct State {
         var count = 0
         var updating = false
@@ -45,12 +47,13 @@ struct DeviceFilesActions: View {
 }
 
 struct TransferWindow: View {
-    let device: MirrorDevice?
+    let resolveDevice: @MainActor () -> MirrorDevice?
     @State private var lastDevice: MirrorDevice?
     var body: some View {
+        let device = resolveDevice()
         Group {
             if let target = device ?? lastDevice {
-                TransferView(device: target, connected: device != nil)
+                TransferView(device: target, resolveDevice: resolveDevice)
             } else {
                 ContentUnavailableView("Device disconnected", systemImage: "cable.connector")
             }
@@ -86,33 +89,39 @@ private struct FileJob: Identifiable {
 
 struct TransferView: View {
     let device: MirrorDevice
-    var connected = true
+    let resolveDevice: @MainActor () -> MirrorDevice?
     @State private var folder = PhoneFolder.downloads
     @State private var items: [PhoneFile] = []
     @State private var selection: Set<String> = []
     @State private var loading = false
     @State private var listingError: String?
-    @State private var listingToken = UUID()
+    @State private var listingTask: Task<Void, Never>?
     @State private var jobs: [FileJob] = []
     @State private var transferring = false
+    @State private var stoppingTransfer = false
     @State private var transferTask: Task<Void, Never>?
     @State private var showTransfers = false
-    @State private var choosingDestination = false
-    @State private var showSaveUnavailable = false
+    @State private var choosingFiles = false
+    @State private var transferIssue: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Button("Up", systemImage: "chevron.up") { navigate(folder.parent) }
-                    .labelStyle(.iconOnly).disabled(folder.components.isEmpty)
+                    .labelStyle(.iconOnly)
+                    .disabled(!connected || folder.components.isEmpty)
+                    .help("Open the parent folder")
                 Menu {
                     Button("Shared Storage") { navigate(.root) }
                     Button("Camera Photos") { navigate(.root.appending("DCIM")) }
                     Button("Screenshots") { navigate(.root.appending("Pictures").appending("Screenshots")) }
                     Button("Downloads") { navigate(.downloads) }
                 } label: { Label(folder.displayName, systemImage: "folder") }
+                    .disabled(!connected)
                 Spacer()
-                if loading { ProgressView().controlSize(.small) }
+                if loading && connected {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading folder")
+                }
             }
             .padding(MirrorMetrics.itemSpacing)
             Divider()
@@ -121,26 +130,38 @@ struct TransferView: View {
             }
             .contextMenu(forSelectionType: String.self) { names in
                 if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
-                    Button("Open Folder") { navigate(folder.appending(name)) }
+                    Button("Open Folder") { navigate(folder.appending(name)) }.disabled(!connected)
                 }
-                Button("Save to Mac…") { save(names) }.disabled(names.isEmpty || transferControlsDisabled)
+                Button("Save to Mac…") { save(names) }.disabled(names.isEmpty || folderTransferDisabled)
             } primaryAction: { names in
                 if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
                     navigate(folder.appending(name))
                 } else { save(names) }
             }
+            .disabled(!connected)
             .overlay {
-                if !connected { ContentUnavailableView("Device disconnected", systemImage: "cable.connector") }
-                else if let listingError { ContentUnavailableView("Cannot open folder", systemImage: "folder.badge.questionmark", description: Text(listingError)) }
-                else if items.isEmpty && !loading { ContentUnavailableView("Empty folder", systemImage: "folder") }
+                if !connected {
+                    ContentUnavailableView("Device disconnected", systemImage: "cable.connector",
+                                           description: Text("Reconnect the Android device to browse and transfer files."))
+                } else if let listingError {
+                    ContentUnavailableView("Cannot open folder", systemImage: "folder.badge.questionmark", description: Text(listingError))
+                } else if items.isEmpty && !loading {
+                    ContentUnavailableView("Empty folder", systemImage: "folder")
+                }
             }
             .dropDestination(for: URL.self) { urls, _ in
-                guard !transferControlsDisabled && !loading && listingError == nil else { return false }
+                guard !folderTransferDisabled else { return false }
                 let files = urls.filter(\.isFileURL)
                 guard !files.isEmpty else { return false }
                 return upload(files)
             }
             Divider()
+            if let transferIssue {
+                Label(transferIssue, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .padding(.horizontal, MirrorMetrics.itemSpacing)
+                    .padding(.top, MirrorMetrics.labelSpacing)
+            }
             if !jobs.isEmpty {
                 HStack(alignment: .top) {
                     DisclosureGroup(isExpanded: $showTransfers) {
@@ -148,9 +169,12 @@ struct TransferView: View {
                             VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
                                 ForEach(jobs) { job in
                                     switch job.state {
-                                    case .waiting: Label(job.name, systemImage: "clock")
-                                    case .running: Label(job.name, systemImage: "arrow.left.arrow.right")
-                                    case .done: Label(job.name, systemImage: "checkmark.circle")
+                                    case .waiting:
+                                        Label(job.name, systemImage: "clock").accessibilityValue("Waiting")
+                                    case .running:
+                                        Label(job.name, systemImage: "arrow.left.arrow.right").accessibilityValue("Transferring")
+                                    case .done:
+                                        Label(job.name, systemImage: "checkmark.circle").accessibilityValue("Complete")
                                     case .failed(let reason): Label("\(job.name) — \(reason)", systemImage: "exclamationmark.triangle")
                                     }
                                 }
@@ -182,44 +206,58 @@ struct TransferView: View {
             }
             HStack {
                 if transferring {
-                    Button("Stop Transfer") { transferTask?.cancel() }
+                    Button("Stop Transfer") {
+                        stoppingTransfer = true
+                        transferTask?.cancel()
+                    }
+                    .disabled(stoppingTransfer)
                 }
                 if jobs.contains(where: \.failed) {
                     Button("Retry Failed") { retry() }.disabled(transferControlsDisabled)
                 }
                 Spacer()
                     .overlay(alignment: .trailing) {
-                        if !transferControlsDisabled && !items.isEmpty && selection.isEmpty {
+                        if !folderTransferDisabled && !items.isEmpty && selection.isEmpty {
                             Text("Select a file to save it to your Mac.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
-                if !transferControlsDisabled && !selection.isEmpty {
+                if !folderTransferDisabled && !selection.isEmpty {
                     FileDragHandle(device: device, folder: folder, items: items.filter { selection.contains($0.name) })
-                        .frame(width: MirrorMetrics.toolbarTarget, height: MirrorMetrics.toolbarTarget)
+                        .frame(width: FileMetrics.dragHandleTarget, height: FileMetrics.dragHandleTarget)
                         .help("Drag selected items to Finder")
                 }
-                Button("Save to Mac…") { save(selection) }.disabled(selection.isEmpty || transferControlsDisabled)
+                Button("Save to Mac…") { save(selection) }.disabled(selection.isEmpty || folderTransferDisabled)
             }.padding(MirrorMetrics.itemSpacing)
         }
         .navigationTitle("Files — \(device.name)")
         .toolbar {
             Button("Send Files…", systemImage: "square.and.arrow.up") { chooseUpload() }
-                .disabled(transferControlsDisabled || loading || listingError != nil)
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(!connected)
+                .disabled(folderTransferDisabled)
+            Button("Refresh", systemImage: "arrow.clockwise", action: refresh).disabled(!connected)
                 .keyboardShortcut("r")
         }
-        .alert("Couldn’t Start Saving", isPresented: $showSaveUnavailable) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("An amirror update is about to install. Try saving again after the update.")
+        .onChange(of: resolveDevice(), initial: true) { _, target in
+            items = []
+            selection = []
+            listingError = nil
+            transferIssue = nil
+            if target != nil {
+                refresh()
+            } else {
+                listingTask?.cancel()
+                listingTask = nil
+                loading = false
+            }
         }
-        .task(id: connected) { if connected { await refresh() } }
+        .onDisappear { listingTask?.cancel() }
     }
 
-    private var transferControlsDisabled: Bool { transferring || choosingDestination || !connected }
+    private var connected: Bool { resolveDevice() != nil }
+    private var transferControlsDisabled: Bool { transferring || choosingFiles || !connected }
+    private var folderTransferDisabled: Bool { transferControlsDisabled || loading || listingError != nil }
 
     private var downloadDirectory: URL? {
         guard case .download(_, let destination) = jobs.first?.route else { return nil }
@@ -227,6 +265,7 @@ struct TransferView: View {
     }
 
     private var batchStatus: String {
+        if stoppingTransfer { return "Stopping transfer…" }
         let done = jobs.filter { if case .done = $0.state { true } else { false } }.count
         let failed = jobs.filter(\.failed).count
         if downloadDirectory != nil {
@@ -240,46 +279,55 @@ struct TransferView: View {
     }
 
     private func navigate(_ new: PhoneFolder) {
+        guard connected else { return }
         folder = new
         selection = []
         items = []
-        Task { await refresh() }
+        refresh()
     }
 
-    private func refresh() async {
-        let token = UUID()
-        listingToken = token
+    private func refresh() {
+        guard let target = resolveDevice() else { return }
+        let requestedFolder = folder
+        listingTask?.cancel()
         listingError = nil
         loading = true
-        do {
-            let found = try await PhoneFiles.entries(device, in: folder)
-            guard listingToken == token else { return }
-            items = found
-            selection.formIntersection(found.map(\.name))
-        } catch {
-            guard listingToken == token else { return }
-            items = []
-            selection = []
-            listingError = error.localizedDescription
+        listingTask = Task {
+            do {
+                let found = try await PhoneFiles.entries(target, in: requestedFolder)
+                guard !Task.isCancelled, resolveDevice() == target else { return }
+                items = found
+                selection.formIntersection(found.map(\.name))
+            } catch {
+                guard !Task.isCancelled, resolveDevice() == target else { return }
+                items = []
+                selection = []
+                listingError = error.localizedDescription
+            }
+            loading = false
+            listingTask = nil
         }
-        loading = false
     }
 
     private func chooseUpload() {
+        guard !folderTransferDisabled else { return }
+        let destination = folder
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK { upload(panel.urls) }
+        panel.prompt = "Send"
+        present(panel) { urls in
+            begin(urls.map { FileJob(folder: destination, route: .upload($0)) })
+        }
     }
     @discardableResult
     private func upload(_ urls: [URL]) -> Bool {
         begin(urls.map { FileJob(folder: folder, route: .upload($0)) })
     }
     private func save(_ selected: Set<String>) {
-        guard !transferControlsDisabled && !selected.isEmpty else { return }
+        guard !folderTransferDisabled, !selected.isEmpty else { return }
         let source = folder
-        choosingDestination = true
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -287,13 +335,19 @@ struct TransferView: View {
         panel.directoryURL = .downloadsDirectory
         panel.message = "Choose where to save the selected items on your Mac."
         panel.prompt = "Save Here"
-        let completion: (NSApplication.ModalResponse) -> Void = { response in
-            choosingDestination = false
-            guard response == .OK, let destination = panel.url else { return }
+        present(panel) { urls in
+            guard let destination = urls.first else { return }
             let downloads = selected.sorted().map {
                 FileJob(folder: source, route: .download($0, destination.appendingPathComponent($0)))
             }
-            if !begin(downloads) { showSaveUnavailable = true }
+            begin(downloads)
+        }
+    }
+    private func present(_ panel: NSOpenPanel, onSelection: @escaping ([URL]) -> Void) {
+        choosingFiles = true
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            choosingFiles = false
+            if response == .OK { onSelection(panel.urls) }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: completion)
@@ -303,17 +357,30 @@ struct TransferView: View {
     }
     @discardableResult
     private func begin(_ new: [FileJob]) -> Bool {
-        guard !transferring, !new.isEmpty, FileTransferActivity.begin() else { return false }
+        guard !new.isEmpty, let target = reserveTransfer() else { return false }
         jobs = new
-        run()
+        run(on: target)
         return true
     }
     private func retry() {
-        guard !transferring, jobs.contains(where: \.failed), FileTransferActivity.begin() else { return }
+        guard jobs.contains(where: \.failed), let target = reserveTransfer() else { return }
         for i in jobs.indices where jobs[i].failed { jobs[i].state = .waiting }
-        run()
+        run(on: target)
     }
-    private func run() {
+    private func reserveTransfer() -> MirrorDevice? {
+        guard !transferring, !choosingFiles else { return nil }
+        guard let target = resolveDevice() else {
+            transferIssue = "Device disconnected. Reconnect before transferring files."
+            return nil
+        }
+        guard FileTransferActivity.begin() else {
+            transferIssue = FileTransferActivity.updateMessage
+            return nil
+        }
+        transferIssue = nil
+        return target
+    }
+    private func run(on target: MirrorDevice) {
         transferring = true
         transferTask = Task {
             defer { FileTransferActivity.end() }
@@ -324,14 +391,19 @@ struct TransferView: View {
                     showTransfers = true
                     continue
                 }
+                guard let currentDevice = resolveDevice(), currentDevice.serial == target.serial, currentDevice.port == target.port else {
+                    jobs[i].state = .failed("Device disconnected or connection changed. Reconnect and retry.")
+                    showTransfers = true
+                    continue
+                }
                 let job = jobs[i]
                 jobs[i].state = .running
                 do {
                     switch job.route {
                     case .upload(let source):
-                        try await PhoneFiles.send(source, to: device, in: job.folder, transferID: job.id)
+                        try await PhoneFiles.send(source, to: target, in: job.folder, transferID: job.id)
                     case .download(let name, let dest):
-                        try await PhoneFiles.receive(name, on: device, to: dest, in: job.folder, replaceExisting: false)
+                        try await PhoneFiles.receive(name, on: target, to: dest, in: job.folder, replaceExisting: false)
                     }
                     jobs[i].state = .done
                 } catch {
@@ -340,8 +412,9 @@ struct TransferView: View {
                 }
             }
             transferring = false
+            stoppingTransfer = false
             transferTask = nil
-            Task { await refresh() }
+            refresh()
         }
     }
 }

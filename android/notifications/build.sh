@@ -19,8 +19,13 @@ find "$here/src" -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 --relea
     jar cf "$work/classes.jar" .
 )
 "$tools/d8" --lib "$platform" --min-api 31 --output "$work/dex" "$work/classes.jar"
+resources=()
+if [[ -d "$here/res" ]]; then
+    "$tools/aapt2" compile --dir "$here/res" -o "$work/resources.zip"
+    resources+=("$work/resources.zip")
+fi
 "$tools/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" \
-    --version-code 2 --version-name 1.1 -o "$work/unsigned.apk"
+    --version-code 2 --version-name 1.1 -o "$work/unsigned.apk" ${resources[@]+"${resources[@]}"}
 (
     cd "$work/dex"
     zip -q -0 "$work/unsigned.apk" classes.dex

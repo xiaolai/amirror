@@ -17,7 +17,7 @@ private final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate, @
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL,
                              completionHandler: @escaping (Error?) -> Void) {
         guard FileTransferActivity.begin() else {
-            completionHandler(CocoaError(.userCancelled))
+            completionHandler(PhoneFiles.Failure(FileTransferActivity.updateMessage))
             return
         }
         let callback = Completion(handler: completionHandler)

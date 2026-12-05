@@ -415,6 +415,10 @@ enum DeviceDiscovery {
                     parts.append("Offline. Check wireless debugging, then retry in Connect Device")
                 case "offline" where !link.emulator:
                     parts.append("Offline. Unlock the device and reconnect the USB cable")
+                case "bootloader":
+                    parts.append("Restart into Android, then enable USB debugging")
+                case "sideload", "recovery":
+                    parts.append("Exit recovery and restart into Android to mirror")
                 default:
                     parts.append(link.state.capitalized)
                 }

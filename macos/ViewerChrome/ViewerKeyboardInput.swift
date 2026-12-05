@@ -27,6 +27,7 @@ final class ViewerKeyboardInput: NSObject {
     }
 
     static let modeHelp = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
+    static let controlsHelp = "Open Mac controls with Shift-Command-K."
 
     enum EventRoute {
         case sdl, sdlShortcut, appKit, consumed
@@ -45,12 +46,15 @@ final class ViewerKeyboardInput: NSObject {
     private let accessory = NSTitlebarAccessoryViewController()
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private(set) var mode = Mode.mac
-    var supportsMacInput: Bool { target != nil }
-    private var target: MirrorInputTarget?
+    private(set) var inputStatus: String? = "Waiting for Android Display…"
+    var supportsMacInput: Bool { delivery != nil }
+    var makeControlsMenu: (() -> NSMenu)?
+    private let feedback: ViewerFeedback
     private var binding: Task<Void, Never>?
-    private var messages: AsyncStream<Data>.Continuation?
-    private var worker: Task<Void, Never>?
+    private var delivery: MirrorTextDelivery?
     private var capturedKeys: [UInt16: EventRoute] = [:]
+    private var openingControls = false
+    private var focusAfterControls = false
 
     // SDL3Application translates keys before calling AppKit's sendEvent, where
     // local monitors run. Intercept at SDL's entry point so composition is exclusive.
@@ -91,20 +95,19 @@ final class ViewerKeyboardInput: NSObject {
                                 keyCode: event.keyCode) ?? event
     }
 
-    init(window: NSWindow, session: Session) {
+    init(window: NSWindow, session: Session, feedback: ViewerFeedback) {
         self.window = window
         self.session = session
+        self.feedback = feedback
         super.init()
         mode = Mode(rawValue: preferences.integer(forKey: session.preference)) ?? .mac
         if session == .standalone {
             picker.addItems(withTitles: Mode.allCases.map(\.title))
-            picker.selectItem(at: mode.rawValue)
             picker.controlSize = .small
-            picker.sizeToFit()
             picker.target = self
             picker.action = #selector(selectModeFromPicker)
             picker.setAccessibilityLabel("Keyboard input mode")
-            picker.toolTip = Self.modeHelp
+            updatePicker()
             accessory.layoutAttribute = .right
             accessory.view = picker
             window.addTitlebarAccessoryViewController(accessory)
@@ -136,8 +139,8 @@ final class ViewerKeyboardInput: NSObject {
 
     func close() {
         binding?.cancel()
-        stopDelivery()
-        target = nil
+        delivery?.stop()
+        delivery = nil
         editor.send = nil
         resignedKey()
         editor.removeFromSuperview()
@@ -149,18 +152,39 @@ final class ViewerKeyboardInput: NSObject {
 
     private func bindTarget(_ target: MirrorInputTarget?) {
         guard !Task.isCancelled else { return }
-        self.target = target
-        if target == nil {
-            picker.item(at: Mode.mac.rawValue)?.isEnabled = false
-            picker.autoenablesItems = false
+        binding = nil
+        if let target {
+            delivery = MirrorTextDelivery(target: target, feedback: feedback)
+            inputStatus = nil
+            updatePicker()
+            focusEditorIfReady()
+        } else {
+            inputStatus = "Mac Input Unavailable"
             applyMode(.android, remember: false)
-            picker.toolTip = "Mac Input is unavailable because the Android display could not be connected."
         }
+    }
+
+    private func updatePicker() {
+        guard session == .standalone else { return }
+        picker.autoenablesItems = false
+        picker.item(at: Mode.mac.rawValue)?.isEnabled = supportsMacInput
+        picker.item(at: Mode.android.rawValue)?.isEnabled = true
+        let statusIndex = Mode.allCases.count
+        if picker.numberOfItems > statusIndex { picker.removeItem(at: statusIndex) }
+        if let inputStatus {
+            picker.addItem(withTitle: inputStatus)
+            picker.item(at: statusIndex)?.isEnabled = false
+        }
+        let displayStatus = inputStatus != nil && (mode == .mac || binding == nil)
+        picker.selectItem(at: displayStatus ? statusIndex : mode.rawValue)
+        picker.toolTip = [inputStatus, Self.modeHelp, Self.controlsHelp].compactMap { $0 }.joined(separator: "\n")
+        picker.setAccessibilityHelp(picker.toolTip)
+        picker.sizeToFit()
     }
 
     @objc private func selectModeFromPicker() {
         guard let selection = Mode(rawValue: picker.indexOfSelectedItem) else { return }
-        applyMode(selection, remember: true)
+        selectMode(selection)
     }
 
     func selectMode(_ selection: Mode) {
@@ -170,13 +194,13 @@ final class ViewerKeyboardInput: NSObject {
 
     private func applyMode(_ selection: Mode, remember: Bool) {
         mode = selection
-        if session == .standalone { picker.selectItem(at: mode.rawValue) }
+        updatePicker()
         if remember { preferences.set(mode.rawValue, forKey: session.preference) }
         if mode == .android {
             discardComposition()
             restoreResponder()
         } else {
-            focusEditorIfReady()
+            focusEditorIfReady(initiatedByUser: true)
         }
     }
 
@@ -196,11 +220,76 @@ final class ViewerKeyboardInput: NSObject {
         editor.send = send
     }
 
-    func focusEditorIfReady() {
-        guard mode == .mac, let window, window.isKeyWindow, window.attachedSheet == nil,
+    func focusEditorIfReady(initiatedByUser: Bool = false) {
+        if openingControls {
+            if initiatedByUser { focusAfterControls = true }
+            return
+        }
+        guard mode == .mac, supportsMacInput, let window, window.isKeyWindow, window.attachedSheet == nil,
+              initiatedByUser || !(window.firstResponder is NSControl),
               session == .standalone || editor.anchor != nil, window.firstResponder !== editor else { return }
         previousResponder = window.firstResponder
         window.makeFirstResponder(editor)
+    }
+
+    @objc func focusAndroidDisplay() {
+        guard let window, let content = window.contentView else { return }
+        discardComposition()
+        restoreResponder()
+        if !window.makeFirstResponder(content) { window.makeFirstResponder(nil) }
+        editor.anchor = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
+        editor.resizePreedit()
+        focusEditorIfReady(initiatedByUser: true)
+    }
+
+    func presentControls() {
+        guard let window, let content = window.contentView, !openingControls else { return }
+        // A menu temporarily receives keystrokes, while the current IME candidate remains in the editor.
+        openingControls = true
+        let menu = makeControlsMenu?() ?? keyboardMenu()
+        let top = content.isFlipped ? content.bounds.minY : content.bounds.maxY
+        menu.popUp(positioning: nil, at: NSPoint(x: content.bounds.midX, y: top), in: content)
+        openingControls = false
+        if focusAfterControls {
+            focusAfterControls = false
+            focusEditorIfReady(initiatedByUser: true)
+        }
+    }
+
+    func keyboardMenu() -> NSMenu {
+        let menu = NSMenu(title: "Keyboard")
+        populateKeyboardMenu(menu)
+        return menu
+    }
+
+    func populateKeyboardMenu(_ menu: NSMenu) {
+        menu.autoenablesItems = false
+        for mode in Mode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(selectModeFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = mode.rawValue
+            item.isEnabled = mode == .android || supportsMacInput
+            item.state = mode == self.mode ? .on : .off
+            if mode == .mac { item.toolTip = Self.modeHelp }
+            menu.addItem(item)
+        }
+        if let inputStatus {
+            let status = NSMenuItem(title: inputStatus, action: nil, keyEquivalent: "")
+            status.isEnabled = false
+            menu.addItem(status)
+        }
+        let help = NSMenuItem(title: "Mac Input pastes through the phone clipboard", action: nil, keyEquivalent: "")
+        help.isEnabled = false
+        menu.addItem(help)
+        menu.addItem(.separator())
+        let focus = NSMenuItem(title: "Focus Android Display", action: #selector(focusAndroidDisplay), keyEquivalent: "")
+        focus.target = self
+        menu.addItem(focus)
+    }
+
+    @objc private func selectModeFromMenu(_ item: NSMenuItem) {
+        guard let selection = Mode(rawValue: item.tag) else { return }
+        selectMode(selection)
     }
 
     private func restoreResponder() {
@@ -218,30 +307,37 @@ final class ViewerKeyboardInput: NSObject {
             let point = content.convert(event.locationInWindow, from: nil)
             if content.bounds.contains(point) {
                 discardComposition()
+                if window.firstResponder is NSControl, !window.makeFirstResponder(content) {
+                    window.makeFirstResponder(nil)
+                }
                 editor.anchor = point
                 editor.resizePreedit()
-                focusEditorIfReady()
+                focusEditorIfReady(initiatedByUser: true)
             }
             return .sdl
         }
         guard event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged else { return .sdl }
         guard window.isKeyWindow, window.attachedSheet == nil else { return .appKit }
         if event.type == .flagsChanged { return .sdl }
+        if openingControls { return .appKit }
         let modifiers = event.modifierFlags.intersection(Self.modifiers)
         let key = event.charactersIgnoringModifiers?.lowercased()
+        let nativeControl = window.firstResponder is NSControl
         // Match SDL's fallback when a synthetic event has only the aggregate Option flag.
         let leftOption = session == .fullDevice && modifiers.contains(.option) &&
             (event.modifierFlags.contains(Self.leftOption) || !event.modifierFlags.contains(Self.rightOption))
         if event.type == .keyUp {
             if let route = capturedKeys.removeValue(forKey: event.keyCode) {
-                return window.firstResponder === editor ? route : .consumed
+                return route == .appKit && !nativeControl && window.firstResponder !== editor ? .consumed : route
             }
+            if nativeControl { return .appKit }
             return leftOption ? .sdlShortcut : .sdl
         }
         if event.isARepeat {
             if let route = capturedKeys[event.keyCode] {
-                return window.firstResponder === editor ? route : .consumed
+                return route == .appKit && !nativeControl && window.firstResponder !== editor ? .consumed : route
             }
+            if nativeControl { return .appKit }
             // Its initial down went to SDL. Keep the repeat there even if a
             // click has since moved first responder to the inline editor.
             discardComposition()
@@ -253,6 +349,18 @@ final class ViewerKeyboardInput: NSObject {
             window.performClose(nil)
             return .consumed
         }
+        if modifiers == [.command, .shift], key == "k" {
+            capturedKeys[event.keyCode] = .consumed
+            presentControls()
+            return .consumed
+        }
+        if modifiers == .control, let value = key?.unicodeScalars.first?.value,
+           (NSF2FunctionKey...NSF8FunctionKey).contains(Int(value)) {
+            // AppKit owns the system shortcuts for the menu bar, toolbar, and other Mac controls.
+            capturedKeys[event.keyCode] = .consumed
+            return .appKit
+        }
+        if nativeControl { return .appKit }
         let leftOptionPaste = leftOption && modifiers == .option
         guard mode == .mac else {
             return leftOption ? .sdlShortcut : .sdl
@@ -294,52 +402,18 @@ final class ViewerKeyboardInput: NSObject {
     }
 
     private func enqueue(_ data: Data) {
-        guard let target else { NSSound.beep(); return }
-        guard data.count <= MirrorInputTarget.maximumTextBytes + 1 else {
-            reportFailure("This text exceeds Android’s clipboard size limit. Try a shorter selection.")
-            return
+        if let delivery {
+            delivery.enqueue(data)
+        } else if let inputStatus {
+            feedback.present(inputStatus, detail: "Choose Android Keys to send physical keys while Mac Input is unavailable.")
         }
-        if messages == nil {
-            let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(128))
-            messages = continuation
-            worker = Task.detached(priority: .userInitiated) { [weak self] in
-                do {
-                    try await target.deliver(stream)
-                } catch {
-                    await self?.deliveryFailed()
-                }
-            }
-        }
-        if case .dropped = messages?.yield(data) {
-            reportFailure("Android is still receiving earlier keystrokes. Retype any missing input.")
-        }
-    }
-
-    private func stopDelivery() {
-        worker?.cancel()
-        worker = nil
-        messages?.finish()
-        messages = nil
-    }
-
-    private func deliveryFailed() {
-        guard !Task.isCancelled else { return }
-        stopDelivery()
-        reportFailure("Check that Android is connected and unlocked. If the field rejects paste, use Android Keys and the phone’s keyboard.")
-    }
-
-    private func reportFailure(_ detail: String) {
-        guard let window, window.isVisible, window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = "Android text delivery failed"
-        alert.informativeText = detail
-        alert.beginSheetModal(for: window)
     }
 }
 
 @MainActor
 private final class InlineMirrorTextView: MirrorTextView {
     var anchor: NSPoint?
+    override var canBecomeKeyView: Bool { false }
 
     // The preedit overlay is transparent to clicks. SDL still receives every mouse event.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -370,8 +444,8 @@ private final class InlineMirrorTextView: MirrorTextView {
             size.width = min(parent.bounds.width, ceil(bounds.width + 2 * (padding + inset.width)))
             size.height = min(parent.bounds.height, ceil(bounds.height + 2 * inset.height))
         }
-        frame = NSRect(x: min(point.x, parent.bounds.maxX - size.width),
-                       y: max(parent.bounds.minY, point.y - size.height),
+        frame = NSRect(x: max(parent.bounds.minX, min(point.x, parent.bounds.maxX - size.width)),
+                       y: max(parent.bounds.minY, min(point.y - size.height, parent.bounds.maxY - size.height)),
                        width: size.width, height: size.height)
         inputContext?.invalidateCharacterCoordinates()
     }

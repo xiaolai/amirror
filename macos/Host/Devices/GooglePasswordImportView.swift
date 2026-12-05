@@ -5,7 +5,7 @@ struct OpenPasswordImportButton: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Import Passwords…", systemImage: "key") { openWindow(id: "password-import") }
+        Button("Password Import Guide…", systemImage: "key") { openWindow(id: "password-import") }
     }
 }
 

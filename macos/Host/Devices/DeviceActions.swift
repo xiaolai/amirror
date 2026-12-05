@@ -5,30 +5,29 @@ import UniformTypeIdentifiers
 struct DeviceActions: View {
     let device: MirrorDevice
     let sessions: MirrorSessions
+    let connected: Bool
     @Environment(\.openWindow) private var openWindow
     @State private var showingImage = false
     @State private var showingSendText = false
     @State private var showingSettings = false
     @State private var takingScreenshot = false
+    @State private var choosingRecordingDestination = false
 
     var body: some View {
         Menu {
             if sessions.active.contains(device.id) {
                 Button("Stop Mirroring", systemImage: "stop.circle") { sessions.stop(device.id) }
             }
-            if device.online {
+            if connected {
                 Button("Save Screenshot…", systemImage: "camera") { saveScreenshot() }
-                    .disabled(!device.online || takingScreenshot)
+                    .disabled(takingScreenshot)
                 if sessions.recording.contains(device.id) {
                     Button("Stop Recording", systemImage: "stop.circle") { sessions.change(device, movie: nil) }
                 } else {
-                    Button("Record Screen…", systemImage: "record.circle") {
-                        if let url = destination(.mpeg4Movie, action: "Record") { sessions.change(device, movie: url) }
-                    }
-                    .disabled(!device.online)
+                    Button("Record Screen…", systemImage: "record.circle") { recordScreen() }
+                        .disabled(choosingRecordingDestination || sessions.isPreparingOrRecording(device.id))
                 }
                 Button("Send Text…", systemImage: "text.bubble") { showingSendText = true }
-                    .disabled(!device.online)
                 AppLauncherMenu(device: device, sessions: sessions)
                 Button("Copy Mac Image…", systemImage: "photo") { showingImage = true }
                 Button("Android Notifications…", systemImage: "bell") { openWindow(id: "notifications", value: device.id) }
@@ -54,7 +53,8 @@ struct DeviceActions: View {
         .sheet(isPresented: $showingSettings) { MirrorSettings(device: device, sessions: sessions) }
     }
 
-    private func destination(_ type: UTType, action: String) -> URL? {
+    private func destination(_ type: UTType, action: String) async -> URL? {
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [type]
@@ -62,17 +62,34 @@ struct DeviceActions: View {
         let name = device.name.components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: "-")
         let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
         panel.nameFieldStringValue = "\(name) \(stamp).\(type.preferredFilenameExtension ?? "")"
-        return panel.runModal() == .OK ? panel.url : nil
+        let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+            if let window, window.isVisible, window.attachedSheet == nil {
+                panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+            } else {
+                panel.begin { continuation.resume(returning: $0) }
+            }
+        }
+        return response == .OK ? panel.url : nil
+    }
+
+    private func recordScreen() {
+        choosingRecordingDestination = true
+        Task {
+            defer { choosingRecordingDestination = false }
+            guard let url = await destination(.mpeg4Movie, action: "Record"),
+                  !sessions.isPreparingOrRecording(device.id) else { return }
+            sessions.change(device, movie: url)
+        }
     }
 
     private func saveScreenshot() {
-        guard let url = destination(.png, action: "Save") else { return }
         takingScreenshot = true
         Task {
             defer { takingScreenshot = false }
+            guard let url = await destination(.png, action: "Save") else { return }
             let display = await sessions.screenshotDisplay(device)
             do { try await MirrorCapture.screenshot(device, display: display, to: url) }
-            catch { sessions.errorMessage = "Couldn’t save screenshot. \(error.localizedDescription)" }
+            catch { sessions.report("Couldn’t save screenshot. \(error.localizedDescription)", for: device) }
         }
     }
 }
@@ -84,6 +101,12 @@ private struct MirrorSettings: View {
     @State private var profile: MirrorProfile
     @State private var displays: [AndroidDisplay] = []
     @State private var displayIssue: String?
+    @State private var applyIssue: String?
+
+    private var saved: MirrorProfile { MirrorProfile.read(device.id) }
+    private var recording: Bool { sessions.isPreparingOrRecording(device.id) }
+    private var clipboardLocked: Bool { recording || AndroidAppLauncher.shared.hasOpenWindows(device.id) }
+    private var restartsViewer: Bool { profile.requiresViewerRestart(from: saved) && sessions.active.contains(device.id) && !recording }
 
     init(device: MirrorDevice, sessions: MirrorSessions) {
         self.device = device
@@ -117,31 +140,52 @@ private struct MirrorSettings: View {
                     ForEach([15, 30, 60, 90, 120], id: \.self) { Text("\($0) fps").tag($0) }
                 }
                 Toggle("Sync text clipboard with this Mac", isOn: $profile.sharedClipboard)
-                    .disabled(sessions.recording.contains(device.id) || AndroidAppLauncher.shared.hasOpenWindows(device.id))
-                if sessions.recording.contains(device.id) || AndroidAppLauncher.shared.hasOpenWindows(device.id) {
+                    .accessibilityLabel("Sync text clipboard with this Mac")
+                    .disabled(clipboardLocked)
+                if clipboardLocked {
                     Text("Close separate app windows and stop recording to change clipboard sync.").font(.callout)
                 }
                 Toggle("Forward device audio", isOn: $profile.audio)
+                    .accessibilityLabel("Forward device audio")
                 Toggle("Keep phone screen awake while mirroring", isOn: $profile.keepsPhoneScreenAwake)
+                    .accessibilityLabel("Keep phone screen awake while mirroring")
                     .help("Applies the next time you open the device mirror. You can still turn off the phone screen manually.")
                 Toggle("Reconnect after a connection loss", isOn: $profile.reconnect)
+                    .accessibilityLabel("Reconnect after a connection loss")
             }.formStyle(.grouped)
-            if sessions.recording.contains(device.id) {
-                Text("Changes take effect when recording stops.").font(.callout).foregroundStyle(.secondary)
+            if restartsViewer {
+                Text("This device’s mirror will reopen. Separate app windows stay open.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if recording && profile.requiresViewerRestart(from: saved) {
+                Text("Video and frame changes take effect when the mirror reopens after recording.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let applyIssue {
+                Label(applyIssue, systemImage: "exclamationmark.triangle").font(.callout)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Apply") { sessions.configure(device, profile); dismiss() }.keyboardShortcut(.defaultAction)
+                Button(restartsViewer ? "Apply and Reopen Mirror" : "Apply") { apply() }
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding()
-        .frame(width: MirrorMetrics.minimumWidth)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: MirrorMetrics.settingsMinimumWidth, idealWidth: MirrorMetrics.settingsIdealWidth,
+               minHeight: MirrorMetrics.settingsMinimumHeight, idealHeight: MirrorMetrics.settingsIdealHeight)
         .task {
             guard device.online else { displayIssue = "Connect this device to see its displays."; return }
             do { displays = try await MirrorCapture.displays(device) }
             catch { displayIssue = error.localizedDescription }
         }
+    }
+
+    private func apply() {
+        guard !clipboardLocked || saved.sharedClipboard == profile.sharedClipboard else {
+            applyIssue = "Close separate app windows and stop recording before applying the clipboard change."
+            return
+        }
+        sessions.configure(device, profile)
+        dismiss()
     }
 }
