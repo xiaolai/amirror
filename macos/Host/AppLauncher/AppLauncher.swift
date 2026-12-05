@@ -50,7 +50,8 @@ enum AppLaunchTools {
         return env
     }
 
-    private static func run(_ executable: String, _ arguments: [String], device: MirrorDevice) async throws -> String {
+    private static func run(_ executable: String, _ arguments: [String], device: MirrorDevice,
+                            allowMissingActivity: Bool = false) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -66,10 +67,11 @@ enum AppLaunchTools {
             defer { deadline.cancel() }
             let bytes = out.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
+            let output = String(decoding: bytes, as: UTF8.self)
+            guard process.terminationStatus == 0 || (allowMissingActivity && missingActivity(in: output)) else {
                 throw CaptureError(text: "Android could not complete the app request. Check the connection and unlock the device.")
             }
-            return String(decoding: bytes, as: UTF8.self)
+            return output
         }.value
     }
 
@@ -80,19 +82,51 @@ enum AppLaunchTools {
         return LaunchableApp.parse(data)
     }
 
-    static func start(_ app: LaunchableApp, on device: MirrorDevice, display: Int) async throws {
-        guard LaunchableApp.validPackage(app.id), display >= 0 else { throw CaptureError(text: "Invalid Android app or display.") }
-        let adb = DeviceDiscovery.adbPath
-        let shell = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", "-T"]
-        for category in ["android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER"] {
-            let intent = ["-a", "android.intent.action.MAIN", "-c", category, "-p", app.id]
-            // A plain-text failure is possible even when the activity manager exits successfully.
-            let result = try await run(adb, shell + ["am", "start", "-W"] +
-                (display == 0 ? [] : ["--display", String(display)]) + intent, device: device)
-            if result.contains("Status: ok") { return }
-            if !result.contains("unable to resolve Intent") && !result.contains("No Activity found") { break }
+    static func start(_ app: LaunchableApp, on device: MirrorDevice, display: Int,
+                      adb: String = DeviceDiscovery.adbPath) async throws {
+        guard LaunchableApp.validPackage(app.id), app.id.last?.isNewline == false, display >= 0 else {
+            throw CaptureError(text: "Invalid Android app or display.")
         }
-        throw CaptureError(text: "Android could not open \(app.name) on the selected display.")
+        let shell = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", "-T"]
+        let displayOptions = display == 0 ? [] : ["--display", String(display)]
+        var attemptedLaunch = false
+        for category in ["android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER"] {
+            let intent = ["-a", "android.intent.action.MAIN", "-c", category]
+            // Package manager resolves launcher filters without requiring CATEGORY_DEFAULT.
+            let resolution = try await run(adb, shell + ["cmd", "package", "resolve-activity", "--brief", "--user", "current"] +
+                intent + ["-p", app.id], device: device, allowMissingActivity: true)
+            guard let component = launcherComponent(in: resolution, package: app.id) else { continue }
+
+            attemptedLaunch = true
+            // adb joins these arguments into a shell command. Class names can contain '$'.
+            let result = try await run(adb, shell + ["am", "start", "-W"] + displayOptions +
+                intent + ["-n", "'\(component)'"], device: device, allowMissingActivity: true)
+            if result.split(whereSeparator: \.isNewline).contains(where: {
+                $0.trimmingCharacters(in: .whitespaces) == "Status: ok"
+            }) { return }
+            if !missingActivity(in: result) { break }
+        }
+        if attemptedLaunch {
+            throw CaptureError(text: "Android could not open \(app.name) on the selected display. Unlock the device and try again.")
+        }
+        throw CaptureError(text: "Android could not find a launcher activity for \(app.name). Check that the app is installed and enabled, then refresh the app list.")
+    }
+
+    private static func launcherComponent(in output: String, package: String) -> String? {
+        guard let line = output.split(whereSeparator: \.isNewline).last else { return nil }
+        let component = line.trimmingCharacters(in: .whitespaces)
+        let parts = component.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].utf8.elementsEqual(package.utf8) else { return nil }
+        let activity = String(parts[1])
+        let identifier = #"[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Mn}\p{Mc}\p{Nd}]*"#
+        let pattern = #"\A\.?"# + identifier + #"(?:\."# + identifier + #")*\z"#
+        guard activity.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return component
+    }
+
+    private static func missingActivity(in output: String) -> Bool {
+        output.contains("unable to resolve Intent") || output.localizedCaseInsensitiveContains("No activity found") ||
+            (output.contains("Error: Activity class ") && output.contains(" does not exist."))
     }
 
     static func virtualDisplay(in line: String) -> Int? {
