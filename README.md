@@ -6,9 +6,14 @@ Mirror and control Android devices from your Mac. Give each phone or emulator it
 
 See amirror open an Android app in its own Mac window, type Chinese with macOS Pinyin, transfer a file, and capture the Android screen.
 
-<!-- Insert the uploaded GitHub video attachment URL on its own line here. -->
+https://github.com/user-attachments/assets/5ec4f1cb-eb25-411c-9463-0c96698b7cc1
+
+<details>
+<summary>Animated preview</summary>
 
 [![Animated preview of the amirror walkthrough](docs/demo/amirror-preview.gif)](docs/demo/amirror-walkthrough.mp4?raw=true)
+
+</details>
 
 [Watch the 50-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Browse all screenshots and steps](docs/demo/)
 
