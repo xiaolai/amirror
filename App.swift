@@ -13,8 +13,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var presentingSessionAlerts = false
     private var requestedQuitFromStatusMenu = false
     private var stoppingForQuit = false
+    private var closeWindowMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Handle the shortcut across all scenes before SwiftUI routes it through the active scene's commands.
+        closeWindowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard let self, modifiers == .command, event.charactersIgnoringModifiers == "q" else { return event }
+            if !event.isARepeat { self.closeFocusedWindow() }
+            return nil
+        }
         sessions.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
         AndroidAppLauncher.shared.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose),
@@ -143,6 +151,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let closeWindowMonitor { NSEvent.removeMonitor(closeWindowMonitor) }
         if !stoppingForQuit { _ = shutdown() }
     }
 
