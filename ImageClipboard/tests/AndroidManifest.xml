@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="mirror.clipboard.recipient">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <queries>
+        <provider android:authorities="mirror.clipboard.image.content;mirror.clipboard.image.upload" />
+    </queries>
+    <application android:label="Image Clipboard Synthetic Recipient" android:debuggable="true">
+        <activity android:name=".Probe" android:exported="true" android:noHistory="true" />
+    </application>
+</manifest>

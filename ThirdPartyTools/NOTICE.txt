@@ -1,0 +1,18 @@
+amirror includes scrcpy and Android Debug Bridge as separately executable
+tools. The Swift application communicates with them through their command-line
+interfaces. See the adjacent license texts and release manifest for attribution,
+exact versions, download URLs, and SHA-256 digests.
+
+scrcpy 5.0.1: Copyright its contributors, Apache License 2.0.
+https://github.com/Genymobile/scrcpy
+Android Debug Bridge 37.0.1: Android Open Source Project and contributors.
+https://android.googlesource.com/platform/packages/modules/adb/
+Google's Platform-Tools notices are included in ADB-NOTICE.txt.
+
+The upstream macOS scrcpy build statically links FFmpeg (LGPL 2.1 or later),
+libusb (LGPL 2.1 or later), SDL (zlib), and dav1d (BSD). The Sources directory
+contains the scrcpy and native dependency source archives. To rebuild or relink
+the viewer with modified libraries, see release/build_macos.sh and app/deps/
+in the scrcpy source archive. The Intel and Apple silicon scrcpy slices are
+combined into a universal executable. amirror uses the upstream server
+unchanged.

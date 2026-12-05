@@ -1,0 +1,8 @@
+{
+  "fill-specializations": [
+    {"value":{"linear-gradient":["srgb:0.320,0.466,0.950,1","srgb:0.211,0.152,0.602,1"],"orientation":{"start":{"x":0.25,"y":0},"stop":{"x":0.75,"y":1}}}},
+    {"appearance":"dark","value":{"linear-gradient":["srgb:0.160,0.250,0.620,1","srgb:0.090,0.060,0.250,1"],"orientation":{"start":{"x":0.25,"y":0},"stop":{"x":0.75,"y":1}}}}
+  ],
+  "groups":[{"name":"Screens","layers":[{"name":"Mac and phone","image-name":"screens.svg"}],"specular":true,"shadow":{"kind":"neutral","opacity":0.35},"translucency":{"enabled":false,"value":0.5}}],
+  "supported-platforms":{"squares":["macOS","iOS"]}
+}

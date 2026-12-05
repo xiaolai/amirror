@@ -1,0 +1,228 @@
+import AppKit
+import Darwin
+
+/// A separate key panel lets AppKit receive composition keys without sending them through SDL.
+@MainActor
+final class MacTextInputPanel: NSPanel, NSWindowDelegate {
+    private weak var viewer: NSWindow?
+    private let editor = MirrorTextView()
+    private let target: MirrorInputTarget
+    private var input: AsyncStream<Data>.Continuation?
+    private var worker: Task<Void, Never>?
+
+    init?(viewer: NSWindow) {
+        guard let target = MirrorInputTarget() else { return nil }
+        self.target = target
+        self.viewer = viewer
+        let content = NSRect(origin: .zero, size: ChromeMetrics.textPanelSize)
+        super.init(contentRect: content, styleMask: [.titled, .closable, .utilityWindow],
+                   backing: .buffered, defer: false)
+        title = "Mac Text Input"
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        delegate = self
+
+        let scroll = NSScrollView(frame: content)
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = editor
+        editor.frame = scroll.contentView.bounds
+        editor.autoresizingMask = [.width, .height]
+        editor.isVerticallyResizable = true
+        editor.textContainer?.widthTracksTextView = true
+        editor.isRichText = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.font = .systemFont(ofSize: NSFont.systemFontSize)
+        editor.setAccessibilityLabel("Text to type on Android")
+        editor.dismiss = { [weak self] in self?.close() }
+        contentView = scroll
+        initialFirstResponder = editor
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    func focusEditor() {
+        guard let viewer else { return }
+        if parent == nil {
+            position(relativeTo: viewer)
+            viewer.addChildWindow(self, ordered: .above)
+        }
+        editor.send = { [weak self] in self?.enqueue($0) }
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(editor)
+    }
+
+    private func position(relativeTo viewer: NSWindow) {
+        let parent = viewer.frame
+        let visible = viewer.screen?.visibleFrame ?? parent
+        let width = min(frame.width, visible.width)
+        let x = max(visible.minX, min(parent.midX - width / 2, visible.maxX - width))
+        let y = max(visible.minY, parent.minY - frame.height)
+        setFrame(NSRect(x: x, y: y, width: width, height: frame.height), display: false)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        editor.send = nil
+        editor.inputContext?.discardMarkedText()
+        editor.string = ""
+        let viewer = parent
+        viewer?.removeChildWindow(self)
+        if isKeyWindow { viewer?.makeKey() }
+    }
+
+    func endViewerSession() {
+        stop()
+        if isVisible { close() }
+    }
+
+    private func stop() {
+        input?.finish()
+        input = nil
+        worker?.cancel()
+        worker = nil
+    }
+
+    private func enqueue(_ data: Data) {
+        guard isVisible, data.count <= MirrorInputTarget.maximumTextBytes + 1 else {
+            if isVisible { reportFailure("Text exceeds the 262,130-byte clipboard limit.") }
+            return
+        }
+        if input == nil {
+            let (messages, continuation) = AsyncStream<Data>.makeStream()
+            input = continuation
+            worker = Task.detached(priority: .userInitiated) { [weak self, target] in
+                do {
+                    try await target.deliver(messages)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await self?.deliveryFailed()
+                }
+            }
+        }
+        input?.yield(data)
+    }
+
+    private func deliveryFailed() {
+        stop()
+        reportFailure("Check that Android is connected and unlocked, then retype any missing input.")
+    }
+
+    private func reportFailure(_ detail: String) {
+        let host: NSWindow? = isVisible ? self : viewer
+        guard let host, host.isVisible, host.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Android text delivery failed"
+        alert.informativeText = detail
+        alert.beginSheetModal(for: host)
+    }
+}
+
+@MainActor
+private final class MirrorTextView: NSTextView {
+    var send: ((Data) -> Void)?
+    var dismiss: (() -> Void)?
+    private var updatingMarkedText = false
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        updatingMarkedText = true
+        defer { updatingMarkedText = false }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let text = (insertString as? NSAttributedString)?.string ?? (insertString as? String) ?? ""
+        super.insertText(insertString, replacementRange: replacementRange)
+        guard !updatingMarkedText, !text.isEmpty else { return }
+        // The editor holds only marked text. A finalized string goes to the Android editor.
+        string = ""
+        var message = Data("T".utf8)
+        message.append(contentsOf: text.utf8)
+        send?(message)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    override func doCommand(by selector: Selector) {
+        // AppKit and the input method own these keys for the duration of composition.
+        if hasMarkedText() {
+            super.doCommand(by: selector)
+            return
+        }
+        let key: String
+        switch selector {
+        case #selector(insertNewline(_:)): key = "enter"
+        case #selector(insertTab(_:)): key = "tab"
+        case #selector(deleteBackward(_:)): key = "delete"
+        case #selector(deleteForward(_:)): key = "forwardDelete"
+        case #selector(moveLeft(_:)): key = "left"
+        case #selector(moveRight(_:)): key = "right"
+        case #selector(moveUp(_:)): key = "up"
+        case #selector(moveDown(_:)): key = "down"
+        case #selector(cancelOperation(_:)): dismiss?(); return
+        default: super.doCommand(by: selector); return
+        }
+        send?(Data(("K" + key).utf8))
+    }
+}
+
+private struct MirrorInputTarget: Sendable {
+    static let maximumTextBytes = 262_130
+
+    let helper: URL
+    let arguments: [String]
+
+    init?(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard let adb = environment["ADB"], adb.hasPrefix("/"),
+              let serial = environment["ADB_MIRROR_SERIAL"], !serial.isEmpty,
+              let socket = environment["ADB_SERVER_SOCKET"], socket.hasPrefix("tcp:127.0.0.1:"),
+              let port = UInt16(socket.dropFirst("tcp:127.0.0.1:".count)), port > 0,
+              let id = environment["ADB_MIRROR_DISPLAY_ID"], let display = Int32(id), display >= 0,
+              let executable = Bundle.main.executableURL else { return nil }
+        helper = executable.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/send-text.pl")
+        guard FileManager.default.isReadableFile(atPath: helper.path) else { return nil }
+        arguments = [helper.path, adb, serial, String(port), "ime", String(display)]
+    }
+
+    private struct DeliveryFailure: Error {}
+
+    func deliver(_ messages: AsyncStream<Data>) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = arguments
+        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") }
+        let requests = Pipe()
+        let replies = Pipe()
+        process.standardInput = requests
+        process.standardOutput = replies
+        process.standardError = FileHandle.nullDevice
+        let writer = requests.fileHandleForWriting
+        let reader = replies.fileHandleForReading
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try Task.checkCancellation()
+        try process.run()
+        defer {
+            try? writer.close()
+            try? reader.close()
+            process.waitUntilExit()
+        }
+
+        for await message in messages {
+            try Task.checkCancellation()
+            var length = UInt32(message.count).bigEndian
+            var frame = withUnsafeBytes(of: &length) { Data($0) }
+            frame.append(message)
+            try writer.write(contentsOf: frame)
+            // Each reply comes after Android's display-targeted key event has completed.
+            guard reader.readData(ofLength: 3) == Data("OK\n".utf8) else { throw DeliveryFailure() }
+        }
+    }
+}

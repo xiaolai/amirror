@@ -1,0 +1,246 @@
+import AppKit
+import SwiftUI
+
+struct DeviceFilesActions: View {
+    let device: MirrorDevice
+    let sessions: MirrorSessions
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Transfer Files…") { openWindow(id: "transfer", value: device.id) }
+            .disabled(!device.online)
+    }
+}
+
+struct TransferWindow: View {
+    let device: MirrorDevice?
+    @State private var lastDevice: MirrorDevice?
+    var body: some View {
+        Group {
+            if let target = device ?? lastDevice {
+                TransferView(device: target, connected: device != nil)
+            } else {
+                ContentUnavailableView("Device disconnected", systemImage: "cable.connector")
+            }
+        }
+        .onChange(of: device, initial: true) { _, new in
+            if let new { lastDevice = new }
+        }
+    }
+}
+
+private struct FileJob: Identifiable {
+    enum Route {
+        case upload(URL)
+        case download(String, URL)
+    }
+    enum Status { case waiting, running, done, failed(String) }
+    let id = UUID()
+    let folder: PhoneFolder
+    let route: Route
+    var state = Status.waiting
+    var name: String {
+        switch route {
+        case .upload(let url): url.lastPathComponent
+        case .download(let name, _): name
+        }
+    }
+    var failed: Bool { if case .failed = state { true } else { false } }
+}
+
+struct TransferView: View {
+    let device: MirrorDevice
+    var connected = true
+    @State private var folder = PhoneFolder.downloads
+    @State private var items: [PhoneFile] = []
+    @State private var selection: Set<String> = []
+    @State private var loading = false
+    @State private var listingError: String?
+    @State private var listingToken = UUID()
+    @State private var jobs: [FileJob] = []
+    @State private var transferring = false
+    @State private var transferTask: Task<Void, Never>?
+    @State private var showTransfers = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Button("Up", systemImage: "chevron.up") { navigate(folder.parent) }
+                    .labelStyle(.iconOnly).disabled(folder.components.isEmpty)
+                Menu {
+                    Button("Shared Storage") { navigate(.root) }
+                    Button("Camera Photos") { navigate(.root.appending("DCIM")) }
+                    Button("Screenshots") { navigate(.root.appending("Pictures").appending("Screenshots")) }
+                    Button("Downloads") { navigate(.downloads) }
+                } label: { Label(folder.displayName, systemImage: "folder") }
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+            }
+            .padding(MirrorMetrics.itemSpacing)
+            Divider()
+            List(items, selection: $selection) { item in
+                Label(item.name, systemImage: item.directory ? "folder" : "doc").lineLimit(1).tag(item.name)
+            }
+            .contextMenu(forSelectionType: String.self) { names in
+                if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
+                    Button("Open Folder") { navigate(folder.appending(name)) }
+                }
+                Button("Save to Mac…") { save(names) }.disabled(names.isEmpty || transferring || !connected)
+            } primaryAction: { names in
+                if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
+                    navigate(folder.appending(name))
+                } else { save(names) }
+            }
+            .overlay {
+                if !connected { ContentUnavailableView("Device disconnected", systemImage: "cable.connector") }
+                else if let listingError { ContentUnavailableView("Cannot open folder", systemImage: "folder.badge.questionmark", description: Text(listingError)) }
+                else if items.isEmpty && !loading { ContentUnavailableView("Empty folder", systemImage: "folder") }
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard connected && !transferring && !loading && listingError == nil else { return false }
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                upload(files)
+                return true
+            }
+            Divider()
+            if !jobs.isEmpty {
+                DisclosureGroup(isExpanded: $showTransfers) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
+                            ForEach(jobs) { job in
+                                switch job.state {
+                                case .waiting: Label(job.name, systemImage: "clock")
+                                case .running: Label(job.name, systemImage: "arrow.left.arrow.right")
+                                case .done: Label(job.name, systemImage: "checkmark.circle")
+                                case .failed(let reason): Label("\(job.name) — \(reason)", systemImage: "exclamationmark.triangle")
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: FileMetrics.queueHeight)
+                } label: {
+                    Text(batchStatus).lineLimit(1).font(.callout)
+                }.padding(.horizontal, MirrorMetrics.itemSpacing)
+            }
+            HStack {
+                if transferring {
+                    Button("Stop Transfer") { transferTask?.cancel() }
+                }
+                if jobs.contains(where: \.failed) {
+                    Button("Retry Failed") { retry() }.disabled(transferring || !connected)
+                }
+                Spacer()
+                if connected && !selection.isEmpty && !transferring {
+                    FileDragHandle(device: device, folder: folder, items: items.filter { selection.contains($0.name) })
+                        .frame(width: MirrorMetrics.toolbarTarget, height: MirrorMetrics.toolbarTarget)
+                        .help("Drag selected items to Finder")
+                }
+                Button("Save to Mac…") { save(selection) }.disabled(selection.isEmpty || transferring || !connected)
+            }.padding(MirrorMetrics.itemSpacing)
+        }
+        .navigationTitle("Files — \(device.name)")
+        .toolbar {
+            Button("Send Files…", systemImage: "square.and.arrow.up") { chooseUpload() }
+                .disabled(transferring || !connected || loading || listingError != nil)
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(!connected)
+                .keyboardShortcut("r")
+        }
+        .task(id: connected) { if connected { await refresh() } }
+    }
+
+    private var batchStatus: String {
+        let done = jobs.filter { if case .done = $0.state { true } else { false } }.count
+        let failed = jobs.filter(\.failed).count
+        if let current = jobs.first(where: { if case .running = $0.state { true } else { false } }) {
+            return "\(done) of \(jobs.count) complete · \(current.name)"
+        }
+        return "\(done) of \(jobs.count) complete" + (failed > 0 ? " · \(failed) failed" : "")
+    }
+
+    private func navigate(_ new: PhoneFolder) {
+        folder = new
+        selection = []
+        items = []
+        Task { await refresh() }
+    }
+
+    private func refresh() async {
+        let token = UUID()
+        listingToken = token
+        listingError = nil
+        loading = true
+        do {
+            let found = try await PhoneFiles.entries(device, in: folder)
+            guard listingToken == token else { return }
+            items = found
+            selection.formIntersection(found.map(\.name))
+        } catch {
+            guard listingToken == token else { return }
+            items = []
+            selection = []
+            listingError = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func chooseUpload() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { upload(panel.urls) }
+    }
+    private func upload(_ urls: [URL]) {
+        begin(urls.map { FileJob(folder: folder, route: .upload($0)) })
+    }
+    private func save(_ selected: Set<String>) {
+        guard connected && !transferring && !selected.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        begin(selected.sorted().map { FileJob(folder: folder, route: .download($0, destination.appendingPathComponent($0))) })
+    }
+    private func begin(_ new: [FileJob]) {
+        guard !transferring && !new.isEmpty else { return }
+        jobs = new
+        run()
+    }
+    private func retry() {
+        for i in jobs.indices where jobs[i].failed { jobs[i].state = .waiting }
+        run()
+    }
+    private func run() {
+        guard !transferring else { return }
+        transferring = true
+        transferTask = Task {
+            for i in jobs.indices {
+                guard case .waiting = jobs[i].state else { continue }
+                if Task.isCancelled {
+                    jobs[i].state = .failed("Stopped")
+                    showTransfers = true
+                    continue
+                }
+                let job = jobs[i]
+                jobs[i].state = .running
+                do {
+                    switch job.route {
+                    case .upload(let source):
+                        try await PhoneFiles.send(source, to: device, in: job.folder, transferID: job.id)
+                    case .download(let name, let dest):
+                        try await PhoneFiles.receive(name, on: device, to: dest, in: job.folder, replaceExisting: false)
+                    }
+                    jobs[i].state = .done
+                } catch {
+                    jobs[i].state = .failed(Task.isCancelled ? "Stopped" : error.localizedDescription)
+                    showTransfers = true
+                }
+            }
+            transferring = false
+            transferTask = nil
+            Task { await refresh() }
+        }
+    }
+}

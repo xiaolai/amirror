@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+destination=${1:?Pass the app Resources directory}
+export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Library/Android/sdk"}}
+if [[ -n "${MIRROR_ANDROID_JAVA_HOME:-}" ]]; then
+  export JAVA_HOME="$MIRROR_ANDROID_JAVA_HOME"
+elif [[ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
+  export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+fi
+if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+identity_dir=${ADB_MIRROR_ANDROID_SIGNING_DIR:-"$HOME/Library/Application Support/ADB Mirror Build/optional-helpers"}
+umask 077
+mkdir -p "$identity_dir"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+keystore="$identity_dir/signing.p12"
+password="$identity_dir/password"
+alias_name=adb-mirror-android
+if [[ ! -e "$keystore" ]]; then
+  mkdir "$identity_dir/create.lock" || { echo "Another build is initializing the Android signer." >&2; exit 1; }
+  trap 'rmdir "$identity_dir/create.lock"; rm -rf "$work"' EXIT
+  if [[ ! -e "$keystore" ]]; then
+    [[ ! -e "$password" ]] || { echo "Restore the missing Android signing key before building." >&2; exit 1; }
+    openssl rand -hex 32 > "$work/password"
+    keytool -genkeypair -keystore "$work/signing.p12" -storetype PKCS12 -storepass:file "$work/password" \
+      -alias "$alias_name" -keyalg RSA -keysize 3072 -validity 9000 -dname "CN=amirror Android Helpers"
+    mv "$work/password" "$password"
+    mv "$work/signing.p12" "$keystore"
+  fi
+  rmdir "$identity_dir/create.lock"
+  trap 'rm -rf "$work"' EXIT
+fi
+[[ -s "$keystore" && -s "$password" ]] || { echo "Android signing identity is incomplete." >&2; exit 1; }
+NOTIFICATION_KEYSTORE="$keystore" NOTIFICATION_KEY_ALIAS="$alias_name" NOTIFICATION_KEY_PASS_FILE="$password" \
+  bash Notifications/build.sh "$work/notification-companion.apk"
+bash ImageClipboard/build.sh "$work/ImageClipboardHelper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
+install -m 644 "$work/notification-companion.apk" "$work/ImageClipboardHelper.apk" "$destination/"

@@ -1,0 +1,418 @@
+import AppKit
+import SwiftUI
+
+@_silgen_name("ADBMirrorSetScreenPower")
+private func setMirrorScreenPower(_ on: Bool) -> Bool
+
+@_cdecl("ADBMirrorScheduleChrome")
+public func scheduleViewerChrome() {
+    DispatchQueue.main.async { ViewerInstaller.shared.watch() }
+}
+
+@MainActor
+private final class ViewerInstaller: NSObject {
+    static let shared = ViewerInstaller()
+    private var installed: [ObjectIdentifier: ViewerController] = [:]
+
+    func watch() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appeared(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.addObserver(self, selector: #selector(closed(_:)), name: NSWindow.willCloseNotification, object: nil)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(showMirror), name: .init("local.adbmirror.mac.showViewer"),
+            object: String(ProcessInfo.processInfo.processIdentifier))
+        discoverViewer()
+    }
+
+    @objc private func showMirror() {
+        guard let window = NSApp?.windows.first(where: { NSStringFromClass(type(of: $0)) == "SDL3Window" }) else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+
+    // SDL creates its window asynchronously and can show it without making it key
+    // (for example when a second device opens while another app has focus).
+    private func discoverViewer() {
+        if let application = NSApp {
+            // Keep the SDL-created application interactive without a Dock or ⌘Tab entry.
+            if application.activationPolicy() != .accessory {
+                application.setActivationPolicy(.accessory)
+            }
+            application.windows.forEach(attach)
+        }
+        guard installed.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in self?.discoverViewer() }
+    }
+
+    @objc private func appeared(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { attach(window) }
+    }
+
+    private func attach(_ window: NSWindow) {
+        let id = ObjectIdentifier(window)
+        guard window.isVisible, installed[id] == nil, NSStringFromClass(type(of: window)) == "SDL3Window",
+              let controls = AndroidControls() else { return }
+        // Install after SDL has completed making its native window visible.
+        let controller = ViewerController(window: window, controls: controls)
+        installed[id] = controller
+        DispatchQueue.main.async { [weak controller] in controller?.install() }
+    }
+
+    @objc private func closed(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        installed.removeValue(forKey: ObjectIdentifier(window))?.uninstall()
+    }
+}
+
+private enum NavigationItem: String, CaseIterable {
+    case back, home, recents, allApps, frame
+    var label: String {
+        switch self { case .back: "Back"; case .home: "Home"; case .recents: "Recent Apps"; case .allApps: "All Apps"; case .frame: "Phone Frame" }
+    }
+    var symbol: String {
+        switch self {
+        case .back: "chevron.backward"
+        case .home: "house"
+        case .recents: "rectangle.on.rectangle"
+        case .allApps: "square.grid.2x2"
+        case .frame: "iphone"
+        }
+    }
+    var action: PhoneControl? {
+        switch self { case .back: .back; case .home: .home; case .recents: .recents; case .allApps: .allApps; case .frame: nil }
+    }
+    var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier("mirror." + rawValue) }
+}
+
+private struct ToolbarGlyph: View {
+    let item: NavigationItem
+    let perform: () -> Void
+
+    var body: some View {
+        Button(action: perform) {
+            Image(systemName: item.symbol)
+                .font(.body.weight(.medium))
+                .frame(width: ChromeMetrics.actionSize, height: ChromeMetrics.actionSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(item.label)
+        .help(item.label)
+    }
+}
+
+@MainActor
+private final class ViewerController: NSObject, NSToolbarDelegate {
+    private weak var window: NSWindow?
+    private let controls: AndroidControls
+    private let shell: ChassisView
+    private var chassis: ChassisPanel?
+    private var crown: NSTitlebarAccessoryViewController?
+    private var showFrame: Bool
+    private var fullScreen = false
+    private var macTextPanel: MacTextInputPanel?
+    private var unpinnedLevel: NSWindow.Level?
+    private static let macTextItem = NSToolbarItem.Identifier("mirror.macText")
+    private static let pinItem = NSToolbarItem.Identifier("mirror.pin")
+    private static let screenItem = NSToolbarItem.Identifier("mirror.screenPower")
+    private var polling: Task<Void, Never>?
+    private var posture = PhonePosture.unknown
+    private var resizePanelInches: CGSize?
+    private let scaleKey: String?
+    private let panelInches: CGSize?
+
+    init(window: NSWindow, controls: AndroidControls) {
+        self.window = window
+        self.controls = controls
+        let env = ProcessInfo.processInfo.environment
+        let model = env["ADB_MIRROR_MODEL"] ?? window.title
+        scaleKey = env["ADB_MIRROR_SCALE_KEY"]
+        if let w = env["ADB_MIRROR_PANEL_INCHES"].flatMap(Double.init),
+           let h = env["ADB_MIRROR_PANEL_HEIGHT_INCHES"].flatMap(Double.init),
+           w.isFinite, h.isFinite, w > 0, h > 0 {
+            panelInches = CGSize(width: w, height: h)
+        } else { panelInches = nil }
+        let style = env["ADB_MIRROR_FRAME"]
+        let silhouette = style.flatMap(DeviceSilhouette.init(rawValue:))
+        self.showFrame = style == "auto" || silhouette != nil
+        self.shell = ChassisView(silhouette: silhouette ?? DeviceSilhouette(model: model))
+        super.init()
+    }
+
+    func install() {
+        guard let window else { return }
+        let initialVideoSize = window.contentView?.bounds.size
+        let initialTop = window.frame.maxY
+        let bar = NSToolbar(identifier: "Mirror.Device.Toolbar")
+        bar.delegate = self
+        bar.displayMode = .iconOnly
+        bar.allowsUserCustomization = false
+        window.toolbarStyle = .unifiedCompact
+        window.toolbar = bar
+        shell.send = { [weak self] in self?.send($0) }
+        let center = NotificationCenter.default
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.didChangeScreenNotification] {
+            center.addObserver(self, selector: #selector(syncGeometry), name: name, object: window)
+        }
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willMiniaturizeNotification] {
+            center.addObserver(self, selector: #selector(hideChassis(_:)), name: name, object: window)
+        }
+        center.addObserver(self, selector: #selector(restoreChassis), name: NSWindow.didExitFullScreenNotification, object: window)
+        if scaleKey != nil {
+            center.addObserver(self, selector: #selector(beginScaleResize), name: NSWindow.willStartLiveResizeNotification, object: window)
+            center.addObserver(self, selector: #selector(saveResizeScale), name: NSWindow.didEndLiveResizeNotification, object: window)
+        }
+        applyFrame()
+        if let size = initialVideoSize, size.width > 0, size.height > 0 {
+            // Adding a toolbar removes screen area from the original SDL layout.
+            // Keep the original video aspect ratio, including on a small Mac display.
+            let decorations = window.frame.height - (window.contentView?.bounds.height ?? size.height)
+            let available = (window.screen?.visibleFrame.height ?? (size.height + decorations)) - decorations - ChromeMetrics.bottom
+            let scale = min(1, max(1, available) / size.height)
+            let desired = NSSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+            window.setContentSize(desired)
+            var frame = window.frame
+            frame.origin.y = min(initialTop, window.screen?.visibleFrame.maxY ?? initialTop) - frame.height
+            if let visible = window.screen?.visibleFrame { frame.origin.y = max(visible.minY + ChromeMetrics.bottom, frame.origin.y) }
+            window.setFrame(frame, display: true)
+            syncGeometry()
+        }
+        polling = Task { [weak self, controls] in
+            while !Task.isCancelled {
+                if let state = try? await controls.posture() {
+                    guard !Task.isCancelled else { return }
+                    self?.update(state)
+                }
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            }
+        }
+    }
+
+    @objc private func beginScaleResize() {
+        guard !fullScreen, let panelInches, let size = window?.contentView?.bounds.size else { return }
+        // SDL transposes its content window when Android rotates. Take the orientation
+        // before the drag so a wide letterbox added by the user does not turn the phone.
+        if (size.width > size.height) == (panelInches.width > panelInches.height) {
+            resizePanelInches = panelInches
+        } else {
+            resizePanelInches = CGSize(width: panelInches.height, height: panelInches.width)
+        }
+    }
+
+    @objc private func saveResizeScale() {
+        defer { resizePanelInches = nil }
+        guard !fullScreen, let panel = resizePanelInches, let key = scaleKey,
+              let size = window?.contentView?.bounds.size else { return }
+        let scale = min(size.width / panel.width, size.height / panel.height)
+        guard scale.isFinite, scale > 0 else { return }
+        let defaults = UserDefaults(suiteName: "local.adbmirror.mac")
+        defaults?.set(Double(scale), forKey: key)
+        defaults?.synchronize()
+    }
+
+    func uninstall() {
+        macTextPanel?.endViewerSession()
+        macTextPanel = nil
+        polling?.cancel()
+        NotificationCenter.default.removeObserver(self)
+        if let chassis { window?.removeChildWindow(chassis); chassis.orderOut(nil) }
+        self.chassis = nil
+    }
+
+    private func update(_ next: PhonePosture) {
+        guard posture != next else { return }
+        posture = next
+        shell.posture = next
+        switch next {
+        case .folded: window?.subtitle = "Folded"
+        case .halfOpen: window?.subtitle = "Partially folded"
+        case .unfolded: window?.subtitle = "Unfolded"
+        case .unknown: window?.subtitle = ""
+        }
+    }
+
+    @objc private func hideChassis(_ notification: Notification) {
+        if notification.name == NSWindow.willEnterFullScreenNotification { fullScreen = true; crown?.isHidden = true }
+        chassis?.orderOut(nil)
+    }
+
+    @objc private func restoreChassis() {
+        fullScreen = false
+        applyFrame()
+    }
+
+    private func applyFrame() {
+        guard let window else { return }
+        if showFrame && !fullScreen {
+            if chassis == nil {
+                let panel = ChassisPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                         backing: .buffered, defer: false)
+                panel.isOpaque = false
+                panel.backgroundColor = .clear
+                panel.hasShadow = true
+                panel.isReleasedWhenClosed = false
+                panel.hidesOnDeactivate = false
+                panel.isExcludedFromWindowsMenu = true
+                panel.setAccessibilityLabel("Device frame")
+                panel.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+                panel.contentView = shell
+                chassis = panel
+            }
+            if crown == nil {
+                let controller = NSTitlebarAccessoryViewController()
+                let view = ReceiverLip(frame: NSRect(x: 0, y: 0, width: window.frame.width, height: ChromeMetrics.top))
+                view.heightAnchor.constraint(equalToConstant: ChromeMetrics.top).isActive = true
+                controller.view = view
+                controller.layoutAttribute = .bottom
+                window.addTitlebarAccessoryViewController(controller)
+                crown = controller
+            }
+            crown?.isHidden = false
+            if let chassis, chassis.parent == nil { window.addChildWindow(chassis, ordered: .below) }
+            syncGeometry()
+        } else {
+            crown?.isHidden = true
+            if let chassis { if chassis.parent != nil { window.removeChildWindow(chassis) }; chassis.orderOut(nil) }
+        }
+    }
+
+    @objc private func syncGeometry() {
+        guard showFrame, !fullScreen, let window, window.isVisible, !window.isMiniaturized,
+              let content = window.contentView, let chassis else { return }
+        let video = window.convertToScreen(content.convert(content.bounds, to: nil))
+        let width = shell.silhouette.rail + ChromeMetrics.sideReach
+        let lipHeight = crown?.view.bounds.height ?? ChromeMetrics.top
+        let body = NSRect(x: video.minX - width, y: video.minY - ChromeMetrics.bottom,
+                          width: video.width + 2 * width, height: video.height + lipHeight + ChromeMetrics.bottom)
+        if chassis.frame != body { chassis.setFrame(body, display: true); chassis.invalidateShadow() }
+        if !chassis.isVisible { chassis.order(.below, relativeTo: window.windowNumber) }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        NavigationItem.allCases.map(\.identifier) + [Self.macTextItem, Self.pinItem, Self.screenItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.macTextItem {
+            return toolbarButton(id, label: "Mac Text Input", symbol: "keyboard", action: #selector(showMacTextInput))
+        }
+        if id == Self.pinItem {
+            return toolbarButton(id, label: "Keep on Top", symbol: "pin", action: #selector(togglePin))
+        }
+        if id == Self.screenItem {
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.label = "Phone Screen"
+            item.image = NSImage(systemSymbolName: "display", accessibilityDescription: item.label)
+            let menu = NSMenu()
+            menu.addItem(menuAction("Turn Phone Screen Off", action: #selector(turnScreenOff)))
+            menu.addItem(menuAction("Turn Phone Screen On", action: #selector(turnScreenOn)))
+            item.menu = menu
+            return item
+        }
+        guard let action = NavigationItem.allCases.first(where: { $0.identifier == id }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = action.label
+        item.paletteLabel = action.label
+        item.visibilityPriority = action == .frame ? .low : .high
+        let view = NSHostingView(rootView: ToolbarGlyph(item: action) { [weak self] in self?.perform(action) })
+        item.view = view
+        let menu = NSMenuItem(title: action.label, action: #selector(overflow(_:)), keyEquivalent: "")
+        menu.target = self
+        menu.representedObject = action.rawValue
+        item.menuFormRepresentation = menu
+        return item
+    }
+
+    private func toolbarButton(_ id: NSToolbarItem.Identifier, label: String,
+                               symbol: String, action: Selector) -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = label
+        item.toolTip = id == Self.macTextItem ? "Type with your Mac input source. Each committed phrase replaces the phone’s text clipboard." : label
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        item.target = self
+        item.action = action
+        item.menuFormRepresentation = menuAction(label, action: action)
+        return item
+    }
+
+    private func menuAction(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func showMacTextInput() {
+        guard let window else { return }
+        if macTextPanel == nil { macTextPanel = MacTextInputPanel(viewer: window) }
+        guard let macTextPanel else {
+            showError("Mac Text Input is unavailable for this mirror session.")
+            return
+        }
+        macTextPanel.focusEditor()
+    }
+
+    @objc private func togglePin() {
+        guard let window else { return }
+        let pinned: Bool
+        if let unpinnedLevel {
+            window.level = unpinnedLevel
+            self.unpinnedLevel = nil
+            pinned = false
+        } else {
+            unpinnedLevel = window.level
+            window.level = .floating
+            pinned = true
+        }
+        let item = window.toolbar?.items.first { $0.itemIdentifier == Self.pinItem }
+        let label = pinned ? "Stop Keeping on Top" : "Keep on Top"
+        item?.label = label
+        item?.toolTip = label
+        item?.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: label)
+        item?.menuFormRepresentation?.title = label
+    }
+
+    @objc private func turnScreenOff() { setPhoneScreenPower(false) }
+    @objc private func turnScreenOn() { setPhoneScreenPower(true) }
+
+    private func setPhoneScreenPower(_ on: Bool) {
+        guard setMirrorScreenPower(on) else {
+            showError("The mirror could not request a phone screen power change.")
+            return
+        }
+    }
+
+    private func showError(_ message: String) {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.beginSheetModal(for: window)
+    }
+
+    @objc private func overflow(_ item: NSMenuItem) {
+        if let name = item.representedObject as? String, let action = NavigationItem(rawValue: name) { perform(action) }
+    }
+
+    private func perform(_ item: NavigationItem) {
+        if let action = item.action { send(action) }
+        else { showFrame.toggle(); applyFrame() }
+    }
+
+    private func send(_ command: PhoneControl) {
+        Task { [weak self, controls] in
+            do { try await controls.send(command) }
+            catch {
+                guard let window = self?.window, window.attachedSheet == nil else { return }
+                let alert = NSAlert(error: error)
+                await alert.beginSheetModal(for: window)
+            }
+        }
+    }
+}
