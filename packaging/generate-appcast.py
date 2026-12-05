@@ -16,6 +16,13 @@ import xml.etree.ElementTree as ET
 
 
 ACCOUNT = "amirror-updates"
+BUNDLE_IDENTIFIER = "local.adbmirror.mac"
+DEVELOPER_ID_REQUIREMENT = (
+    f'identifier "{BUNDLE_IDENTIFIER}" and anchor apple generic'
+    ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+    ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    ' and certificate leaf[subject.OU] = "Y53RSUA3SM"'
+)
 SPARKLE_NAMESPACE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 RELEASES_URL = "https://github.com/xiaolai/amirror/releases"
 FEED_URL = "https://raw.githubusercontent.com/xiaolai/amirror/main/updates/appcast.xml"
@@ -31,11 +38,16 @@ def read_release(archive):
         app = Path(directory) / "amirror.app"
         subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures",
                         app], check=True)
+        # Apply the publisher requirement to the app, whose nested tools have their own identities.
+        subprocess.run(["codesign", "--verify", "--strict", "--all-architectures",
+                        "-R", f"={DEVELOPER_ID_REQUIREMENT}", app], check=True)
         subprocess.run(["xcrun", "stapler", "validate", app], check=True)
+        subprocess.run(["spctl", "--assess", "--type", "execute", "--ignore-cache", app],
+                       check=True)
         with (app / "Contents" / "Info.plist").open("rb") as stream:
             metadata = plistlib.load(stream)
 
-    if metadata.get("CFBundleIdentifier") != "local.adbmirror.mac":
+    if metadata.get("CFBundleIdentifier") != BUNDLE_IDENTIFIER:
         raise ValueError("The ZIP must contain the amirror release app.")
     if metadata.get("SUFeedURL") != FEED_URL:
         raise ValueError("The release app must point to the amirror appcast.")
@@ -100,6 +112,9 @@ def main():
             release_zip = Path(directory) / "release.zip"
             shutil.copyfile(archive, release_zip)
             version, build, public_key = read_release(release_zip)
+            expected_name = f"amirror-{version}.zip"
+            if args.archive.name != expected_name:
+                raise ValueError(f"The archive must be named {expected_name} for the embedded version.")
             fetch = Path(__file__).with_name("sparkle-distribution.sh")
             tools = Path(capture("bash", fetch)) / "bin"
             if capture(tools / "generate_keys", "--account", ACCOUNT, "-p") != public_key:
