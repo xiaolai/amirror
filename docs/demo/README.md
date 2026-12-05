@@ -2,17 +2,22 @@
 
 The walkthrough uses amirror 1.6.10 on macOS with an Android emulator and sample data. For installation and device setup, see the [amirror user guide](../guide.md).
 
-The video has on-screen captions. [Watch or download the 1-minute walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
+The Remotion walkthrough uses real screen recordings and on-screen captions. [Watch or download the 50-second walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
 
 | Time | Feature |
 | --- | --- |
 | 0:00 | Device library |
-| 0:04 | Android navigation, mirror settings and phone frame |
-| 0:19 | Text clipboard and Mac keyboard input |
-| 0:34 | Inline Simplified Pinyin |
-| 0:40 | App Browser and separate app windows |
-| 0:50 | Transfer an Android file to the Mac |
-| 0:56 | Export an Android screenshot and recording |
+| 0:03 | Full-device mirror and Android navigation |
+| 0:08 | Mirror Settings |
+| 0:12 | Phone frame |
+| 0:14 | Send Text and paste into Android |
+| 0:20.5 | Mac keyboard input |
+| 0:24.5 | Inline Simplified Pinyin |
+| 0:32 | App Browser |
+| 0:35.5 | Separate app window |
+| 0:38.5 | Transfer an Android file to the Mac |
+| 0:44 | Export an Android screenshot |
+| 0:46 | Record the Android screen |
 
 ## Open a mirror
 
@@ -56,7 +61,7 @@ From the device actions menu, choose **Save Screenshot…** for a PNG. Choose **
 
 ## Try more features
 
-These workflows extend the emulator walkthrough.
+The walkthrough was captured on an emulator. Try USB authorization, Wi-Fi pairing, foldable or external displays, and phone screen and audio controls on supported Android hardware. The table also includes app features you can try separately.
 
 | Feature | How to try it |
 | --- | --- |
@@ -69,3 +74,16 @@ These workflows extend the emulator walkthrough.
 | Image clipboard | Choose **Copy Mac Image…** and approve the Android 10+ helper. Paste into an Android app that accepts images. |
 | Password import | Open **Import Passwords…** with dedicated test accounts and follow the Apple Passwords export and Google Password Manager import steps. [Password import guide](../guide.md#import-apple-passwords-on-android) |
 | App updates | Choose **Check for Updates…** in the amirror menu. Sparkle updates the direct download. Homebrew installations update with `brew upgrade --cask xiaolai/tap/amirror`. |
+
+## Rebuild the video
+
+The [Remotion project](remotion/) includes the composition and its source clips. With Node.js 22 or later, npm and FFmpeg installed, run these commands from the repository root to regenerate the walkthrough MP4 and the 10-second README preview GIF.
+
+```sh
+cd docs/demo/remotion
+npm ci
+npm run render
+npm run preview
+```
+
+Run `npm run studio` from `docs/demo/remotion` to open the composition in Remotion Studio.

@@ -2,7 +2,17 @@
 
 Mirror and control Android devices from your Mac. Give each phone or emulator its own window and switch between them from the menu bar. amirror bundles [scrcpy](https://github.com/Genymobile/scrcpy) and Android Debug Bridge (ADB).
 
-See the [feature walkthrough with screenshots and video](docs/demo/).
+## Demo
+
+See amirror open an Android app in its own Mac window, type Chinese with macOS Pinyin, transfer a file, and capture the Android screen.
+
+<!-- Insert the uploaded GitHub video attachment URL on its own line here. -->
+
+[![Animated preview of the amirror walkthrough](docs/demo/amirror-preview.gif)](docs/demo/amirror-walkthrough.mp4?raw=true)
+
+[Watch the 50-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Browse all screenshots and steps](docs/demo/)
+
+<img src="docs/demo/device-library.png" width="139" alt="amirror device library with a connected Android emulator"> <img src="docs/demo/mac-input-pinyin.png" width="137" alt="Android note with Chinese text entered through macOS Simplified Pinyin"> <img src="docs/demo/separate-app.png" width="328" alt="Android notes app in its own Mac window">
 
 ## Install
 
