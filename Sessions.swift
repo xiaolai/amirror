@@ -76,7 +76,12 @@ final class MirrorSessions {
         }
     }
     @ObservationIgnored var reportError: ((String) -> Void)?
-    @ObservationIgnored private var processes: [String: Process] = [:]
+    @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
+    @ObservationIgnored private var processes: [String: Process] = [:] {
+        didSet { viewerProcessesChanged?() }
+    }
+
+    var hasViewerProcess: Bool { processes.values.contains { $0.isRunning } }
     @ObservationIgnored private var files: [String: Recording] = [:]
     @ObservationIgnored private var transitions: [String: Transition] = [:]
     @ObservationIgnored private var recovery: [String: Recovery] = [:]

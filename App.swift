@@ -11,9 +11,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var polling: Task<Void, Never>?
     private var sessionAlerts: [String] = []
     private var presentingSessionAlerts = false
+    private var requestedQuitFromStatusMenu = false
     private var stoppingForQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        sessions.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
+        AndroidAppLauncher.shared.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose),
+                                               name: NSWindow.willCloseNotification, object: nil)
+        updateDockVisibility()
         sessions.reportError = { [weak self] message in
             self?.presentSessionError(message)
         }
@@ -65,6 +71,35 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationDidUpdate(_ notification: Notification) {
+        updateDockVisibility()
+    }
+
+    @objc private func windowWillClose() {
+        // AppKit posts willClose before updating the window's visibility.
+        Task { @MainActor in updateDockVisibility() }
+    }
+
+    private func updateDockVisibility() {
+        guard !stoppingForQuit else { return }
+        let hasHostWindow = NSApp.windows.contains {
+            $0.canBecomeKey && ($0.isVisible || $0.isMiniaturized)
+        }
+        let hasViewer = sessions.hasViewerProcess || AndroidAppLauncher.shared.hasViewerProcess
+        let policy: NSApplication.ActivationPolicy = hasHostWindow || hasViewer ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+
+    func closeFocusedWindow() {
+        (NSApp.keyWindow ?? NSApp.mainWindow)?.performClose(nil)
+    }
+
+    func quitFromStatusMenu() {
+        requestedQuitFromStatusMenu = true
+        NSApp.terminate(nil)
+        requestedQuitFromStatusMenu = false
+    }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let mirrors = catalog.devices.filter { sessions.active.contains($0.id) }
         guard !mirrors.isEmpty else { return nil }
@@ -83,7 +118,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !stoppingForQuit else { return .terminateCancel }
+        guard requestedQuitFromStatusMenu, !stoppingForQuit else { return .terminateCancel }
         stoppingForQuit = true
         let failures = shutdown()
         for failure in failures {
@@ -132,6 +167,10 @@ struct AmirrorApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .appTermination) {
+                Button("Close Window", action: delegate.closeFocusedWindow)
+                    .keyboardShortcut("q")
+            }
             CommandGroup(after: .windowArrangement) {
                 OpenDevicesButton()
             }
@@ -175,7 +214,7 @@ struct AmirrorApp: App {
         }
 
         MenuBarExtra("amirror", systemImage: "rectangle.on.rectangle") {
-            DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog)
+            DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, quit: delegate.quitFromStatusMenu)
         }
         .menuBarExtraStyle(.menu)
     }
@@ -375,6 +414,7 @@ private final class DeviceCatalog {
 private struct DeviceMenu: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
+    let quit: () -> Void
 
     var body: some View {
         let available = catalog.devices.filter(\.online)
@@ -397,7 +437,6 @@ private struct DeviceMenu: View {
         }
         Divider()
         OpenDevicesButton()
-        Button("Quit amirror") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
+        Button("Quit amirror", action: quit)
     }
 }

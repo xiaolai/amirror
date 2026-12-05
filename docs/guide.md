@@ -11,7 +11,9 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 
 ## Mirror window
 
-Mirroring uses the bundled tools, requires no Android app installation and shows one Dock icon. Control-click its Dock icon to bring an open phone mirror forward. Each phone still has its own window.
+Mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.
+
+Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit amirror** in the menu bar icon menu to exit.
 
 The native toolbar provides Back, Home, Recent Apps, All Apps and a frame toggle. All Apps depends on the Android launcher exposing an app drawer. New windows open with the frame hidden unless you have saved a frame style for that device. Click the phone icon to show the frame and its volume and power keys. The display area continues to handle scrcpy keyboard input, gestures and drag and drop. Frame styles are original illustrations of device families. Choose a style, including no frame, in the device’s Mirror Settings.
 

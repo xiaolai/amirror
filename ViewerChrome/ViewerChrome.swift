@@ -15,6 +15,12 @@ private final class ViewerInstaller: NSObject {
     private var installed: [ObjectIdentifier: ViewerController] = [:]
 
     func watch() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard modifiers == .command, event.charactersIgnoringModifiers == "q" else { return event }
+            if !event.isARepeat { (NSApp.keyWindow ?? event.window)?.performClose(nil) }
+            return nil
+        }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(appeared(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
         center.addObserver(self, selector: #selector(closed(_:)), name: NSWindow.willCloseNotification, object: nil)
@@ -40,9 +46,13 @@ private final class ViewerInstaller: NSObject {
             if application.activationPolicy() != .accessory {
                 application.setActivationPolicy(.accessory)
             }
-            application.windows.forEach(attach)
+            if let viewer = application.windows.first(where: {
+                NSStringFromClass(type(of: $0)) == "SDL3Window" && $0.isVisible
+            }) {
+                attach(viewer)
+                return
+            }
         }
-        guard installed.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in self?.discoverViewer() }
     }
 
