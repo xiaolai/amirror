@@ -13,9 +13,15 @@ public func scheduleViewerChrome() {
 private final class ViewerInstaller: NSObject {
     static let shared = ViewerInstaller()
     private var installed: [ObjectIdentifier: ViewerController] = [:]
+    private var standalone: StandaloneInput?
+    private weak var standaloneWindow: NSWindow?
+    private var routesStandalone = false
+    private var standaloneQuitKey: UInt16?
+    private let isStandalone = ProcessInfo.processInfo.environment["ADB_MIRROR_STANDALONE_INPUT"] == "1"
 
     func watch() {
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard self?.routesStandalone != true else { return event }
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             guard modifiers == .command, event.charactersIgnoringModifiers == "q" else { return event }
             if !event.isARepeat { (NSApp.keyWindow ?? event.window)?.performClose(nil) }
@@ -62,16 +68,49 @@ private final class ViewerInstaller: NSObject {
 
     private func attach(_ window: NSWindow) {
         let id = ObjectIdentifier(window)
-        guard window.isVisible, installed[id] == nil, NSStringFromClass(type(of: window)) == "SDL3Window",
-              let controls = AndroidControls() else { return }
+        guard window.isVisible, NSStringFromClass(type(of: window)) == "SDL3Window" else { return }
+        if isStandalone {
+            guard standalone == nil else { return }
+            if !routesStandalone {
+                routesStandalone = StandaloneInput.installEventRouting { [weak self] event in
+                    self?.routeStandaloneEvent(event) ?? false
+                }
+            }
+            if routesStandalone {
+                standaloneWindow = window
+                standalone = StandaloneInput(window: window)
+            }
+            return
+        }
+        guard installed[id] == nil, let controls = AndroidControls() else { return }
         // Install after SDL has completed making its native window visible.
         let controller = ViewerController(window: window, controls: controls)
         installed[id] = controller
         DispatchQueue.main.async { [weak controller] in controller?.install() }
     }
 
+    private func routeStandaloneEvent(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "q" {
+                standaloneQuitKey = event.keyCode
+                if !event.isARepeat { (NSApp.keyWindow ?? event.window)?.performClose(nil) }
+                return true
+            }
+        } else if event.type == .keyUp, standaloneQuitKey == event.keyCode {
+            standaloneQuitKey = nil
+            return true
+        }
+        return standalone?.consumes(event) ?? false
+    }
+
     @objc private func closed(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        if window === standaloneWindow {
+            standalone?.close()
+            standalone = nil
+            standaloneWindow = nil
+        }
         installed.removeValue(forKey: ObjectIdentifier(window))?.uninstall()
     }
 }

@@ -123,7 +123,7 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate {
 }
 
 @MainActor
-private final class MirrorTextView: NSTextView {
+class MirrorTextView: NSTextView {
     var send: ((Data) -> Void)?
     var dismiss: (() -> Void)?
     private var updatingMarkedText = false
@@ -156,40 +156,61 @@ private final class MirrorTextView: NSTextView {
             super.doCommand(by: selector)
             return
         }
-        let key: String
-        switch selector {
-        case #selector(insertNewline(_:)): key = "enter"
-        case #selector(insertTab(_:)): key = "tab"
-        case #selector(deleteBackward(_:)): key = "delete"
-        case #selector(deleteForward(_:)): key = "forwardDelete"
-        case #selector(moveLeft(_:)): key = "left"
-        case #selector(moveRight(_:)): key = "right"
-        case #selector(moveUp(_:)): key = "up"
-        case #selector(moveDown(_:)): key = "down"
-        case #selector(cancelOperation(_:)): dismiss?(); return
-        default: super.doCommand(by: selector); return
+        if selector == #selector(cancelOperation(_:)) {
+            dismiss?()
+        } else if let key = Self.androidKey(for: selector) {
+            send?(Data(("K" + key).utf8))
+        } else {
+            super.doCommand(by: selector)
         }
-        send?(Data(("K" + key).utf8))
+    }
+
+    static func androidKey(for selector: Selector) -> String? {
+        switch selector {
+        case #selector(insertNewline(_:)): "enter"
+        case #selector(insertTab(_:)): "tab"
+        case #selector(deleteBackward(_:)): "delete"
+        case #selector(deleteForward(_:)): "forwardDelete"
+        case #selector(moveLeft(_:)): "left"
+        case #selector(moveRight(_:)): "right"
+        case #selector(moveUp(_:)): "up"
+        case #selector(moveDown(_:)): "down"
+        default: nil
+        }
     }
 }
 
-private struct MirrorInputTarget: Sendable {
+struct MirrorInputTarget: Sendable {
     static let maximumTextBytes = 262_130
 
     let helper: URL
     let arguments: [String]
+    private let standalone: Bool
 
-    init?(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init?(environment: [String: String] = ProcessInfo.processInfo.environment,
+          virtualDisplay: Data? = nil, executable: URL? = Bundle.main.executableURL) {
+        let display: Int32
+        if let virtualDisplay {
+            // Standalone requires a positive ID from the host pipe, even if an environment
+            // display ID exists. A closed or malformed pipe never falls back to the phone.
+            guard let record = String(data: virtualDisplay, encoding: .utf8), record.last == "\n",
+                  let id = Int32(record.dropLast()), id > 0, record == "\(id)\n" else { return nil }
+            display = id
+        } else {
+            guard environment["ADB_MIRROR_STANDALONE_INPUT"] != "1",
+                  let id = environment["ADB_MIRROR_DISPLAY_ID"], let value = Int32(id), value >= 0 else { return nil }
+            display = value
+        }
         guard let adb = environment["ADB"], adb.hasPrefix("/"),
               let serial = environment["ADB_MIRROR_SERIAL"], !serial.isEmpty,
               let socket = environment["ADB_SERVER_SOCKET"], socket.hasPrefix("tcp:127.0.0.1:"),
               let port = UInt16(socket.dropFirst("tcp:127.0.0.1:".count)), port > 0,
-              let id = environment["ADB_MIRROR_DISPLAY_ID"], let display = Int32(id), display >= 0,
-              let executable = Bundle.main.executableURL else { return nil }
+              let executable else { return nil }
         helper = executable.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Resources/send-text.pl")
         guard FileManager.default.isReadableFile(atPath: helper.path) else { return nil }
         arguments = [helper.path, adb, serial, String(port), "ime", String(display)]
+        standalone = virtualDisplay != nil
     }
 
     private struct DeliveryFailure: Error {}
@@ -215,14 +236,42 @@ private struct MirrorInputTarget: Sendable {
             process.waitUntilExit()
         }
 
-        for await message in messages {
-            try Task.checkCancellation()
-            var length = UInt32(message.count).bigEndian
-            var frame = withUnsafeBytes(of: &length) { Data($0) }
-            frame.append(message)
-            try writer.write(contentsOf: frame)
-            // Each reply comes after Android's display-targeted key event has completed.
-            guard reader.readData(ofLength: 3) == Data("OK\n".utf8) else { throw DeliveryFailure() }
+        // The clipboard is shared across displays. Hold the lock through Android's
+        // acknowledgement so two separate windows cannot paste each other's text.
+        let lock: Int32?
+        if standalone {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("amirror-standalone-input.lock").path
+            let descriptor = open(path, O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, S_IRUSR | S_IWUSR)
+            guard descriptor >= 0 else { throw DeliveryFailure() }
+            lock = descriptor
+        } else {
+            lock = nil
         }
+        defer { if let lock { close(lock) } }
+
+        try await withTaskCancellationHandler {
+            for await message in messages {
+                try await deliver(message, writer: writer, reader: reader, lock: lock)
+            }
+        } onCancel: {
+            if standalone, process.isRunning { process.terminate() }
+        }
+    }
+
+    private func deliver(_ message: Data, writer: FileHandle, reader: FileHandle, lock: Int32?) async throws {
+        if let lock {
+            while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+                guard errno == EWOULDBLOCK || errno == EINTR else { throw DeliveryFailure() }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        defer { if let lock { flock(lock, LOCK_UN) } }
+        try Task.checkCancellation()
+        var length = UInt32(message.count).bigEndian
+        var frame = withUnsafeBytes(of: &length) { Data($0) }
+        frame.append(message)
+        try writer.write(contentsOf: frame)
+        // Each reply comes after Android's display-targeted key event has completed.
+        guard try reader.read(upToCount: 3) == Data("OK\n".utf8) else { throw DeliveryFailure() }
     }
 }

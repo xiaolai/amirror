@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 
 struct LaunchableApp: Identifiable, Codable, Hashable, Sendable {
@@ -96,10 +97,12 @@ enum AppLaunchTools {
     }
 
     static func virtualDisplay(in line: String) -> Int? {
-        guard line.contains("New display:"), let start = line.range(of: "(id="),
-              let end = line[start.upperBound...].firstIndex(of: ")"),
-              let id = Int(line[start.upperBound..<end]), id > 0 else { return nil }
-        return id
+        let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("[server] INFO: New display: "), line.last == ")",
+              let start = line.range(of: " (id=", options: .backwards),
+              let id = Int32(line[start.upperBound..<line.index(before: line.endIndex)]), id > 0
+        else { return nil }
+        return Int(id)
     }
 }
 
@@ -184,13 +187,25 @@ final class AndroidAppLauncher {
         if !profile.sharedClipboard {
             child.arguments?.append("--no-clipboard-autosync")
         }
-        // Load the window shortcut without enabling physical-phone toolbar actions.
-        if let chrome = MirrorTools.viewerChromePath {
+        // The virtual display does not exist yet. Only this child can read its ID from stdin.
+        env.removeValue(forKey: "ADB_MIRROR_DISPLAY_ID")
+        let inputTarget: Pipe?
+        if let chrome = MirrorTools.viewerChromePath, let adb = MirrorTools.adbPath {
+            let pipe = Pipe()
+            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            inputTarget = pipe
             env["DYLD_INSERT_LIBRARIES"] = chrome
             env["ADB_MIRROR_CHROME"] = "1"
+            env["ADB_MIRROR_STANDALONE_INPUT"] = "1"
+            env["ADB_MIRROR_SERIAL"] = device.serial
+            env["ADB"] = adb
+        } else {
+            inputTarget = nil
         }
         child.environment = env
-        child.standardInput = FileHandle.nullDevice
+        if let inputTarget { child.standardInput = inputTarget }
+        else { child.standardInput = FileHandle.nullDevice }
+        defer { try? inputTarget?.fileHandleForWriting.close() }
         let pipe = Pipe()
         child.standardOutput = pipe
         child.standardError = pipe
@@ -232,7 +247,11 @@ final class AndroidAppLauncher {
                 if !child.isRunning && child.terminationStatus == 0 { throw CancellationError() }
                 throw CaptureError(text: "Android did not create a display for this app.")
             }
+            guard !quitting, windows[key] === child, child.isRunning else { throw CancellationError() }
             try await AppLaunchTools.start(app, on: device, display: display)
+            guard !quitting, windows[key] === child, child.isRunning else { throw CancellationError() }
+            // A broken handoff leaves Android Keys available in the still-running viewer.
+            try? inputTarget?.fileHandleForWriting.write(contentsOf: Data("\(display)\n".utf8))
         } catch {
             if child.isRunning { child.interrupt() }
             else if child.terminationStatus == 0 { throw CancellationError() }
