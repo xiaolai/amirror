@@ -78,6 +78,10 @@ private struct FileJob: Identifiable {
         }
     }
     var failed: Bool { if case .failed = state { true } else { false } }
+    var savedURL: URL? {
+        guard case .done = state, case .download(_, let destination) = route else { return nil }
+        return destination
+    }
 }
 
 struct TransferView: View {
@@ -93,6 +97,8 @@ struct TransferView: View {
     @State private var transferring = false
     @State private var transferTask: Task<Void, Never>?
     @State private var showTransfers = false
+    @State private var choosingDestination = false
+    @State private var showSaveUnavailable = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -117,7 +123,7 @@ struct TransferView: View {
                 if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
                     Button("Open Folder") { navigate(folder.appending(name)) }
                 }
-                Button("Save to Mac…") { save(names) }.disabled(names.isEmpty || transferring || !connected)
+                Button("Save to Mac…") { save(names) }.disabled(names.isEmpty || transferControlsDisabled)
             } primaryAction: { names in
                 if names.count == 1, let name = names.first, items.contains(where: { $0.name == name && $0.directory }) {
                     navigate(folder.appending(name))
@@ -129,59 +135,96 @@ struct TransferView: View {
                 else if items.isEmpty && !loading { ContentUnavailableView("Empty folder", systemImage: "folder") }
             }
             .dropDestination(for: URL.self) { urls, _ in
-                guard connected && !transferring && !loading && listingError == nil else { return false }
+                guard !transferControlsDisabled && !loading && listingError == nil else { return false }
                 let files = urls.filter(\.isFileURL)
                 guard !files.isEmpty else { return false }
                 return upload(files)
             }
             Divider()
             if !jobs.isEmpty {
-                DisclosureGroup(isExpanded: $showTransfers) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
-                            ForEach(jobs) { job in
-                                switch job.state {
-                                case .waiting: Label(job.name, systemImage: "clock")
-                                case .running: Label(job.name, systemImage: "arrow.left.arrow.right")
-                                case .done: Label(job.name, systemImage: "checkmark.circle")
-                                case .failed(let reason): Label("\(job.name) — \(reason)", systemImage: "exclamationmark.triangle")
+                HStack(alignment: .top) {
+                    DisclosureGroup(isExpanded: $showTransfers) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
+                                ForEach(jobs) { job in
+                                    switch job.state {
+                                    case .waiting: Label(job.name, systemImage: "clock")
+                                    case .running: Label(job.name, systemImage: "arrow.left.arrow.right")
+                                    case .done: Label(job.name, systemImage: "checkmark.circle")
+                                    case .failed(let reason): Label("\(job.name) — \(reason)", systemImage: "exclamationmark.triangle")
+                                    }
                                 }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: FileMetrics.queueHeight)
+                    } label: {
+                        VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
+                            Text(batchStatus).lineLimit(1).font(.callout)
+                            if let destination = downloadDirectory {
+                                let path = destination.path
+                                Text(path)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(path)
+                                    .accessibilityLabel("Destination: \(path)")
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: FileMetrics.queueHeight)
-                } label: {
-                    Text(batchStatus).lineLimit(1).font(.callout)
-                }.padding(.horizontal, MirrorMetrics.itemSpacing)
+                        }
+                    }
+                    let saved = jobs.compactMap(\.savedURL)
+                    if !transferring && !saved.isEmpty {
+                        Spacer()
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(saved) }
+                    }
+                }
+                .padding(.horizontal, MirrorMetrics.itemSpacing)
+                .padding(.top, MirrorMetrics.labelSpacing)
             }
             HStack {
                 if transferring {
                     Button("Stop Transfer") { transferTask?.cancel() }
                 }
                 if jobs.contains(where: \.failed) {
-                    Button("Retry Failed") { retry() }.disabled(transferring || !connected)
+                    Button("Retry Failed") { retry() }.disabled(transferControlsDisabled)
                 }
                 Spacer()
-                if connected && !selection.isEmpty && !transferring {
+                if !transferControlsDisabled && !selection.isEmpty {
                     FileDragHandle(device: device, folder: folder, items: items.filter { selection.contains($0.name) })
                         .frame(width: MirrorMetrics.toolbarTarget, height: MirrorMetrics.toolbarTarget)
                         .help("Drag selected items to Finder")
                 }
-                Button("Save to Mac…") { save(selection) }.disabled(selection.isEmpty || transferring || !connected)
+                Button("Save to Mac…") { save(selection) }.disabled(selection.isEmpty || transferControlsDisabled)
             }.padding(MirrorMetrics.itemSpacing)
         }
         .navigationTitle("Files — \(device.name)")
         .toolbar {
             Button("Send Files…", systemImage: "square.and.arrow.up") { chooseUpload() }
-                .disabled(transferring || !connected || loading || listingError != nil)
+                .disabled(transferControlsDisabled || loading || listingError != nil)
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(!connected)
                 .keyboardShortcut("r")
         }
+        .alert("Couldn’t Start Saving", isPresented: $showSaveUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("An amirror update is about to install. Try saving again after the update.")
+        }
         .task(id: connected) { if connected { await refresh() } }
+    }
+
+    private var transferControlsDisabled: Bool { transferring || choosingDestination || !connected }
+
+    private var downloadDirectory: URL? {
+        guard case .download(_, let destination) = jobs.first?.route else { return nil }
+        return destination.deletingLastPathComponent()
     }
 
     private var batchStatus: String {
         let done = jobs.filter { if case .done = $0.state { true } else { false } }.count
         let failed = jobs.filter(\.failed).count
+        if downloadDirectory != nil {
+            if transferring { return "Saving to Mac… \(done) of \(jobs.count) saved" }
+            return "\(done) of \(jobs.count) saved to Mac" + (failed > 0 ? " · \(failed) failed" : "")
+        }
         if let current = jobs.first(where: { if case .running = $0.state { true } else { false } }) {
             return "\(done) of \(jobs.count) complete · \(current.name)"
         }
@@ -226,14 +269,29 @@ struct TransferView: View {
         begin(urls.map { FileJob(folder: folder, route: .upload($0)) })
     }
     private func save(_ selected: Set<String>) {
-        guard connected && !transferring && !selected.isEmpty else { return }
+        guard !transferControlsDisabled && !selected.isEmpty else { return }
+        let source = folder
+        choosingDestination = true
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
+        panel.directoryURL = .downloadsDirectory
+        panel.message = "Choose where to save the selected items on your Mac."
         panel.prompt = "Save Here"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        begin(selected.sorted().map { FileJob(folder: folder, route: .download($0, destination.appendingPathComponent($0))) })
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            choosingDestination = false
+            guard response == .OK, let destination = panel.url else { return }
+            let downloads = selected.sorted().map {
+                FileJob(folder: source, route: .download($0, destination.appendingPathComponent($0)))
+            }
+            if !begin(downloads) { showSaveUnavailable = true }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            panel.begin(completionHandler: completion)
+        }
     }
     @discardableResult
     private func begin(_ new: [FileJob]) -> Bool {
