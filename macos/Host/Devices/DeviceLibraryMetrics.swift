@@ -18,8 +18,8 @@ enum DeviceLibraryMetrics {
     static let cardShadowOpacity = 0.18
     static let cardShadowRadius: CGFloat = 4
     static let cardShadowOffset: CGFloat = 2
-    static let cardStroke: CGFloat = 1
-    static let selectionStroke: CGFloat = 2
+    static let cardStroke: CGFloat = 0.5
+    static let selectionStroke: CGFloat = 1
     static let actionSpacing: CGFloat = 4
     static let actionTarget: CGFloat = 28
     static let glyphTarget: CGFloat = 40
