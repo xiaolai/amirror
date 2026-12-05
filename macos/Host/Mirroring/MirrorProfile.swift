@@ -40,6 +40,12 @@ struct MirrorProfile: Codable, Equatable {
         set { syncClipboard = newValue }
     }
     private var frameStyle: DeviceFrameStyle?
+    private var keepScreenAwake: Bool?
+
+    var keepsPhoneScreenAwake: Bool {
+        get { keepScreenAwake ?? false }
+        set { keepScreenAwake = newValue ? true : nil }
+    }
 
     var preferredFrame: DeviceFrameStyle {
         get { frameStyle ?? .plain }
@@ -50,6 +56,11 @@ struct MirrorProfile: Codable, Equatable {
         var options = quality.arguments + ["--max-fps=\(fps)", "--display-id=\(max(0, display))"]
         if !sharedClipboard { options.append("--no-clipboard-autosync") }
         if !audio { options.append("--no-audio") }
+        if keepsPhoneScreenAwake {
+            // scrcpy takes seconds and stores the Android timeout in signed 32-bit milliseconds.
+            let timeoutSeconds = Int32.max / 1_000
+            options.append("--screen-off-timeout=\(timeoutSeconds)")
+        }
         return options
     }
 

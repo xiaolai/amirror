@@ -25,6 +25,7 @@ struct MirrorHelp: View {
                 Text("To send text without opening a mirror, choose Send Text… in the device menu. Assign Control–Option–Command–V to one device to copy Mac text there from any app. Each phone’s Mirror Settings controls clipboard sync.")
                 Text("For Chinese input, focus the Android field and choose Mac Text Input in the main mirror toolbar. Select candidates with the Mac input method. Confirmed text replaces the phone clipboard and is pasted in order.")
                 Text("Use Keep on Top to float this mirror. Phone Screen Off keeps mirroring while the physical display sleeps.")
+                Text("In Mirror Settings, enable Keep phone screen awake while mirroring to prevent idle sleep, even on battery. It applies the next time the device mirror opens. You can still turn the screen off manually, and Android policy can limit the timeout.")
                 Text("Back, Home, Recent Apps and All Apps act on the phone shown in the window. All Apps opens the launcher’s app drawer when supported. Use the buttons along the right edge for volume and power.")
                 Text("Mirrors open without a frame by default. Click the phone icon to show or hide the frame for this window. To remember a style, choose it in the device’s Mirror Settings.")
                 Text("Use the menu bar to switch phones. Each device has its own mirror window.")

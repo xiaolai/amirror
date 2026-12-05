@@ -117,6 +117,8 @@ private struct MirrorSettings: View {
                     Text("Close separate app windows and stop recording to change clipboard sync.").font(.callout)
                 }
                 Toggle("Forward device audio", isOn: $profile.audio)
+                Toggle("Keep phone screen awake while mirroring", isOn: $profile.keepsPhoneScreenAwake)
+                    .help("Applies the next time you open the device mirror. You can still turn off the phone screen manually.")
                 Toggle("Reconnect after a connection loss", isOn: $profile.reconnect)
             }.formStyle(.grouped)
             if sessions.recording.contains(device.id) {

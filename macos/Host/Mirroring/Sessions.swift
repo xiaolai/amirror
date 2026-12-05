@@ -321,10 +321,13 @@ final class MirrorSessions {
     }
 
     func configure(_ device: MirrorDevice, _ profile: MirrorProfile) {
-        guard profile != MirrorProfile.read(device.id) else { return }
+        var previous = MirrorProfile.read(device.id)
+        guard profile != previous else { return }
         profile.save(device.id)
         if !profile.reconnect { cancelRecovery(device.id) }
-        if active.contains(device.id), !recording.contains(device.id) {
+        // Apply an awake-only change the next time the full-device mirror opens.
+        previous.keepsPhoneScreenAwake = profile.keepsPhoneScreenAwake
+        if previous != profile, active.contains(device.id), !recording.contains(device.id) {
             change(device, movie: nil)
         }
     }

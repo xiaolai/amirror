@@ -23,6 +23,7 @@ struct SessionSmoke {
         let tool = folder.appendingPathComponent("scrcpy")
         let signal = folder.appendingPathComponent("signal")
         let ready = folder.appendingPathComponent("ready")
+        let arguments = folder.appendingPathComponent("arguments")
         let script = #"""
         #!/bin/sh
         cd "$(dirname "$0")" || exit 1
@@ -81,11 +82,19 @@ struct SessionSmoke {
         let usb = device("test-usb"), wireless = device("test-wifi")
         sessions.start(usb)
         try await awaitReady()
+        let initialArguments = try String(contentsOf: arguments, encoding: .utf8)
+        precondition(!initialArguments.contains("--screen-off-timeout"))
+        settings.keepsPhoneScreenAwake = true
+        sessions.configure(usb, settings)
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(sessions.active.contains(id) && !FileManager.default.fileExists(atPath: ready.path))
         try "2\n".write(to: signal, atomically: true, encoding: .utf8)
         try await until { sessions.reconnecting.contains(id) }
         try await Task.sleep(for: .milliseconds(1100))
         sessions.sync([wireless])
         try await awaitReady()
+        let reconnectArguments = try String(contentsOf: arguments, encoding: .utf8)
+        precondition(reconnectArguments.contains("--screen-off-timeout=2147483"))
         precondition(sessions.active.contains(id) && sessions.reconnecting.isEmpty)
         try "0\n".write(to: signal, atomically: true, encoding: .utf8)
         try await until { sessions.active.isEmpty }
@@ -149,7 +158,6 @@ struct SessionSmoke {
         settings.save(id)
         folding.start(usb)
         try await awaitReady()
-        let arguments = folder.appendingPathComponent("arguments")
         func recordedDisplay(_ id: Int) throws -> Bool {
             try String(contentsOf: arguments, encoding: .utf8).contains("--display-id=\(id)")
         }
