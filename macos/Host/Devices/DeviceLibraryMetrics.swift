@@ -19,9 +19,7 @@ enum DeviceLibraryMetrics {
     static let cardShadowRadius: CGFloat = 4
     static let cardShadowOffset: CGFloat = 2
     static let cardStroke: CGFloat = 0.5
-    static let focusColor = Color(nsColor: .keyboardFocusIndicatorColor)
-    static let focusStroke: CGFloat = 2
-    static let focusInset: CGFloat = 3
+    static let focusedCardStroke: CGFloat = 2
     static let actionSpacing: CGFloat = 4
     static let actionTarget: CGFloat = 28
     static let glyphTarget: CGFloat = 40

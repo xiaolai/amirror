@@ -3,6 +3,7 @@ import SwiftUI
 struct DevicePicker: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.pixelLength) private var pixelLength
     @FocusState private var libraryFocused: Bool
     @State private var selection: String?
@@ -180,10 +181,12 @@ struct DevicePicker: View {
         let recording = sessions.recording.contains(device.id)
         let shape = RoundedRectangle(cornerRadius: DeviceLibraryMetrics.cardRadius)
         let selected = selection == device.id
+        let focused = selected && libraryFocused && appearsActive
         let borderColor = catalog.cardBorders[device.id]?.color ?? Color.secondary
         // Keep idle borders at least one pixel wide and reduce opacity to preserve their weight.
         let idleBorderWidth = max(DeviceLibraryMetrics.cardStroke, pixelLength)
-        let borderOpacity = Double(DeviceLibraryMetrics.cardStroke / idleBorderWidth)
+        let borderWidth = focused ? DeviceLibraryMetrics.focusedCardStroke : idleBorderWidth
+        let borderOpacity = focused ? 1 : Double(DeviceLibraryMetrics.cardStroke / idleBorderWidth)
         let issues = sessions.issues.filter { $0.device.id == device.id }
         let deviceSymbol = device.isEmulator ? "macwindow" : "smartphone"
 
@@ -254,17 +257,9 @@ struct DevicePicker: View {
                         radius: DeviceLibraryMetrics.cardShadowRadius, y: DeviceLibraryMetrics.cardShadowOffset)
         }
         .overlay {
-            shape.strokeBorder(borderColor.opacity(borderOpacity), lineWidth: idleBorderWidth)
+            shape.strokeBorder(borderColor.opacity(borderOpacity), lineWidth: borderWidth)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-        }
-        .overlay {
-            if selected && libraryFocused {
-                shape.inset(by: DeviceLibraryMetrics.focusInset)
-                    .strokeBorder(DeviceLibraryMetrics.focusColor, lineWidth: DeviceLibraryMetrics.focusStroke)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
         }
         .contentShape(shape)
         .onTapGesture { selectDevice(device.id) }
