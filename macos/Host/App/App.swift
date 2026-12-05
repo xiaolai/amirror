@@ -11,13 +11,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var updates = AppUpdates(
         canRelaunch: { [weak self] in
             guard let self else { return false }
-            return !self.stoppingForQuit && !self.sessions.hasRecordingActivity && !FileTransferActivity.isBusy
+            return !self.stoppingForQuit && !self.confirmingStatusMenuQuit
+                && !self.sessions.hasRecordingActivity && !FileTransferActivity.isBusy
         },
         terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false }
     )
     private var polling: Task<Void, Never>?
     private var sessionAlerts: [String] = []
     private var presentingSessionAlerts = false
+    private var confirmingStatusMenuQuit = false
     private var requestedQuitFromStatusMenu = false
     private var requestedUpdateQuit = false
     private var stoppingForQuit = false
@@ -112,14 +114,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func quitFromStatusMenu() {
-        // Sparkle can apply an already prepared update when its host exits.
-        guard !updates.sparkleSession else {
-            updates.showUpdaterBusy()
-            return
+        guard !stoppingForQuit, !confirmingStatusMenuQuit else { return }
+        if updates.sparkleSession {
+            confirmingStatusMenuQuit = true
+            defer { confirmingStatusMenuQuit = false }
+            guard updates.confirmQuitDuringUpdate() else { return }
         }
         requestedQuitFromStatusMenu = true
+        defer { requestedQuitFromStatusMenu = false }
         NSApp.terminate(nil)
-        requestedQuitFromStatusMenu = false
     }
 
     private func quitForUpdate() -> Bool {
@@ -155,7 +158,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 return .terminateCancel
             }
         } else {
-            guard requestedQuitFromStatusMenu, !updates.sparkleSession else { return .terminateCancel }
+            guard requestedQuitFromStatusMenu else { return .terminateCancel }
         }
         stoppingForQuit = true
         let failures = shutdown()

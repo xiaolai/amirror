@@ -13,7 +13,7 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 
 Open the amirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while amirror is running. This setting starts off and stays as you set it across launches.
 
-For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch.
+For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch. If you choose **Quit amirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen amirror. Quitting finalizes active recordings and interrupts queued or active transfers.
 
 For a Homebrew installation, choose **Copy Upgrade Command** and paste it into Terminal to run `brew upgrade --cask xiaolai/tap/amirror`.
 

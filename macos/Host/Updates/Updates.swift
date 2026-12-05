@@ -26,6 +26,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private(set) var release: UpdateRelease?
     private(set) var checking = false
     private(set) var sparkleSession = false
+    private var updateMayInstallOnQuit = false
     private var relaunch = Relaunch.idle
     private var presentingAlert = false
     private var pendingCheckResult: (() -> Void)?
@@ -189,6 +190,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private func getUpdater() throws -> SPUUpdater {
         if let updater { return updater }
         let driver = AmirrorSparkleDriver(hostBundle: .main, delegate: nil)
+        driver.notePendingInstallation = { [weak self] in self?.updateMayInstallOnQuit = true }
         driver.readyToTerminate = { [weak self] in self?.sparkleReadyToTerminate() }
         let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
         updater.automaticallyChecksForUpdates = false
@@ -243,14 +245,23 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         sparkleSession = false
+        updateMayInstallOnQuit = false
         relaunch = .idle
     }
 
-    func showUpdaterBusy() {
-        Task {
-            if updateWaitingForRelaunch && !canRelaunch() { showActivityAlert() }
-            else { showAlert("Update in progress", "Finish or close the updater before quitting amirror.") }
-        }
+    func confirmQuitDuringUpdate() -> Bool {
+        var mayInstall: Bool
+        repeat {
+            mayInstall = updateMayInstallOnQuit
+            let updateMessage = mayInstall
+                ? "An update you already accepted may install when amirror quits, and amirror may reopen."
+                : "Quitting closes the updater."
+            let activityMessage = "Quitting ends mirroring, finalizes active recordings, and interrupts queued or active file transfers."
+            guard showAlert("Quit amirror?", "\(updateMessage)\n\n\(activityMessage)",
+                            buttons: ["Cancel", "Quit amirror"]) == .alertSecondButtonReturn else { return false }
+            // Sparkle callbacks can arrive while the alert is open. Confirm any newly added consequence.
+        } while !mayInstall && updateMayInstallOnQuit
+        return true
     }
 
     private func showActivityAlert() {
@@ -281,11 +292,14 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
 
 @MainActor
 private final class AmirrorSparkleDriver: SPUStandardUserDriver {
+    var notePendingInstallation: (() -> Void)?
     var readyToTerminate: (() -> Void)?
 
     override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                                   reply: @escaping (SPUUserUpdateChoice) -> Void) {
         if state.stage == .installing {
+            // Sparkle can finish an already staged installation after the host exits.
+            notePendingInstallation?()
             // A recovered installer needs fresh consent. Its usual alert offers Install on Quit.
             dismissUpdateInstallation()
             Task {
@@ -298,7 +312,10 @@ private final class AmirrorSparkleDriver: SPUStandardUserDriver {
                 reply(alert.runModal() == .alertFirstButtonReturn ? .install : .skip)
             }
         } else {
-            super.showUpdateFound(with: appcastItem, state: state, reply: reply)
+            super.showUpdateFound(with: appcastItem, state: state) { [weak self] choice in
+                if choice == .install && !appcastItem.isInformationOnlyUpdate { self?.notePendingInstallation?() }
+                reply(choice)
+            }
         }
     }
 
