@@ -147,6 +147,8 @@ struct DevicePicker: View {
         Text(title)
             .font(.headline)
             .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, alignment: .center)
             .accessibilityAddTraits(.isHeader)
     }
 
