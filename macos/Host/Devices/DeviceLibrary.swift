@@ -3,6 +3,7 @@ import SwiftUI
 struct DevicePicker: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
+    @Environment(\.pixelLength) private var pixelLength
     @FocusState private var libraryFocused: Bool
     @State private var selection: String?
     @State private var connecting = false
@@ -159,6 +160,10 @@ struct DevicePicker: View {
         let shape = RoundedRectangle(cornerRadius: DeviceLibraryMetrics.cardRadius)
         let selected = selection == device.id
         let borderColor = catalog.cardBorders[device.id]?.color ?? Color.secondary
+        // Keep idle borders at least one pixel wide and reduce opacity to preserve their weight.
+        let idleBorderWidth = max(DeviceLibraryMetrics.cardStroke, pixelLength)
+        let borderWidth = selected ? DeviceLibraryMetrics.selectionStroke : idleBorderWidth
+        let borderOpacity = selected ? 1 : Double(DeviceLibraryMetrics.cardStroke / idleBorderWidth)
 
         return HStack(spacing: DeviceLibraryMetrics.cardSpacing) {
             Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
@@ -222,8 +227,7 @@ struct DevicePicker: View {
                         radius: DeviceLibraryMetrics.cardShadowRadius, y: DeviceLibraryMetrics.cardShadowOffset)
         }
         .overlay {
-            shape.strokeBorder(borderColor, lineWidth: selected
-                               ? DeviceLibraryMetrics.selectionStroke : DeviceLibraryMetrics.cardStroke)
+            shape.strokeBorder(borderColor.opacity(borderOpacity), lineWidth: borderWidth)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
