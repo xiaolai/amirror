@@ -185,7 +185,6 @@ struct MirrorInputTarget: Sendable {
 
     let helper: URL
     let arguments: [String]
-    private let standalone: Bool
 
     init?(environment: [String: String] = ProcessInfo.processInfo.environment,
           virtualDisplay: Data? = nil, executable: URL? = Bundle.main.executableURL) {
@@ -210,7 +209,6 @@ struct MirrorInputTarget: Sendable {
             .appendingPathComponent("Resources/send-text.pl")
         guard FileManager.default.isReadableFile(atPath: helper.path) else { return nil }
         arguments = [helper.path, adb, serial, String(port), "ime", String(display)]
-        standalone = virtualDisplay != nil
     }
 
     private struct DeliveryFailure: Error {}
@@ -236,36 +234,16 @@ struct MirrorInputTarget: Sendable {
             process.waitUntilExit()
         }
 
-        // The clipboard is shared across displays. Hold the lock through Android's
-        // acknowledgement so two separate windows cannot paste each other's text.
-        let lock: Int32?
-        if standalone {
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent("amirror-standalone-input.lock").path
-            let descriptor = open(path, O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, S_IRUSR | S_IWUSR)
-            guard descriptor >= 0 else { throw DeliveryFailure() }
-            lock = descriptor
-        } else {
-            lock = nil
-        }
-        defer { if let lock { close(lock) } }
-
         try await withTaskCancellationHandler {
             for await message in messages {
-                try await deliver(message, writer: writer, reader: reader, lock: lock)
+                try deliver(message, writer: writer, reader: reader)
             }
         } onCancel: {
-            if standalone, process.isRunning { process.terminate() }
+            if process.isRunning { process.terminate() }
         }
     }
 
-    private func deliver(_ message: Data, writer: FileHandle, reader: FileHandle, lock: Int32?) async throws {
-        if let lock {
-            while flock(lock, LOCK_EX | LOCK_NB) != 0 {
-                guard errno == EWOULDBLOCK || errno == EINTR else { throw DeliveryFailure() }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
-        defer { if let lock { flock(lock, LOCK_UN) } }
+    private func deliver(_ message: Data, writer: FileHandle, reader: FileHandle) throws {
         try Task.checkCancellation()
         var length = UInt32(message.count).bigEndian
         var frame = withUnsafeBytes(of: &length) { Data($0) }

@@ -1,6 +1,8 @@
 #!/usr/bin/perl
 use strict;
 use warnings;
+use Fcntl qw(O_CREAT O_NOFOLLOW O_RDWR F_SETFD FD_CLOEXEC LOCK_EX);
+use File::Spec;
 use FindBin;
 use IO::Socket::INET;
 use Time::HiRes qw(time sleep);
@@ -134,6 +136,30 @@ sub send_clipboard {
     alarm 0;
 }
 
+# The Android clipboard is shared across displays and can also be reached by
+# more than one ADB transport. Serialize text helpers through paste completion.
+# The helper owns the lock so closing its viewer cannot release it mid-paste.
+sub with_clipboard_lock {
+    my ($send) = @_;
+    my $path = File::Spec->catfile(File::Spec->tmpdir(), 'amirror-text-clipboard.lock');
+    sysopen(my $lock, $path, O_CREAT | O_NOFOLLOW | O_RDWR, 0600)
+        or die "Could not open the Android clipboard lock.\n";
+    fcntl($lock, F_SETFD, FD_CLOEXEC) or die "Could not configure the Android clipboard lock.\n";
+    local $SIG{ALRM} = sub { die "Android clipboard is busy. Try again.\n" };
+    alarm 30;
+    flock($lock, LOCK_EX) or die "Could not lock the Android clipboard.\n";
+    alarm 0;
+    $send->();
+}
+
+sub send_display_key {
+    my ($key) = @_;
+    # Pin even display zero explicitly. Android's input shell waits for dispatch
+    # completion before another helper is allowed to replace the clipboard.
+    my $result = adb_command(8, 'shell', 'input', '-d', 0 + $display, 'keyevent', $key);
+    die "Android rejected input on the mirrored display.\n" if $result =~ /\S/;
+}
+
 $SIG{PIPE} = 'IGNORE';
 $SIG{TERM} = $SIG{INT} = sub { die "Text delivery canceled.\n" };
 my $ok = eval {
@@ -182,28 +208,27 @@ my $ok = eval {
         my $sequence = 1;
         while (defined $frame) {
             my ($kind, $value) = unpack('a a*', $frame);
-            my $key;
             if ($kind eq 'T') {
-                send_clipboard($value, $sequence++);
-                $key = 279;
+                with_clipboard_lock(sub {
+                    send_clipboard($value, $sequence++);
+                    send_display_key(279);
+                });
             } elsif ($kind eq 'K' && exists $keys{$value}) {
-                $key = $keys{$value};
+                send_display_key($keys{$value});
             } else {
                 die "Unknown viewer input.\n";
             }
-            # Pin even display zero explicitly. Android's input shell waits for dispatch
-            # completion before the next frame is allowed to replace the clipboard.
-            my $result = adb_command(8, 'shell', 'input', '-d', 0 + $display, 'keyevent', $key);
-            die "Android rejected input on the mirrored display.\n" if $result =~ /\S/;
             print STDOUT "OK\n" or die "The viewer closed the text stream.\n";
             $frame = read_frame();
         }
     } else {
-        send_clipboard($text, 1);
-        if ($paste eq 'paste') {
-            eval { adb_command(8, 'shell', 'input', 'keyevent', '279'); 1 }
-                or die "Text was copied, but the paste request failed. Paste on the phone.\n";
-        }
+        with_clipboard_lock(sub {
+            send_clipboard($text, 1);
+            if ($paste eq 'paste') {
+                eval { adb_command(8, 'shell', 'input', 'keyevent', '279'); 1 }
+                    or die "Text was copied, but the paste request failed. Paste on the phone.\n";
+            }
+        });
     }
     1;
 };

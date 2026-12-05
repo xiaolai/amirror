@@ -1,14 +1,28 @@
 import AppKit
+import IOKit.hidsystem
 import ObjectiveC
 
 @MainActor
-final class StandaloneInput: NSObject {
+final class ViewerKeyboardInput: NSObject {
+    enum Session {
+        case fullDevice, standalone
+
+        var preference: String {
+            switch self {
+            case .fullDevice: "fullDeviceKeyboardMode"
+            case .standalone: "standaloneKeyboardMode"
+            }
+        }
+    }
+
     private enum Mode: Int { case mac, android }
 
-    private static let preference = "standaloneKeyboardMode"
     private static let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    private static let leftOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELALTKEYMASK))
+    private static let fullscreenKey = String(UnicodeScalar(NSF11FunctionKey)!)
     private static var eventRoutingInstalled = false
     private let preferences = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard
+    private let session: Session
     private weak var window: NSWindow?
     private weak var previousResponder: NSResponder?
     private let editor = InlineMirrorTextView()
@@ -41,10 +55,11 @@ final class StandaloneInput: NSObject {
         return true
     }
 
-    init(window: NSWindow) {
+    init(window: NSWindow, session: Session) {
         self.window = window
+        self.session = session
         super.init()
-        mode = Mode(rawValue: preferences.integer(forKey: Self.preference)) ?? .mac
+        mode = Mode(rawValue: preferences.integer(forKey: session.preference)) ?? .mac
         picker.addItems(withTitles: ["Mac Input", "Android Keys"])
         picker.selectItem(at: mode.rawValue)
         picker.controlSize = .small
@@ -63,16 +78,21 @@ final class StandaloneInput: NSObject {
         editor.isAutomaticTextReplacementEnabled = false
         editor.isAutomaticSpellingCorrectionEnabled = false
         editor.font = .systemFont(ofSize: NSFont.systemFontSize)
-        editor.setAccessibilityLabel("Android app text input")
+        editor.setAccessibilityLabel("Android text input")
         editor.send = { [weak self] in self?.enqueue($0) }
         window.contentView?.addSubview(editor, positioned: .above, relativeTo: nil)
 
-        NotificationCenter.default.addObserver(self, selector: #selector(discardComposition),
+        NotificationCenter.default.addObserver(self, selector: #selector(resignedKey),
                                                name: NSWindow.didResignKeyNotification, object: window)
-        binding = Task.detached(priority: .userInitiated) { [weak self] in
-            let record = FileHandle.standardInput.readDataToEndOfFile()
-            guard !Task.isCancelled else { return }
-            await self?.bindTarget(MirrorInputTarget(virtualDisplay: record))
+        switch session {
+        case .fullDevice:
+            bindTarget(MirrorInputTarget())
+        case .standalone:
+            binding = Task.detached(priority: .userInitiated) { [weak self] in
+                let record = FileHandle.standardInput.readDataToEndOfFile()
+                guard !Task.isCancelled else { return }
+                await self?.bindTarget(MirrorInputTarget(virtualDisplay: record))
+            }
         }
     }
 
@@ -81,7 +101,11 @@ final class StandaloneInput: NSObject {
         stopDelivery()
         target = nil
         editor.send = nil
-        discardComposition()
+        resignedKey()
+        editor.removeFromSuperview()
+        if let window, let index = window.titlebarAccessoryViewControllers.firstIndex(of: accessory) {
+            window.removeTitlebarAccessoryViewController(at: index)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -104,14 +128,19 @@ final class StandaloneInput: NSObject {
     private func applyMode(_ selection: Mode, remember: Bool) {
         mode = selection
         picker.selectItem(at: mode.rawValue)
-        if remember { preferences.set(mode.rawValue, forKey: Self.preference) }
+        if remember { preferences.set(mode.rawValue, forKey: session.preference) }
         if mode == .android {
             discardComposition()
             if let window, window.firstResponder === editor { window.makeFirstResponder(previousResponder) }
         }
     }
 
-    @objc private func discardComposition() {
+    @objc private func resignedKey() {
+        capturedKeys.removeAll()
+        discardComposition()
+    }
+
+    private func discardComposition() {
         let send = editor.send
         editor.send = nil
         editor.inputContext?.discardMarkedText()
@@ -121,8 +150,8 @@ final class StandaloneInput: NSObject {
     }
 
     func consumes(_ event: NSEvent) -> Bool {
-        if event.type == .keyUp { return capturedKeys.remove(event.keyCode) != nil }
-        guard let window, window.isKeyWindow, event.window == nil || event.window === window else { return false }
+        guard let window else { return false }
+        // The click which makes a mirror key can arrive before AppKit activates it.
         if event.type == .leftMouseDown, let content = window.contentView {
             let point = content.convert(event.locationInWindow, from: nil)
             if content.bounds.contains(point) {
@@ -130,12 +159,21 @@ final class StandaloneInput: NSObject {
                 editor.anchor = point
                 editor.inputContext?.invalidateCharacterCoordinates()
             }
+            return false
         }
+        guard window.isKeyWindow else { return false }
+        if event.type == .keyUp { return capturedKeys.remove(event.keyCode) != nil }
         if event.type == .flagsChanged, mode == .mac, window.firstResponder === editor {
             _ = editor.inputContext?.handleEvent(event)
         }
         guard event.type == .keyDown else { return false }
         let modifiers = event.modifierFlags.intersection(Self.modifiers)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == .command, key == "q" {
+            capturedKeys.insert(event.keyCode)
+            if !event.isARepeat { window.performClose(nil) }
+            return true
+        }
         if event.isARepeat {
             guard capturedKeys.contains(event.keyCode) else { return false }
             if mode == .android { return true }
@@ -143,7 +181,8 @@ final class StandaloneInput: NSObject {
         guard mode == .mac, window.attachedSheet == nil else {
             return capturedKeys.contains(event.keyCode)
         }
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
+        let leftOptionPaste = session == .fullDevice && modifiers == .option && event.modifierFlags.contains(Self.leftOption)
+        if key == "v", modifiers == .command || leftOptionPaste {
             if !event.isARepeat {
                 discardComposition()
                 editor.paste(nil)
@@ -152,6 +191,12 @@ final class StandaloneInput: NSObject {
             return true
         }
         guard modifiers.intersection([.command, .control]).isEmpty else {
+            return capturedKeys.contains(event.keyCode)
+        }
+        // The full-device viewer already uses Left Option as a scrcpy shortcut
+        // modifier. Right Option remains available for Mac input sources.
+        if session == .fullDevice,
+           editor.anchor == nil || event.modifierFlags.contains(Self.leftOption) || key == Self.fullscreenKey {
             return capturedKeys.contains(event.keyCode)
         }
         if window.firstResponder !== editor {
