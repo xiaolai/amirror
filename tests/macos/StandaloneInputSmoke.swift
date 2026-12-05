@@ -16,7 +16,8 @@ struct StandaloneInputSmoke {
         use strict;
         use warnings;
         use FindBin;
-        die unless join(':', @ARGV) eq '/test/adb:serial-1:5039:ime:12';
+        die unless join(':', @ARGV[0..3]) eq '/test/adb:serial-1:5039:ime';
+        die unless $ARGV[4] =~ /^(?:0|7|12)$/;
         $| = 1;
         open my $out, '>:raw', "$FindBin::Bin/../received" or die;
         $out->autoflush(1);
@@ -49,6 +50,13 @@ struct StandaloneInputSmoke {
         var main = env
         main.removeValue(forKey: "ADB_MIRROR_STANDALONE_INPUT")
         precondition(MirrorInputTarget(environment: main, executable: executable)?.arguments.last == "0")
+        for invalid in ["", "-1", "2147483648"] {
+            main["ADB_MIRROR_DISPLAY_ID"] = invalid
+            precondition(MirrorInputTarget(environment: main, executable: executable) == nil)
+        }
+        main.removeValue(forKey: "ADB_MIRROR_DISPLAY_ID")
+        precondition(MirrorInputTarget(environment: main, executable: executable) == nil)
+        main["ADB_MIRROR_DISPLAY_ID"] = "7"
 
         let target = MirrorInputTarget(environment: env, virtualDisplay: record, executable: executable)!
         let (input, output) = AsyncStream<Data>.makeStream()
@@ -58,22 +66,27 @@ struct StandaloneInputSmoke {
         let ordered = try String(contentsOf: received, encoding: .utf8)
         precondition(ordered == "T你好\nKleft\nKdelete\nKenter\n")
 
-        let (pending, sender) = AsyncStream<Data>.makeStream()
-        sender.yield(Data("Twait".utf8))
-        sender.yield(Data("Tdrop".utf8))
-        let delivery = Task.detached { try await target.deliver(pending) }
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
-        while (try? String(contentsOf: received, encoding: .utf8)) != "Twait\n" {
-            precondition(clock.now < deadline, "Helper never received the first frame.")
-            try await Task.sleep(for: .milliseconds(20))
+        let coverTarget = MirrorInputTarget(environment: main, executable: executable)!
+        precondition(coverTarget.arguments.last == "7")
+        for target in [target, coverTarget] {
+            try files.removeItem(at: received)
+            let (pending, sender) = AsyncStream<Data>.makeStream()
+            sender.yield(Data("Twait".utf8))
+            sender.yield(Data("Tdrop".utf8))
+            let delivery = Task.detached { try await target.deliver(pending) }
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while (try? String(contentsOf: received, encoding: .utf8)) != "Twait\n" {
+                precondition(clock.now < deadline, "Helper never received the first frame.")
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            delivery.cancel()
+            sender.finish()
+            _ = await delivery.result
+            precondition(clock.now < deadline, "Cancellation did not interrupt the in-flight frame.")
+            let canceled = try String(contentsOf: received, encoding: .utf8)
+            precondition(canceled == "Twait\n")
         }
-        delivery.cancel()
-        sender.finish()
-        _ = await delivery.result
-        precondition(clock.now < deadline, "Cancellation did not interrupt the in-flight frame.")
-        let canceled = try String(contentsOf: received, encoding: .utf8)
-        precondition(canceled == "Twait\n")
-        print("Standalone target validation, UTF-8 framing, ordered editing keys and cancellation passed.")
+        print("Full-device and standalone binding, UTF-8 framing, ordered editing keys and cancellation passed.")
     }
 }
