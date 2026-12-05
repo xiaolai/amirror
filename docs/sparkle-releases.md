@@ -115,4 +115,13 @@ updates. Leave the private key in Keychain.
 Publish one release at a time. If a check fails, fix the failed step and
 repeat its public verification before advancing Latest or Homebrew.
 
+## Retain two GitHub Releases
+
+Keep the two most recently published GitHub Releases in `xiaolai/amirror`,
+ordered by publication time. After the public Sparkle appcast, GitHub Latest,
+and Homebrew cask checks above pass, confirm the appcast and cask downloads
+point to releases in that pair. Then delete older published GitHub Releases
+and their assets, preserve their Git tags, and confirm that the two newest
+published releases remain.
+
 [Sparkle publishing documentation](https://sparkle-project.org/documentation/publishing/)
