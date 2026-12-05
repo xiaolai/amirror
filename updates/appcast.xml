@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>amirror updates</title>
+    <link>https://github.com/xiaolai/amirror/releases</link>
+    <description>The latest amirror release.</description>
+    <item>
+      <title>amirror 1.6.4</title>
+      <link>https://github.com/xiaolai/amirror/releases/tag/v1.6.4</link>
+      <pubDate>Sat, 05 Dec 2026 05:39:34 GMT</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>1.6.4</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink>https://github.com/xiaolai/amirror/releases/tag/v1.6.4</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/xiaolai/amirror/releases/download/v1.6.4/amirror-1.6.4.zip" length="52501214" type="application/octet-stream" sparkle:edSignature="avK+AeC161Cf0wy3SnBfCl5SYax7oENy/hIoSeEJyWG86hKzXoUK+d0BYHR92onX1Ch5kH48Un4UxEzWvyEcDA==" />
+    </item>
+  </channel>
+</rss>
