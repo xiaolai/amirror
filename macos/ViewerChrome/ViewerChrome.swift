@@ -37,11 +37,16 @@ private final class ViewerInstaller: NSObject {
     }
 
     @objc private func showMirror() {
-        guard let window = NSApp?.windows.first(where: { NSStringFromClass(type(of: $0)) == "SDL3Window" }) else { return }
+        guard let window = NSApp?.windows.first(where: { isSDLWindow($0) }) else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+    }
+
+    private func isSDLWindow(_ window: NSWindow) -> Bool {
+        guard let cls = NSClassFromString("SDL3Window") else { return false }
+        return window.isKind(of: cls)
     }
 
     // SDL creates its window asynchronously and can show it without making it key
@@ -52,9 +57,7 @@ private final class ViewerInstaller: NSObject {
             if application.activationPolicy() != .accessory {
                 application.setActivationPolicy(.accessory)
             }
-            if let viewer = application.windows.first(where: {
-                NSStringFromClass(type(of: $0)) == "SDL3Window" && $0.isVisible
-            }) {
+            if let viewer = application.windows.first(where: { $0.isVisible && isSDLWindow($0) }) {
                 attach(viewer)
                 return
             }
@@ -68,7 +71,7 @@ private final class ViewerInstaller: NSObject {
 
     private func attach(_ window: NSWindow) {
         let id = ObjectIdentifier(window)
-        guard window.isVisible, NSStringFromClass(type(of: window)) == "SDL3Window" else { return }
+        guard window.isVisible, isSDLWindow(window) else { return }
         if isStandalone {
             guard standalone == nil else { return }
             if !routesStandalone {

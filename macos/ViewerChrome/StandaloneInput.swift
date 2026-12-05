@@ -7,6 +7,7 @@ final class StandaloneInput: NSObject {
 
     private static let preference = "standaloneKeyboardMode"
     private static let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    private static var eventRoutingInstalled = false
     private let preferences = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard
     private weak var window: NSWindow?
     private weak var previousResponder: NSResponder?
@@ -23,17 +24,20 @@ final class StandaloneInput: NSObject {
     // SDL3Application translates keys before calling AppKit's sendEvent, where
     // local monitors run. Intercept at SDL's entry point so composition is exclusive.
     static func installEventRouting(_ route: @escaping (NSEvent) -> Bool) -> Bool {
-        guard let app = NSApp, let cls = object_getClass(app),
-              NSStringFromClass(cls) == "SDL3Application",
-              let method = class_getInstanceMethod(cls, #selector(NSApplication.sendEvent(_:))) else { return false }
+        if eventRoutingInstalled { return true }
+        let selector = #selector(NSApplication.sendEvent(_:))
+        guard let app = NSApp, let cls = NSClassFromString("SDL3Application"), app.isKind(of: cls),
+              let method = class_getInstanceMethod(cls, selector) else { return false }
         typealias SendEvent = @convention(c) (AnyObject, Selector, NSEvent) -> Void
         let original = unsafeBitCast(method_getImplementation(method), to: SendEvent.self)
         let block: @convention(block) (AnyObject, NSEvent) -> Void = { app, event in
             MainActor.assumeIsolated {
-                if !route(event) { original(app, #selector(NSApplication.sendEvent(_:)), event) }
+                if !route(event) { original(app, selector, event) }
             }
         }
-        method_setImplementation(method, imp_implementationWithBlock(block))
+        // Install on SDL's class so KVO subclasses inherit the same hook.
+        class_replaceMethod(cls, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+        eventRoutingInstalled = true
         return true
     }
 
