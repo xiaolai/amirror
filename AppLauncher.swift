@@ -109,8 +109,13 @@ final class AndroidAppLauncher {
     private let defaults: UserDefaults
     private(set) var favorites: [String: [LaunchableApp]]
     private struct WindowKey: Hashable { let device: String; let package: String }
-    private var windows: [WindowKey: Process] = [:]
+    @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
+    private var windows: [WindowKey: Process] = [:] {
+        didSet { viewerProcessesChanged?() }
+    }
     private var quitting = false
+
+    var hasViewerProcess: Bool { windows.values.contains { $0.isRunning } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -179,8 +184,11 @@ final class AndroidAppLauncher {
         if !profile.sharedClipboard {
             child.arguments?.append("--no-clipboard-autosync")
         }
-        // SDL forwards scrcpy input to the virtual display. Physical-phone toolbar actions use a different display.
-        env["SDL_MAC_BACKGROUND_APP"] = "1"
+        // Load the window shortcut without enabling physical-phone toolbar actions.
+        if let chrome = MirrorTools.viewerChromePath {
+            env["DYLD_INSERT_LIBRARIES"] = chrome
+            env["ADB_MIRROR_CHROME"] = "1"
+        }
         child.environment = env
         child.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
