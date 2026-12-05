@@ -6,7 +6,8 @@ struct DeviceLibraryWindowConfiguration: NSViewRepresentable {
     func updateNSView(_ nsView: WindowObserver, context: Context) {}
 
     final class WindowObserver: NSView {
-        private static let migratedFrameKey = "DeviceLibraryDidMigrateCompactFrame"
+        // The earlier migration recorded completion even for wide frames it skipped.
+        private static let migratedFrameKey = "DeviceLibraryDidMigrateWideFrame"
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -29,23 +30,26 @@ struct DeviceLibraryWindowConfiguration: NSViewRepresentable {
         private func migrateFrameIfNeeded(_ window: NSWindow) {
             let defaults = UserDefaults.standard
             guard !defaults.bool(forKey: Self.migratedFrameKey) else { return }
+            // Make the decision on the restored frame once, before any later manual resizing.
             defaults.set(true, forKey: Self.migratedFrameKey)
 
-            // Only migrate a frame matching the old default. Leave custom and full-screen frames alone.
-            let frame = window.frame
-            let contentHeight = window.contentLayoutRect.height
-            let tolerance = DeviceLibraryMetrics.legacySizeTolerance
             guard !window.isZoomed, !window.styleMask.contains(.fullScreen),
-                  abs(frame.width - MirrorMetrics.windowWidth) <= tolerance,
-                  abs(contentHeight - MirrorMetrics.windowHeight) <= tolerance
-                    || abs(window.contentRect(forFrameRect: frame).height - MirrorMetrics.windowHeight) <= tolerance,
-                  let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
-
-            let width = min(DeviceLibraryMetrics.defaultWidth, screen.width)
-            let height = min(DeviceLibraryMetrics.defaultHeight + frame.height - contentHeight, screen.height)
-            let x = min(max(frame.midX - width / 2, screen.minX), screen.maxX - width)
-            let y = min(max(frame.maxY - height, screen.minY), screen.maxY - height)
-            window.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+                  let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame,
+                  let frame = DeviceLibraryWindowConfiguration.compactFrame(
+                    for: window.frame, contentSize: window.contentLayoutRect.size, within: visibleFrame
+                  ) else { return }
+            window.setFrame(frame, display: true)
         }
+    }
+
+    static func compactFrame(for frame: NSRect, contentSize: NSSize, within visibleFrame: NSRect) -> NSRect? {
+        guard contentSize.width >= DeviceLibraryMetrics.wideFrameMigrationMinimumWidth else { return nil }
+
+        let frameChromeHeight = frame.height - contentSize.height
+        let width = min(DeviceLibraryMetrics.defaultWidth, visibleFrame.width)
+        let height = min(DeviceLibraryMetrics.defaultHeight + frameChromeHeight, visibleFrame.height)
+        let x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - width)
+        let y = min(max(frame.maxY - height, visibleFrame.minY), visibleFrame.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 }
