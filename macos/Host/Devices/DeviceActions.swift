@@ -36,8 +36,6 @@ struct DeviceActions: View {
                     get: { ClipboardShortcut.shared.deviceID == device.id },
                     set: { ClipboardShortcut.shared.choose($0 ? device.id : nil) }))
                 DeviceFilesActions(device: device, sessions: sessions)
-                OpenPasswordImportButton()
-                Divider()
                 Button("Mirror Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
             }
         } label: {

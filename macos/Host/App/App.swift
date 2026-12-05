@@ -203,7 +203,7 @@ struct AmirrorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        Window("Android Devices", id: "devices") {
+        Window("Devices", id: "devices") {
             DevicePicker(sessions: delegate.sessions, catalog: delegate.catalog)
                 .background(DeviceLibraryWindowConfiguration())
         }

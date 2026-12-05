@@ -14,6 +14,7 @@ struct DeviceLibraryWindowConfiguration: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
             guard let window else { return }
             window.titlebarSeparatorStyle = .none
+            window.setAccessibilityTitle(String(localized: "Android Devices"))
             NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)),
                                                    name: NSWindow.didBecomeKeyNotification, object: window)
             if window.isKeyWindow { windowBecameKey() }

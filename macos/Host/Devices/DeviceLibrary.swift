@@ -3,6 +3,8 @@ import SwiftUI
 struct DevicePicker: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var libraryFocused: Bool
     @State private var selection: String?
     @State private var connecting = false
 
@@ -14,28 +16,37 @@ struct DevicePicker: View {
                 library
             }
         }
-        .frame(minWidth: DeviceLibraryMetrics.minimumWidth, minHeight: DeviceLibraryMetrics.minimumHeight)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: DeviceLibraryMetrics.minimumWidth, maxWidth: .infinity,
+               minHeight: DeviceLibraryMetrics.minimumHeight, maxHeight: .infinity)
+        .background {
+            Color.accentColor.opacity(DeviceLibraryMetrics.canvasTint)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .defaultFocus($libraryFocused, true)
         .sheet(isPresented: $connecting) {
             ConnectView { Task { await catalog.refresh() } }
         }
         .toolbar {
-            ToolbarItem {
-                OpenPasswordImportButton()
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Connect Device…", systemImage: "plus") { connecting = true }
                     .labelStyle(.iconOnly)
-                    .accessibilityLabel("Import passwords")
-                    .help("Import Apple passwords into your Google Account")
-            }
-            ToolbarItem {
-                connectButton(help: "Connect a device (⌘K)")
                     .keyboardShortcut("k")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                actionButton("Refresh devices", symbol: "arrow.clockwise", help: "Refresh devices (⌘R)") {
-                    Task { await catalog.refresh() }
+                    .accessibilityLabel("Connect Device")
+                    .help("Connect a device (⌘K)")
+                Menu("Device Commands", systemImage: "ellipsis") {
+                    Button("Refresh Devices", systemImage: "arrow.clockwise") {
+                        Task { await catalog.refresh() }
+                    }
+                    .keyboardShortcut("r")
+                    .disabled(catalog.isScanning)
+                    .help("Refresh devices (⌘R)")
+                    OpenPasswordImportButton()
+                        .help("Import Apple passwords into your Google Account")
                 }
-                .keyboardShortcut("r")
-                .disabled(catalog.isScanning)
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Device Commands")
+                .help("Refresh devices (⌘R) or import passwords")
             }
         }
     }
@@ -57,9 +68,6 @@ struct DevicePicker: View {
                         } else {
                             Text("Connect an Android phone with USB debugging enabled, or connect it through wireless ADB.")
                         }
-                    } actions: {
-                        connectButton(help: "Connect an Android device")
-                            .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
@@ -73,52 +81,73 @@ struct DevicePicker: View {
         let discovered = catalog.devices
         let waitingCards = waiting.map { previous in discovered.first { $0.id == previous.id } ?? previous }
         let devices = waitingCards + discovered.filter { !reconnecting.contains($0.id) }
+        let phones = devices.filter { !$0.isEmulator }
+        let emulators = devices.filter(\.isEmulator)
+        let deviceIDs = phones.map(\.id) + emulators.map(\.id)
 
-        return List(selection: $selection) {
-            deviceSection("Phones and tablets", devices.filter { !$0.isEmulator }, reconnecting: reconnecting)
-            deviceSection("Emulators", devices.filter(\.isEmulator), reconnecting: reconnecting)
-            if let scanError = catalog.scanError {
-                Label {
-                    Text(scanError).textSelection(.enabled)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+        return ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: DeviceLibraryMetrics.rowSpacing) {
+                    if !phones.isEmpty { deviceHeading("Phones and tablets") }
+                    ForEach(phones) { device in
+                        deviceCard(device, reconnecting: reconnecting.contains(device.id))
+                    }
+                    if !emulators.isEmpty {
+                        deviceHeading("Emulators")
+                            .padding(.top, phones.isEmpty ? 0 : DeviceLibraryMetrics.sectionSpacing)
+                    }
+                    ForEach(emulators) { device in
+                        deviceCard(device, reconnecting: reconnecting.contains(device.id))
+                    }
+                    if let scanError = catalog.scanError {
+                        Label {
+                            Text(scanError).textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(DeviceLibraryMetrics.cardInset)
+                    }
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(DeviceLibraryMetrics.cardInset)
-                .listRowSeparator(.hidden)
-                .selectionDisabled()
+                .padding(DeviceLibraryMetrics.canvasInset)
             }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .onKeyPress(.return) {
-            guard let device = discovered.first(where: { $0.id == selection }),
-                  device.online, !reconnecting.contains(device.id), catalog.scanError == nil else { return .ignored }
-            showMirror(device)
-            return .handled
+            .scrollContentBackground(.hidden)
+            .focusable()
+            .focused($libraryFocused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                guard libraryFocused, press.modifiers.isEmpty, !deviceIDs.isEmpty else { return .ignored }
+                let forward = press.key == .downArrow
+                if let selection, let current = deviceIDs.firstIndex(of: selection) {
+                    let next = current + (forward ? 1 : -1)
+                    if deviceIDs.indices.contains(next) { self.selection = deviceIDs[next] }
+                } else {
+                    selection = forward ? deviceIDs.first : deviceIDs.last
+                }
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard libraryFocused, let device = devices.first(where: { $0.id == selection }),
+                      !reconnecting.contains(device.id), canShowMirror(device) else { return .ignored }
+                showMirror(device)
+                return .handled
+            }
+            .onChange(of: deviceIDs, initial: true) {
+                if let selection, !deviceIDs.contains(selection) { self.selection = nil }
+            }
+            .onChange(of: selection) {
+                if let selection { scroll.scrollTo(selection) }
+            }
         }
     }
 
-    @ViewBuilder
-    private func deviceSection(_ title: LocalizedStringKey, _ devices: [MirrorDevice], reconnecting: Set<String>) -> some View {
-        if !devices.isEmpty {
-            Section {
-                ForEach(devices) { device in
-                    deviceCard(device, reconnecting: reconnecting.contains(device.id))
-                        .listRowInsets(DeviceLibraryMetrics.rowInsets)
-                        .listRowSeparator(.hidden)
-                        .tag(device.id)
-                }
-            } header: {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .listSectionSeparator(.hidden)
-        }
+    private func deviceHeading(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.headline)
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func deviceCard(_ device: MirrorDevice, reconnecting: Bool) -> some View {
@@ -128,32 +157,36 @@ struct DevicePicker: View {
 
         return HStack(spacing: DeviceLibraryMetrics.cardSpacing) {
             Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
-                .font(.title2)
-                .foregroundStyle(device.online && !reconnecting ? .secondary : .tertiary)
-                .frame(width: DeviceLibraryMetrics.deviceGlyphWidth)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(device.online && !reconnecting ? Color.accentColor : Color.secondary)
+                .frame(width: DeviceLibraryMetrics.glyphTarget, height: DeviceLibraryMetrics.glyphTarget)
+                .background(Color.accentColor.opacity(DeviceLibraryMetrics.glyphTint),
+                            in: RoundedRectangle(cornerRadius: DeviceLibraryMetrics.glyphRadius))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: DeviceLibraryMetrics.labelSpacing) {
                 Text(device.name)
-                    .font(.headline)
+                    .font(.title3.weight(.semibold))
                     .lineLimit(2)
                     .help(device.name)
                 if !reconnecting || !device.online {
                     Text(device.detail)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 if reconnecting {
                     Text("Reconnecting…")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 } else if active {
                     Text(recording ? "Recording" : "Mirroring")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selection == device.id ? .isSelected : [])
+            .accessibilityAction(named: Text("Select Device")) { selectDevice(device.id) }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
 
@@ -162,38 +195,48 @@ struct DevicePicker: View {
                     sessions.stop(device.id)
                 }
                 .buttonStyle(.bordered)
-            } else {
-                if active || device.online {
+            } else if active || device.online {
+                HStack(spacing: DeviceLibraryMetrics.actionSpacing) {
                     actionButton(active ? "Show \(device.name) mirror window" : "Mirror \(device.name)",
                                  symbol: active ? "macwindow" : "rectangle.on.rectangle") {
                         selection = device.id
                         showMirror(device)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!active && catalog.scanError != nil)
-                }
-                if active || device.online {
+                    .buttonStyle(.bordered)
+                    .tint(.accentColor)
+                    .disabled(!canShowMirror(device))
                     DeviceActions(device: device, sessions: sessions)
                 }
+                .fixedSize()
             }
         }
         .padding(DeviceLibraryMetrics.cardInset)
-        .background(Color(nsColor: .controlBackgroundColor), in: shape)
-        .overlay {
-            if selection == device.id {
-                shape.strokeBorder(.tint)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        .background {
+            shape.fill(Color(nsColor: .textBackgroundColor))
+                .overlay {
+                    if colorScheme == .dark {
+                        shape.fill(.primary.opacity(DeviceLibraryMetrics.darkCardLift))
+                    }
+                }
         }
-        .contentShape(Rectangle())
+        .overlay {
+            let selected = selection == device.id
+            shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(DeviceLibraryMetrics.cardOutline),
+                               lineWidth: selected ? DeviceLibraryMetrics.selectionStroke : 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .contentShape(shape)
+        .onTapGesture { selectDevice(device.id) }
+        .id(device.id)
     }
 
-    private func connectButton(help: LocalizedStringKey) -> some View {
-        actionButton("Connect Device", symbol: "plus", help: help) { connecting = true }
+    private func selectDevice(_ id: String) {
+        selection = id
+        libraryFocused = true
     }
 
-    private func actionButton(_ title: LocalizedStringKey, symbol: String, help: LocalizedStringKey? = nil,
+    private func actionButton(_ title: LocalizedStringKey, symbol: String,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
@@ -202,7 +245,11 @@ struct DevicePicker: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
-        .help(help ?? title)
+        .help(title)
+    }
+
+    private func canShowMirror(_ device: MirrorDevice) -> Bool {
+        sessions.active.contains(device.id) || (device.online && catalog.scanError == nil)
     }
 
     private func showMirror(_ device: MirrorDevice) {
