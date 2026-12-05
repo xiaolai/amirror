@@ -2,6 +2,8 @@
 
 Mirror and control Android devices from your Mac. Give each phone or emulator its own window and switch between them from the menu bar. amirror bundles [scrcpy](https://github.com/Genymobile/scrcpy) and Android Debug Bridge (ADB).
 
+See the [feature walkthrough with screenshots and video](docs/demo/).
+
 ## Install
 
 Requires macOS 14 or later. The app runs on Apple silicon and Intel.
