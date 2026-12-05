@@ -22,7 +22,6 @@ struct DevicePicker: View {
             Color.accentColor.opacity(DeviceLibraryMetrics.canvasTint)
                 .background(Color(nsColor: .windowBackgroundColor))
         }
-        .defaultFocus($libraryFocused, true)
         .sheet(isPresented: $connecting) {
             ConnectView { Task { await catalog.refresh() } }
         }
@@ -84,6 +83,8 @@ struct DevicePicker: View {
         let phones = devices.filter { !$0.isEmulator }
         let emulators = devices.filter(\.isEmulator)
         let deviceIDs = phones.map(\.id) + emulators.map(\.id)
+        // AppKit can attach numeric-keypad and function flags to plain arrow keys.
+        let shortcutModifiers: EventModifiers = [.shift, .control, .option, .command]
 
         return ScrollViewReader { scroll in
             ScrollView {
@@ -112,28 +113,32 @@ struct DevicePicker: View {
                     }
                 }
                 .padding(DeviceLibraryMetrics.canvasInset)
+                // Give card selection its own focus target inside the native scroll view.
+                .focusable(interactions: .edit)
+                .focused($libraryFocused)
+                .focusEffectDisabled()
+                .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                    guard libraryFocused, press.modifiers.isDisjoint(with: shortcutModifiers),
+                          !deviceIDs.isEmpty else { return .ignored }
+                    let forward = press.key == .downArrow
+                    if let selection, let current = deviceIDs.firstIndex(of: selection) {
+                        let next = current + (forward ? 1 : -1)
+                        if deviceIDs.indices.contains(next) { self.selection = deviceIDs[next] }
+                    } else {
+                        selection = forward ? deviceIDs.first : deviceIDs.last
+                    }
+                    return .handled
+                }
+                .onKeyPress(.return, phases: .down) { press in
+                    guard libraryFocused, press.modifiers.isDisjoint(with: shortcutModifiers),
+                          let device = devices.first(where: { $0.id == selection }),
+                          !reconnecting.contains(device.id), canShowMirror(device) else { return .ignored }
+                    showMirror(device)
+                    return .handled
+                }
             }
             .scrollContentBackground(.hidden)
-            .focusable()
-            .focused($libraryFocused)
-            .focusEffectDisabled()
-            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                guard libraryFocused, press.modifiers.isEmpty, !deviceIDs.isEmpty else { return .ignored }
-                let forward = press.key == .downArrow
-                if let selection, let current = deviceIDs.firstIndex(of: selection) {
-                    let next = current + (forward ? 1 : -1)
-                    if deviceIDs.indices.contains(next) { self.selection = deviceIDs[next] }
-                } else {
-                    selection = forward ? deviceIDs.first : deviceIDs.last
-                }
-                return .handled
-            }
-            .onKeyPress(.return) {
-                guard libraryFocused, let device = devices.first(where: { $0.id == selection }),
-                      !reconnecting.contains(device.id), canShowMirror(device) else { return .ignored }
-                showMirror(device)
-                return .handled
-            }
+            .defaultFocus($libraryFocused, true)
             .onChange(of: deviceIDs, initial: true) {
                 if let selection, !deviceIDs.contains(selection) { self.selection = nil }
             }
