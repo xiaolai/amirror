@@ -74,7 +74,7 @@ private final class ViewerInstaller: NSObject {
         }
         guard !isStandalone, installed[id] == nil, let controls = AndroidControls() else { return }
         // Install after SDL has completed making its native window visible.
-        let controller = ViewerController(window: window, controls: controls)
+        let controller = ViewerController(window: window, controls: controls, keyboard: keyboards[id])
         installed[id] = controller
         DispatchQueue.main.async { [weak controller] in controller?.install() }
     }
@@ -131,8 +131,9 @@ private struct ToolbarGlyph: View {
 }
 
 @MainActor
-private final class ViewerController: NSObject, NSToolbarDelegate {
+private final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation {
     private weak var window: NSWindow?
+    private weak var keyboard: ViewerKeyboardInput?
     private let controls: AndroidControls
     private let shell: ChassisView
     private var chassis: ChassisPanel?
@@ -141,7 +142,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
     private var fullScreen = false
     private var macTextPanel: MacTextInputPanel?
     private var unpinnedLevel: NSWindow.Level?
-    private static let macTextItem = NSToolbarItem.Identifier("mirror.macText")
+    private static let keyboardItem = NSToolbarItem.Identifier("mirror.keyboard")
     private static let pinItem = NSToolbarItem.Identifier("mirror.pin")
     private static let screenItem = NSToolbarItem.Identifier("mirror.screenPower")
     private var polling: Task<Void, Never>?
@@ -150,9 +151,10 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
     private let scaleKey: String?
     private let panelInches: CGSize?
 
-    init(window: NSWindow, controls: AndroidControls) {
+    init(window: NSWindow, controls: AndroidControls, keyboard: ViewerKeyboardInput?) {
         self.window = window
         self.controls = controls
+        self.keyboard = keyboard
         let env = ProcessInfo.processInfo.environment
         let model = env["ADB_MIRROR_MODEL"] ?? window.title
         scaleKey = env["ADB_MIRROR_SCALE_KEY"]
@@ -319,7 +321,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        NavigationItem.allCases.map(\.identifier) + [Self.macTextItem, Self.pinItem, Self.screenItem]
+        NavigationItem.allCases.map(\.identifier) + [Self.keyboardItem, Self.pinItem, Self.screenItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -328,8 +330,22 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        if id == Self.macTextItem {
-            return toolbarButton(id, label: "Mac Text Input", symbol: "keyboard", action: #selector(showMacTextInput))
+        if id == Self.keyboardItem {
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.label = "Keyboard"
+            item.toolTip = ViewerKeyboardInput.modeHelp
+            item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: item.label)
+            let menu = NSMenu(title: item.label)
+            for mode in ViewerKeyboardInput.Mode.allCases {
+                let choice = menuAction(mode.title, action: #selector(selectKeyboardMode(_:)))
+                choice.tag = mode.rawValue
+                choice.isEnabled = validateMenuItem(choice)
+                menu.addItem(choice)
+            }
+            menu.addItem(.separator())
+            menu.addItem(menuAction("Open Typing Panel…", action: #selector(showMacTextInput)))
+            item.menu = menu
+            return item
         }
         if id == Self.pinItem {
             return toolbarButton(id, label: "Keep on Top", symbol: "pin", action: #selector(togglePin))
@@ -362,7 +378,7 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
                                symbol: String, action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = label
-        item.toolTip = id == Self.macTextItem ? "Type with your Mac input source. Each committed phrase replaces the phone’s text clipboard." : label
+        item.toolTip = label
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         item.target = self
         item.action = action
@@ -376,11 +392,23 @@ private final class ViewerController: NSObject, NSToolbarDelegate {
         return item
     }
 
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(selectKeyboardMode(_:)),
+              let mode = ViewerKeyboardInput.Mode(rawValue: item.tag) else { return true }
+        item.state = mode == (keyboard?.mode ?? .android) ? .on : .off
+        return mode == .android || keyboard?.supportsMacInput == true
+    }
+
+    @objc private func selectKeyboardMode(_ item: NSMenuItem) {
+        guard let mode = ViewerKeyboardInput.Mode(rawValue: item.tag) else { return }
+        keyboard?.selectMode(mode)
+    }
+
     @objc private func showMacTextInput() {
         guard let window else { return }
         if macTextPanel == nil { macTextPanel = MacTextInputPanel(viewer: window) }
         guard let macTextPanel else {
-            showError("Mac Text Input is unavailable for this mirror session.")
+            showError("The typing panel is unavailable for this mirror session.")
             return
         }
         macTextPanel.focusEditor()

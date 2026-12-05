@@ -15,7 +15,18 @@ final class ViewerKeyboardInput: NSObject {
         }
     }
 
-    private enum Mode: Int { case mac, android }
+    enum Mode: Int, CaseIterable {
+        case mac, android
+
+        var title: String {
+            switch self {
+            case .mac: "Mac Input"
+            case .android: "Android Keys"
+            }
+        }
+    }
+
+    static let modeHelp = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
 
     private static let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
     private static let leftOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELALTKEYMASK))
@@ -28,7 +39,8 @@ final class ViewerKeyboardInput: NSObject {
     private let editor = InlineMirrorTextView()
     private let accessory = NSTitlebarAccessoryViewController()
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private var mode = Mode.mac
+    private(set) var mode = Mode.mac
+    var supportsMacInput: Bool { target != nil }
     private var target: MirrorInputTarget?
     private var binding: Task<Void, Never>?
     private var messages: AsyncStream<Data>.Continuation?
@@ -60,17 +72,19 @@ final class ViewerKeyboardInput: NSObject {
         self.session = session
         super.init()
         mode = Mode(rawValue: preferences.integer(forKey: session.preference)) ?? .mac
-        picker.addItems(withTitles: ["Mac Input", "Android Keys"])
-        picker.selectItem(at: mode.rawValue)
-        picker.controlSize = .small
-        picker.sizeToFit()
-        picker.target = self
-        picker.action = #selector(selectMode)
-        picker.setAccessibilityLabel("Keyboard input mode")
-        picker.toolTip = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
-        accessory.layoutAttribute = .right
-        accessory.view = picker
-        window.addTitlebarAccessoryViewController(accessory)
+        if session == .standalone {
+            picker.addItems(withTitles: Mode.allCases.map(\.title))
+            picker.selectItem(at: mode.rawValue)
+            picker.controlSize = .small
+            picker.sizeToFit()
+            picker.target = self
+            picker.action = #selector(selectModeFromPicker)
+            picker.setAccessibilityLabel("Keyboard input mode")
+            picker.toolTip = Self.modeHelp
+            accessory.layoutAttribute = .right
+            accessory.view = picker
+            window.addTitlebarAccessoryViewController(accessory)
+        }
 
         editor.isRichText = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -120,14 +134,19 @@ final class ViewerKeyboardInput: NSObject {
         }
     }
 
-    @objc private func selectMode() {
+    @objc private func selectModeFromPicker() {
         guard let selection = Mode(rawValue: picker.indexOfSelectedItem) else { return }
+        applyMode(selection, remember: true)
+    }
+
+    func selectMode(_ selection: Mode) {
+        guard selection == .android || supportsMacInput else { return }
         applyMode(selection, remember: true)
     }
 
     private func applyMode(_ selection: Mode, remember: Bool) {
         mode = selection
-        picker.selectItem(at: mode.rawValue)
+        if session == .standalone { picker.selectItem(at: mode.rawValue) }
         if remember { preferences.set(mode.rawValue, forKey: session.preference) }
         if mode == .android {
             discardComposition()
