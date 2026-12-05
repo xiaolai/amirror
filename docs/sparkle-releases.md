@@ -16,28 +16,103 @@ updates. Leave the private key in Keychain.
 1. Update `CFBundleShortVersionString` and increment the integer
    `CFBundleVersion` in `macos/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
-2. Run `./build.sh dist` with the publisher's Developer ID Application
-   identity in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool Keychain profile
-   in `ADB_MIRROR_NOTARY_PROFILE`. The build creates a universal app, signs
-   Sparkle's nested code, submits the archive for notarization, staples the
-   app, and creates the final `dist/amirror.zip`.
-3. Give the final ZIP its release asset name, `amirror-VERSION.zip`, and
-   generate the feed with Python 3.9 or later. For example:
+2. Run `./build.sh dist` with the PANDO Developer ID Application identity
+   for team `Y53RSUA3SM` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
+   Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. The build creates a
+   universal app, signs Sparkle's nested code, submits the archive for
+   notarization, staples the app, and creates the final `dist/amirror.zip`.
+3. Stage the final ZIP under the asset name `amirror-VERSION.zip` and generate
+   the feed with Python 3.9 or later. Run the shell blocks in order in the same
+   Bash session from the repository root. Stop if any check fails.
 
    ```bash
-   cp dist/amirror.zip dist/amirror-1.6.4.zip
-   python3 packaging/generate-appcast.py dist/amirror-1.6.4.zip updates/appcast.xml \
-     --release-notes-url https://github.com/xiaolai/amirror/releases/tag/v1.6.4
+   set -euo pipefail
+   version=1.6.4
+   tag="v$version"
+   asset="amirror-$version.zip"
+   stage=$(mktemp -d)
+   archive="$stage/$asset"
+   asset_url="https://github.com/xiaolai/amirror/releases/download/$tag/$asset"
+   feed_url="https://raw.githubusercontent.com/xiaolai/amirror/main/updates/appcast.xml"
+   cp dist/amirror.zip "$archive"
+   python3 packaging/generate-appcast.py "$archive" "$stage/appcast.xml" \
+     --release-notes-url "https://github.com/xiaolai/amirror/releases/tag/$tag"
+   checksum=$(shasum -a 256 < "$archive")
+   sha256=${checksum%% *}
    ```
 
-   The script checks the extracted app's signature and stapled ticket. It
-   reads the version and build from that app, verifies the public key matches
-   the Keychain account, and signs the ZIP bytes. The release notes URL is optional.
-   Each run intentionally replaces the feed with a single entry for the new release.
-4. When publishing, upload the exact signed ZIP to GitHub Releases under
-   tag `vVERSION` and asset name `amirror-VERSION.zip`. Upload the asset
-   before publishing `updates/appcast.xml` on the `main` branch. The app
-   uses the raw GitHub URL for that file. Repacking the ZIP changes its EdDSA
-   signature and requires generating a fresh feed.
+   The generator verifies the extracted app and nested code, checks the Apple
+   Developer ID Application certificate and team, validates the stapled ticket,
+   and requires Gatekeeper approval. It checks that the archive name matches
+   the embedded version and that the app's Sparkle public key matches the
+   Keychain account. It signs and verifies the ZIP bytes and writes a
+   single-entry appcast. The release notes URL is optional. Keep the staged ZIP
+   and the generated XML together through publication. Repacking changes the
+   signed bytes.
+
+## Publish in order
+
+1. Push `vVERSION` for the source commit used to build the ZIP. Create a public
+   GitHub Release with the staged ZIP and leave the previous release marked
+   Latest. Download the actual public asset without GitHub credentials and
+   compare its SHA-256 with the staged ZIP before publishing the feed.
+
+   ```bash
+   gh release create "$tag" "$archive" --repo xiaolai/amirror \
+     --verify-tag --latest=false --generate-notes
+   curl -q --fail --silent --show-error --location "$asset_url" -o "$stage/public.zip"
+   public_checksum=$(shasum -a 256 < "$stage/public.zip")
+   test "${public_checksum%% *}" = "$sha256"
+   ```
+
+2. Copy the staged `appcast.xml` to `updates/appcast.xml`. Commit that file
+   and publish the commit on `amirror`'s `main` branch. Fetch the raw URL
+   embedded in the app. Verify that it serves the
+   generated XML and that its enclosure points to the verified public ZIP and
+   gives the downloaded byte length. The exact XML comparison also checks the
+   EdDSA signature that the generator verified for those ZIP bytes.
+
+   ```bash
+   curl -q --fail --silent --show-error "$feed_url" -o "$stage/public.xml"
+   cmp "$stage/appcast.xml" "$stage/public.xml"
+   python3 - "$stage/public.xml" "$asset_url" "$stage/public.zip" <<'PY'
+   from pathlib import Path
+   import sys
+   import xml.etree.ElementTree as ET
+
+   feed, url, archive = sys.argv[1:]
+   items = ET.parse(feed).findall("./channel/item")
+   enclosures = items[0].findall("enclosure") if len(items) == 1 else []
+   if len(enclosures) != 1:
+       sys.exit("Expected exactly one appcast item and enclosure.")
+   enclosure = enclosures[0]
+   if enclosure.get("url") != url or enclosure.get("length") != str(Path(archive).stat().st_size):
+       sys.exit("Public appcast enclosure URL or length does not match the verified ZIP.")
+   PY
+   ```
+
+   If the raw URL still serves the previous feed, wait for it to refresh and
+   repeat the public checks before proceeding.
+
+3. After both public checks pass, mark this tag Latest. Confirm the public
+   GitHub API used by direct installs reports the same tag as the appcast.
+
+   ```bash
+   gh release edit "$tag" --repo xiaolai/amirror --latest
+   curl -q --fail --silent --show-error https://api.github.com/repos/xiaolai/amirror/releases/latest |
+     python3 -c 'import json, sys; release = json.load(sys.stdin); sys.exit(
+         0 if release["tag_name"] == sys.argv[1] and not release["draft"]
+         and not release["prerelease"] else "GitHub Latest has not advanced to the verified tag.")' "$tag"
+   ```
+
+4. Update `Casks/amirror.rb` in `xiaolai/homebrew-tap` to the same `version`
+   and the verified `sha256`, and publish the cask. Keep the literal
+   `url "https://github.com/xiaolai/amirror/releases/download/v#{version}/amirror-#{version}.zip"`
+   and `app "amirror.app"` stanzas. Confirm the public cask served from
+   `https://raw.githubusercontent.com/xiaolai/homebrew-tap/HEAD/Casks/amirror.rb`
+   has that version, URL template, and checksum.
+
+Publish one release at a time. If a check fails, fix the failed step and
+repeat its public verification before advancing Latest or Homebrew.
 
 [Sparkle publishing documentation](https://sparkle-project.org/documentation/publishing/)
