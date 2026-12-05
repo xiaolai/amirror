@@ -13,37 +13,44 @@ struct DeviceActions: View {
 
     var body: some View {
         Menu {
-            Button("Save Screenshot…", systemImage: "camera") { saveScreenshot() }
-                .disabled(!device.online || takingScreenshot)
-            if sessions.recording.contains(device.id) {
-                Button("Stop Recording", systemImage: "stop.circle") { sessions.change(device, movie: nil) }
-            } else {
-                Button("Record Screen…", systemImage: "record.circle") {
-                    if let url = destination(.mpeg4Movie, action: "Record") { sessions.change(device, movie: url) }
-                }
-                .disabled(!device.online)
+            if sessions.active.contains(device.id) {
+                Button("Stop Mirroring", systemImage: "stop.circle") { sessions.stop(device.id) }
             }
-            Button("Send Text…", systemImage: "text.bubble") { showingSendText = true }
-                .disabled(!device.online)
-            AppLauncherMenu(device: device, sessions: sessions)
-            Button("Copy Mac Image…", systemImage: "photo") { showingImage = true }
-            Button("Android Notifications…", systemImage: "bell") { openWindow(id: "notifications", value: device.id) }
-            Toggle("Use ⌃⌥⌘V to Copy Mac Text to This Device", isOn: Binding(
-                get: { ClipboardShortcut.shared.deviceID == device.id },
-                set: { ClipboardShortcut.shared.choose($0 ? device.id : nil) }))
-            DeviceFilesActions(device: device, sessions: sessions)
-            OpenPasswordImportButton()
-            Divider()
-            Button("Mirror Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
+            if device.online {
+                Button("Save Screenshot…", systemImage: "camera") { saveScreenshot() }
+                    .disabled(!device.online || takingScreenshot)
+                if sessions.recording.contains(device.id) {
+                    Button("Stop Recording", systemImage: "stop.circle") { sessions.change(device, movie: nil) }
+                } else {
+                    Button("Record Screen…", systemImage: "record.circle") {
+                        if let url = destination(.mpeg4Movie, action: "Record") { sessions.change(device, movie: url) }
+                    }
+                    .disabled(!device.online)
+                }
+                Button("Send Text…", systemImage: "text.bubble") { showingSendText = true }
+                    .disabled(!device.online)
+                AppLauncherMenu(device: device, sessions: sessions)
+                Button("Copy Mac Image…", systemImage: "photo") { showingImage = true }
+                Button("Android Notifications…", systemImage: "bell") { openWindow(id: "notifications", value: device.id) }
+                Toggle("Use ⌃⌥⌘V to Copy Mac Text to This Device", isOn: Binding(
+                    get: { ClipboardShortcut.shared.deviceID == device.id },
+                    set: { ClipboardShortcut.shared.choose($0 ? device.id : nil) }))
+                DeviceFilesActions(device: device, sessions: sessions)
+                OpenPasswordImportButton()
+                Divider()
+                Button("Mirror Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
+            }
         } label: {
-            Image(systemName: sessions.recording.contains(device.id) ? "record.circle.fill" : "ellipsis.circle")
-                .foregroundStyle(sessions.recording.contains(device.id) ? Color.red : Color.secondary)
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(.secondary)
+                .frame(width: DeviceLibraryMetrics.actionTarget, height: DeviceLibraryMetrics.actionTarget)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Actions for " + device.name)
-        .help("Actions for " + device.name)
+        .accessibilityLabel("More actions for \(device.name)")
+        .help("More actions for \(device.name)")
         .sheet(isPresented: $showingImage) { ClipboardImageView(device: device) }
         .sheet(isPresented: $showingSendText) { SendTextView(device: device) }
         .sheet(isPresented: $showingSettings) { MirrorSettings(device: device, sessions: sessions) }

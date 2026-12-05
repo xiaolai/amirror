@@ -205,8 +205,9 @@ struct AmirrorApp: App {
     var body: some Scene {
         Window("Android Devices", id: "devices") {
             DevicePicker(sessions: delegate.sessions, catalog: delegate.catalog)
+                .background(DeviceLibraryWindowConfiguration())
         }
-        .defaultSize(width: MirrorMetrics.windowWidth, height: MirrorMetrics.windowHeight)
+        .defaultSize(width: DeviceLibraryMetrics.defaultWidth, height: DeviceLibraryMetrics.defaultHeight)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
@@ -276,152 +277,8 @@ private struct OpenDevicesButton: View {
     }
 }
 
-@MainActor
-private struct DevicePicker: View {
-    let sessions: MirrorSessions
-    let catalog: DeviceCatalog
-    @State private var selection: String?
-    @State private var connecting = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if catalog.devices.isEmpty && sessions.waitingDevices.isEmpty {
-                if !catalog.scanned {
-                    ProgressView("Looking for devices…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView {
-                        Label(catalog.scanError == nil ? "No devices connected" : "ADB unavailable",
-                              systemImage: "cable.connector")
-                    } description: {
-                        Text(catalog.scanError ?? "Connect an Android phone with USB debugging enabled, or connect it through wireless ADB.")
-                            .textSelection(.enabled)
-                    } actions: {
-                        Button("Connect a Device…") { connecting = true }
-                    }
-                }
-            } else {
-                List(selection: $selection) {
-                    if !sessions.waitingDevices.isEmpty {
-                        Section("Reconnecting") {
-                            ForEach(sessions.waitingDevices) { device in
-                                HStack {
-                                    Label(device.name, systemImage: "arrow.triangle.2.circlepath")
-                                    Spacer()
-                                    Button("Cancel") { sessions.stop(device.id) }
-                                }
-                            }
-                        }
-                    }
-                    deviceSection("Phones and tablets", catalog.devices.filter { $0.online && !$0.isEmulator })
-                    deviceSection("Emulators", catalog.devices.filter { $0.online && $0.isEmulator })
-                    deviceSection("Unavailable", catalog.devices.filter { !$0.online })
-                }
-                .listStyle(.inset)
-                .onKeyPress(.return) {
-                    guard let device = catalog.devices.first(where: { $0.id == selection }),
-                          device.online, catalog.scanError == nil else { return .ignored }
-                    if sessions.active.contains(device.id) { sessions.focus(device.id) }
-                    else { sessions.start(device) }
-                    return .handled
-                }
-                if let scanError = catalog.scanError {
-                    Divider()
-                    Text(scanError)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(MirrorMetrics.messageInset)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .frame(minWidth: MirrorMetrics.minimumWidth, minHeight: MirrorMetrics.minimumHeight)
-        .sheet(isPresented: $connecting) {
-            ConnectView { Task { await catalog.refresh() } }
-        }
-        .toolbar {
-            ToolbarItem {
-                OpenPasswordImportButton()
-                    .help("Import Apple passwords into your Google Account")
-            }
-            ToolbarItem {
-                Button { connecting = true } label: { Label("Connect Device", systemImage: "plus") }
-                    .help("Connect a device (⌘K)")
-                    .keyboardShortcut("k")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await catalog.refresh() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(width: MirrorMetrics.toolbarTarget, height: MirrorMetrics.toolbarTarget)
-                }
-                .help("Refresh devices (⌘R)")
-                .accessibilityLabel("Refresh devices")
-                .keyboardShortcut("r")
-                .disabled(catalog.isScanning)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func deviceSection(_ title: String, _ devices: [MirrorDevice]) -> some View {
-        if !devices.isEmpty {
-            Section(title) {
-                ForEach(devices, id: \.id) { device in
-                    let active = sessions.active.contains(device.id)
-                    HStack(spacing: MirrorMetrics.itemSpacing) {
-                        Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
-                            .font(.title2)
-                            .foregroundStyle(device.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                            .frame(width: MirrorMetrics.glyphWidth)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: MirrorMetrics.labelSpacing) {
-                            Text(device.name).font(.headline)
-                            Text(device.detail)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        .accessibilityElement(children: .combine)
-                        Spacer(minLength: MirrorMetrics.itemSpacing)
-                        if active {
-                            Button("Show") { sessions.focus(device.id) }
-                                .accessibilityLabel("Show \(device.name) mirror window")
-                            Button {
-                                sessions.stop(device.id)
-                            } label: {
-                                Text("Stop").frame(minWidth: MirrorMetrics.actionWidth)
-                            }
-                            .accessibilityLabel("Stop mirroring \(device.name)")
-                        } else if device.online {
-                            Button {
-                                selection = device.id
-                                sessions.start(device)
-                            } label: {
-                                Text("Mirror").frame(minWidth: MirrorMetrics.actionWidth)
-                            }
-                            .disabled(catalog.scanError != nil)
-                            .accessibilityLabel("Mirror \(device.name)")
-                        }
-                        if device.online {
-                            DeviceActions(device: device, sessions: sessions)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .padding(.vertical, MirrorMetrics.rowInset)
-                    .contentShape(Rectangle())
-                    .tag(device.id)
-                }
-            }
-        }
-    }
-
-}
-
 @MainActor @Observable
-private final class DeviceCatalog {
+final class DeviceCatalog {
     var devices: [MirrorDevice] = []
     var scanned = false
     var isScanning = false
