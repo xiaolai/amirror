@@ -3,7 +3,6 @@ import SwiftUI
 struct DevicePicker: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
-    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var libraryFocused: Bool
     @State private var selection: String?
     @State private var connecting = false
@@ -18,10 +17,7 @@ struct DevicePicker: View {
         }
         .frame(minWidth: DeviceLibraryMetrics.minimumWidth, maxWidth: .infinity,
                minHeight: DeviceLibraryMetrics.minimumHeight, maxHeight: .infinity)
-        .background {
-            Color.accentColor.opacity(DeviceLibraryMetrics.canvasTint)
-                .background(Color(nsColor: .windowBackgroundColor))
-        }
+        .background { DeviceLibraryMetrics.surfaceColor }
         .sheet(isPresented: $connecting) {
             ConnectView { Task { await catalog.refresh() } }
         }
@@ -219,19 +215,16 @@ struct DevicePicker: View {
         }
         .padding(DeviceLibraryMetrics.cardInset)
         .background {
-            shape.fill(Color(nsColor: .textBackgroundColor))
-                .overlay {
-                    if colorScheme == .dark {
-                        shape.fill(.primary.opacity(DeviceLibraryMetrics.darkCardLift))
-                    }
-                }
+            shape.fill(DeviceLibraryMetrics.surfaceColor)
+                .shadow(color: .black.opacity(DeviceLibraryMetrics.cardShadowOpacity),
+                        radius: DeviceLibraryMetrics.cardShadowRadius, y: DeviceLibraryMetrics.cardShadowOffset)
         }
         .overlay {
-            let selected = selection == device.id
-            shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(DeviceLibraryMetrics.cardOutline),
-                               lineWidth: selected ? DeviceLibraryMetrics.selectionStroke : 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if selection == device.id {
+                shape.strokeBorder(Color.accentColor, lineWidth: DeviceLibraryMetrics.selectionStroke)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .contentShape(shape)
         .onTapGesture { selectDevice(device.id) }
