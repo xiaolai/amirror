@@ -4,9 +4,9 @@ Mirror and control Android devices from your Mac. Give each phone or emulator it
 
 ## Demo
 
-See amirror open an Android app in its own Mac window, type Chinese with macOS Pinyin, transfer a file, and capture the Android screen.
+See amirror 1.6.11 open a mirror from the keyboard, use **Mac Controls**, type Chinese with macOS Pinyin, and move files between Android and the Mac.
 
-https://github.com/user-attachments/assets/5ec4f1cb-eb25-411c-9463-0c96698b7cc1
+https://github.com/user-attachments/assets/cdc4dc39-4b18-4fee-98c8-5be8be6b2e2e
 
 <details>
 <summary>Animated preview</summary>
@@ -15,9 +15,9 @@ https://github.com/user-attachments/assets/5ec4f1cb-eb25-411c-9463-0c96698b7cc1
 
 </details>
 
-[Watch the 50-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Browse all screenshots and steps](docs/demo/)
+[Watch the 40-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
 
-<img src="docs/demo/device-library.png" width="139" alt="amirror device library with a connected Android emulator"> <img src="docs/demo/mac-input-pinyin.png" width="137" alt="Android note with Chinese text entered through macOS Simplified Pinyin"> <img src="docs/demo/separate-app.png" width="328" alt="Android notes app in its own Mac window">
+<img src="docs/demo/device-library.png" width="155" alt="A connected Android device selected in amirror’s Devices window"> <img src="docs/demo/mac-controls.png" width="145" alt="Mac Controls menu with navigation, volume, power, and keyboard commands"> <img src="docs/demo/mac-input-pinyin.png" width="172" alt="An Android editor displaying Chinese text entered with macOS Simplified Pinyin">
 
 ## Install
 

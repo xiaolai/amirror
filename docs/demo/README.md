@@ -1,83 +1,64 @@
 # amirror feature walkthrough
 
-The walkthrough uses amirror 1.6.10 on macOS with an Android emulator and sample data. For installation and device setup, see the [amirror user guide](../guide.md).
+The Remotion walkthrough shows amirror 1.6.11 on macOS with an isolated Android emulator and sample data. [Watch or download the walkthrough (MP4)](amirror-walkthrough.mp4?raw=true). For setup, see the [amirror user guide](../guide.md).
 
-The Remotion walkthrough uses real screen recordings and on-screen captions. [Watch or download the 50-second walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
-
-| Time | Feature |
+| Time | In the walkthrough |
 | --- | --- |
-| 0:00 | Device library |
-| 0:03 | Full-device mirror and Android navigation |
-| 0:08 | Mirror Settings |
-| 0:12 | Phone frame |
-| 0:14 | Send Text and paste into Android |
-| 0:20.5 | Mac keyboard input |
-| 0:24.5 | Inline Simplified Pinyin |
-| 0:32 | App Browser |
-| 0:35.5 | Separate app window |
-| 0:38.5 | Transfer an Android file to the Mac |
-| 0:44 | Export an Android screenshot |
-| 0:46 | Record the Android screen |
+| 0:00 | Open a mirror with Return |
+| 0:05 | Mac Controls |
+| 0:11 | Type Chinese with macOS Pinyin |
+| 0:18.5 | Change settings for an open mirror |
+| 0:24.5 | Open an Android app in a separate window |
+| 0:29.5 | Send a file to Android |
+| 0:34.5 | Save a file to the Mac |
 
-## Open a mirror
+## Open and control a mirror from the keyboard
 
-In **Devices**, click the mirror icon on a connected device card. The **…** menu opens device actions. Use **Mirror Settings** to choose a frame, display, video quality and frame rate, or to change clipboard, audio and reconnection settings.
+In **Devices**, use the Up and Down arrow keys to select a connected device and press Return to open or show its mirror. The device card also has a **Mirror** button and a **…** menu for device actions.
 
-<img src="device-library.png" width="216" alt="Connected Android emulator in the amirror device library"> <img src="mirror-settings.png" width="470" alt="Mirror Settings sheet with device frame, display, video, clipboard, audio and recovery settings">
+Press **⇧⌘K** in a full-device mirror to open **Mac Controls**. Use the arrow keys and Return to choose a command, or press Escape to dismiss the menu. Volume and power are available with the phone frame hidden. Choose **Keyboard → Focus Android Display** to return keyboard input to Android. In a separate app window, **⇧⌘K** opens the **Keyboard** menu directly.
 
-Use **Back**, **Home**, **Recent Apps** and **All Apps** in the mirror toolbar to navigate Android. **Phone Frame** adds a frame with volume and power controls. The frame toggle can appear in the toolbar overflow.
+The mirror toolbar also offers **Back**, **Home**, **Recent Apps**, and, on compatible launchers, **All Apps**. Turn on **Phone Frame** to show volume and power controls on the frame.
 
-<img src="mirror-toolbar.png" width="244" alt="amirror toolbar above the Android Recent Apps screen"> <img src="phone-frame.png" width="265" alt="Android mirror with the optional phone frame and its side controls visible">
+## Type Chinese with macOS Pinyin
 
-## Type and paste from macOS
+Choose **Mac Input** from the mirror’s **Keyboard** menu. Switch macOS to **Simplified Pinyin**, click an Android text field, type `zhongwen`, and press Space to commit `中文`. amirror uses the Android clipboard to paste the committed text. For apps that need physical key events, choose **Android Keys**.
 
-Click a text field in the mirror and type from your Mac. The mirror's **Keyboard** menu has **Mac Input** for macOS input sources and **Android Keys** for apps that use physical key events. Look in the toolbar overflow if the keyboard control is hidden.
+To paste text from the Mac through **Devices**, focus an Android text field, choose **Send Text…** in the device’s **…** menu, and select **Also paste into the focused Android field** before clicking **Copy and Paste**.
 
-To send text from the device library, open **Send Text…** from the device actions menu. With an Android text field already focused, select **Also paste into the focused Android field** and click **Copy and Paste**. The screenshots show the text on the Mac, the pasted result, and a second line typed from the Mac keyboard.
+## Move files between Android and the Mac
 
-<img src="send-text.png" width="260" alt="Send Text sheet with the sample text and Copy and Paste button"> <img src="pasted-text.png" width="190" alt="Android note with the pasted line Copied from Mac"> <img src="mac-input.png" width="190" alt="Android note with a second line typed from the Mac keyboard">
+Choose **Transfer Files** in the device’s **…** menu, open a folder such as **Downloads**, and use **Send Files…** to select files from the Mac. To retrieve a file, select it and click **Save to Mac…**. The **Files** window reports the status of each item. After a download, **Show in Finder** opens the destination.
 
-For the Pinyin demo, choose **Simplified Pinyin** on the Mac, click the Android editor in **Mac Input** mode, type `zhongwen`, and press Space to select `中文`. The committed text appears inline in the Android note.
+<img src="file-transfer.png" width="570" alt="amirror’s Files window for the connected Android device">
 
-<img src="mac-input-pinyin.png" width="244" alt="Android note displaying the Chinese text 中文 committed from macOS Simplified Pinyin">
+## Change settings on an open mirror
 
-## Open one Android app in its own window
+Choose **Mirror Settings** in the device’s **…** menu to adjust the display, phone frame, video quality, frame rate, clipboard sync, audio, or reconnection. When a change needs to restart an active mirror, the confirmation reads **Apply and Reopen Mirror**. Separate app windows stay open. If recording is in progress, changes to video or frame settings take effect when the mirror reopens after recording.
 
-In the device actions menu, choose **Apps on [device] → Browse Apps…**. Search for the app, select it, and click **Separate Window**. The demo opens the sample notes app on a virtual display while the full-device mirror remains open. Use **Open on Phone** to open the app in the full-device mirror.
+<img src="mirror-settings.png" width="500" alt="Mirror Settings showing when the current Android mirror will reopen">
 
-<img src="app-browser.png" width="345" alt="App Browser with Demo Notes selected and Separate Window available"> <img src="separate-app.png" width="330" alt="Demo Notes running on its own Android display in a Mac window">
+## Open a separate Android app window
 
-## Save a file from Android
-
-Open **Transfer Files** from the device actions menu. Pick a folder such as Downloads, select a file, and choose **Save to Mac…**. When the transfer completes, **Show in Finder** opens the destination. The downloaded sample file matched the Android copy byte for byte.
-
-<img src="file-transfer.png" width="540" alt="Transfer Files window confirming that Weekend-notes.txt was saved to the Mac">
+Choose **Apps on [device] → Browse Apps…**, select an app, then click **Separate Window**. On a device that supports virtual displays, the Android app opens in its own Mac window. Choose **Open on Phone** to open it on the device’s main display.
 
 ## Capture the Android screen
 
-From the device actions menu, choose **Save Screenshot…** for a PNG. Choose **Record Screen…** to start an Android screen recording, then **Stop Recording** to finalize the MP4. The sample below is the screenshot exported by amirror. [Download the sample Android screen recording (silent MP4)](android-recording.mp4?raw=true).
-
-<img src="android-screenshot.png" width="270" alt="Android launcher as captured by the built-in Save Screenshot command">
+Choose **Save Screenshot…** from the device’s **…** menu to export a PNG. Choose **Record Screen…** to start a recording and **Stop Recording** to finalize the MP4.
 
 ## Try more features
 
-The walkthrough was captured on an emulator. Try USB authorization, Wi-Fi pairing, foldable or external displays, and phone screen and audio controls on supported Android hardware. The table also includes app features you can try separately.
-
 | Feature | How to try it |
 | --- | --- |
-| USB authorization | Enable USB debugging, unlock the phone, plug in a data-capable cable, and approve the Mac on Android. Choose **Mirror** in amirror. |
-| Wi-Fi pairing | Press **⌘K** and open **Wireless debugging** on Android 11 or later. Pair with the QR code or the six-digit code. |
-| Foldable and external displays | Open **Mirror Settings** and choose **Follow active screen** or a specific display. Use a supported foldable or attach an external display. |
-| Phone screen and audio | Use **Phone Screen Off / On** in the mirror toolbar. To extend the idle timeout or forward audio, use **Mirror Settings** and reconnect. Confirm behavior on your phone and in the Android app you intend to use. |
-| Multiple devices and reconnection | Open a mirror for each connected device and switch between them from the amirror menu bar icon. Enable **Reconnect after a connection loss** in **Mirror Settings** to reopen a mirror when that device returns. |
-| Notification forwarding and replies | Open **Android Notifications…** from the device actions menu. Follow the Android 12+ companion setup and select an app that can post a replyable notification. [Notification setup](../notifications.md) |
-| Image clipboard | Choose **Copy Mac Image…** and approve the Android 10+ helper. Paste into an Android app that accepts images. |
-| Password import | Open **Import Passwords…** with dedicated test accounts and follow the Apple Passwords export and Google Password Manager import steps. [Password import guide](../guide.md#import-apple-passwords-on-android) |
-| App updates | Choose **Check for Updates…** in the amirror menu. Sparkle updates the direct download. Homebrew installations update with `brew upgrade --cask xiaolai/tap/amirror`. |
+| USB or Wi-Fi | Enable USB debugging and approve the Mac on Android. For Wi-Fi on Android 11 or later, press **⌘K** and pair from Android’s **Wireless debugging** settings. |
+| Foldable and external displays | Use **Mirror Settings** to follow the active screen or select a specific display. |
+| Multiple devices | Open a mirror for each device and switch between them from the amirror menu bar icon. Enable **Reconnect after a connection loss** per device. |
+| Notifications and replies | Choose **Android Notifications…** for the device and follow the [companion setup](../notifications.md). |
+| Image clipboard | Choose **Copy Mac Image…**, approve the Android 10+ helper, then paste in an Android app that accepts images. |
 
 ## Rebuild the video
 
-The [Remotion project](remotion/) includes the composition and its source clips. With Node.js 22 or later, npm and FFmpeg installed, run these commands from the repository root to regenerate the walkthrough MP4 and the 10-second README preview GIF.
+The [Remotion project](remotion/) includes the composition and its source clips. With Node.js 22 or later, npm, and FFmpeg installed, run these commands from the repository root to regenerate the walkthrough MP4 and the README preview GIF.
 
 ```sh
 cd docs/demo/remotion

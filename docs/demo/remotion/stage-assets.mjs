@@ -5,10 +5,11 @@ await mkdir(output, {recursive: true});
 
 const reusedAssets = [
   'device-library.png',
-  'phone-frame.png',
-  'pasted-text.png',
-  'android-screenshot.png',
-  'android-recording.mp4',
+  'mac-controls.png',
+  'mac-input-pinyin.png',
+  'mirror-settings.png',
+  'separate-app.png',
+  'files-send.png',
 ];
 await Promise.all([
   cp(new URL('./public/clips/', import.meta.url), new URL('clips/', output), {recursive: true}),

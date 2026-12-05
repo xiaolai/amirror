@@ -22,111 +22,63 @@ type Scene = {
   asset: string;
   duration: number;
   start?: number;
+  end?: {after: number; asset: string};
 };
 
 const scenes = {
-  library: {
-    title: 'Device Library',
-    detail: 'Pick an Android device to mirror.',
+  devices: {
+    title: 'Open a mirror',
+    detail: 'Use ↑ and ↓ to select a device. Press Return to open its mirror.',
     asset: 'device-library.png',
-    duration: 3,
-  },
-  mirror: {
-    title: 'Mirror Android',
-    detail: 'Navigate the device from the Mac toolbar.',
-    asset: 'clips/07-android-toolbar.mp4',
-    start: 3.5,
     duration: 5,
   },
-  settings: {
-    title: 'Mirror Settings',
-    detail: 'Choose how the mirrored device appears.',
-    asset: 'clips/02-mirror-settings.mp4',
-    start: 0.6,
-    duration: 4,
-  },
-  frame: {
-    title: 'Phone Frame',
-    detail: 'Show a device frame with physical-style controls.',
-    asset: 'phone-frame.png',
-    duration: 2,
-  },
-  sendText: {
-    title: 'Send Text',
-    detail: 'Paste text from the Mac into the focused Android field.',
-    asset: 'clips/04-copy-and-paste.mp4',
-    start: 1.5,
-    duration: 4.5,
-  },
-  pasted: {
-    title: 'Pasted on Android',
-    detail: 'The sample text appears in the Android note.',
-    asset: 'pasted-text.png',
-    duration: 2,
-  },
-  keyboard: {
-    title: 'Mac keyboard',
-    detail: 'Type directly into the Android app.',
-    asset: 'clips/03-full-device-typing.mp4',
-    start: 3.5,
-    duration: 4,
+  controls: {
+    title: 'Mac Controls',
+    detail: 'Press ⇧⌘K for volume, power, and keyboard controls.',
+    asset: 'mac-controls.png',
+    duration: 6,
   },
   pinyin: {
-    title: 'Simplified Pinyin',
-    detail: 'Compose on macOS and commit 中文 directly into the Android note.',
-    asset: 'clips/09-mac-input-pinyin.mp4',
-    start: 0.5,
+    title: 'Type with Pinyin',
+    detail: 'Type zhongwen with macOS Simplified Pinyin. Press Space to commit 中文.',
+    asset: 'clips/pinyin.mp4',
+    start: 0.25,
+    end: {after: 2.25, asset: 'mac-input-pinyin.png'},
     duration: 7.5,
   },
-  browseApps: {
-    title: 'Browse Apps',
-    detail: 'Find an Android app and choose Separate Window.',
-    asset: 'clips/05-app-browser.mp4',
-    start: 0.8,
-    duration: 3.5,
+  settings: {
+    title: 'Change mirror settings',
+    detail: 'Apply and Reopen Mirror restarts the full-device mirror. Separate app windows stay open.',
+    asset: 'mirror-settings.png',
+    duration: 6,
   },
-  separateWindow: {
-    title: 'Separate Window',
-    detail: 'Open an Android app in its own Mac window when the device supports virtual displays.',
-    asset: 'clips/05-separate-app.mp4',
-    start: 1.8,
-    duration: 3,
+  separate: {
+    title: 'Open an app window',
+    detail: 'Choose Separate Window in Browse Apps to give an Android app its own Mac window.',
+    asset: 'separate-app.png',
+    duration: 5,
   },
-  transfer: {
-    title: 'Transfer Files',
-    detail: 'Select a file on Android and choose Save to Mac.',
-    asset: 'clips/06-transfer-files.mp4',
-    start: 0,
-    duration: 3,
+  upload: {
+    title: 'Send files',
+    detail: 'In Transfer Files, open the Android folder and choose Send Files.',
+    asset: 'files-send.png',
+    duration: 5,
   },
-  saved: {
-    title: 'Saved to Mac',
-    detail: 'The transfer finishes and the file is ready to reveal in Finder.',
-    asset: 'clips/06-file-saved.mp4',
-    start: 0,
-    duration: 2.5,
-  },
-  screenshot: {
-    title: 'Save Screenshot',
-    detail: 'amirror exported this PNG from the Android screen.',
-    asset: 'android-screenshot.png',
-    duration: 2,
-  },
-  recording: {
-    title: 'Record Screen',
-    detail: 'An excerpt from the MP4 recorded on Android through amirror.',
-    asset: 'android-recording.mp4',
-    start: 11.5,
-    duration: 4,
+  download: {
+    title: 'Save to Mac',
+    detail: 'Select an Android file. When it arrives, Show in Finder opens the destination.',
+    asset: 'clips/files.mp4',
+    start: 0.75,
+    duration: 5.5,
   },
 } satisfies Record<string, Scene>;
 
 const walkthrough = Object.values(scenes);
 const preview: Scene[] = [
-  {...scenes.mirror, start: 5, duration: 2.5},
-  {...scenes.pinyin, start: 5.5, duration: 2.5},
-  {...scenes.separateWindow, duration: 2.5},
-  {...scenes.transfer, duration: 2.5},
+  {...scenes.devices, duration: 2.5},
+  {...scenes.controls, duration: 2.5},
+  {...scenes.pinyin, asset: 'mac-input-pinyin.png', start: undefined, end: undefined, duration: 2.5},
+  {...scenes.download, start: 2.8, duration: 2.5},
 ];
 
 const enclosure: React.CSSProperties = {
@@ -141,12 +93,13 @@ const enclosure: React.CSSProperties = {
 function Chapter({scene}: {scene: Scene}) {
   const frame = useCurrentFrame();
   const lift = interpolate(frame, [0, 9], [10, 0], {extrapolateRight: 'clamp'});
-  const source = staticFile(scene.asset);
+  const endAsset = scene.end && frame >= frames(scene.end.after) ? scene.end.asset : undefined;
+  const source = staticFile(endAsset ?? scene.asset);
 
   return (
     <AbsoluteFill>
       <div style={{position: 'absolute', left: 64, top: 54, fontSize: 29, fontWeight: 700}}>
-        amirror
+        amirror 1.6.11
       </div>
       <div style={{
         position: 'absolute', left: 64, top: 148, bottom: 140, width: 345,
@@ -154,7 +107,7 @@ function Chapter({scene}: {scene: Scene}) {
         transform: `translateY(${lift}px)`,
       }}>
         <div style={{width: 36, height: 4, background: '#a9a4ff', borderRadius: 2, marginBottom: 24}} />
-        <h1 style={{fontSize: 62, lineHeight: 0.99, letterSpacing: -2.6, margin: '0 0 25px'}}>
+        <h1 style={{fontSize: 60, lineHeight: 0.99, letterSpacing: -2.6, margin: '0 0 25px'}}>
           {scene.title}
         </h1>
         <p style={{fontSize: 25, lineHeight: 1.35, color: '#c9cfe4', margin: 0}}>{scene.detail}</p>
@@ -164,7 +117,7 @@ function Chapter({scene}: {scene: Scene}) {
         border: '1px solid #3d4569', borderRadius: 26, background: '#202644',
         display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 24,
       }}>
-        {scene.start === undefined
+        {scene.start === undefined || endAsset
           ? <Img src={source} style={enclosure} />
           : <Video src={source} trimBefore={frames(scene.start)} muted style={enclosure} />}
       </div>
