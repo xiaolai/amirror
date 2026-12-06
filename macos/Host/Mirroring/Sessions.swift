@@ -505,9 +505,11 @@ final class MirrorSessions {
     }
 
     private func finishBackend(_ id: String, _ child: Process) {
+        let transport = transports[id]
+        // Stop frame delivery even if the child exited and its callback is still queued.
+        transport?.finishInput()
         guard child.isRunning else { return }
-        guard let transport = transports[id] else { child.interrupt(); return }
-        transport.finishInput()
+        guard transport != nil else { child.interrupt(); return }
         // The child may still be connecting and has not started reading its socket.
         Task { [weak self, weak child] in
             do { try await Task.sleep(for: .seconds(1)) } catch { return }

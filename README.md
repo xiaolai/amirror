@@ -30,6 +30,8 @@ You can also [download the signed Mac app](https://github.com/xiaolai/amirror/re
 
 Use this route without Android developer options or USB debugging. [See Helper setup, permissions, and troubleshooting.](docs/guide.md#connect-with-amirror-helper)
 
+Starting with 1.7.1, you can switch an existing ADB mirror to Helper from the device’s **Use Android Helper…** action. Scan the code on that device and approve screen sharing to keep mirroring in the same Mac window. Choose **Switch to ADB** in **Mac Controls** to return to an authorized ADB connection.
+
 ## Connect with ADB over USB or Wi-Fi
 
 For USB, enable **Developer options → USB debugging** on Android. Plug in the phone, unlock it, approve the Mac, and click **Mirror**.
