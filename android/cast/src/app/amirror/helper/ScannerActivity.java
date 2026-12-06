@@ -2,8 +2,13 @@ package app.amirror.helper;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
@@ -13,6 +18,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Bundle;
@@ -20,8 +26,10 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Size;
+import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -52,28 +60,52 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
     private volatile int generation;
     private Size previewSize;
     private int sensorRotation;
+    private DisplayManager displays;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { }
+        @Override public void onDisplayRemoved(int id) { }
+        @Override public void onDisplayChanged(int id) {
+            if (preview.getDisplay() != null && preview.getDisplay().getDisplayId() == id) {
+                fitPreview();
+            }
+        }
+    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         cameraThread = new HandlerThread("amirror QR scanner");
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
+        displays = getSystemService(DisplayManager.class);
         FrameLayout safe = new FrameLayout(this);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(16), dp(16), dp(16), dp(12));
+        column.setPadding(dp(16), dp(4), dp(16), dp(12));
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setTextAppearance(android.R.style.TextAppearance_Material_Title);
+        title.setAccessibilityHeading(true);
+        title.setText(R.string.scan_title);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(ScreenLayout.button(this, R.string.close_scanner, v -> finish()));
+        column.addView(header);
         instructions = new TextView(this);
-        instructions.setTextSize(16);
+        instructions.setTextAppearance(android.R.style.TextAppearance_Material_Body1);
+        instructions.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         instructions.setText(R.string.scan_instructions);
         column.addView(instructions);
+
+        FrameLayout finder = new FrameLayout(this);
+        finder.setBackgroundColor(Color.BLACK);
         preview = new TextureView(this);
         preview.setSurfaceTextureListener(this);
+        finder.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        finder.addView(new Viewfinder(), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams cameraView = new LinearLayout.LayoutParams(-1, 0, 1);
         cameraView.topMargin = dp(12);
-        cameraView.bottomMargin = dp(8);
-        column.addView(preview, cameraView);
-        column.addView(ScreenLayout.button(this, R.string.cancel, v -> finish()));
-        safe.addView(column);
+        column.addView(finder, cameraView);
+        safe.addView(column, new FrameLayout.LayoutParams(-1, -1));
         ScreenLayout.safeArea(this, safe);
         setContentView(safe);
     }
@@ -81,6 +113,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        displays.registerDisplayListener(displayListener, new Handler(getMainLooper()));
         if (preview.isAvailable()) {
             open(preview.getSurfaceTexture());
         }
@@ -88,8 +121,17 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
 
     @Override protected void onPause() {
         resumed = false;
+        displays.unregisterDisplayListener(displayListener);
         close();
         super.onPause();
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // A fold can change camera characteristics even when display rotation stays the same.
+        if (resumed && preview.isAvailable()) {
+            open(preview.getSurfaceTexture());
+        }
     }
 
     @Override protected void onDestroy() {
@@ -120,6 +162,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
     }
 
     private void open(SurfaceTexture texture) {
+        accepted = false;
         int ticket = ++generation;
         cameraHandler.post(() -> {
             closeCamera();
@@ -233,20 +276,16 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         }
         int width = preview.getWidth();
         int height = preview.getHeight();
-        int relative = (sensorRotation - preview.getDisplay().getRotation() * 90 + 360) % 360;
+        PreviewGeometry frame = new PreviewGeometry(width, height, previewSize.getWidth(),
+                previewSize.getHeight(), sensorRotation, preview.getDisplay().getRotation() * 90);
         float cx = width / 2f;
         float cy = height / 2f;
-        float frameWidth = previewSize.getWidth();
-        float frameHeight = previewSize.getHeight();
-        boolean quarterTurn = relative % 180 == 90;
-        float scale = Math.min(width / (quarterTurn ? frameHeight : frameWidth),
-                height / (quarterTurn ? frameWidth : frameHeight));
         Matrix transform = new Matrix();
         transform.setRectToRect(new RectF(0, 0, width, height),
-                new RectF(cx - frameWidth * scale / 2, cy - frameHeight * scale / 2,
-                        cx + frameWidth * scale / 2, cy + frameHeight * scale / 2),
+                new RectF(cx - frame.width / 2, cy - frame.height / 2,
+                        cx + frame.width / 2, cy + frame.height / 2),
                 Matrix.ScaleToFit.FILL);
-        transform.postRotate(relative, cx, cy);
+        transform.postRotate(frame.rotation, cx, cy);
         preview.setTransform(transform);
     }
 
@@ -276,27 +315,72 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
             PlanarYUVLuminanceSource pixels = new PlanarYUVLuminanceSource(
                     luminance, width, height, 0, 0, width, height, false);
             String qr = decoder.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
-            if (Pairing.parse(qr) == null) {
-                runOnUiThread(() -> {
-                    if (valid(ticket)) {
-                        instructions.setText(R.string.qr_invalid);
-                    }
-                });
-                return;
-            }
-            accepted = true;
-            runOnUiThread(() -> {
-                if (ticket == generation && !isFinishing()) {
-                    setResult(RESULT_OK, new Intent().putExtra(QR, qr));
-                    finish();
-                } else {
-                    accepted = false;
-                }
-            });
+            Pairing.Scan result = Pairing.identify(qr);
+            runOnUiThread(() -> handleScan(qr, result, ticket));
         } catch (ReaderException | IllegalStateException ignored) {
             // A frame can lack a QR code or arrive just as its image reader closes.
         } finally {
             decoder.reset();
+        }
+    }
+
+    private void handleScan(String qr, Pairing.Scan result, int ticket) {
+        if (!valid(ticket) || isFinishing()) {
+            return;
+        }
+        int feedback;
+        switch (result) {
+            case HELPER:
+                accepted = true;
+                setResult(RESULT_OK, new Intent().putExtra(QR, qr));
+                finish();
+                return;
+            case WIRELESS_DEBUGGING: feedback = R.string.qr_wireless_debugging; break;
+            case UNSUPPORTED_HELPER: feedback = R.string.qr_unsupported; break;
+            default: feedback = R.string.qr_invalid;
+        }
+        if (!getText(feedback).equals(instructions.getText())) {
+            instructions.setText(feedback);
+        }
+    }
+
+    private final class Viewfinder extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path corners = new Path();
+
+        Viewfinder() {
+            super(ScannerActivity.this);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            float side = Math.min(Math.min(width, height) * 0.72f, dp(320));
+            float left = (width - side) / 2, top = (height - side) / 2;
+            float right = left + side, bottom = top + side;
+            float arm = Math.min(side / 4, dp(24));
+            corners.reset();
+            corner(left, top, arm, arm);
+            corner(right, top, -arm, arm);
+            corner(left, bottom, arm, -arm);
+            corner(right, bottom, -arm, -arm);
+        }
+
+        private void corner(float x, float y, float horizontal, float vertical) {
+            corners.moveTo(x, y + vertical);
+            corners.lineTo(x, y);
+            corners.lineTo(x + horizontal, y);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            paint.setColor(Color.BLACK);
+            paint.setStrokeWidth(dp(5));
+            canvas.drawPath(corners, paint);
+            paint.setColor(Color.WHITE);
+            paint.setStrokeWidth(dp(2));
+            canvas.drawPath(corners, paint);
         }
     }
 

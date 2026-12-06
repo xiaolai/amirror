@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +24,8 @@ public final class MainActivity extends Activity {
     private static final int CAMERA = 1;
     private static final int SCAN = 2;
     private static final int PROJECT = 3;
+    // Mac codes are valid for at most two minutes. The scan time is an upper bound.
+    private static final long PAIRING_LIFETIME_MS = 120_000;
     private Form form;
     private LinearLayout content;
     private int renderedStatus;
@@ -31,7 +34,7 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             int status = CastService.status();
             boolean controls = ControlService.isAvailable();
-            if (renderedStatus != status || renderedControls != controls) {
+            if (renderedStatus != status || renderedControls != controls || pairingExpired()) {
                 render();
             }
             content.postDelayed(this, 350);
@@ -40,6 +43,7 @@ public final class MainActivity extends Activity {
 
     private static final class Form {
         String qr;
+        long scannedAt;
         boolean controls;
         boolean asking;
         int message;
@@ -86,6 +90,11 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        if (pairingExpired()) {
+            form.qr = null;
+            form.controls = false;
+            form.message = R.string.pairing_expired;
+        }
         renderedStatus = CastService.status();
         renderedControls = ControlService.isAvailable();
         content.removeAllViews();
@@ -191,6 +200,10 @@ public final class MainActivity extends Activity {
     }
 
     private void requestProjection() {
+        if (pairingExpired()) {
+            render();
+            return;
+        }
         if (form.asking || form.qr == null || CastService.isRunning()) {
             return;
         }
@@ -227,6 +240,7 @@ public final class MainActivity extends Activity {
                 String qr = data.getStringExtra(ScannerActivity.QR);
                 if (result == RESULT_OK && Pairing.parse(qr) != null) {
                     form.qr = qr;
+                    form.scannedAt = SystemClock.elapsedRealtime();
                     form.controls = false;
                 } else if (data.getBooleanExtra(ScannerActivity.CAMERA_FAILED, false)) {
                     form.message = R.string.camera_error;
@@ -234,7 +248,7 @@ public final class MainActivity extends Activity {
             }
         } else if (request == PROJECT) {
             form.asking = false;
-            if (result == RESULT_OK && data != null && form.qr != null) {
+            if (result == RESULT_OK && data != null && form.qr != null && !pairingExpired()) {
                 Intent start = new Intent(this, CastService.class)
                         .putExtra(CastService.CONSENT, data)
                         .putExtra(CastService.PAIRING, form.qr)
@@ -251,6 +265,10 @@ public final class MainActivity extends Activity {
             }
         }
         render();
+    }
+
+    private boolean pairingExpired() {
+        return form.qr != null && SystemClock.elapsedRealtime() - form.scannedAt >= PAIRING_LIFETIME_MS;
     }
 
     private void cancelPairing() {

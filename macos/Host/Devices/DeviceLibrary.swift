@@ -71,7 +71,7 @@ struct DevicePicker: View {
                         }
                     } actions: {
                         OpenCastButton()
-                        Button("Connect Device…") { connecting = true }
+                        Button("Connect with ADB…") { connecting = true }
                     }
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }

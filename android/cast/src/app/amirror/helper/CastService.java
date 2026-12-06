@@ -221,7 +221,8 @@ public final class CastService extends Service {
                     DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
                     out.write(pairing.token);
                     out.flush();
-                    if (in.readUnsignedByte() != 1 || !alive.get()) {
+                    if (in.read() != 1 || !alive.get()) {
+                        finalStatus = R.string.pairing_rejected;
                         return;
                     }
                     finalStatus = R.string.connection_ended;

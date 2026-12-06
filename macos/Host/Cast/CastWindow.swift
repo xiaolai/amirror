@@ -4,12 +4,14 @@ import Observation
 import SwiftUI
 
 struct OpenCastButton: View {
+    var onOpen: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button("Connect with Android Helper…", systemImage: "qrcode.viewfinder") {
             NSApp.activate()
             openWindow(id: "android-helper")
+            onOpen()
         }
     }
 }
@@ -45,7 +47,7 @@ struct CastWindow: View {
             Text("Connect with amirror Helper")
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
-            Text("Connect your Mac and Android phone to the same network. Open amirror Helper on the phone, scan the code here, and approve screen sharing on Android.")
+            Text("Connect both devices to the same network. Click Show Pairing Code, then scan it in the amirror Helper app on Android and approve screen sharing.")
                 .fixedSize(horizontal: false, vertical: true)
 
             if addresses.count > 1 {

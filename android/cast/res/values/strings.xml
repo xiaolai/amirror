@@ -1,13 +1,18 @@
 <resources>
     <string name="app_name">amirror Helper</string>
-    <string name="intro">Choose “Connect with Android Helper…” and “Show Pairing Code” in amirror on your Mac, then scan the code here.</string>
-    <string name="scan">Scan Mac QR code</string>
-    <string name="scan_instructions">Point your camera at the QR code in amirror.</string>
+    <string name="intro">In amirror on your Mac, choose “Connect with Android Helper…” and “Show Pairing Code”. You need a Mac version with Android Helper support.</string>
+    <string name="scan">Scan pairing code</string>
+    <string name="scan_title">Pair with your Mac</string>
+    <string name="scan_instructions">Point the camera at the “Show Pairing Code” QR in amirror’s Android Helper window on your Mac.</string>
+    <string name="close_scanner">Close</string>
     <string name="cancel">Cancel</string>
     <string name="camera_permission">Allow camera access to scan the Mac’s QR code.</string>
     <string name="camera_error">Couldn’t open the camera. Close other camera apps and try again.</string>
-    <string name="qr_invalid">That QR code isn’t an amirror pairing code.</string>
-    <string name="ready_to_share">Mac found. Choose whether to allow controls, then confirm screen sharing in Android.</string>
+    <string name="qr_wireless_debugging">That’s a Wireless debugging QR. In amirror on your Mac, open “Connect with Android Helper…” and scan the QR from “Show Pairing Code”.</string>
+    <string name="qr_unsupported">This amirror code couldn’t be read as a pairing code. Show a fresh code on the Mac and scan it here.</string>
+    <string name="qr_invalid">Use the QR from “Show Pairing Code” in the Mac’s Android Helper window. You can keep scanning.</string>
+    <string name="ready_to_share">Pairing code scanned. Choose whether to allow controls, then confirm screen sharing in Android.</string>
+    <string name="pairing_expired">This pairing code has expired. Show a fresh code on the Mac and scan it here.</string>
     <string name="share">Share screen</string>
     <string name="cancel_pairing">Cancel pairing</string>
     <string name="control_title">amirror remote controls</string>
@@ -22,7 +27,8 @@
     <string name="connecting">Connecting to your Mac…</string>
     <string name="connected_view">Sharing your screen with amirror.</string>
     <string name="connected_control">Sharing your screen with controls enabled.</string>
-    <string name="connection_error">Couldn’t pair with the Mac. Check Wi-Fi and scan a fresh QR code.</string>
+    <string name="connection_error">Couldn’t connect to the Mac. Check that both devices can reach each other and that the Android Helper window still shows a pairing code.</string>
+    <string name="pairing_rejected">The Mac didn’t accept this pairing code. It may have expired or already been used. Show a fresh code and scan again.</string>
     <string name="connection_ended">Screen sharing ended. Scan a new QR code to share again.</string>
     <string name="notification_channel">Screen sharing</string>
     <string name="stop">Stop sharing</string>

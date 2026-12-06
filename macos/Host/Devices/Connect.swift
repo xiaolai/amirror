@@ -38,7 +38,7 @@ enum ConnectMethod: String, CaseIterable {
 
     var title: Text {
         switch self {
-        case .qr: Text("Scan QR")
+        case .qr: Text("ADB QR")
         case .nearby: Text("Nearby")
         case .usb: Text("USB")
         case .pair: Text("Pair with code")
@@ -233,6 +233,11 @@ struct ConnectView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
             Text("Connect a device").font(.title2.bold())
+            OpenCastButton { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .disabled(attempting)
+            Divider()
+            Text("Android debugging (ADB)").font(.headline)
             ViewThatFits(in: .horizontal) {
                 methodPicker
                     .pickerStyle(.segmented)
@@ -250,7 +255,7 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
                     switch method {
                     case .qr:
-                        Text("On Android 11 or later, open Developer options → Wireless debugging → Pair device with QR code. Scan with the phone on this Wi-Fi network.")
+                        Text("Scan this code in Android Settings → Developer options → Wireless debugging → Pair device with QR code. Keep both devices on the same Wi-Fi network.")
                         if expired {
                             Button("New QR Code") { qr = WirelessQR(); expired = false }
                         } else if let image = qr.image {
@@ -265,7 +270,7 @@ struct ConnectView: View {
                             }
                         }
                         if !expired && !attempting {
-                            Text("Waiting for scan…").foregroundStyle(.secondary)
+                            Text("Waiting for Wireless debugging to scan…").foregroundStyle(.secondary)
                         }
                         Button("Pair with a Code Instead") { method = .pair }
                     case .nearby:

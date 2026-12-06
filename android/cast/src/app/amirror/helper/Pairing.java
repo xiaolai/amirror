@@ -11,6 +11,8 @@ import java.util.regex.Pattern;
 import javax.net.ssl.X509TrustManager;
 
 final class Pairing {
+    enum Scan { HELPER, WIRELESS_DEBUGGING, UNSUPPORTED_HELPER, OTHER }
+
     private static final Pattern QR = Pattern.compile(
             "amirror://pair\\?v=1&host=((?:[0-9]{1,3}\\.){3}[0-9]{1,3})&port=([0-9]{1,5})"
                     + "&pin=([0-9a-f]{64})&token=([0-9a-f]{64})");
@@ -22,6 +24,19 @@ final class Pairing {
         this.endpoint = endpoint;
         this.fingerprint = fingerprint;
         this.token = token;
+    }
+
+    static Scan identify(String qr) {
+        if (qr == null) {
+            return Scan.OTHER;
+        }
+        if (qr.startsWith("WIFI:T:ADB;")) {
+            return Scan.WIRELESS_DEBUGGING;
+        }
+        if (qr.startsWith("amirror://pair?")) {
+            return parse(qr) == null ? Scan.UNSUPPORTED_HELPER : Scan.HELPER;
+        }
+        return Scan.OTHER;
     }
 
     static Pairing parse(String qr) {
