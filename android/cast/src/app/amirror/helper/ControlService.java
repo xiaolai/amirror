@@ -95,54 +95,48 @@ public final class ControlService extends AccessibilityService {
     private boolean allowedWindow(FrameSource.Frame frame, Rect sweep, boolean helperHome) {
         List<AccessibilityWindowInfo> windows = getWindows();
         try {
-            AccessibilityWindowInfo active = null;
+            boolean isGlobalAction = sweep == null;
+            List<ControlWindowPolicy.WindowSnapshot> snapshots = new java.util.ArrayList<>(windows.size());
             for (AccessibilityWindowInfo window : windows) {
-                if (!onDefaultDisplay(window)) {
-                    continue;
-                }
-                if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                        || window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
-                    return false;
-                }
-                if (window.isActive()) {
-                    if (active != null || !window.isFocused()
-                            || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
-                        return false;
-                    }
-                    active = window;
-                }
+                boolean defaultDisplay = onDefaultDisplay(window);
+                Rect rect = new Rect();
+                window.getBoundsInScreen(rect);
+                ControlWindowPolicy.Bounds bounds = new ControlWindowPolicy.Bounds(
+                        rect.left, rect.top, rect.right, rect.bottom);
+                int mappedType = mapWindowType(window.getType());
+                boolean passiveBar = window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM
+                        && frame.isSystemBar(rect);
+                boolean hasPixels = mappedType == ControlWindowPolicy.TYPE_APPLICATION
+                        && !rect.isEmpty() && frame.hasWindowPixels(rect);
+                snapshots.add(new ControlWindowPolicy.WindowSnapshot(
+                        mappedType, window.getLayer(), defaultDisplay, window.isActive(), window.isFocused(),
+                        bounds, passiveBar, hasPixels));
             }
-            if (active == null) {
+            ControlWindowPolicy.Bounds sweepBounds = sweep == null ? null
+                    : new ControlWindowPolicy.Bounds(sweep.left, sweep.top, sweep.right, sweep.bottom);
+            ControlWindowPolicy.Decision decision = ControlWindowPolicy.evaluate(
+                    snapshots, sweepBounds, isGlobalAction);
+            if (!decision.allowed) {
                 return false;
             }
-            Rect bounds = new Rect();
-            active.getBoundsInScreen(bounds);
-            if (bounds.isEmpty() || (sweep != null && !bounds.contains(sweep))
-                    || !frame.hasWindowPixels(bounds)) {
-                return false;
-            }
-            for (AccessibilityWindowInfo window : windows) {
-                if (window == active || !onDefaultDisplay(window) || window.getLayer() < active.getLayer()) {
-                    continue;
-                }
-                Rect overlap = new Rect();
-                window.getBoundsInScreen(overlap);
-                boolean passiveSystemBar = window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM
-                        && frame.isSystemBar(overlap);
-                if (window.isFocused() || (sweep != null && Rect.intersects(overlap, sweep))
-                        || (Rect.intersects(overlap, bounds) && !passiveSystemBar)) {
-                    return false;
-                }
-            }
+            AccessibilityWindowInfo active = windows.get(decision.activeIndex);
             AccessibilityNodeInfo root = active.getRoot();
             if (root == null) {
                 return false;
             }
             try {
                 CharSequence name = root.getPackageName();
-                return name != null && allowedPackage(name.toString(), helperHome) && root.isVisibleToUser()
-                        && windowNodesAllow(root, sweep)
-                        && !focusIsProtected(root);
+                if (name == null || !allowedPackage(name.toString(), helperHome) || !root.isVisibleToUser()) {
+                    return false;
+                }
+                if (isGlobalAction) {
+                    // Global Back/Home/Recents dismisses the soft keyboard or leaves the app without touching credentials.
+                    return true;
+                }
+                if (focusIsProtected(root)) {
+                    return false;
+                }
+                return decision.touchesIme || windowNodesAllow(root, sweep);
             } finally {
                 root.recycle();
             }
@@ -150,6 +144,21 @@ public final class ControlService extends AccessibilityService {
             for (AccessibilityWindowInfo window : windows) {
                 window.recycle();
             }
+        }
+    }
+
+    private static int mapWindowType(int type) {
+        switch (type) {
+            case AccessibilityWindowInfo.TYPE_APPLICATION:
+                return ControlWindowPolicy.TYPE_APPLICATION;
+            case AccessibilityWindowInfo.TYPE_INPUT_METHOD:
+                return ControlWindowPolicy.TYPE_INPUT_METHOD;
+            case AccessibilityWindowInfo.TYPE_SYSTEM:
+                return ControlWindowPolicy.TYPE_SYSTEM;
+            case AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY:
+                return ControlWindowPolicy.TYPE_ACCESSIBILITY_OVERLAY;
+            default:
+                return ControlWindowPolicy.TYPE_OTHER;
         }
     }
 

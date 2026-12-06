@@ -13,7 +13,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var updates = AppUpdates(
         canRelaunch: { [weak self] in
             guard let self else { return false }
-            return !self.stoppingForQuit && !self.confirmingStatusMenuQuit
+            return !self.stoppingForQuit && !self.confirmingQuit
                 && !self.sessions.hasRecordingActivity && !FileTransferActivity.isBusy
         },
         terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false },
@@ -21,21 +21,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         terminateForHomebrew: { [weak self] in self?.quitForUpdate(reopening: $0) ?? false }
     )
     private var polling: Task<Void, Never>?
-    private var confirmingStatusMenuQuit = false
-    private var requestedQuitFromStatusMenu = false
+    private var confirmingQuit = false
+    private var isSystemPoweringOff = false
     private var requestedUpdateQuit = false
     private var updateRelaunchURL: URL?
     private var stoppingForQuit = false
-    private var closeWindowMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Handle the shortcut across all scenes before SwiftUI routes it through the active scene's commands.
-        closeWindowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard let self, modifiers == .command, event.charactersIgnoringModifiers == "q" else { return event }
-            if !event.isARepeat { self.closeFocusedWindow() }
-            return nil
-        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(systemWillPowerOff(_:)),
+            name: NSWorkspace.willPowerOffNotification, object: nil)
         sessions.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
         AndroidAppLauncher.shared.viewerProcessesChanged = { [weak self] in self?.updateDockVisibility() }
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose),
@@ -68,7 +63,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+        let keepRunning = AppTerminationPreferences.keepRunningInMenuBarWhenWindowsClose()
+        let hasActiveWork = castSession.active || !sessions.active.isEmpty || !sessions.waitingDevices.isEmpty
+            || sessions.hasViewerProcess || AndroidAppLauncher.shared.hasViewerProcess
+            || sessions.hasRecordingActivity || FileTransferActivity.isBusy || updates.homebrewBusy
+        return AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(
+            keepRunningInMenuBar: keepRunning, hasActiveSessionOrWork: hasActiveWork)
+    }
+
+    @objc private func systemWillPowerOff(_ notification: Notification) {
+        isSystemPoweringOff = true
+        guard !stoppingForQuit else { return }
+        stoppingForQuit = true
+        _ = shutdown()
     }
 
     func applicationDidUpdate(_ notification: Notification) {
@@ -94,35 +101,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         (NSApp.keyWindow ?? NSApp.mainWindow)?.performClose(nil)
     }
 
-    func quitFromStatusMenu() {
-        guard !stoppingForQuit, !confirmingStatusMenuQuit else { return }
-        if updates.homebrewBusy {
-            updates.showAvailableRelease()
-            return
-        }
-        confirmingStatusMenuQuit = true
-        defer { confirmingStatusMenuQuit = false }
-        if updates.sparkleSession {
-            guard updates.confirmQuitDuringUpdate() else { return }
-        } else if FileTransferActivity.isBusy {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Quit amirror?"
-            alert.informativeText = "Quitting interrupts queued or active file transfers."
-            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-            alert.addButton(withTitle: "Quit amirror")
-            NSApp.activate()
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-            // An update may have become active while the transfer confirmation was open.
-            if updates.sparkleSession, !updates.confirmQuitDuringUpdate() { return }
-        }
-        requestedQuitFromStatusMenu = true
-        defer { requestedQuitFromStatusMenu = false }
+    func requestQuit() {
         NSApp.terminate(nil)
     }
 
     private var canUseHomebrewUpdate: Bool {
-        !stoppingForQuit && !confirmingStatusMenuQuit
+        !stoppingForQuit && !confirmingQuit
             && !castSession.active && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
             && !sessions.hasViewerProcess && !AndroidAppLauncher.shared.hasViewerProcess
             && !sessions.hasRecordingActivity && !FileTransferActivity.isBusy
@@ -159,8 +143,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !stoppingForQuit else { return .terminateCancel }
-        if requestedUpdateQuit {
+        let isLogoutEvent = AppTerminationPolicy.isSystemLogoutOrShutdownEvent(
+            NSAppleEventManager.shared().currentAppleEvent)
+        let decision = AppTerminationPolicy.evaluate(.init(
+            stoppingForQuit: stoppingForQuit,
+            confirmingQuit: confirmingQuit,
+            isSystemPoweringOff: isSystemPoweringOff,
+            isSystemLogoutEvent: isLogoutEvent,
+            requestedUpdateQuit: requestedUpdateQuit,
+            homebrewBusy: updates.homebrewBusy,
+            sparkleSession: updates.sparkleSession,
+            hasRecordingActivity: sessions.hasRecordingActivity,
+            hasFileTransferActivity: FileTransferActivity.isBusy
+        ))
+
+        switch decision {
+        case .terminateNow:
+            return finishTerminationNow(sender: sender, showFailureAlerts: true)
+        case .terminateNowForPowerOff:
+            isSystemPoweringOff = true
+            return finishTerminationNow(sender: sender, showFailureAlerts: false)
+        case .terminateNowForUpdate:
             requestedUpdateQuit = false
             let updateRelaunchURL = self.updateRelaunchURL
             guard !sessions.hasRecordingActivity, FileTransferActivity.reserveForUpdate(prepare: {
@@ -178,15 +181,80 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             }) else {
                 return .terminateCancel
             }
-        } else {
-            if updates.homebrewBusy {
-                updates.showAvailableRelease()
-                return .terminateCancel
-            }
-            guard requestedQuitFromStatusMenu else { return .terminateCancel }
+            return finishTerminationNow(sender: sender, showFailureAlerts: true)
+        case .alreadyConfirming:
+            return .terminateLater
+        case let .confirmLater(reason):
+            confirmQuitLater(sender: sender, reason: reason)
+            return .terminateLater
         }
+    }
+
+    private func finishTerminationNow(sender: NSApplication, showFailureAlerts: Bool) -> NSApplication.TerminateReply {
+        guard !stoppingForQuit else { return .terminateNow }
         stoppingForQuit = true
         let failures = shutdown()
+        if showFailureAlerts {
+            presentRecordingSaveFailures(failures, sender: sender)
+        }
+        return .terminateNow
+    }
+
+    private func confirmQuitLater(sender: NSApplication, reason: AppTerminationPolicy.ConfirmReason) {
+        confirmingQuit = true
+        Task { @MainActor [weak self] in
+            guard let self else {
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            defer { self.confirmingQuit = false }
+            if self.isSystemPoweringOff {
+                _ = self.finishTerminationNow(sender: sender, showFailureAlerts: false)
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            let confirmed: Bool
+            if case .sparkleUpdate = reason {
+                confirmed = self.updates.confirmQuitDuringUpdate()
+            } else {
+                confirmed = await self.presentQuitConfirmation(reason: reason, sender: sender)
+                if confirmed && self.updates.sparkleSession && !self.isSystemPoweringOff {
+                    guard self.updates.confirmQuitDuringUpdate() else {
+                        sender.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+            }
+            if confirmed || self.isSystemPoweringOff {
+                _ = self.finishTerminationNow(sender: sender, showFailureAlerts: !self.isSystemPoweringOff)
+                sender.reply(toApplicationShouldTerminate: true)
+            } else {
+                sender.reply(toApplicationShouldTerminate: false)
+            }
+        }
+    }
+
+    private func presentQuitConfirmation(reason: AppTerminationPolicy.ConfirmReason,
+                                         sender: NSApplication) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = reason.title
+        alert.informativeText = reason.message
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit amirror")
+        sender.activate()
+        if let hostWindow = (sender.keyWindow ?? sender.mainWindow), hostWindow.isVisible, hostWindow.attachedSheet == nil {
+            let response = await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    continuation.resume(returning: response)
+                }
+            }
+            return response == .alertSecondButtonReturn
+        }
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func presentRecordingSaveFailures(_ failures: [RecordingSaveFailure], sender: NSApplication) {
         for failure in failures {
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -205,12 +273,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSWorkspace.shared.activateFileViewerSelecting([file])
             }
         }
-        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let closeWindowMonitor { NSEvent.removeMonitor(closeWindowMonitor) }
-        if !stoppingForQuit { _ = shutdown() }
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.willPowerOffNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        if !stoppingForQuit {
+            stoppingForQuit = true
+            _ = shutdown()
+        }
     }
 
     private func shutdown() -> [RecordingSaveFailure] {
@@ -238,7 +309,7 @@ struct AmirrorApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .appTermination) {
-                Button("Close Window", action: delegate.closeFocusedWindow)
+                Button("Quit amirror", action: delegate.requestQuit)
                     .keyboardShortcut("q")
             }
             CommandGroup(after: .windowArrangement) {
@@ -295,7 +366,7 @@ struct AmirrorApp: App {
         MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
                      systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
             DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
-                       quit: delegate.quitFromStatusMenu)
+                       quit: delegate.requestQuit)
                 .environment(\.castSession, delegate.castSession)
         }
         .menuBarExtraStyle(.menu)
@@ -366,6 +437,7 @@ private struct DeviceMenu: View {
     let catalog: DeviceCatalog
     let updates: AppUpdates
     let quit: () -> Void
+    @AppStorage(AppTerminationPreferences.keepRunningInMenuBarKey) private var keepRunningInMenuBar = false
 
     var body: some View {
         let available = catalog.devices.filter(\.online)
@@ -393,6 +465,7 @@ private struct DeviceMenu: View {
             Text("Device feedback is available in Devices.")
         }
         UpdateMenu(updates: updates)
+        Toggle("Keep Running in Menu Bar When Windows Close", isOn: $keepRunningInMenuBar)
         Divider()
         Button("Quit amirror", action: quit)
     }

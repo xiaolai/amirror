@@ -39,7 +39,7 @@ struct MirrorHelp: View {
         ]),
         Topic(title: "Mirror with Android Helper", entries: [
             .init("Choose Connect with Android Helper, scan the Mac’s pairing code with amirror Helper, and approve screen sharing on Android."),
-            .init("Enable amirror remote controls in Android Accessibility settings and allow controls for the session to use clicks, drags, Back, Home, and Recent Apps. If rotation or folding pauses controls, pair again."),
+            .init("Enable amirror remote controls in Android Accessibility settings and allow controls for the session to use clicks, drags, Back, Home, and Recent Apps."),
             .init("Use the mirror toolbar to show the phone frame or keep the window on top. Open Mac Controls with ⇧⌘K, or close the mirror window to stop sharing.")
         ]),
         Topic(title: "Use a mirror", entries: [

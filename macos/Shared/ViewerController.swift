@@ -351,7 +351,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         }
         if switchToADB != nil { menu.addItem(menuAction("Switch to ADB", action: #selector(useADB))) }
         let close = menuAction("Close Mirror Window", action: #selector(closeMirror))
-        close.keyEquivalent = "q"
+        close.keyEquivalent = "w"
         menu.addItem(close)
     }
 

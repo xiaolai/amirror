@@ -1,9 +1,165 @@
 import AppKit
+import SwiftUI
+
+struct MirrorTransition {
+    let title: String
+    let message: String
+    let detail: String?
+    let showProgress: Bool
+    let retryTitle: String?
+    let onRetry: (() -> Void)?
+    let cancelTitle: String?
+    let onCancel: (() -> Void)?
+
+    init(title: String, message: String, detail: String? = nil, showProgress: Bool = true,
+         retryTitle: String? = nil, onRetry: (() -> Void)? = nil,
+         cancelTitle: String? = nil, onCancel: (() -> Void)? = nil) {
+        self.title = title
+        self.message = message
+        self.detail = detail
+        self.showProgress = showProgress
+        self.retryTitle = retryTitle
+        self.onRetry = onRetry
+        self.cancelTitle = cancelTitle
+        self.onCancel = onCancel
+    }
+
+    static func connecting(onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Connecting", message: "Connecting…", showProgress: true,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+
+    static func reconnecting(onRetry: (() -> Void)? = nil, onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Reconnecting", message: "Reconnecting…",
+             detail: "Unlock your phone if locked, or check its connection.",
+             showProgress: true,
+             retryTitle: onRetry != nil ? "Retry" : nil, onRetry: onRetry,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+
+    static func switchingDisplay(onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Switching display", message: "Switching display…", showProgress: true,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+
+    static func switchingConnection(onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Switching connection", message: "Switching connection…", showProgress: true,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+
+    static func waitingForHelper(onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Waiting for Android Helper", message: "Waiting for Android Helper…",
+             detail: "Approve screen sharing on your phone to resume.",
+             showProgress: true,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+
+    static func phoneLocked(onRetry: (() -> Void)? = nil, onCancel: (() -> Void)? = nil) -> Self {
+        Self(title: "Phone locked", message: "Phone locked — unlock to resume",
+             detail: "Unlock your phone to continue mirroring.",
+             showProgress: true,
+             retryTitle: onRetry != nil ? "Retry" : nil, onRetry: onRetry,
+             cancelTitle: onCancel != nil ? "Cancel" : nil, onCancel: onCancel)
+    }
+}
+
+private final class MirrorVideoLayerView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.contentsGravity = .resizeAspect
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct MirrorHUDCardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: MirrorMetrics.hudCornerRadius, style: .continuous)
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+private struct MirrorTransitionHUD: View {
+    let transition: MirrorTransition?
+
+    var body: some View {
+        if let transition {
+            VStack(spacing: MirrorMetrics.hudSpacing) {
+                if transition.showProgress {
+                    ProgressView()
+                        .controlSize(.regular)
+                }
+                Text(transition.message)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = transition.detail {
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if transition.onRetry != nil || transition.onCancel != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: MirrorMetrics.hudButtonSpacing) {
+                            if let onCancel = transition.onCancel {
+                                Button(action: onCancel) {
+                                    Text(transition.cancelTitle ?? "Cancel")
+                                        .fixedSize()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            if let onRetry = transition.onRetry {
+                                Button(action: onRetry) {
+                                    Text(transition.retryTitle ?? "Retry")
+                                        .fixedSize()
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        VStack(spacing: MirrorMetrics.hudButtonSpacing) {
+                            if let onRetry = transition.onRetry {
+                                Button(action: onRetry) {
+                                    Text(transition.retryTitle ?? "Retry")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            if let onCancel = transition.onCancel {
+                                Button(action: onCancel) {
+                                    Text(transition.cancelTitle ?? "Cancel")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(MirrorMetrics.hudPadding)
+            .frame(maxWidth: MirrorMetrics.hudMaxWidth)
+            .modifier(MirrorHUDCardSurface())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(transition.message)
+        }
+    }
+}
 
 final class MirrorDisplayView: NSView {
+    private let videoView = MirrorVideoLayerView(frame: .zero)
+    private let backdropView = NSVisualEffectView(frame: .zero)
+    private let hudHost = NSHostingView(rootView: MirrorTransitionHUD(transition: nil))
     private var start: (gesture: CastPoint, view: CGPoint)?
     var gesture: ((CastGesture, CastPoint, CastPoint) -> Void)?
     var mouse: ((NSEvent, CGPoint?) -> Void)?
+    var onEscape: (() -> Void)?
     var drop: (([URL]) -> Bool)? {
         didSet {
             if drop == nil { unregisterDraggedTypes() }
@@ -16,13 +172,23 @@ final class MirrorDisplayView: NSView {
             if image?.width != oldValue?.width || image?.height != oldValue?.height { start = nil }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer?.contents = image
+            videoView.layer?.contents = image
             CATransaction.commit()
         }
     }
 
+    var transition: MirrorTransition? {
+        didSet {
+            let active = transition != nil
+            if active { start = nil }
+            backdropView.isHidden = !active
+            hudHost.rootView = MirrorTransitionHUD(transition: transition)
+            hudHost.isHidden = !active
+        }
+    }
+
     var viewport: NSRect? {
-        guard let image, bounds.width > 0, bounds.height > 0 else { return nil }
+        guard transition == nil, let image, bounds.width > 0, bounds.height > 0 else { return nil }
         let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
         let width = CGFloat(image.width) * scale
         let height = CGFloat(image.height) * scale
@@ -32,7 +198,33 @@ final class MirrorDisplayView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.contentsGravity = .resizeAspect
+        videoView.frame = bounds
+        videoView.autoresizingMask = [.width, .height]
+        addSubview(videoView)
+
+        backdropView.frame = bounds
+        backdropView.autoresizingMask = [.width, .height]
+        backdropView.blendingMode = .withinWindow
+        backdropView.material = .underWindowBackground
+        backdropView.state = .active
+        backdropView.alphaValue = MirrorMetrics.transitionBackdropAlpha
+        backdropView.isHidden = true
+        addSubview(backdropView)
+
+        hudHost.translatesAutoresizingMaskIntoConstraints = false
+        hudHost.wantsLayer = true
+        hudHost.layer?.backgroundColor = NSColor.clear.cgColor
+        hudHost.isHidden = true
+        addSubview(hudHost)
+        NSLayoutConstraint.activate([
+            hudHost.centerXAnchor.constraint(equalTo: centerXAnchor),
+            hudHost.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hudHost.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: MirrorMetrics.hudOuterMargin),
+            hudHost.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -MirrorMetrics.hudOuterMargin),
+            hudHost.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: MirrorMetrics.hudOuterMargin),
+            hudHost.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -MirrorMetrics.hudOuterMargin),
+        ])
+
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("Android screen")
@@ -43,12 +235,25 @@ final class MirrorDisplayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func reset() {
+    func reset(preserveFrame: Bool = true) {
         start = nil
         gesture = nil
         mouse = nil
         drop = nil
-        image = nil
+        onEscape = nil
+        if !preserveFrame {
+            image = nil
+            transition = nil
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers.isEmpty, event.charactersIgnoringModifiers == "\u{1b}" {
+            if !event.isARepeat { onEscape?() }
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func viewDidMoveToWindow() {

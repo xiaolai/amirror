@@ -108,7 +108,7 @@ struct CastWindow: View {
                     .foregroundStyle(.secondary)
             }
             if !session.pairing {
-                Text("For remote input, enable controls in amirror Helper. If the Android screen rotates or changes size, pair again to restore controls.")
+                Text("For remote input, enable controls in amirror Helper.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -19,4 +19,11 @@ enum MirrorMetrics {
     static let settingsMinimumHeight: CGFloat = 360
     static let settingsIdealHeight: CGFloat = 520
     static let messageInset: CGFloat = 14
+    static let transitionBackdropAlpha: CGFloat = 0.78
+    static let hudCornerRadius: CGFloat = 16
+    static let hudPadding: CGFloat = 16
+    static let hudSpacing: CGFloat = 10
+    static let hudButtonSpacing: CGFloat = 8
+    static let hudMaxWidth: CGFloat = 260
+    static let hudOuterMargin: CGFloat = 14
 }

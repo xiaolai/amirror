@@ -153,8 +153,9 @@ final class HostedADBInput: NSObject {
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         if event.type == .keyDown,
            event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "w" {
-            // AppKit owns Close Window. Option-W still runs scrcpy's fit shortcut.
+           let key = event.charactersIgnoringModifiers?.lowercased(),
+           key == "w" || key == "q" {
+            // AppKit owns Close Window (⌘W) and Quit (⌘Q). Option-W still runs scrcpy's fit shortcut.
             return event
         }
         let route = input.route(event)

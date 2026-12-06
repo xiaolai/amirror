@@ -14,22 +14,22 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.Display;
+import android.view.WindowManager;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.util.BitSet;
 import java.util.function.Consumer;
 
 final class FrameSource {
     private static final int MAX_SIDE = 1280;
     private static final int MAX_JPEG_LENGTH = 8 * 1024 * 1024;
     private static final long FRAME_INTERVAL_MS = 112;
-    private static final int MASK_SIDE = 96;
     private final Context context;
     private final MediaProjection projection;
     private final Handler capture;
     private final Consumer<Frame> output;
     private final Runnable stopped;
     private final DisplayManager displays;
+    private final FrameGeometryState state = new FrameGeometryState(Build.VERSION.SDK_INT >= 34);
     private final ByteArrayOutputStream jpeg = new ByteArrayOutputStream(256 * 1024);
     private final MediaProjection.Callback projectionEvents = new MediaProjection.Callback() {
         @Override public void onStop() {
@@ -43,9 +43,8 @@ final class FrameSource {
         }
 
         @Override public void onCapturedContentVisibilityChanged(boolean isVisible) {
-            if (visible != isVisible) {
-                visible = isVisible;
-                invalidateFrames();
+            if (state.setVisible(isVisible)) {
+                output.accept(null);
             }
         }
     };
@@ -60,14 +59,17 @@ final class FrameSource {
 
         @Override public void onDisplayChanged(int id) {
             if (id == Display.DEFAULT_DISPLAY && display != null) {
-                Geometry current = readDisplay();
-                if (current == null) {
+                FrameGeometryState.Geometry fresh = readDisplay();
+                if (fresh == null) {
                     stopped.run();
-                } else if (!initial.matches(current)) {
-                    geometryChanged = true;
-                    if (Build.VERSION.SDK_INT < 34) {
-                        resize(current.width, current.height);
-                    }
+                    return;
+                }
+                FrameGeometryState.DisplayAction action = state.onDisplayChanged(fresh);
+                if (action == FrameGeometryState.DisplayAction.RESIZE_VIRTUAL_DISPLAY) {
+                    output.accept(null);
+                    rebuildVirtualDisplay(state.captureWidth(), state.captureHeight(), fresh.density);
+                } else if (action == FrameGeometryState.DisplayAction.INVALIDATE_ONLY) {
+                    output.accept(null);
                 }
             }
         }
@@ -76,9 +78,6 @@ final class FrameSource {
     private ImageReader images;
     private Bitmap bitmap;
     private ByteBuffer packed;
-    private Geometry initial;
-    private int width;
-    private int height;
     private long lastFrame;
     private ImageReader pendingReader;
     private final Runnable samplePending = () -> {
@@ -88,10 +87,6 @@ final class FrameSource {
             sample(reader);
         }
     };
-    private volatile int frameVersion;
-    private volatile boolean visible = true;
-    private volatile boolean geometryChanged;
-    private volatile boolean fullDisplayConfirmed;
 
     FrameSource(Context context, MediaProjection projection, Handler capture,
             Consumer<Frame> output, Runnable stopped) {
@@ -105,15 +100,13 @@ final class FrameSource {
 
     void start() {
         try {
-            initial = readDisplay();
+            FrameGeometryState.Geometry initial = readDisplay();
             if (initial == null || !CastService.canShare(context)) {
                 stopped.run();
                 return;
             }
-            width = initial.width;
-            height = initial.height;
-            fullDisplayConfirmed = Build.VERSION.SDK_INT < 34;
-            setImageReader(width, height);
+            state.start(initial);
+            setImageReader(initial.width, initial.height);
             projection.registerCallback(projectionEvents, capture);
             displays.registerDisplayListener(displayEvents, capture);
             display = projection.createVirtualDisplay("amirror screen", images.getWidth(), images.getHeight(),
@@ -127,45 +120,57 @@ final class FrameSource {
         }
     }
 
-    private Geometry readDisplay() {
+    private FrameGeometryState.Geometry readDisplay() {
         Display active = displays == null ? null : displays.getDisplay(Display.DEFAULT_DISPLAY);
         if (active == null || active.getState() != Display.STATE_ON) {
             return null;
         }
         DisplayMetrics metrics = new DisplayMetrics();
         active.getRealMetrics(metrics);
-        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0 || metrics.densityDpi <= 0) {
+        int width = metrics.widthPixels;
+        int height = metrics.heightPixels;
+        int density = metrics.densityDpi;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Context displayContext = context.createDisplayContext(active);
+                WindowManager wm = displayContext.getSystemService(WindowManager.class);
+                if (wm != null) {
+                    Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        width = bounds.width();
+                        height = bounds.height();
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to Display.getRealMetrics() when a display context is unavailable.
+            }
+        }
+        if (width <= 0 || height <= 0 || density <= 0) {
             return null;
         }
-        return new Geometry(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi, active.getRotation());
-    }
-
-    private void invalidateFrames() {
-        frameVersion++;
-        output.accept(null);
+        return new FrameGeometryState.Geometry(width, height, density, active.getRotation());
     }
 
     private void resize(int newWidth, int newHeight) {
-        Geometry fresh = readDisplay();
+        FrameGeometryState.Geometry fresh = readDisplay();
         if (fresh == null || newWidth <= 0 || newHeight <= 0) {
             stopped.run();
             return;
         }
-        fullDisplayConfirmed = newWidth == fresh.width && newHeight == fresh.height;
-        if (!initial.matches(fresh) || !fullDisplayConfirmed) {
-            geometryChanged = true;
-        }
-        if (newWidth == width && newHeight == height) {
+        boolean rebuild = state.onCapturedContentResize(newWidth, newHeight, fresh);
+        if (!rebuild) {
             return;
         }
-        width = newWidth;
-        height = newHeight;
-        invalidateFrames();
+        output.accept(null);
+        rebuildVirtualDisplay(newWidth, newHeight, fresh.density);
+    }
+
+    private void rebuildVirtualDisplay(int newWidth, int newHeight, int density) {
         try {
             display.setSurface(null);
             images.close();
-            setImageReader(width, height);
-            display.resize(images.getWidth(), images.getHeight(), fresh.density);
+            setImageReader(newWidth, newHeight);
+            display.resize(images.getWidth(), images.getHeight(), density);
             display.setSurface(images.getSurface());
         } catch (RuntimeException e) {
             stopped.run();
@@ -200,11 +205,17 @@ final class FrameSource {
             return;
         }
         try (Image image = reader.acquireLatestImage()) {
-            if (image == null || !visible) {
+            if (image == null || !state.isVisible()) {
                 return;
             }
             long now = SystemClock.uptimeMillis();
             if (!CastService.canShare(context)) {
+                stopped.run();
+                return;
+            }
+            FrameGeometryState.Geometry live = readDisplay();
+            FrameGeometryState.Geometry geometry = state.syncForSample(live);
+            if (geometry == null) {
                 stopped.run();
                 return;
             }
@@ -213,8 +224,8 @@ final class FrameSource {
             jpeg.reset();
             if (bitmap.compress(Bitmap.CompressFormat.JPEG, 70, jpeg)
                     && jpeg.size() > 0 && jpeg.size() <= MAX_JPEG_LENGTH) {
-                BitSet shown = !geometryChanged && fullDisplayConfirmed ? visiblePixels() : null;
-                output.accept(new Frame(jpeg.toByteArray(), shown, initial, frameVersion, now));
+                FrameGeometryState.PixelMask mask = state.controlsReadyForSample() ? visiblePixels() : null;
+                output.accept(new Frame(jpeg.toByteArray(), mask, geometry, state.frameVersion(), now));
             }
         } catch (RuntimeException e) {
             stopped.run();
@@ -242,30 +253,17 @@ final class FrameSource {
         bitmap.copyPixelsFromBuffer(packed);
     }
 
-    private BitSet visiblePixels() {
-        BitSet shown = new BitSet(MASK_SIDE * MASK_SIDE);
-        for (int y = 0; y < MASK_SIDE; y++) {
-            for (int x = 0; x < MASK_SIDE; x++) {
-                int sample = bitmap.getPixel(x * bitmap.getWidth() / MASK_SIDE,
-                        y * bitmap.getHeight() / MASK_SIDE);
-                if ((sample & 0x00ffffff) != 0) {
-                    shown.set(y * MASK_SIDE + x);
-                }
-            }
-        }
-        return shown;
+    private FrameGeometryState.PixelMask visiblePixels() {
+        return FrameGeometryState.PixelMask.fromSampler(
+                bitmap.getWidth(), bitmap.getHeight(), bitmap::getPixel);
     }
 
     boolean current(Frame frame, boolean controls) {
-        if (!visible || frame.version != frameVersion) {
+        if (frame == null) {
             return false;
         }
-        if (!controls) {
-            return true;
-        }
-        Geometry fresh = readDisplay();
-        return !geometryChanged && fullDisplayConfirmed && frame.shown != null
-                && fresh != null && frame.geometry.matches(fresh);
+        FrameGeometryState.Geometry fresh = controls ? readDisplay() : null;
+        return state.isFrameCurrent(frame.version, frame.geometry, frame.mask != null, controls, fresh);
     }
 
     void close() {
@@ -290,35 +288,17 @@ final class FrameSource {
         projection.stop();
     }
 
-    private static final class Geometry {
-        final int width;
-        final int height;
-        final int density;
-        final int rotation;
-
-        Geometry(int width, int height, int density, int rotation) {
-            this.width = width;
-            this.height = height;
-            this.density = density;
-            this.rotation = rotation;
-        }
-
-        boolean matches(Geometry geometry) {
-            return width == geometry.width && height == geometry.height
-                    && density == geometry.density && rotation == geometry.rotation;
-        }
-    }
-
     static final class Frame {
         final byte[] jpeg;
         final long timestamp;
-        private final BitSet shown;
-        private final Geometry geometry;
+        private final FrameGeometryState.PixelMask mask;
+        private final FrameGeometryState.Geometry geometry;
         private final int version;
 
-        Frame(byte[] jpeg, BitSet shown, Geometry geometry, int version, long timestamp) {
+        Frame(byte[] jpeg, FrameGeometryState.PixelMask mask,
+              FrameGeometryState.Geometry geometry, int version, long timestamp) {
             this.jpeg = jpeg;
-            this.shown = shown;
+            this.mask = mask;
             this.geometry = geometry;
             this.version = version;
             this.timestamp = timestamp;
@@ -328,9 +308,7 @@ final class FrameSource {
         int y(int relative) { return relative * (geometry.height - 1) / 10_000; }
 
         boolean visibleAt(int x, int y) {
-            int col = Math.min(MASK_SIDE - 1, x * MASK_SIDE / geometry.width);
-            int row = Math.min(MASK_SIDE - 1, y * MASK_SIDE / geometry.height);
-            return shown.get(row * MASK_SIDE + col);
+            return mask != null && mask.visibleAt(geometry, x, y);
         }
 
         boolean isSystemBar(Rect bounds) {
@@ -344,18 +322,7 @@ final class FrameSource {
         }
 
         boolean hasWindowPixels(Rect bounds) {
-            int visible = 0;
-            for (int y = 0; y < 7; y++) {
-                for (int x = 0; x < 7; x++) {
-                    int column = bounds.left + (x + 1) * bounds.width() / 8;
-                    int row = bounds.top + (y + 1) * bounds.height() / 8;
-                    if (column >= 0 && column < geometry.width && row >= 0 && row < geometry.height
-                            && visibleAt(column, row) && ++visible >= 4) {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return mask != null && mask.hasWindowPixels(geometry, bounds.left, bounds.top, bounds.right, bounds.bottom);
         }
     }
 }

@@ -66,12 +66,27 @@ struct HostedMirrorWindowSmoke {
               window.level == .floating, sessions.active.contains(device.id), sessions.reconnecting.isEmpty else {
             throw Failure("ADB loss changed the pending Helper window with auto-reconnect disabled.")
         }
+        guard window.retainedImage != nil,
+              window.activeTransition?.message == "Waiting for Android Helper…",
+              window.activeTransition?.onCancel != nil else {
+            throw Failure("ADB loss wiped the last frame or omitted the blurred transition HUD.")
+        }
+        try screenshot("transition-hud", window: window)
         let helper = sessions.useHelper(for: device, token: token, send: { gesture, _, _ in gestures.append(gesture) },
                                         stop: { helperStops += 1 })
         guard helper === window else { throw Failure("Helper opened a different window.") }
         helper?.update(helperImage())
+        guard window.activeTransition == nil else {
+            throw Failure("The transition HUD did not clear atomically on the first Helper frame.")
+        }
         try await until("scrcpy to give way to Helper") { !sessions.hasViewerProcess }
         try check(window, number: number, frame: frame)
+        // Pressing Esc in Helper mode sends Android Back and NEVER closes the mirror window.
+        window.cancelOperation(nil)
+        guard mirrorWindows() == [window], gestures == [.back] else {
+            throw Failure("Esc closed the Helper mirror window or failed to send Back.")
+        }
+        gestures.removeAll()
         guard let viewport = window.viewport, viewport.width > viewport.height else {
             throw Failure("The incoming Helper aspect ratio did not reach the same window's viewport.")
         }
@@ -199,6 +214,11 @@ struct HostedMirrorWindowSmoke {
               toolbarItem("mirror.screenPower", in: window) != nil else {
             throw Failure("Switching back did not stop Helper and restore ADB controls.")
         }
+        // Pressing Esc (cancelOperation) in ADB mode must never close the mirror window.
+        window.cancelOperation(nil)
+        guard mirrorWindows() == [window], sessions.isMirroringADB(device.id) else {
+            throw Failure("Esc closed the active ADB mirror window.")
+        }
         try screenshot("adb-restored", window: window)
         try activate(toolbarItem("mirror.pin", in: window))
         guard window.level == .normal else { throw Failure("Pin control could not restore the original window level.") }
@@ -228,12 +248,17 @@ struct HostedMirrorWindowSmoke {
         try disconnectADB(pidFile)
         try await until("ADB recovery") { sessions.reconnecting.contains(device.id) }
         sessions.cancelHelperPairing(for: device.id, token: reconnectToken)
-        guard mirrorWindows() == [nextWindow], nextWindow.title.hasSuffix("Reconnecting") else {
-            throw Failure("Canceling pairing did not restore ADB recovery in the existing window.")
+        guard mirrorWindows() == [nextWindow], nextWindow.title.hasSuffix("Reconnecting"),
+              nextWindow.retainedImage != nil,
+              nextWindow.activeTransition?.message == "Reconnecting…",
+              nextWindow.activeTransition?.onRetry != nil,
+              nextWindow.activeTransition?.onCancel != nil else {
+            throw Failure("Canceling pairing did not restore ADB recovery with the blurred HUD in the existing window.")
         }
+        try screenshot("reconnecting-hud", window: nextWindow)
         try await until("the same window to reconnect over ADB") {
             sessions.sync([device])
-            return nextWindow.viewport != nil && sessions.hasViewerProcess
+            return nextWindow.viewport != nil && nextWindow.activeTransition == nil && sessions.hasViewerProcess
         }
 
         var canceled = false

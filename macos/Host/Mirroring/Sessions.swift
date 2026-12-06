@@ -259,9 +259,9 @@ final class MirrorSessions {
             if let transport {
                 transports[id] = transport
                 let (window, created) = mirrorWindow(for: device)
-                let installADB = { [weak window, weak transport] in
+                let installADB = { [weak self, weak window, weak transport] in
                     guard let window, let transport else { return }
-                    window.clearBackend(message: "Connecting")
+                    window.clearBackend(transition: .connecting(onCancel: { [weak self] in self?.stop(id) }))
                     let feedback = ViewerFeedback(window: window)
                     let input = HostedADBInput(window: window, target: MirrorInputTarget(environment: env),
                                                feedback: feedback, send: transport.send,
@@ -354,9 +354,31 @@ final class MirrorSessions {
     private func closeADBWindow(_ id: String) {
         if helperPairings[id] != nil, let window = windows[id] {
             active.insert(id)
-            window.clearBackend(message: "Waiting for Android Helper")
+            window.clearBackend(transition: .waitingForHelper(onCancel: { [weak self] in
+                self?.cancelHelperPairingFromWindow(id)
+            }))
         } else {
             closeWindow(id)
+        }
+    }
+
+    private func cancelHelperPairingFromWindow(_ id: String) {
+        if let pairing = helperPairings[id] {
+            pairing.cancel()
+        } else {
+            stop(id)
+        }
+    }
+
+    func retryReconnect(_ id: String) {
+        guard var retry = recovery[id] else { return }
+        retry.earliest = .now
+        retry.deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        if retry.attempts >= 3 { retry.attempts = 2 }
+        recovery[id] = retry
+        if let connected = devicesByID?[id], connected.online, processes[id] == nil {
+            waitingDevices.removeAll { $0.id == id }
+            launch(connected, movie: nil)
         }
     }
 
@@ -374,7 +396,9 @@ final class MirrorSessions {
         guard processes[id] == nil, displayChecks[id] == nil else { return }
         active.remove(id)
         if recovery[id] != nil {
-            windows[id]?.clearBackend(message: "Reconnecting")
+            windows[id]?.clearBackend(transition: .reconnecting(
+                onRetry: { [weak self] in self?.retryReconnect(id) },
+                onCancel: { [weak self] in self?.stop(id) }))
         } else {
             closeWindow(id)
         }
@@ -506,7 +530,11 @@ final class MirrorSessions {
                 recovery[id] = retry
                 if !reconnecting.contains(id) { waitingDevices.append(device) }
                 if helperPairings[id] != nil { closeADBWindow(id) }
-                else { windows[id]?.clearBackend(message: "Reconnecting") }
+                else {
+                    windows[id]?.clearBackend(transition: .reconnecting(
+                        onRetry: { [weak self] in self?.retryReconnect(id) },
+                        onCancel: { [weak self] in self?.stop(id) }))
+                }
                 return
             }
         }
@@ -533,14 +561,15 @@ final class MirrorSessions {
             let id = device.id
             guard helperStops[id] == nil, let child = processes[id], let visible = showingDisplay[id], displayChecks[id] == nil,
                   transitions[id] == nil, !recording.contains(id), MirrorProfile.read(id).display < 0 else { continue }
-            displayChecks[id] = (false, Task { @MainActor in
+            displayChecks[id] = (false, Task { @MainActor [weak self] in
+                guard let self else { return }
                 let next = await awakeDisplay(device)
                 guard !Task.isCancelled else { return }
                 displayChecks.removeValue(forKey: id)
                 guard let next, next != visible, processes[id] === child, transitions[id] == nil,
                       !recording.contains(id), MirrorProfile.read(id).display < 0 else { return }
                 transitions[id] = .follow(device, next)
-                windows[id]?.clearBackend(message: "Switching display")
+                windows[id]?.clearBackend(transition: .switchingDisplay(onCancel: { [weak self] in self?.stop(id) }))
                 finishBackend(id, child)
             })
         }
@@ -603,7 +632,7 @@ final class MirrorSessions {
         }
         cancelRecovery(id)
         displayChecks.removeValue(forKey: id)?.task.cancel()
-        windows[id]?.clearBackend(message: "Connecting")
+        windows[id]?.clearBackend(transition: .switchingConnection(onCancel: { [weak self] in self?.stop(id) }))
         guard let child = processes[id] else {
             launch(device, movie: movie)
             return

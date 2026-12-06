@@ -346,9 +346,13 @@ final class ViewerKeyboardInput: NSObject {
             return leftOption ? .sdlShortcut : .sdl
         }
         if modifiers == .command, key == "q" {
+            if session == .standalone {
+                capturedKeys[event.keyCode] = .consumed
+                window.performClose(nil)
+                return .consumed
+            }
             capturedKeys[event.keyCode] = .consumed
-            window.performClose(nil)
-            return .consumed
+            return .appKit
         }
         if modifiers == [.command, .shift], key == "k" {
             capturedKeys[event.keyCode] = .consumed
@@ -361,7 +365,17 @@ final class ViewerKeyboardInput: NSObject {
             capturedKeys[event.keyCode] = .consumed
             return .appKit
         }
-        if nativeControl { return .appKit }
+        if nativeControl {
+            if modifiers.isEmpty, let scalar = key?.unicodeScalars.first?.value, Int(scalar) == Self.escapeCharacter {
+                // Return focus from toolbar controls to the mirror instead of dismissing the window.
+                capturedKeys[event.keyCode] = .consumed
+                if let content = window.contentView, !window.makeFirstResponder(content) {
+                    window.makeFirstResponder(nil)
+                }
+                return .consumed
+            }
+            return .appKit
+        }
         let leftOptionPaste = leftOption && modifiers == .option
         guard mode == .mac else {
             return leftOption ? .sdlShortcut : .sdl

@@ -38,6 +38,8 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     required init?(coder: NSCoder) { nil }
 
     var viewport: NSRect? { display.viewport }
+    var retainedImage: CGImage? { display.image }
+    var activeTransition: MirrorTransition? { display.transition }
 
     func show() {
         if isMiniaturized { deminiaturize(nil) }
@@ -60,6 +62,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         lastBackend = .adb(displayID)
         display.mouse = input.mouse
         display.drop = input.drop
+        display.onEscape = nil
         display.setAccessibilityHelp("Click or drag to control the phone.")
         resetPointer = input.resetPointer
         closeInput = input.close
@@ -75,11 +78,12 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
 
     func installHelper(model: String, switchToADB: (() -> Void)?,
                        send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
-        clearBackend()
+        clearBackend(transition: display.transition, preserveFrame: true)
         preserveNextFrame = !initialDisplay
         preferredVideoWidth = nil
         lastBackend = .helper
         display.gesture = send
+        display.onEscape = { send(.back, .zero, .zero) }
         display.setAccessibilityHelp("Click or drag after enabling controls in amirror Helper.")
         let navigation: [PhoneControl: CastGesture] = [.back: .back, .home: .home, .recents: .overview]
         let controller = ViewerController(
@@ -95,11 +99,11 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         chrome = controller
         controller.install(adjustInitialSize: false)
         if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
-        title = mirrorTitle
+        title = display.transition.map { "\(mirrorTitle) · \($0.title)" } ?? mirrorTitle
         subtitle = ""
     }
 
-    func clearBackend(message: String? = nil) {
+    func clearBackend(transition: MirrorTransition? = nil, preserveFrame: Bool = true) {
         let frame = self.frame
         if let chrome {
             frameOverride = chrome.frameIsVisible
@@ -110,16 +114,24 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         closeInput?()
         closeInput = nil
         resetPointer = nil
-        display.reset()
+        display.reset(preserveFrame: preserveFrame)
+        display.transition = preserveFrame ? transition : nil
         subtitle = ""
-        title = message.map { "\(mirrorTitle) · \($0)" } ?? mirrorTitle
+        title = (preserveFrame ? transition : nil).map { "\(mirrorTitle) · \($0.title)" } ?? mirrorTitle
         if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
+    }
+
+    func clearBackend(message: String) {
+        clearBackend(transition: MirrorTransition(title: message, message: "\(message)…"), preserveFrame: true)
     }
 
     func update(_ image: CGImage) {
         let size = CGSize(width: image.width, height: image.height)
         if display.image?.width != image.width || display.image?.height != image.height { resetPointer?() }
+        // Swap atomically: clear transition HUD and install the new frame in the same turn.
+        display.transition = nil
         display.image = image
+        title = mirrorTitle
         if preserveNextFrame {
             preserveNextFrame = false
             needsAspectUpdate = false
@@ -140,7 +152,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) { adaptToScreen() }
 
     func windowWillClose(_ notification: Notification) {
-        clearBackend()
+        clearBackend(transition: nil, preserveFrame: false)
         let didClose = onClose
         onClose = nil
         didClose?()
@@ -160,7 +172,14 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         return super.performKeyEquivalent(with: event)
     }
 
-    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+    override func cancelOperation(_ sender: Any?) {
+        // Reserve window close strictly for ⌘W and the close button.
+        if let onEscape = display.onEscape {
+            onEscape()
+        } else if firstResponder is NSControl {
+            makeFirstResponder(display)
+        }
+    }
 
     func resizeVideo(_ action: HostedADBInput.WindowAction) {
         guard let size = videoSize, !styleMask.contains(.fullScreen) else { return }
