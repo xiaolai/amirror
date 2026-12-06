@@ -115,6 +115,31 @@ updates. Leave the private key in Keychain.
 Publish one release at a time. If a check fails, fix the failed step and
 repeat its public verification before advancing Latest or Homebrew.
 
+## Include the Android Helper
+
+For releases that include **Connect with Android Helper…** on the Mac, attach
+`amirror-helper-VERSION.apk` to the same GitHub Release as `amirror-VERSION.zip`.
+Build both artifacts from the tagged source in the same `build.sh` run. Before
+tagging, set `android:versionName` in `android/cast/AndroidManifest.xml` to the
+release version and set `android:versionCode` above the last published APK's
+code. Use the macOS build number if it meets that requirement.
+
+On the signing Mac, set `ADB_MIRROR_ANDROID_SIGNING_DIR` to the persistent
+production signing directory and confirm that it contains the expected
+`signing.p12` and `password` files. The build creates an identity when the
+keystore is missing, so check both files before starting a release build.
+Keep an encrypted backup of the identity for future Android updates. Run
+`apksigner verify --print-certs` on the staged APK and check the signer SHA-256
+against the production certificate fingerprint. For the first release, record
+the fingerprint after verifying it against the production keystore.
+
+Stage `dist/amirror-helper.apk` under the versioned asset name and include it
+in the same `gh release create` invocation as the Mac ZIP. Download both
+assets anonymously and compare their SHA-256 hashes with the staged files.
+Check that the published APK installs and pairs with the same-tag Mac app. For
+an APK update, also verify installation over the previous public APK. Sparkle
+and Homebrew continue to reference the macOS ZIP.
+
 ## Retain two GitHub Releases
 
 Keep the two most recently published GitHub Releases in `xiaolai/amirror`,
