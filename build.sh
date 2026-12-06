@@ -43,7 +43,7 @@ xcrun lipo -create "$stage/amirror-arm64" "$stage/amirror-x86_64" -output "$bund
 xcrun lipo -create "$stage/MirrorChrome-arm64.dylib" "$stage/MirrorChrome-x86_64.dylib" -output "$bundle/Contents/Frameworks/libMirrorChrome.dylib"
 packaging/third-party/package.sh "$bundle" "$stage/tools"
 cp "$sparkle/LICENSE" "$bundle/Contents/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
-android/build-helpers.sh "$bundle/Contents/Resources"
+android/build-helpers.sh "$bundle/Contents/Resources" "$stage/amirror-helper.apk"
 xcrun actool "$PWD/$resources/AppIcon.icon" --compile "$bundle/Contents/Resources" \
   --platform macosx --minimum-deployment-target 14.0 --target-device mac \
   --app-icon AppIcon --output-partial-info-plist "$stage/icon.plist" --output-format human-readable-text
@@ -88,3 +88,4 @@ if [[ -e "$out/amirror.app" ]]; then
 fi
 mv "$bundle" "$out/amirror.app"
 mv -f "$stage/amirror.zip" "$out/amirror.zip"
+mv -f "$stage/amirror-helper.apk" "$out/amirror-helper.apk"

@@ -281,6 +281,13 @@ struct AmirrorApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
 
+        Window("Android Helper", id: "android-helper") {
+            CastWindow()
+        }
+        .defaultSize(width: CastMetrics.windowWidth, height: CastMetrics.windowHeight)
+        .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified)
+
         Window("amirror Help", id: "help") {
             MirrorHelp()
         }
@@ -382,6 +389,7 @@ private struct DeviceMenu: View {
         }
         Divider()
         OpenDevicesButton()
+        OpenCastButton()
         OpenVNCButton()
         if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
             Text("Device feedback is available in Devices.")

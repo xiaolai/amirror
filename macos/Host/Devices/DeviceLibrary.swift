@@ -39,6 +39,7 @@ struct DevicePicker: View {
                     .keyboardShortcut("r")
                     .disabled(catalog.isScanning)
                     .help("Refresh devices (⌘R)")
+                    OpenCastButton()
                     OpenVNCButton()
                     OpenPasswordImportButton()
                         .help("Import Apple passwords into your Google Account")
@@ -46,7 +47,7 @@ struct DevicePicker: View {
                 .labelStyle(.iconOnly)
                 .menuIndicator(.hidden)
                 .accessibilityLabel("Device Commands")
-                .help("Refresh devices (⌘R) or import passwords")
+                .help("Device commands")
             }
         }
     }
@@ -66,9 +67,10 @@ struct DevicePicker: View {
                         if let scanError = catalog.scanError {
                             Text(scanError).textSelection(.enabled)
                         } else {
-                            Text("Connect an Android phone with USB debugging enabled, or connect it through wireless ADB.")
+                            Text("Connect an Android phone with amirror Helper, USB debugging, or wireless ADB.")
                         }
                     } actions: {
+                        OpenCastButton()
                         Button("Connect Device…") { connecting = true }
                     }
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)

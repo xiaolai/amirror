@@ -27,7 +27,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to the Android devices you choose for wireless debugging and mirroring.</string>
+	<string>Connect to the Android devices you choose for wireless debugging, Helper pairing, and mirroring.</string>
 	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>SUEnableAutomaticChecks</key>

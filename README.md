@@ -35,6 +35,12 @@ Enable **Developer options → USB debugging** on Android. Plug in the phone, un
 
 Use your Mac keyboard to type on the phone, transfer files, capture screenshots, or record video. The [user and build guide](docs/guide.md) covers clipboard sharing, foldable displays, optional Android helpers, and building from source.
 
+### Connect without ADB (amirror Helper)
+
+Install the matching **amirror-helper.apk** on Android 10 or later and connect both devices to the same local network. Open **Connect with Android Helper…** on the Mac, then scan the QR code in amirror Helper on the phone. Approve screen sharing on the phone each time you connect. The QR code expires after two minutes and can pair one session.
+
+To click, drag, or use Android navigation from the Mac, enable the Helper’s Accessibility service in Android Settings and allow controls for the current session in the Helper. [See setup, permissions and troubleshooting.](docs/guide.md#connect-with-amirror-helper)
+
 ### Connect without ADB (VNC prototype)
 
 1. Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG) on Android. Set a VNC password, enable its Accessibility service for input, start the server, and grant screen sharing on the phone.
@@ -50,7 +56,7 @@ Run `./build.sh [output]` from the repository root. The output directory default
 - [macos/Host/](macos/Host/) contains the macOS app, with Swift and C sources grouped by feature.
 - [macos/ViewerChrome/](macos/ViewerChrome/) builds the viewer dylib. Both macOS targets compile the Android key definitions in [macos/Shared/](macos/Shared/).
 - [macos/Resources/](macos/Resources/) holds the app icon, bundle metadata, signing entitlements, and text clipboard helper.
-- [android/](android/) contains the notification and image clipboard companions and the build script that signs them.
+- [android/](android/) contains the standalone amirror Helper, the notification and image clipboard companions, and their signing scripts.
 - [packaging/](packaging/) contains packaging tools, the pinned third-party asset manifest, and bundled notices.
 - [tests/](tests/) contains macOS smoke tests and Android emulator fixtures. [docs/](docs/) holds the user and developer guides.
 

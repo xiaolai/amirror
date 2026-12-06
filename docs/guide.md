@@ -9,6 +9,15 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 3. For Wi-Fi, open **Connect Device** (⌘K). On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
 4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → amirror Help** for shortcuts and troubleshooting.
 
+## Connect with amirror Helper
+
+1. Install **amirror-helper.apk** from the matching build on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
+2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **amirror Helper** and tap **Scan Mac QR code**. If macOS asks for local network access, allow it for amirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
+3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
+4. For clicks, drags and Android navigation, enable **amirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
+
+Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
+
 ## Update amirror
 
 Open the amirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while amirror is running. This setting starts off and stays as you set it across launches.
@@ -61,7 +70,7 @@ For a phone using Google Password Manager, use **Import Passwords…** in the am
 
 ## Build and distribution
 
-Run `./build.sh` on macOS with Xcode (including Icon Composer support), a JDK (21 recommended), Android SDK platforms 34/35 and build-tools 35/36. Build signing identities for the optional Android helpers live outside the project. Keep the contents of `ADB_MIRROR_ANDROID_SIGNING_DIR` (default `~/Library/Application Support/ADB Mirror Build/optional-helpers`) for updates. The output directory defaults to `dist`. The build verifies pinned tool and source downloads, builds universal executables and emits both the application and ZIP. Third-party notices and corresponding source archives ship in the application resources.
+Run `./build.sh` on macOS with Xcode (including Icon Composer support), a JDK (21 recommended), Android SDK platforms 34/35 and build-tools 35/36. Android signing identities live outside the project. Keep the contents of `ADB_MIRROR_ANDROID_SIGNING_DIR` (default `~/Library/Application Support/ADB Mirror Build/optional-helpers`) for updates. The output directory defaults to `dist`. The build verifies pinned tool and source downloads, builds universal executables, and emits **amirror.app**, **amirror.zip**, and the signed standalone **amirror-helper.apk**. Third-party notices and corresponding source archives ship in the application resources. The Helper's ZXing license and notices ship inside the APK.
 
 The default build is ad-hoc signed for local use. A downloaded copy can trigger Gatekeeper. For public distribution, build with the publisher's Developer ID Application identity in `ADB_MIRROR_SIGN_IDENTITY`, and set `ADB_MIRROR_NOTARY_PROFILE` to the selected Apple notarytool Keychain profile. The build waits for acceptance, staples the ticket, checks Gatekeeper and repackages the app.
 
