@@ -10,6 +10,9 @@ const reusedAssets = [
   'mirror-settings.png',
   'separate-app.png',
   'files-send.png',
+  'handoff-adb.png',
+  'handoff-helper.png',
+  'handoff-restored.png',
 ];
 await Promise.all([
   cp(new URL('./public/clips/', import.meta.url), new URL('clips/', output), {recursive: true}),

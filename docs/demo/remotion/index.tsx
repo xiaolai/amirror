@@ -33,7 +33,22 @@ type IllustrationScene = SceneCopy & {
   steps: {label: string; action: string}[];
 };
 
-type Scene = CaptureScene | IllustrationScene;
+type HandoffScene = SceneCopy & {
+  stages: {label: string; asset: string; action: string}[];
+};
+
+type Scene = CaptureScene | IllustrationScene | HandoffScene;
+
+const handoff: HandoffScene = {
+  title: 'Switch in the same window',
+  detail: 'Keep your mirror in place as you switch between ADB and Android Helper.',
+  stages: [
+    {label: 'ADB mirror', asset: 'handoff-adb.png', action: 'Choose Use Android Helper… from the device’s actions.'},
+    {label: 'Android Helper', asset: 'handoff-helper.png', action: 'Scan the code on the same phone and approve sharing.'},
+    {label: 'Back on ADB', asset: 'handoff-restored.png', action: 'Connect and authorize ADB, then choose Switch to ADB in Mac Controls.'},
+  ],
+  duration: 9,
+};
 
 const setup = {
   pair: {
@@ -126,11 +141,10 @@ const scenes = {
   },
 } satisfies Record<string, CaptureScene>;
 
-const walkthrough = [...Object.values(setup), ...Object.values(scenes)];
+const walkthrough = [handoff, ...Object.values(setup), ...Object.values(scenes)];
 const preview: Scene[] = [
-  setup.pair,
-  setup.share,
-  {...scenes.pinyin, asset: 'mac-input-pinyin.png', start: undefined, end: undefined, duration: 3},
+  handoff,
+  {...setup.pair, duration: 4},
 ];
 
 const enclosure: React.CSSProperties = {
@@ -166,20 +180,39 @@ function Capture({scene}: {scene: CaptureScene}) {
   const endAsset = scene.end && frame >= frames(scene.end.after) ? scene.end.asset : undefined;
   const source = staticFile(endAsset ?? scene.asset);
   return scene.start === undefined || endAsset
-    ? <Img src={source} style={enclosure} />
+    ? <Img src={source} alt={scene.title} style={enclosure} />
     : <Video src={source} trimBefore={frames(scene.start)} muted style={enclosure} />;
+}
+
+function Handoff({scene}: {scene: HandoffScene}) {
+  const frame = useCurrentFrame();
+  const active = Math.min(scene.stages.length - 1, Math.floor(frame * scene.stages.length / frames(scene.duration)));
+  return (
+    <div style={{width: '100%', display: 'grid', gap: 24}}>
+      <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12}}>
+        {scene.stages.map(({label, asset}, index) => (
+          <div key={asset} style={{display: 'grid', justifyItems: 'center', gap: 12}}>
+            <div style={{fontSize: 23, fontWeight: 700, color: index === active ? '#fff' : '#c9cfe4'}}>{label}</div>
+            <Img src={staticFile(asset)} alt="" style={{...enclosure, width: '100%', outline: index === active ? '3px solid #a9a4ff' : undefined}} />
+          </div>
+        ))}
+      </div>
+      <div style={{fontSize: 25, lineHeight: 1.25, minHeight: 63, textAlign: 'center'}}>{scene.stages[active].action}</div>
+    </div>
+  );
 }
 
 function Chapter({scene}: {scene: Scene}) {
   const frame = useCurrentFrame();
   const lift = interpolate(frame, [0, 9], [10, 0], {extrapolateRight: 'clamp'});
   const isIllustration = 'illustration' in scene;
+  const isHandoff = 'stages' in scene;
 
   return (
     <AbsoluteFill>
       <div style={{position: 'absolute', left: 64, top: 54, fontSize: 29, fontWeight: 700}}>
-        {isIllustration ? 'amirror 1.7' : 'amirror · ADB workflow'}
-        {!isIllustration && <div style={{fontSize: 17, fontWeight: 400, color: '#c9cfe4', marginTop: 8}}>Captured in amirror 1.6.11</div>}
+        {isIllustration || isHandoff ? 'amirror 1.7.1' : 'amirror · ADB workflow'}
+        {!isIllustration && !isHandoff && <div style={{fontSize: 17, fontWeight: 400, color: '#c9cfe4', marginTop: 8}}>Captured in amirror 1.6.11</div>}
       </div>
       <div style={{
         position: 'absolute', left: 64, top: 148, bottom: 140, width: 345,
@@ -197,7 +230,7 @@ function Chapter({scene}: {scene: Scene}) {
         border: '1px solid #3d4569', borderRadius: 26, background: '#202644',
         display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 24,
       }}>
-        {isIllustration ? <Illustration scene={scene} /> : <Capture scene={scene} />}
+        {isIllustration ? <Illustration scene={scene} /> : isHandoff ? <Handoff scene={scene} /> : <Capture scene={scene} />}
       </div>
     </AbsoluteFill>
   );

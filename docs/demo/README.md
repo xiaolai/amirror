@@ -1,20 +1,25 @@
 # amirror feature walkthrough
 
-The walkthrough illustrates Android Helper pairing and in-app Homebrew updates in amirror 1.7. The ADB feature demos use footage from amirror 1.6.11 with an isolated Android emulator and sample data. [Watch or download the 64-second walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
+The walkthrough shows the same mirror window switching between ADB and Android Helper, then illustrates pairing and in-app Homebrew updates. The handoff screenshots come from a packaged development build tested with an Android emulator and authenticated Helper test peer. The other ADB feature demos use footage from amirror 1.6.11 with an isolated emulator and sample data. [Watch or download the 73-second walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
 
 | Time | In the walkthrough |
 | --- | --- |
-| 0:00 | Pair amirror Helper on Android |
-| 0:06 | Choose the scanner for your QR code |
-| 0:12 | Approve screen sharing and optionally allow remote controls |
-| 0:18 | Update a Homebrew installation from the menu bar |
-| 0:24 | Open an ADB mirror with Return |
-| 0:29 | Mac Controls |
-| 0:35 | Type Chinese with macOS Pinyin |
-| 0:42.5 | Change settings for an open mirror |
-| 0:48.5 | Open an Android app in a separate window |
-| 0:53.5 | Send a file to Android |
-| 0:58.5 | Save a file to the Mac |
+| 0:00 | Switch from ADB to Android Helper and back in the same window |
+| 0:09 | Pair amirror Helper on Android |
+| 0:15 | Choose the scanner for your QR code |
+| 0:21 | Approve screen sharing and optionally allow remote controls |
+| 0:27 | Update a Homebrew installation from the menu bar |
+| 0:33 | Open an ADB mirror with Return |
+| 0:38 | Mac Controls |
+| 0:44 | Type Chinese with macOS Pinyin |
+| 0:51.5 | Change settings for an open mirror |
+| 0:57.5 | Open an Android app in a separate window |
+| 1:02.5 | Send a file to Android |
+| 1:07.5 | Save a file to the Mac |
+
+## Switch between ADB and Android Helper
+
+While mirroring over ADB, choose **Use Android Helper…** from the device’s **…** menu. Scan the pairing code on that same phone and approve screen sharing. To switch back, connect and authorize the device over ADB, then choose **Switch to ADB** in the mirror’s **Mac Controls** menu.
 
 ## Pair the Android Helper and update amirror
 
