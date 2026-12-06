@@ -21,7 +21,7 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents
 resources=macos/Resources
 focus=macos/Host/Mirroring/WindowFocus
 chrome=macos/ViewerChrome
-shared_controls=macos/Shared/AndroidControls.swift
+shared=macos/Shared
 sparkle="$(bash packaging/sparkle-distribution.sh)"
 framework="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$sparkle/Sparkle.framework" "$framework"
@@ -33,11 +33,11 @@ for arch in arm64 x86_64; do
   xcrun clang -target "$target" -O2 -c "$chrome/Bootstrap.c" -o "$stage/ChromeBootstrap-$arch.o"
   xcrun swiftc -swift-version 6 -O -emit-library -target "$target" \
     -Xlinker -install_name -Xlinker @rpath/libMirrorChrome.dylib \
-    "$chrome"/*.swift "$shared_controls" "$stage/ChromeBootstrap-$arch.o" -o "$stage/MirrorChrome-$arch.dylib"
+    "$chrome"/*.swift "$shared"/*.swift "$stage/ChromeBootstrap-$arch.o" -o "$stage/MirrorChrome-$arch.dylib"
   xcrun swiftc -import-objc-header "$focus.h" "$stage/WindowFocus-$arch.o" \
     -framework ApplicationServices -swift-version 6 -O -parse-as-library -target "$target" \
     -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    macos/Host/*/*.swift "$shared_controls" -o "$stage/amirror-$arch"
+    macos/Host/*/*.swift "$shared"/*.swift -o "$stage/amirror-$arch"
 done
 xcrun lipo -create "$stage/amirror-arm64" "$stage/amirror-x86_64" -output "$bundle/Contents/MacOS/amirror"
 xcrun lipo -create "$stage/MirrorChrome-arm64.dylib" "$stage/MirrorChrome-x86_64.dylib" -output "$bundle/Contents/Frameworks/libMirrorChrome.dylib"

@@ -235,6 +235,7 @@ struct AmirrorApp: App {
         Window("Devices", id: "devices") {
             DevicePicker(sessions: delegate.sessions, catalog: delegate.catalog)
                 .background(DeviceLibraryWindowConfiguration())
+                .environment(\.castSession, delegate.castSession)
         }
         .defaultSize(width: DeviceLibraryMetrics.defaultWidth, height: DeviceLibraryMetrics.defaultHeight)
         .windowResizability(.contentMinSize)
@@ -306,6 +307,7 @@ struct AmirrorApp: App {
                      systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
             DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
                        quit: delegate.quitFromStatusMenu)
+                .environment(\.castSession, delegate.castSession)
         }
         .menuBarExtraStyle(.menu)
     }

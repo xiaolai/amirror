@@ -51,15 +51,19 @@ final class ChassisPanel: NSPanel {
 
 @MainActor
 final class ChassisView: NSView {
+    static let sideControls: [(String, PhoneControl)] = [
+        ("Volume Up", .volumeUp), ("Volume Down", .volumeDown), ("Power", .power),
+    ]
+
     let silhouette: DeviceSilhouette
     var posture = PhonePosture.unknown { didSet { needsDisplay = true } }
     var send: ((PhoneControl) -> Void)?
     private var keys: [NSButton] = []
 
-    init(silhouette: DeviceSilhouette) {
+    init(silhouette: DeviceSilhouette, supportedControls: Set<PhoneControl>) {
         self.silhouette = silhouette
         super.init(frame: .zero)
-        for (label, action) in [("Volume Up", PhoneControl.volumeUp), ("Volume Down", .volumeDown), ("Power", .power)] {
+        for (label, action) in Self.sideControls where supportedControls.contains(action) {
             let key = NSButton(title: label, target: nil, action: nil)
             key.isBordered = false
             key.title = ""

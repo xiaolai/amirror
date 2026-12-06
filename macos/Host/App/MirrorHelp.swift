@@ -37,6 +37,11 @@ struct MirrorHelp: View {
             .init("On Android, enable Developer options and USB debugging. Connect a data-capable USB cable, unlock the phone, and accept the authorization prompt."),
             .init("For Wi-Fi, choose Connect Device. On Android 11 or later, open Wireless debugging → Pair device with QR code and scan the Mac’s code. You can also pair with a six-digit code or retry a saved address.")
         ]),
+        Topic(title: "Mirror with Android Helper", entries: [
+            .init("Choose Connect with Android Helper, scan the Mac’s pairing code with amirror Helper, and approve screen sharing on Android."),
+            .init("Enable amirror remote controls in Android Accessibility settings and allow controls for the session to use clicks, drags, Back, Home, and Recent Apps. If rotation or folding pauses controls, pair again."),
+            .init("Use the mirror toolbar to show the phone frame or keep the window on top. Open Mac Controls with ⇧⌘K, or close the mirror window to stop sharing.")
+        ]),
         Topic(title: "Use a mirror", entries: [
             .init("Return to the device list", shortcut: "⌘1 in amirror"),
             .init("Mac Controls and keyboard focus", shortcut: "⇧⌘K in a mirror"),

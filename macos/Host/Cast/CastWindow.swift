@@ -3,14 +3,26 @@ import CoreImage.CIFilterBuiltins
 import Observation
 import SwiftUI
 
+private struct CastSessionKey: EnvironmentKey {
+    static let defaultValue: CastSession? = nil
+}
+
+extension EnvironmentValues {
+    var castSession: CastSession? {
+        get { self[CastSessionKey.self] }
+        set { self[CastSessionKey.self] = newValue }
+    }
+}
+
 struct OpenCastButton: View {
     var onOpen: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.castSession) private var session
 
     var body: some View {
         Button("Connect with Android Helper…", systemImage: "qrcode.viewfinder") {
             NSApp.activate()
-            openWindow(id: "android-helper")
+            if session?.showExistingWindow() != true { openWindow(id: "android-helper") }
             onOpen()
         }
     }
@@ -22,24 +34,10 @@ struct CastWindow: View {
     @State private var selectedAddress: CastAddress?
 
     var body: some View {
-        Group {
-            if session.connected {
-                VStack(spacing: 0) {
-                    CastScreen(session: session)
-                    Divider()
-                    controls
-                }
-                .toolbar {
-                    Button("Disconnect", systemImage: "xmark.circle") { session.stop() }
-                        .keyboardShortcut(.cancelAction)
-                }
-            } else {
-                pairing
-            }
-        }
-        .frame(minWidth: CastMetrics.minimumWidth, minHeight: CastMetrics.minimumHeight)
-        .onAppear(perform: refreshAddresses)
-        .onDisappear { session.stop() }
+        pairing
+            .frame(minWidth: CastMetrics.minimumWidth, minHeight: CastMetrics.minimumHeight)
+            .background(PairingWindowObserver(session: session, refreshAddresses: refreshAddresses))
+            .onAppear(perform: refreshAddresses)
     }
 
     private var pairing: some View {
@@ -76,12 +74,20 @@ struct CastWindow: View {
                 }
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("amirror-helper-qr")
+            } else if session.waitingForScreen {
+                ProgressView("Waiting for the Android screen…")
+                    .frame(maxWidth: .infinity)
             } else if session.pairing {
                 ProgressView("Creating a secure pairing code…")
                     .frame(maxWidth: .infinity)
             } else if selectedAddress == nil {
                 Text("Connect your Mac to a local network to create a pairing code.")
                     .foregroundStyle(.secondary)
+            }
+            if !session.pairing {
+                Text("For remote input, enable controls in amirror Helper. If the Android screen rotates or changes size, pair again to restore controls.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let issue = session.issue {
                 Label(issue, systemImage: "exclamationmark.triangle")
@@ -108,26 +114,51 @@ struct CastWindow: View {
         .frame(maxWidth: CastMetrics.formWidth, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var controls: some View {
-        VStack(spacing: CastMetrics.spacing) {
-            HStack(spacing: CastMetrics.spacing) {
-                Button("Back", systemImage: "chevron.backward") { session.send(.back) }
-                Button("Home", systemImage: "house") { session.send(.home) }
-                Button("Overview", systemImage: "rectangle.on.rectangle") { session.send(.overview) }
-            }
-            .disabled(!session.hasFrame)
-            Text("Enable controls in amirror Helper. If the Android display rotates or changes size, pair again to restore controls.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(CastMetrics.spacing)
-    }
-
     private func refreshAddresses() {
         addresses = CastAddress.available()
         if let selectedAddress, addresses.contains(selectedAddress) { return }
         selectedAddress = addresses.first
+    }
+}
+
+private struct PairingWindowObserver: NSViewRepresentable {
+    let session: CastSession
+    let refreshAddresses: () -> Void
+
+    func makeNSView(context: Context) -> WindowView { WindowView(session: session) }
+    func updateNSView(_ view: WindowView, context: Context) { view.refreshAddresses = refreshAddresses }
+
+    final class WindowView: NSView {
+        weak var session: CastSession?
+        var refreshAddresses: (() -> Void)?
+
+        init(session: CastSession) {
+            self.session = session
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            session?.watchPairingWindow(window)
+            NotificationCenter.default.addObserver(self, selector: #selector(closed(_:)),
+                                                   name: NSWindow.willCloseNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(activated(_:)),
+                                                   name: NSWindow.didBecomeKeyNotification, object: window)
+        }
+
+        @objc private func closed(_ notification: Notification) {
+            if let window = notification.object as? NSWindow { session?.pairingWindowClosed(window) }
+        }
+
+        @objc private func activated(_ notification: Notification) {
+            guard let window, let session else { return }
+            session.watchPairingWindow(window)
+            if !session.pairing { refreshAddresses?() }
+        }
     }
 }
 
@@ -147,16 +178,31 @@ enum CastMetrics {
 @MainActor @Observable
 final class CastSession {
     private(set) var code: CGImage?
-    private(set) var image: CGImage?
     private(set) var issue: String?
-    private(set) var connected = false
     private(set) var pairing = false
-    private(set) var hasFrame = false
+    private(set) var waitingForScreen = false
 
     @ObservationIgnored private var listener: CastListener?
     @ObservationIgnored private var consumer: Task<Void, Never>?
+    @ObservationIgnored private weak var pairingWindow: NSWindow?
+    @ObservationIgnored private var viewer: CastViewerWindow?
 
     var active: Bool { listener != nil }
+
+    func watchPairingWindow(_ window: NSWindow) { pairingWindow = window }
+
+    func pairingWindowClosed(_ window: NSWindow) {
+        guard pairingWindow === window else { return }
+        pairingWindow = nil
+        if viewer == nil { stop() }
+    }
+
+    func showExistingWindow() -> Bool {
+        guard let window: NSWindow = viewer ?? pairingWindow else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
 
     func start(address: CastAddress) {
         stop()
@@ -178,20 +224,22 @@ final class CastSession {
     }
 
     func stop() {
+        let previousViewer = viewer
+        viewer = nil
+        previousViewer?.onClose = nil
+        previousViewer?.close()
         listener?.stop()
         listener = nil
         consumer?.cancel()
         consumer = nil
         code = nil
-        image = nil
         issue = nil
-        connected = false
         pairing = false
-        hasFrame = false
+        waitingForScreen = false
     }
 
-    func send(_ gesture: CastGesture, from start: CastPoint = .zero, to end: CastPoint = .zero) {
-        guard hasFrame else { return }
+    private func send(_ gesture: CastGesture, from start: CastPoint = .zero, to end: CastPoint = .zero) {
+        guard viewer != nil else { return }
         listener?.send(gesture.packet(from: start, to: end))
     }
 
@@ -208,54 +256,147 @@ final class CastSession {
             }
             code = qr
         case .connected:
-            didConnect()
+            code = nil
+            waitingForScreen = true
         case .frame(let image):
-            // The bounded queue can replace .connected with a frame.
-            didConnect()
-            self.image = image
-            if !hasFrame { hasFrame = true }
+            show(image)
         case .stopped(let error):
+            let hadViewer = viewer != nil
             stop()
             issue = error.localizedDescription
+            if hadViewer { pairingWindow?.makeKeyAndOrderFront(nil) }
         }
     }
 
-    private func didConnect() {
-        guard !connected else { return }
-        connected = true
+    private func show(_ image: CGImage) {
+        if let viewer {
+            viewer.update(image)
+            return
+        }
+
+        // The bounded queue can replace .connected with the first frame.
         pairing = false
+        waitingForScreen = false
         code = nil
+        let viewer = CastViewerWindow(image: image, screen: pairingWindow?.screen, send: { [weak self] in
+            self?.send($0, from: $1, to: $2)
+        })
+        viewer.onClose = { [weak self] in
+            self?.viewer = nil
+            self?.stop()
+        }
+        self.viewer = viewer
+        pairingWindow?.orderOut(nil)
+        viewer.show()
     }
 }
 
-private struct CastScreen: View {
-    let session: CastSession
+private final class CastViewerWindow: NSWindow, NSWindowDelegate {
+    private let display = CastDisplayView()
+    private var chrome: ViewerController?
+    private var needsAspectUpdate = false
+    var onClose: (() -> Void)?
 
-    var body: some View {
-        CastDisplay(image: session.image, send: session.send)
-            .overlay {
-                if !session.hasFrame {
-                    ProgressView("Waiting for the Android screen…")
-                        .allowsHitTesting(false)
-                }
-            }
+    init(image: CGImage, screen: NSScreen?, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
+        let size = Self.imageSize(image)
+        let screen = screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? CGRect(origin: .zero, size: size)
+        let usable = visible.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: MirrorMetrics.foldedScreenMargin)
+        let fitted = Self.fit(size, in: CGSize(width: min(size.width, usable.width), height: min(size.height, usable.height)))
+        super.init(contentRect: NSRect(x: visible.midX - fitted.width / 2, y: visible.midY - fitted.height / 2,
+                                      width: fitted.width, height: fitted.height),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        title = "Android Screen"
+        isReleasedWhenClosed = false
+        collectionBehavior = .fullScreenPrimary
+        // Match the video viewport's letterboxing in the ADB viewer.
+        backgroundColor = .black
+        contentView = display
+        contentAspectRatio = size
+        delegate = self
+        display.image = image
+        display.send = send
+        let navigation: [PhoneControl: CastGesture] = [.back: .back, .home: .home, .recents: .overview]
+        chrome = ViewerController(window: self, model: title, frameStyle: DeviceFrameStyle.plain.rawValue,
+                                  feedback: ViewerFeedback(window: self), supportedControls: Set(navigation.keys),
+                                  sendControl: { control in
+            if let gesture = navigation[control] { send(gesture, .zero, .zero) }
+        })
     }
-}
 
-private struct CastDisplay: NSViewRepresentable {
-    let image: CGImage?
-    let send: (CastGesture, CastPoint, CastPoint) -> Void
+    required init?(coder: NSCoder) { nil }
 
-    func makeNSView(context: Context) -> CastDisplayView { CastDisplayView() }
-
-    func updateNSView(_ view: CastDisplayView, context: Context) {
-        view.image = image
-        view.send = send
+    func show() {
+        makeKeyAndOrderFront(nil)
+        chrome?.install()
     }
 
-    static func dismantleNSView(_ view: CastDisplayView, coordinator: ()) {
-        view.send = nil
-        view.image = nil
+    func update(_ image: CGImage) {
+        let previous = display.image.map(Self.imageSize)
+        display.image = image
+        let size = Self.imageSize(image)
+        if let previous, previous.width * size.height == size.width * previous.height { return }
+        needsAspectUpdate = true
+        adaptToScreen()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { adaptToScreen() }
+
+    func windowDidExitFullScreen(_ notification: Notification) { adaptToScreen() }
+
+    func windowWillClose(_ notification: Notification) {
+        chrome?.uninstall()
+        chrome = nil
+        display.image = nil
+        display.send = nil
+        let didClose = onClose
+        onClose = nil
+        didClose?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == [.command, .shift], key == "k" {
+            if !event.isARepeat { chrome?.presentControls() }
+            return true
+        }
+        if modifiers == .command, key == "w" {
+            if !event.isARepeat { performClose(nil) }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    private func adaptToScreen() {
+        guard needsAspectUpdate, !styleMask.contains(.fullScreen), !inLiveResize, let image = display.image else { return }
+        needsAspectUpdate = false
+        let size = Self.imageSize(image)
+        contentAspectRatio = size
+        let current = display.bounds.size
+        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let decorations = frame.height - current.height
+        let usable = visible.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: 0)
+        let available = CGSize(width: usable.width, height: usable.height - decorations - CastMetrics.spacing)
+        let landscapeChanged = (current.width > current.height) != (size.width > size.height)
+        let preference = landscapeChanged ? CGSize(width: current.height, height: current.width) : current
+        let fitted = Self.fit(size, in: CGSize(width: min(preference.width, available.width),
+                                              height: min(preference.height, available.height)))
+        let width = fitted.width
+        let height = fitted.height + decorations
+        let x = min(max(frame.midX - width / 2, usable.minX), usable.maxX - width)
+        let y = min(max(frame.maxY - height, visible.minY + CastMetrics.spacing), visible.maxY - height)
+        let next = NSRect(x: x, y: y, width: width, height: height)
+        if next != frame { setFrame(next, display: true) }
+    }
+
+    private static func imageSize(_ image: CGImage) -> CGSize { CGSize(width: image.width, height: image.height) }
+
+    private static func fit(_ size: CGSize, in available: CGSize) -> CGSize {
+        let scale = min(max(1, available.width) / size.width, max(1, available.height) / size.height)
+        return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
     }
 }
 

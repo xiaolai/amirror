@@ -27,7 +27,7 @@ final class ViewerKeyboardInput: NSObject {
     }
 
     static let modeHelp = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
-    static let controlsHelp = "Open Mac controls with Shift-Command-K."
+    static let controlsHelp = ViewerController.controlsHelp
 
     enum EventRoute {
         case sdl, sdlShortcut, appKit, consumed

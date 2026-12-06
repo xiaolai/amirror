@@ -16,6 +16,8 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
 4. For clicks, drags and Android navigation, enable **amirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
 
+The mirror uses the same toolbar as an ADB mirror. Use **Back**, **Home** and **Recent Apps** to navigate, **Phone Frame** to show the outline, or **Keep on Top** to float the window. Press **⇧⌘K** to open Mac Controls.
+
 Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. If a display rotation or fold pauses remote controls, pair again to resume them. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
 
 ## Update amirror

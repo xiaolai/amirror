@@ -1,6 +1,6 @@
 import Foundation
 
-enum PhoneControl: String, Sendable {
+enum PhoneControl: String, CaseIterable, Sendable {
     case back, home, recents, allApps, volumeUp, volumeDown, power
 }
 
