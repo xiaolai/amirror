@@ -23,6 +23,7 @@ enum VNCMetrics {
 }
 
 struct VNCWindow: View {
+    var activityChanged: (Bool) -> Void = { _ in }
     @State private var session = VNCSession()
     @State private var host = ""
     @State private var port = "5900"
@@ -98,11 +99,13 @@ struct VNCWindow: View {
             }
         }
         .frame(minWidth: VNCMetrics.minimumWidth, minHeight: VNCMetrics.minimumHeight)
+        .onChange(of: session.connecting || session.connected) { _, active in activityChanged(active) }
         .onDisappear(perform: disconnect)
     }
 
     private func connect() {
         guard let connectionPort else { return }
+        activityChanged(true)
         session.start(host: address, port: connectionPort, password: password)
         password = ""
     }
@@ -115,6 +118,7 @@ struct VNCWindow: View {
 
     private func disconnect() {
         session.stop()
+        activityChanged(false)
         password = ""
         text = ""
     }

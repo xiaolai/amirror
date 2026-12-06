@@ -1,4 +1,5 @@
 import AppKit
+import Accessibility
 import Observation
 import Sparkle
 import SwiftUI
@@ -9,7 +10,6 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private static let automaticChecksKey = "amirror.automaticallyChecksForUpdates"
     private static let lastCheckKey = "amirror.lastVersionCheck"
     private static let checkInterval: TimeInterval = 24 * 60 * 60
-    private static let brewCommand = "brew upgrade --cask xiaolai/tap/amirror"
 
     private enum Relaunch {
         case idle
@@ -22,6 +22,38 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private let installedVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     private let canRelaunch: () -> Bool
     private let terminateForUpdate: () -> Bool
+    private let canUseHomebrew: () -> Bool
+    private let terminateForHomebrew: (URL) -> Bool
+
+    enum HomebrewState {
+        case available
+        case installing
+        case failed(String)
+        case installed(HomebrewInstallation, String)
+        case verifying
+    }
+
+    private(set) var homebrewRelease: UpdateRelease?
+    private(set) var homebrewState = HomebrewState.available
+    private(set) var homebrewMessage: String?
+    @ObservationIgnored private var homebrewWindow: NSWindow?
+
+    var homebrewBusy: Bool {
+        switch homebrewState {
+        case .installing, .verifying: true
+        default: false
+        }
+    }
+
+    var homebrewMenuTitle: String? {
+        switch homebrewState {
+        case .installing: "Installing Update…"
+        case .failed: "Update Couldn’t Be Installed…"
+        case .installed: "Relaunch to Update…"
+        case .verifying: "Verifying Update…"
+        case .available: nil
+        }
+    }
 
     private(set) var release: UpdateRelease?
     private(set) var checking = false
@@ -40,9 +72,12 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
         }
     }
 
-    init(canRelaunch: @escaping () -> Bool, terminateForUpdate: @escaping () -> Bool) {
+    init(canRelaunch: @escaping () -> Bool, terminateForUpdate: @escaping () -> Bool,
+         canUseHomebrew: @escaping () -> Bool, terminateForHomebrew: @escaping (URL) -> Bool) {
         self.canRelaunch = canRelaunch
         self.terminateForUpdate = terminateForUpdate
+        self.canUseHomebrew = canUseHomebrew
+        self.terminateForHomebrew = terminateForHomebrew
     }
 
     func start() {
@@ -85,8 +120,19 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
         }
     }
 
-    private func check(manual: Bool) async {
+    private func check(manual: Bool, retryHomebrew: Bool = false) async {
         guard !Task.isCancelled else { return }
+        if homebrew, let homebrewRelease {
+            switch homebrewState {
+            case .installing, .installed, .verifying:
+                if manual { showHomebrewUpdate(homebrewRelease) }
+                // Advance the daily schedule even when installation already owns the update.
+                UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
+                return
+            case .available, .failed:
+                break
+            }
+        }
         guard !checking else {
             if manual { showAlert("Checking for updates…", "An update check is already in progress.") }
             return
@@ -106,7 +152,10 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
             if manual {
                 let result = release
                 reportCheckResult { [weak self] in
-                    if let result { self?.showRelease(result) }
+                    if let result {
+                        self?.showRelease(result)
+                        if retryHomebrew { self?.installHomebrewUpdate() }
+                    }
                     else { self?.showAlert("amirror is up to date", "You’re running amirror \(installedVersion).") }
                 }
             }
@@ -127,23 +176,15 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
 
     func showAvailableRelease() {
         Task {
-            if let release { showRelease(release) }
+            if let homebrewRelease, homebrewMenuTitle != nil { showHomebrewUpdate(homebrewRelease) }
+            else if let release { showRelease(release) }
         }
     }
 
     private func showRelease(_ release: UpdateRelease) {
         let message = "amirror \(release.version) is available"
         if homebrew {
-            let action = showAlert(message, "To update, run this command in Terminal:\n\n\(Self.brewCommand)",
-                                   buttons: ["Copy Upgrade Command", "Release Notes", "Later"])
-            if action == .alertFirstButtonReturn {
-                NSPasteboard.general.clearContents()
-                if !NSPasteboard.general.setString(Self.brewCommand, forType: .string) {
-                    showAlert("Couldn’t copy the upgrade command", Self.brewCommand)
-                }
-            } else if action == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(release.notesURL)
-            }
+            showHomebrewUpdate(release)
         } else {
             let action = showAlert(message, "Installed version \(installedVersion ?? "Unknown").",
                                    buttons: [updateWaitingForRelaunch ? "Resume Update" : "Open Updater…", "Release Notes", "Later"])
@@ -153,6 +194,90 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
                 NSWorkspace.shared.open(release.notesURL)
             }
         }
+    }
+
+    private func showHomebrewUpdate(_ release: UpdateRelease) {
+        if homebrewRelease?.version != release.version, !homebrewBusy {
+            homebrewRelease = release
+            homebrewState = .available
+            homebrewMessage = nil
+        }
+        if homebrewWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: HomebrewUpdateView(updates: self)))
+            window.styleMask = [.titled, .closable]
+            window.title = "amirror Update"
+            window.isReleasedWhenClosed = false
+            window.center()
+            homebrewWindow = window
+        }
+        NSApp.activate()
+        homebrewWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func closeHomebrewUpdate() {
+        homebrewWindow?.close()
+    }
+
+    func installHomebrewUpdate() {
+        guard let target = homebrewRelease, !checking else { return }
+        switch homebrewState {
+        case .available, .failed: break
+        default: return
+        }
+        guard canUseHomebrew() else { showHomebrewActivityMessage(); return }
+        homebrewMessage = nil
+        homebrewState = .installing
+        let bundle = Bundle.main.bundleURL
+        let environment = ProcessInfo.processInfo.environment
+        Task {
+            do {
+                let (installation, requirement) = try await Task.detached(priority: .userInitiated) {
+                    guard let installation = HomebrewInstallation.find(bundleURL: bundle, environment: environment),
+                          let requirement = HomebrewInstallation.currentSigningRequirement()
+                    else { throw HomebrewInstallation.Failure.unavailable }
+                    try installation.install(version: target.version, requirement: requirement)
+                    return (installation, requirement)
+                }.value
+                homebrewState = .installed(installation, requirement)
+                AccessibilityNotification.Announcement("Update installed. Relaunch amirror to use it.").post()
+            } catch {
+                homebrewState = .failed(error.localizedDescription)
+                AccessibilityNotification.Announcement("Update couldn’t be installed.").post()
+            }
+        }
+    }
+
+    func retryHomebrewUpdate() {
+        guard case .failed = homebrewState, !checking else { return }
+        Task { await check(manual: true, retryHomebrew: true) }
+    }
+
+    func relaunchHomebrewUpdate() {
+        guard let target = homebrewRelease,
+              case .installed(let installation, let requirement) = homebrewState else { return }
+        guard canUseHomebrew() else { showHomebrewActivityMessage(); return }
+        homebrewMessage = nil
+        homebrewState = .verifying
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try installation.validate(version: target.version, requirement: requirement)
+                }.value
+                homebrewState = .installed(installation, requirement)
+                guard canUseHomebrew() else { showHomebrewActivityMessage(); return }
+                if !terminateForHomebrew(installation.bundle) {
+                    homebrewMessage = "amirror couldn’t relaunch. Try again when mirroring, recording and file transfers have finished."
+                }
+            } catch {
+                homebrewState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func showHomebrewActivityMessage() {
+        let message = "Stop mirroring and finish any recordings or file transfers, then try again."
+        homebrewMessage = message
+        AccessibilityNotification.Announcement(message).post()
     }
 
     func resumeUpdate() {
@@ -336,7 +461,9 @@ struct UpdateMenu: View {
         if updates.checking {
             Text("Checking for updates…")
         }
-        if let release = updates.release {
+        if let title = updates.homebrewMenuTitle {
+            Button(title, action: updates.showAvailableRelease)
+        } else if let release = updates.release {
             Button("Version \(release.version) Available…", action: updates.showAvailableRelease)
         }
         if updates.updateWaitingForRelaunch {

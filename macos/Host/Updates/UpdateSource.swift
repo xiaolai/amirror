@@ -25,25 +25,34 @@ enum UpdateSource {
     }
 
     static func isHomebrewInstall(bundleURL: URL, environment: [String: String]) -> Bool {
-        guard bundleURL.isFileURL else { return false }
+        !owningCaskrooms(bundleURL: bundleURL, environment: environment).isEmpty
+    }
+
+    static func owningCaskrooms(bundleURL: URL, environment: [String: String]) -> Set<URL> {
+        guard bundleURL.isFileURL else { return [] }
         let bundle = bundleURL.resolvingSymlinksInPath()
         guard let identity = DirectoryIdentity(bundle),
-              let version = Bundle(url: bundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let version = bundleVersion(at: bundle),
               StableVersion(version) != nil
-        else { return false }
+        else { return [] }
 
         let files = FileManager.default
-        for room in caskrooms(bundleURLs: [bundleURL, bundle], environment: environment) {
+        return caskrooms(bundleURLs: [bundleURL, bundle], environment: environment).filter { room in
             // Homebrew moves the app to the chosen app directory, then links back to it.
             let record = room.appendingPathComponent("amirror", isDirectory: true)
                 .appendingPathComponent(version, isDirectory: true)
                 .appendingPathComponent(bundleName)
-            if (try? files.destinationOfSymbolicLink(atPath: record.path)) != nil,
-               DirectoryIdentity(record.resolvingSymlinksInPath()) == identity {
-                return true
-            }
+            return (try? files.destinationOfSymbolicLink(atPath: record.path)) != nil
+                && DirectoryIdentity(record.resolvingSymlinksInPath()) == identity
         }
-        return false
+    }
+
+    static func bundleVersion(at url: URL) -> String? {
+        // Read from disk. Foundation may cache the running bundle's Info.plist across replacement.
+        guard let data = try? Data(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist["CFBundleShortVersionString"] as? String
     }
 
     private static func caskrooms(bundleURLs: [URL], environment: [String: String]) -> Set<URL> {

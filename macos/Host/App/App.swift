@@ -15,12 +15,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             return !self.stoppingForQuit && !self.confirmingStatusMenuQuit
                 && !self.sessions.hasRecordingActivity && !FileTransferActivity.isBusy
         },
-        terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false }
+        terminateForUpdate: { [weak self] in self?.quitForUpdate() ?? false },
+        canUseHomebrew: { [weak self] in self?.canUseHomebrewUpdate == true },
+        terminateForHomebrew: { [weak self] in self?.quitForUpdate(reopening: $0) ?? false }
     )
     private var polling: Task<Void, Never>?
     private var confirmingStatusMenuQuit = false
     private var requestedQuitFromStatusMenu = false
     private var requestedUpdateQuit = false
+    private var updateRelaunchURL: URL?
+    private var vncActivity = false
     private var stoppingForQuit = false
     private var closeWindowMonitor: Any?
 
@@ -92,6 +96,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func quitFromStatusMenu() {
         guard !stoppingForQuit, !confirmingStatusMenuQuit else { return }
+        if updates.homebrewBusy {
+            updates.showAvailableRelease()
+            return
+        }
         confirmingStatusMenuQuit = true
         defer { confirmingStatusMenuQuit = false }
         if updates.sparkleSession {
@@ -113,10 +121,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    private func quitForUpdate() -> Bool {
+    func setVNCActivity(_ active: Bool) {
+        vncActivity = active
+    }
+
+    private var canUseHomebrewUpdate: Bool {
+        !stoppingForQuit && !confirmingStatusMenuQuit
+            && !vncActivity && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
+            && !sessions.hasViewerProcess && !AndroidAppLauncher.shared.hasViewerProcess
+            && !sessions.hasRecordingActivity && !FileTransferActivity.isBusy
+    }
+
+    private func quitForUpdate(reopening bundle: URL? = nil) -> Bool {
         guard !stoppingForQuit else { return false }
+        guard bundle == nil || canUseHomebrewUpdate else { return false }
+        updateRelaunchURL = bundle
         requestedUpdateQuit = true
-        defer { requestedUpdateQuit = false }
+        defer {
+            requestedUpdateQuit = false
+            updateRelaunchURL = nil
+        }
         NSApp.terminate(nil)
         return stoppingForQuit
     }
@@ -142,7 +166,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !stoppingForQuit else { return .terminateCancel }
         if requestedUpdateQuit {
             requestedUpdateQuit = false
-            guard !sessions.hasRecordingActivity, FileTransferActivity.reserveForUpdate() else {
+            let updateRelaunchURL = self.updateRelaunchURL
+            guard !sessions.hasRecordingActivity, FileTransferActivity.reserveForUpdate(prepare: {
+                guard let bundle = updateRelaunchURL else { return true }
+                // Open the verified bundle as a new instance while this instance shuts down.
+                let open = Process()
+                open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                open.arguments = ["-n", bundle.path]
+                do {
+                    try open.run()
+                    return true
+                } catch {
+                    return false
+                }
+            }) else {
                 return .terminateCancel
             }
         } else {
@@ -238,7 +275,7 @@ struct AmirrorApp: App {
         .windowResizability(.contentSize)
 
         Window("Android VNC", id: "vnc") {
-            VNCWindow()
+            VNCWindow(activityChanged: delegate.setVNCActivity)
         }
         .defaultSize(width: VNCMetrics.windowWidth, height: VNCMetrics.windowHeight)
         .windowResizability(.contentMinSize)

@@ -26,9 +26,9 @@ enum FileTransferActivity {
         state.withLock { $0.count -= 1 }
     }
 
-    static func reserveForUpdate() -> Bool {
+    static func reserveForUpdate(prepare: @Sendable () -> Bool = { true }) -> Bool {
         state.withLock {
-            guard $0.count == 0, !$0.updating else { return false }
+            guard $0.count == 0, !$0.updating, prepare() else { return false }
             $0.updating = true
             return true
         }
