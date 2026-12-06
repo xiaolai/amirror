@@ -6,12 +6,7 @@ Mirror and control Android devices from your Mac. Connect over Wi-Fi with amirro
 
 The illustrated walkthrough shows how to pair amirror Helper and install a Homebrew update from the menu bar. Recorded ADB demos show keyboard controls, macOS Pinyin, separate Android app windows, and file transfers.
 
-<details>
-<summary>Animated preview</summary>
-
 [![Animated preview of the amirror walkthrough](docs/demo/amirror-preview.gif)](docs/demo/amirror-walkthrough.mp4?raw=true)
-
-</details>
 
 [Watch the amirror 1.7 walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
 
