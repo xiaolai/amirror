@@ -2,9 +2,11 @@
 
 Mirror and control Android from your Mac. Use your Mac keyboard and trackpad to work in Android, open a compatible Android app in its own Mac window, and move files between the two devices. Keep a separate mirror for each connected phone, tablet, or emulator.
 
-[![amirror preview showing device connection, Android mirroring, Pinyin input, and file transfer](docs/demo/amirror-preview.gif)](docs/demo/amirror-walkthrough.mp4?raw=true)
+## Demo
 
-[Watch the product walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
+[![amirror preview showing Android mirroring, device selection, Pinyin input, separate app windows, and file transfer](docs/demo/amirror-preview.gif)](docs/demo/amirror-walkthrough.mp4?raw=true)
+
+[Watch the 46-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
 
 ## Install on your Mac
 

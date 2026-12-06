@@ -1,6 +1,6 @@
 # amirror product walkthrough
 
-See how amirror puts Android on your Mac, from connecting a device to typing with your Mac input method, opening Android apps in separate windows, and moving files. The 46-second video combines screenshots and short recordings from packaged builds using an Android emulator and sample data. It plays without audio.
+See how amirror puts Android on your Mac, from connecting a device to typing with your Mac input method, opening Android apps in separate windows, and moving files. The 46-second video plays without audio.
 
 [Watch or download the walkthrough (MP4).](amirror-walkthrough.mp4?raw=true)
 
@@ -15,6 +15,10 @@ See how amirror puts Android on your Mac, from connecting a device to typing wit
 | 0:31 | Save files to your Mac |
 | 0:36 | Adjust mirror settings, take screenshots, or record the screen |
 | 0:42 | Get amirror |
+
+## About the captures
+
+The opening and device selection show the signed amirror 1.7.1 build 26 connected to two fresh, account-free Android 15 emulators. The Google Clock countdown is a 25-minute sample timer started through the live Mac mirror. Direct Android screenshots confirmed the countdown shown in the Mac captures. The rest of the walkthrough uses screenshots and short recordings from packaged amirror builds with emulator sample data.
 
 ## Choose how to connect
 

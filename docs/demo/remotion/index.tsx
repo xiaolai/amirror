@@ -32,24 +32,31 @@ function Shot({asset, height, width}: {asset: string; height?: number; width?: n
   return <Img src={staticFile(asset)} style={{...windowStyle, height, width}} />;
 }
 
-function WindowPair({asset, height, width}: {asset: string; height?: number; width?: number}) {
+function ProductHero({timer}: {timer: string}) {
   return (
-    <div style={{position: 'relative', width: 680, height: 545}}>
-      <div style={{position: 'absolute', left: 6, top: 15}}>
-        <Shot asset="android-home.png" height={510} />
-      </div>
-      <div style={{position: 'absolute', right: 0, bottom: 48}}>
-        <Shot asset={asset} height={height} width={width} />
-      </div>
+    <div style={{display: 'flex', alignItems: 'center', gap: 24}}>
+      <Shot asset="devices.png" width={428} />
+      <Shot asset={timer} height={522} />
     </div>
   );
+}
+
+function TimerCountdown() {
+  const elapsed = useCurrentFrame();
+  const timerFrames = [
+    [frames(0.5), 'mirror-timer-running-1.png'],
+    [frames(1.5), 'mirror-timer-running-2.png'],
+    [frames(2.5), 'mirror-timer-running-3.png'],
+  ] as const;
+  const timer = timerFrames.findLast(([start]) => elapsed >= start)?.[1] ?? 'mirror-timer-ready.png';
+  return <ProductHero timer={timer} />;
 }
 
 function AppWindows() {
   const frame = useCurrentFrame();
   return frame < frames(1.75)
     ? <Shot asset="app-browser.png" width={610} />
-    : <WindowPair asset="separate-app.png" width={485} />;
+    : <Shot asset="separate-app.png" width={650} />;
 }
 
 const intro: Scene = {
@@ -57,7 +64,7 @@ const intro: Scene = {
   title: 'Android on your Mac',
   detail: 'Mirror your phone. Control it with the keyboard and trackpad you already use.',
   duration: 4,
-  art: () => <WindowPair asset="device-library.png" width={435} />,
+  art: TimerCountdown,
 };
 const connect: Scene = {
   id: 'connect',
@@ -68,7 +75,7 @@ const connect: Scene = {
     {title: 'amirror Helper · Wi-Fi', detail: 'Scan the Helper code and approve sharing.'},
     {title: 'ADB · USB or Wi-Fi', detail: 'Authorize USB or pair with Wireless debugging.'},
   ],
-  art: () => <Shot asset="device-library.png" width={610} />,
+  art: () => <Shot asset="devices.png" width={650} />,
 };
 const control: Scene = {
   id: 'control',
@@ -128,7 +135,7 @@ const end: Scene = {
   detail: 'Get it for macOS 14 or later.',
   duration: 4,
   options: [{title: 'github.com/xiaolai/amirror', detail: 'Signed download and Homebrew install'}],
-  art: intro.art,
+  art: () => <ProductHero timer="mirror-timer-running-1.png" />,
 };
 
 const walkthrough = [intro, connect, control, type, apps, send, save, settings, end];
