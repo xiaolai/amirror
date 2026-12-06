@@ -6,11 +6,8 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RectF;
-import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -21,6 +18,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -28,7 +26,8 @@ import android.os.SystemClock;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.Surface;
-import android.view.TextureView;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -42,24 +41,27 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
 
-public final class ScannerActivity extends Activity implements TextureView.SurfaceTextureListener {
+public final class ScannerActivity extends Activity implements SurfaceHolder.Callback {
     static final String QR = "app.amirror.helper.QR";
     static final String CAMERA_FAILED = "app.amirror.helper.CAMERA_FAILED";
     private final QRCodeReader decoder = new QRCodeReader();
-    private TextureView preview;
+    private SurfaceView preview;
+    private Viewfinder viewfinder;
     private TextView instructions;
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private CameraDevice camera;
     private CameraCaptureSession capture;
     private ImageReader reader;
-    private Surface surface;
     private long lastScan;
     private boolean resumed;
     private volatile boolean accepted;
     private volatile int generation;
     private Size previewSize;
     private int sensorRotation;
+    private int surfaceWidth;
+    private int surfaceHeight;
+    private Runnable startCamera;
     private DisplayManager displays;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) { }
@@ -98,10 +100,12 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
 
         FrameLayout finder = new FrameLayout(this);
         finder.setBackgroundColor(Color.BLACK);
-        preview = new TextureView(this);
-        preview.setSurfaceTextureListener(this);
+        preview = new SurfaceView(this);
+        preview.getHolder().addCallback(this);
+        preview.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> fitPreview());
         finder.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-        finder.addView(new Viewfinder(), new FrameLayout.LayoutParams(-1, -1));
+        viewfinder = new Viewfinder();
+        finder.addView(viewfinder, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams cameraView = new LinearLayout.LayoutParams(-1, 0, 1);
         cameraView.topMargin = dp(12);
         column.addView(finder, cameraView);
@@ -114,8 +118,8 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         super.onResume();
         resumed = true;
         displays.registerDisplayListener(displayListener, new Handler(getMainLooper()));
-        if (preview.isAvailable()) {
-            open(preview.getSurfaceTexture());
+        if (preview.getHolder().getSurface().isValid()) {
+            open();
         }
     }
 
@@ -129,49 +133,50 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         // A fold can change camera characteristics even when display rotation stays the same.
-        if (resumed && preview.isAvailable()) {
-            open(preview.getSurfaceTexture());
+        if (resumed && preview.getHolder().getSurface().isValid()) {
+            open();
         }
     }
 
     @Override protected void onDestroy() {
-        preview.setSurfaceTextureListener(null);
+        preview.getHolder().removeCallback(this);
         cameraThread.quitSafely();
         super.onDestroy();
     }
 
-    @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+    @Override public void surfaceCreated(SurfaceHolder holder) {
         if (resumed) {
-            open(texture);
+            open();
         }
     }
 
-    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
-        fitPreview();
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        surfaceWidth = width;
+        surfaceHeight = height;
+        startWhenSized();
     }
 
-    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceWidth = 0;
+        surfaceHeight = 0;
         close();
-        return true;
     }
-
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) { }
 
     private int dp(int value) {
         return ScreenLayout.dp(this, value);
     }
 
-    private void open(SurfaceTexture texture) {
+    private void open() {
+        close();
         accepted = false;
-        int ticket = ++generation;
+        int ticket = generation;
         cameraHandler.post(() -> {
-            closeCamera();
             if (!valid(ticket)) {
                 return;
             }
             try {
                 CameraManager manager = getSystemService(CameraManager.class);
-                if (manager == null || !openRearCamera(manager, texture, ticket)) {
+                if (manager == null || !prepareRearCamera(manager, ticket)) {
                     fail(ticket);
                 }
             } catch (CameraAccessException | RuntimeException e) {
@@ -180,7 +185,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         });
     }
 
-    private boolean openRearCamera(CameraManager manager, SurfaceTexture texture, int ticket)
+    private boolean prepareRearCamera(CameraManager manager, int ticket)
             throws CameraAccessException {
         for (String id : manager.getCameraIdList()) {
             CameraCharacteristics info = manager.getCameraCharacteristics(id);
@@ -189,7 +194,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
             if (lens == null || lens != CameraCharacteristics.LENS_FACING_BACK || map == null) {
                 continue;
             }
-            Size[] previewOptions = map.getOutputSizes(SurfaceTexture.class);
+            Size[] previewOptions = map.getOutputSizes(SurfaceHolder.class);
             Size[] scanOptions = map.getOutputSizes(ImageFormat.YUV_420_888);
             if (previewOptions == null || scanOptions == null) {
                 continue;
@@ -203,15 +208,51 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
                 continue;
             }
             Integer orientation = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            boolean supportsNoCrop = supportsNoRotateAndCrop(info);
             runOnUiThread(() -> {
                 if (valid(ticket)) {
                     previewSize = size;
                     sensorRotation = orientation == null ? 0 : orientation;
+                    SurfaceHolder holder = preview.getHolder();
+                    startCamera = () -> {
+                        Surface surface = holder.getSurface();
+                        cameraHandler.post(() -> openCamera(manager, id, size, surface,
+                                supportsNoCrop, ticket));
+                    };
+                    holder.setFixedSize(size.getWidth(), size.getHeight());
                     fitPreview();
+                    startWhenSized();
                 }
             });
-            texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
-            surface = new Surface(texture);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean supportsNoRotateAndCrop(CameraCharacteristics info) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return false;
+        }
+        int[] modes = info.get(CameraCharacteristics.SCALER_AVAILABLE_ROTATE_AND_CROP_MODES);
+        return modes != null && Arrays.stream(modes)
+                .anyMatch(mode -> mode == CaptureRequest.SCALER_ROTATE_AND_CROP_NONE);
+    }
+
+    private void startWhenSized() {
+        if (startCamera != null && surfaceWidth == previewSize.getWidth()
+                && surfaceHeight == previewSize.getHeight()) {
+            Runnable start = startCamera;
+            startCamera = null;
+            start.run();
+        }
+    }
+
+    private void openCamera(CameraManager manager, String id, Size size, Surface surface,
+                            boolean supportsNoCrop, int ticket) {
+        if (!valid(ticket)) {
+            return;
+        }
+        try {
             reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             reader.setOnImageAvailableListener(images -> scan(images, ticket), cameraHandler);
             manager.openCamera(id, new CameraDevice.StateCallback() {
@@ -221,7 +262,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
                         return;
                     }
                     camera = device;
-                    startPreview(device, ticket);
+                    startPreview(device, surface, supportsNoCrop, ticket);
                 }
 
                 @Override public void onDisconnected(CameraDevice device) {
@@ -234,14 +275,20 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
                     fail(ticket);
                 }
             }, cameraHandler);
-            return true;
+        } catch (CameraAccessException | RuntimeException e) {
+            fail(ticket);
         }
-        return false;
     }
 
-    private void startPreview(CameraDevice device, int ticket) {
+    private void startPreview(CameraDevice device, Surface surface,
+                              boolean supportsNoCrop, int ticket) {
         try {
             CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            if (Build.VERSION.SDK_INT >= 31 && supportsNoCrop) {
+                // SurfaceView applies orientation. Keep Camera2 compatibility crop out of the path.
+                request.set(CaptureRequest.SCALER_ROTATE_AND_CROP,
+                        CaptureRequest.SCALER_ROTATE_AND_CROP_NONE);
+            }
             request.addTarget(surface);
             request.addTarget(reader.getSurface());
             device.createCaptureSession(Arrays.asList(surface, reader.getSurface()),
@@ -278,15 +325,9 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         int height = preview.getHeight();
         PreviewGeometry frame = new PreviewGeometry(width, height, previewSize.getWidth(),
                 previewSize.getHeight(), sensorRotation, preview.getDisplay().getRotation() * 90);
-        float cx = width / 2f;
-        float cy = height / 2f;
-        Matrix transform = new Matrix();
-        transform.setRectToRect(new RectF(0, 0, width, height),
-                new RectF(cx - frame.width / 2, cy - frame.height / 2,
-                        cx + frame.width / 2, cy + frame.height / 2),
-                Matrix.ScaleToFit.FILL);
-        transform.postRotate(frame.rotation, cx, cy);
-        preview.setTransform(transform);
+        preview.setScaleX(frame.width / width);
+        preview.setScaleY(frame.height / height);
+        viewfinder.setPreviewSpan(Math.min(frame.width, frame.height));
     }
 
     private void scan(ImageReader images, int ticket) {
@@ -347,6 +388,7 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
     private final class Viewfinder extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path corners = new Path();
+        private float previewSpan;
 
         Viewfinder() {
             super(ScannerActivity.this);
@@ -356,9 +398,19 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
             paint.setStrokeJoin(Paint.Join.ROUND);
         }
 
+        void setPreviewSpan(float span) {
+            previewSpan = span;
+            updateCorners();
+            invalidate();
+        }
+
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            float side = Math.min(Math.min(width, height) * 0.72f, dp(320));
-            float left = (width - side) / 2, top = (height - side) / 2;
+            updateCorners();
+        }
+
+        private void updateCorners() {
+            float side = Math.min(previewSpan * 0.72f, dp(320));
+            float left = (getWidth() - side) / 2, top = (getHeight() - side) / 2;
             float right = left + side, bottom = top + side;
             float arm = Math.min(side / 4, dp(24));
             corners.reset();
@@ -375,6 +427,9 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         }
 
         @Override protected void onDraw(Canvas canvas) {
+            if (previewSpan <= 0) {
+                return;
+            }
             paint.setColor(Color.BLACK);
             paint.setStrokeWidth(dp(5));
             canvas.drawPath(corners, paint);
@@ -399,6 +454,8 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
 
     private void close() {
         generation++;
+        startCamera = null;
+        previewSize = null;
         cameraHandler.post(this::closeCamera);
     }
 
@@ -414,10 +471,6 @@ public final class ScannerActivity extends Activity implements TextureView.Surfa
         if (reader != null) {
             reader.close();
             reader = null;
-        }
-        if (surface != null) {
-            surface.release();
-            surface = null;
         }
     }
 }

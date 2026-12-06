@@ -3,19 +3,16 @@ package app.amirror.helper;
 final class PreviewGeometry {
     final float width;
     final float height;
-    final int rotation;
 
     PreviewGeometry(int viewWidth, int viewHeight, int bufferWidth, int bufferHeight,
                     int sensorDegrees, int displayDegrees) {
-        // Camera2 already rotates the TextureView's buffer into the display's natural axes.
-        boolean sensorSwapsAxes = sensorDegrees % 180 != 0;
-        float naturalWidth = sensorSwapsAxes ? bufferHeight : bufferWidth;
-        float naturalHeight = sensorSwapsAxes ? bufferWidth : bufferHeight;
-        boolean displaySwapsAxes = displayDegrees % 180 != 0;
-        float scale = Math.max(viewWidth / (displaySwapsAxes ? naturalHeight : naturalWidth),
-                viewHeight / (displaySwapsAxes ? naturalWidth : naturalHeight));
-        width = naturalWidth * scale;
-        height = naturalHeight * scale;
-        rotation = -displayDegrees;
+        // SurfaceView rotates the rear-camera buffer to the display. Fit those oriented axes
+        // with one scale so the whole frame is visible and square objects stay square.
+        boolean swapsAxes = (sensorDegrees + displayDegrees) % 180 != 0;
+        int orientedWidth = swapsAxes ? bufferHeight : bufferWidth;
+        int orientedHeight = swapsAxes ? bufferWidth : bufferHeight;
+        float scale = Math.min((float) viewWidth / orientedWidth, (float) viewHeight / orientedHeight);
+        width = orientedWidth * scale;
+        height = orientedHeight * scale;
     }
 }

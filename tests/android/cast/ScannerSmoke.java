@@ -14,24 +14,32 @@ final class ScannerSmoke {
         expect(Pairing.identify(helper.replace("v=1", "v=9")) == Pairing.Scan.UNSUPPORTED_HELPER);
         expect(Pairing.identify(helper) == Pairing.Scan.HELPER);
 
-        // Portrait-native phone, followed by the two landscape directions and reverse portrait.
-        checkFrame(360, 640, 90, 0, 480, 640, 0);
-        checkFrame(640, 360, 90, 90, 480, 640, -90);
-        checkFrame(640, 360, 90, 270, 480, 640, -270);
-        checkFrame(360, 640, 90, 180, 480, 640, -180);
-        // Landscape-native tablet rotated into portrait, and a fold that changes the window shape.
-        checkFrame(360, 640, 0, 90, 640, 480, -90);
-        checkFrame(800, 600, 0, 0, 800, 600, 0);
-        checkFrame(800, 600, 270, 0, 800, 1066.6667f, 0);
-        System.out.println("Scanner classification and seven preview geometries passed.");
+        // Portrait-native phone, both landscape directions, and reverse portrait.
+        checkFrame(360, 640, 90, 0, 360, 480);
+        checkFrame(640, 360, 90, 90, 480, 360);
+        checkFrame(640, 360, 90, 270, 480, 360);
+        checkFrame(360, 640, 90, 180, 360, 480);
+        // Landscape-native tablet and foldable inner and cover viewfinders.
+        checkFrame(360, 640, 0, 90, 360, 480);
+        checkFrame(800, 600, 0, 0, 800, 600);
+        checkFrame(393, 820, 270, 0, 393, 524);
+        checkFrame(800, 600, 270, 0, 450, 600);
+        // Camera stream with portrait dimensions.
+        checkFrame(393, 820, 480, 640, 0, 0, 393, 524);
+        System.out.println("Scanner classification and nine preview geometries passed.");
     }
 
     private static void checkFrame(int viewWidth, int viewHeight, int sensor, int display,
-                                   float width, float height, int rotation) {
-        PreviewGeometry frame = new PreviewGeometry(viewWidth, viewHeight, 640, 480, sensor, display);
+                                   float width, float height) {
+        checkFrame(viewWidth, viewHeight, 640, 480, sensor, display, width, height);
+    }
+
+    private static void checkFrame(int viewWidth, int viewHeight, int bufferWidth, int bufferHeight,
+                                   int sensor, int display, float width, float height) {
+        PreviewGeometry frame = new PreviewGeometry(viewWidth, viewHeight, bufferWidth, bufferHeight,
+                sensor, display);
         expect(Math.abs(frame.width - width) < 0.01f);
         expect(Math.abs(frame.height - height) < 0.01f);
-        expect(frame.rotation == rotation);
     }
 
     private static void expect(boolean condition) {
