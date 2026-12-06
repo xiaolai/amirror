@@ -5,13 +5,13 @@
     <link>https://github.com/xiaolai/amirror/releases</link>
     <description>The latest amirror release.</description>
     <item>
-      <title>amirror 1.6.12</title>
-      <link>https://github.com/xiaolai/amirror/releases/tag/v1.6.12</link>
-      <pubDate>Sat, 05 Dec 2026 15:06:54 GMT</pubDate>
-      <sparkle:version>23</sparkle:version>
-      <sparkle:shortVersionString>1.6.12</sparkle:shortVersionString>
-      <sparkle:releaseNotesLink>https://github.com/xiaolai/amirror/releases/tag/v1.6.12</sparkle:releaseNotesLink>
-      <enclosure url="https://github.com/xiaolai/amirror/releases/download/v1.6.12/amirror-1.6.12.zip" length="52829258" type="application/octet-stream" sparkle:edSignature="rn6yWem2py4BCXhV9+1YF6007uN+1Rd6hAp2f+ntuZ7PaYNhMeUxBsRSuhQauGapfUMdwWz665g4UkgdS7awCw==" />
+      <title>amirror 1.6.13</title>
+      <link>https://github.com/xiaolai/amirror/releases/tag/v1.6.13</link>
+      <pubDate>Sun, 06 Dec 2026 03:27:26 GMT</pubDate>
+      <sparkle:version>24</sparkle:version>
+      <sparkle:shortVersionString>1.6.13</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink>https://github.com/xiaolai/amirror/releases/tag/v1.6.13</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/xiaolai/amirror/releases/download/v1.6.13/amirror-1.6.13.zip" length="52986247" type="application/octet-stream" sparkle:edSignature="JnopUGoMoXG8+NdPCRAhr9LQAfn/n+RHpvsCo9BYNcUHHPqmFbmEoQ6Ob3k0uakGtNSBzAwndq65hzThyRY0DQ==" />
     </item>
   </channel>
 </rss>
