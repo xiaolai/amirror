@@ -16,6 +16,7 @@ enum RFBDisplayUpdate: Sendable {
 enum RFBError: LocalizedError {
     case unsupportedVersion, authenticationRequired, authenticationFailed, invalidPassword
     case invalidEndpoint, invalidFrame, unsupportedMessage, disconnected, timedOut, inputBacklog
+    case connectionRefused, serverRefused
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +30,8 @@ enum RFBError: LocalizedError {
         case .disconnected: "The VNC server disconnected."
         case .timedOut: "The server did not respond. Check the address and that screen sharing is running."
         case .inputBacklog: "The connection could not keep up with input. Reconnect to continue."
+        case .connectionRefused: "The server refused the connection. Check the port and that droidVNC-NG is running."
+        case .serverRefused: "The VNC server refused to start a session. Check droidVNC-NG on the phone."
         }
     }
 }
@@ -42,6 +45,7 @@ actor RFBClient {
     private let host: String
     private let port: UInt16
     private var connection: NWConnection?
+    private var connectionFailure: (any Error)?
     private var width = 0
     private var height = 0
     private var pixels = Data()
@@ -64,13 +68,28 @@ actor RFBClient {
         tcp.connectionTimeout = 10
         let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort,
                                       using: NWParameters(tls: nil, tcp: tcp))
+        connectionFailure = nil
         self.connection = connection
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            let failure: any Error
+            switch state {
+            case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
+                failure = RFBError.connectionRefused
+            case .failed(let error):
+                failure = error
+            default:
+                return
+            }
+            guard let connection else { return }
+            Task { await self?.failConnection(connection, error: failure) }
+        }
         connection.start(queue: DispatchQueue(label: "amirror.rfb"))
         do {
             guard try await read(12) == Self.version else { throw RFBError.unsupportedVersion }
             try await send(Self.version)
             let count = Int(try await read(1)[0])
-            guard count > 0, try await read(count).contains(2) else { throw RFBError.authenticationRequired }
+            guard count > 0 else { throw RFBError.serverRefused }
+            guard try await read(count).contains(2) else { throw RFBError.authenticationRequired }
             try await send(Data([2]))
             let challenge = try await read(16)
             try await send(Self.challengeResponse(challenge, password: password))
@@ -88,8 +107,10 @@ actor RFBClient {
             encodings.appendInteger(UInt32(bitPattern: -223), byteCount: 4) // DesktopSize.
             try await send(encodings)
         } catch {
+            let failure = connectionFailure ?? error
             close()
-            throw error
+            if case NWError.posix(.ECONNREFUSED) = failure { throw RFBError.connectionRefused }
+            throw failure
         }
     }
 
@@ -98,9 +119,16 @@ actor RFBClient {
     }
 
     func close() {
+        connection?.stateUpdateHandler = nil
         connection?.cancel()
         connection = nil
         pixels = Data()
+    }
+
+    private func failConnection(_ connection: NWConnection, error: any Error) {
+        guard self.connection === connection else { return }
+        connectionFailure = error
+        connection.cancel()
     }
 
     func nextUpdate() async throws -> RFBDisplayUpdate {
@@ -114,6 +142,8 @@ actor RFBClient {
                 switch message {
                 case 0:
                     if let update = try await readUpdate() { return update }
+                    // Some servers answer a request with no pixels. Wait before polling them again.
+                    try await Task.sleep(for: .milliseconds(100))
                 case 2:
                     continue // Bell.
                 case 3:
@@ -134,6 +164,12 @@ actor RFBClient {
         try await sendPointer(mask: mask, x: x, y: y)
     }
 
+    func releasePointer(generation: Int) async throws {
+        guard generation == self.generation, let pressedLocation else { return }
+        self.pressedLocation = nil
+        try await sendPointer(mask: 0, x: pressedLocation.x, y: pressedLocation.y)
+    }
+
     private func sendPointer(mask: UInt8, x: Int, y: Int) async throws {
         var message = Data([5, mask])
         message.appendInteger(UInt32(min(max(0, x), width - 1)), byteCount: 2)
@@ -142,6 +178,7 @@ actor RFBClient {
     }
 
     func type(_ text: String) async throws {
+        var strokes = Data()
         for scalar in text.unicodeScalars {
             let keysym: UInt32
             switch scalar {
@@ -149,14 +186,19 @@ actor RFBClient {
             case "\t": keysym = 0xff09
             default: keysym = scalar.value <= 0xff ? scalar.value : 0x0100_0000 | scalar.value
             }
-            try await press(keysym)
+            strokes.append(Self.keyStroke(keysym))
         }
+        if !strokes.isEmpty { try await send(strokes) }
     }
 
     func press(_ keysym: UInt32) async throws {
+        try await send(Self.keyStroke(keysym))
+    }
+
+    private static func keyStroke(_ keysym: UInt32) -> Data {
         var stroke = Self.keyEvent(keysym, down: true)
         stroke.append(Self.keyEvent(keysym, down: false))
-        try await send(stroke)
+        return stroke
     }
 
     private static func keyEvent(_ keysym: UInt32, down: Bool) -> Data {
@@ -199,10 +241,7 @@ actor RFBClient {
                 guard index == count - 1 else { throw RFBError.invalidFrame }
                 try resize(width: rectWidth, height: rectHeight)
                 generation += 1
-                if let pressedLocation {
-                    self.pressedLocation = nil
-                    try await sendPointer(mask: 0, x: pressedLocation.x, y: pressedLocation.y)
-                }
+                try await releasePointer(generation: generation)
                 return .resized(generation: generation)
             default:
                 throw RFBError.unsupportedMessage

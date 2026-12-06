@@ -121,9 +121,15 @@ struct VNCWindow: View {
 }
 
 private enum VNCInput: Sendable {
-    case pointer(mask: UInt8, x: Int, y: Int, generation: Int)
+    case pointer(mask: UInt8, x: Int, y: Int, generation: Int, isDrag: Bool)
+    case releasePointer(generation: Int)
     case press(UInt32)
     case text(String)
+
+    var isDrag: Bool {
+        if case .pointer(_, _, _, _, true) = self { return true }
+        return false
+    }
 }
 
 @MainActor @Observable
@@ -138,7 +144,8 @@ private final class VNCSession {
     @ObservationIgnored private var receiver: Task<Void, Never>?
     @ObservationIgnored private var sender: Task<Void, Never>?
     @ObservationIgnored private var timeout: Task<Void, Never>?
-    @ObservationIgnored private var input: AsyncStream<VNCInput>.Continuation?
+    @ObservationIgnored private var input: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var pendingInput: [VNCInput] = []
 
     func start(host: String, port: UInt16, password: String) {
         stop()
@@ -182,6 +189,7 @@ private final class VNCSession {
         receiver = nil
         input?.finish()
         input = nil
+        pendingInput.removeAll()
         sender?.cancel()
         sender = nil
         timeout?.cancel()
@@ -193,32 +201,49 @@ private final class VNCSession {
     }
 
     func send(_ action: VNCInput) {
-        guard let client else { return }
-        if case .dropped = input?.yield(action) {
+        guard let client, let input else { return }
+        // Coalesce adjacent drag samples. A press, release, or key creates a new boundary.
+        if action.isDrag, pendingInput.last?.isDrag == true {
+            pendingInput[pendingInput.count - 1] = action
+        } else if pendingInput.count < 128 {
+            pendingInput.append(action)
+        } else {
             fail(RFBError.inputBacklog, client: client)
+            return
         }
+        input.yield(())
     }
 
     private func startInput(_ client: RFBClient) {
-        let (stream, continuation) = AsyncStream<VNCInput>.makeStream(bufferingPolicy: .bufferingOldest(128))
+        // The stream wakes the writer. The main-actor queue holds the actual events.
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         input = continuation
         sender = Task { [weak self] in
             do {
-                for await action in stream {
-                    try Task.checkCancellation()
-                    switch action {
-                    case .pointer(let mask, let x, let y, let generation):
-                        try await client.pointer(mask: mask, x: x, y: y, generation: generation)
-                    case .press(let keysym):
-                        try await client.press(keysym)
-                    case .text(let value):
-                        try await client.type(value)
+                for await _ in stream {
+                    while let action = self?.dequeueInput(for: client) {
+                        try Task.checkCancellation()
+                        switch action {
+                        case .pointer(let mask, let x, let y, let generation, _):
+                            try await client.pointer(mask: mask, x: x, y: y, generation: generation)
+                        case .releasePointer(let generation):
+                            try await client.releasePointer(generation: generation)
+                        case .press(let keysym):
+                            try await client.press(keysym)
+                        case .text(let value):
+                            try await client.type(value)
+                        }
                     }
                 }
             } catch {
                 self?.fail(error, client: client)
             }
         }
+    }
+
+    private func dequeueInput(for client: RFBClient) -> VNCInput? {
+        guard self.client === client, !pendingInput.isEmpty else { return nil }
+        return pendingInput.removeFirst()
     }
 
     private func fail(_ error: Error, client: RFBClient) {
@@ -284,13 +309,39 @@ private final class VNCDisplayView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(windowResignedKey(_:)),
+                               name: NSWindow.didResignKeyNotification, object: window)
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        cancelDrag()
+        return true
+    }
+
+    @objc private func windowResignedKey(_ notification: Notification) {
+        cancelDrag()
+    }
+
+    private func cancelDrag() {
+        guard dragging else { return }
+        dragging = false
+        send?(.releasePointer(generation: generation))
+    }
+
     override func mouseDown(with event: NSEvent) {
         dragging = sendPointer(event, mask: 1, clamp: false)
         if dragging { window?.makeFirstResponder(self) }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if dragging { _ = sendPointer(event, mask: 1, clamp: true) }
+        if dragging { _ = sendPointer(event, mask: 1, clamp: true, isDrag: true) }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -321,7 +372,7 @@ private final class VNCDisplayView: NSView {
         send?(.press(keysym))
     }
 
-    private func sendPointer(_ event: NSEvent, mask: UInt8, clamp: Bool) -> Bool {
+    private func sendPointer(_ event: NSEvent, mask: UInt8, clamp: Bool, isDrag: Bool = false) -> Bool {
         guard let image, bounds.width > 0, bounds.height > 0 else { return false }
         let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
         let size = NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
@@ -331,7 +382,7 @@ private final class VNCDisplayView: NSView {
         guard clamp || picture.contains(location) else { return false }
         let x = max(0, min(image.width - 1, Int((location.x - picture.minX) / scale)))
         let y = max(0, min(image.height - 1, Int((location.y - picture.minY) / scale)))
-        send?(.pointer(mask: mask, x: x, y: y, generation: generation))
+        send?(.pointer(mask: mask, x: x, y: y, generation: generation, isDrag: isDrag))
         return true
     }
 }

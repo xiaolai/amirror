@@ -6,7 +6,7 @@ struct VNCRFBSmoke {
         let port = UInt16(CommandLine.arguments[1])!
         let mode = CommandLine.arguments[2]
         let client = RFBClient(host: "127.0.0.1", port: port)
-        if mode == "none-only" || mode == "wrong-password" {
+        if ["none-only", "wrong-password", "server-refused"].contains(mode) {
             do {
                 try await client.connect(password: "bench123")
                 preconditionFailure("Connection should have been rejected")
@@ -14,6 +14,9 @@ struct VNCRFBSmoke {
                 await client.close()
                 return
             } catch RFBError.authenticationFailed where mode == "wrong-password" {
+                await client.close()
+                return
+            } catch RFBError.serverRefused where mode == "server-refused" {
                 await client.close()
                 return
             }

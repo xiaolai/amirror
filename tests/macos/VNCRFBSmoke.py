@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from contextlib import suppress
 from pathlib import Path
+from time import monotonic
 
 
 TEST_DIR = Path(__file__).resolve().parent
@@ -70,8 +71,10 @@ def start_framebuffer(connection, wire):
 
 def successful_session(connection, wire):
     start_framebuffer(connection, wire)
+    empty_start = monotonic()
     send_update(connection)
     expect_update_request(wire, 0, 2, 2)
+    assert monotonic() - empty_start >= 0.075, "Empty responses should delay the next update request"
     red, green, blue, white = (
         bytes.fromhex(color) for color in ("0000ff00", "00ff0000", "ff000000", "ffffff00")
     )
@@ -101,6 +104,15 @@ def successful_session(connection, wire):
 def reject_none_only(connection, wire):
     negotiate(connection, wire, [1])
     assert wire.read(1) == b"", "Client must reject unauthenticated access"
+
+
+def refuse_session(connection, wire):
+    connection.sendall(VERSION)
+    assert read(wire, len(VERSION)) == VERSION
+    reason = b"Fixture server unavailable"
+    connection.sendall(struct.pack(">BI", 0, len(reason)) + reason)
+    with suppress(ConnectionResetError):
+        assert wire.read(1) == b"", "Client should close when the server refuses the session"
 
 
 def reject_password(connection, wire):
@@ -149,6 +161,7 @@ if __name__ == "__main__":
         )
         run_case(executable, "success", successful_session)
         run_case(executable, "none-only", reject_none_only)
+        run_case(executable, "server-refused", refuse_session)
         run_case(executable, "wrong-password", reject_password)
         run_case(executable, "invalid-rectangle", reject_invalid_rectangle)
     print("RFB authentication, framebuffer updates, empty updates, resize and drag release, rectangle bounds, pointer, and Unicode passed.")
