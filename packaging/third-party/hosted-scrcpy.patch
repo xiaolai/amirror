@@ -185,3 +185,33 @@
 
      struct sc_mouse_scroll_event evt = {
          .position = sc_input_manager_get_position(im, mouse_x, mouse_y),
+--- a/app/src/main.c
++++ b/app/src/main.c
+@@ -9,6 +9,7 @@
+
+ #include "cli.h"
+ #include "events.h"
++#include "hosted_viewer.h"
+ #include "options.h"
+ #include "scrcpy.h"
+ #ifdef HAVE_USB
+@@ -26,6 +27,11 @@
+
+ static int
+ main_scrcpy(int argc, char *argv[]) {
++    if (sc_host_viewer_requested() && !sc_host_viewer_prepare()) {
++        LOGE("Could not isolate the amirror host connection");
++        return SCRCPY_EXIT_FAILURE;
++    }
++
+ #ifdef _WIN32
+     // disable buffering, we want logs immediately
+     // even line buffering (setvbuf() with mode _IOLBF) is not sufficient
+@@ -106,6 +112,7 @@
+     net_cleanup();
+
+ end:
++    sc_host_viewer_close_pending();
+     if (args.pause_on_exit == SC_PAUSE_ON_EXIT_TRUE ||
+             (args.pause_on_exit == SC_PAUSE_ON_EXIT_IF_ERROR &&
+                 ret != SCRCPY_EXIT_SUCCESS)) {

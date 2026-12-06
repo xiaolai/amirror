@@ -1,7 +1,7 @@
 /*
  * amirror's private bridge to its packaged full-device scrcpy process.
- * FD 0 is a socketpair endpoint inherited from the host. All words on the
- * wire are little-endian. The sender owns the frame until write completes.
+ * The host passes a socketpair endpoint on FD 0. All words on the wire are
+ * little-endian. The sender owns the frame until write completes.
  */
 #include "hosted_viewer.h"
 
@@ -57,10 +57,43 @@ struct sc_host_viewer {
     float mouse_y;
 };
 
+// Owned by client startup until the viewer takes it on the main thread.
+static int pending_socket = -1;
+
 bool
 sc_host_viewer_requested(void) {
     const char *mode = getenv("AMIRROR_HOST_VIEWER");
     return mode && !strcmp(mode, "1");
+}
+
+bool
+sc_host_viewer_prepare(void) {
+    // Keep the host connection private before any ADB subprocess starts.
+    int socket = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (socket < 0) {
+        return false;
+    }
+    int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (null < 0) {
+        close(socket);
+        return false;
+    }
+    int redirected = dup2(null, STDIN_FILENO);
+    close(null);
+    if (redirected < 0) {
+        close(socket);
+        return false;
+    }
+    pending_socket = socket;
+    return true;
+}
+
+void
+sc_host_viewer_close_pending(void) {
+    if (pending_socket >= 0) {
+        close(pending_socket);
+        pending_socket = -1;
+    }
 }
 
 static bool
@@ -184,30 +217,20 @@ host_write_frames(void *data) {
 
 struct sc_host_viewer *
 sc_host_viewer_create(void) {
+    if (pending_socket < 0) {
+        return NULL;
+    }
     struct sc_host_viewer *host = calloc(1, sizeof(*host));
     if (!host) {
         return NULL;
     }
-    host->socket = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
-    if (host->socket < 0) {
-        free(host);
-        return NULL;
-    }
+    host->socket = pending_socket;
+    pending_socket = -1;
 
     const int enabled = 1;
     const struct timeval write_timeout = { .tv_sec = 3 };
     if (setsockopt(host->socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled))
             || setsockopt(host->socket, SOL_SOCKET, SO_SNDTIMEO, &write_timeout, sizeof(write_timeout))) {
-        goto fail;
-    }
-    // ADB command children should never inherit the host connection as stdin.
-    int null = open("/dev/null", O_RDONLY);
-    if (null < 0) {
-        goto fail;
-    }
-    int redirected = dup2(null, STDIN_FILENO);
-    close(null);
-    if (redirected < 0) {
         goto fail;
     }
     host->lock = SDL_CreateMutex();
