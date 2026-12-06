@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- macOS AppIcon screens.svg at 8%, centered within the adaptive icon safe zone. -->
+    <group android:scaleX="0.08" android:scaleY="0.08"
+        android:translateX="13.04" android:translateY="13.04">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="40"
+            android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M585,607H235a43,43 0 0,1 -43,-43V317a43,43 0 0,1 43,-43h480a43,43 0 0,1 43,43v84 M470,612v75m-76,0h152 M685,458H798a34,34 0 0,1 34,34V711a34,34 0 0,1 -34,34H685a34,34 0 0,1 -34,-34V492a34,34 0 0,1 34,-34Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="16"
+            android:strokeLineCap="round" android:pathData="M721,698h40" />
+    </group>
+</vector>
