@@ -1,16 +1,26 @@
 # amirror feature walkthrough
 
-The Remotion walkthrough shows amirror 1.6.11 on macOS with an isolated Android emulator and sample data. [Watch or download the walkthrough (MP4)](amirror-walkthrough.mp4?raw=true). For setup, see the [amirror user guide](../guide.md).
+The walkthrough illustrates Android Helper pairing and in-app Homebrew updates in amirror 1.7. The ADB feature demos use footage from amirror 1.6.11 with an isolated Android emulator and sample data. [Watch or download the 64-second walkthrough (MP4)](amirror-walkthrough.mp4?raw=true).
 
 | Time | In the walkthrough |
 | --- | --- |
-| 0:00 | Open a mirror with Return |
-| 0:05 | Mac Controls |
-| 0:11 | Type Chinese with macOS Pinyin |
-| 0:18.5 | Change settings for an open mirror |
-| 0:24.5 | Open an Android app in a separate window |
-| 0:29.5 | Send a file to Android |
-| 0:34.5 | Save a file to the Mac |
+| 0:00 | Pair amirror Helper on Android |
+| 0:06 | Choose the scanner for your QR code |
+| 0:12 | Approve screen sharing and optionally allow remote controls |
+| 0:18 | Update a Homebrew installation from the menu bar |
+| 0:24 | Open an ADB mirror with Return |
+| 0:29 | Mac Controls |
+| 0:35 | Type Chinese with macOS Pinyin |
+| 0:42.5 | Change settings for an open mirror |
+| 0:48.5 | Open an Android app in a separate window |
+| 0:53.5 | Send a file to Android |
+| 0:58.5 | Save a file to the Mac |
+
+## Pair the Android Helper and update amirror
+
+Install the Helper APK that matches your Mac version and connect both devices to the same local network. On the Mac, choose **Connect with Android Helper… → Show Pairing Code**. On Android, open amirror Helper, tap **Scan pairing code**, and approve screen sharing. The [Helper setup guide](../guide.md#connect-with-amirror-helper) covers scanner choices, remote control permissions, and troubleshooting.
+
+If you installed amirror with Homebrew, use **Check for Updates…** in the amirror menu. When an update is available, choose **Install Update** and then **Relaunch** after installation. See the [update guide](../guide.md#update-amirror).
 
 ## Open and control a mirror from the keyboard
 

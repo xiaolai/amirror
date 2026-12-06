@@ -1,12 +1,10 @@
 # amirror
 
-Mirror and control Android devices from your Mac. Give each phone or emulator its own window and switch between them from the menu bar. amirror bundles [scrcpy](https://github.com/Genymobile/scrcpy) and Android Debug Bridge (ADB).
+Mirror and control Android devices from your Mac. Connect over Wi-Fi with amirror Helper without enabling Android debugging, or use USB or Wi-Fi with the bundled ADB and [scrcpy](https://github.com/Genymobile/scrcpy) tools for file transfers, clipboard sharing, and separate app windows.
 
 ## Demo
 
-See amirror 1.6.11 open a mirror from the keyboard, use **Mac Controls**, type Chinese with macOS Pinyin, and move files between Android and the Mac.
-
-https://github.com/user-attachments/assets/cdc4dc39-4b18-4fee-98c8-5be8be6b2e2e
+The illustrated walkthrough shows how to pair amirror Helper and install a Homebrew update from the menu bar. Recorded ADB demos show keyboard controls, macOS Pinyin, separate Android app windows, and file transfers.
 
 <details>
 <summary>Animated preview</summary>
@@ -15,7 +13,7 @@ https://github.com/user-attachments/assets/cdc4dc39-4b18-4fee-98c8-5be8be6b2e2e
 
 </details>
 
-[Watch the 40-second walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
+[Watch the amirror 1.7 walkthrough (MP4)](docs/demo/amirror-walkthrough.mp4?raw=true) · [Follow the demo steps](docs/demo/)
 
 <img src="docs/demo/device-library.png" width="155" alt="A connected Android device selected in amirror’s Devices window"> <img src="docs/demo/mac-controls.png" width="145" alt="Mac Controls menu with navigation, volume, power, and keyboard commands"> <img src="docs/demo/mac-input-pinyin.png" width="172" alt="An Android editor displaying Chinese text entered with macOS Simplified Pinyin">
 
@@ -27,21 +25,29 @@ Requires macOS 14 or later. The app runs on Apple silicon and Intel.
 brew install --cask xiaolai/tap/amirror
 ```
 
-You can also [download the signed app](https://github.com/xiaolai/amirror/releases/latest), unzip it, and drag **amirror** to Applications.
+You can also [download the signed Mac app](https://github.com/xiaolai/amirror/releases/latest), unzip it, and drag **amirror** to Applications. The same release includes the Android Helper APK.
 
-## Connect a phone
+## Connect with amirror Helper
 
-Enable **Developer options → USB debugging** on Android. Plug in the phone, unlock it, approve the Mac, and click **Mirror**. For Wi-Fi on Android 11 or later, open **Connect Device** (⌘K) and scan the pairing QR code from Android’s **Wireless debugging** settings.
+1. Download `amirror-helper-VERSION.apk` from the [same release as your Mac app](https://github.com/xiaolai/amirror/releases) and install it on an Android 10 or later device. Connect both devices to the same local network.
+2. On the Mac, choose **Connect with Android Helper… → Show Pairing Code**. On Android, open **amirror Helper**, tap **Scan pairing code**, and scan the Mac’s code. The code expires after two minutes.
+3. Approve screen sharing on Android for each session. For clicks, drags, and Android navigation, share the entire screen, enable **amirror remote controls** in Android Accessibility settings, and tap **Allow controls for this session** in the Helper.
 
-Use your Mac keyboard to type on the phone, transfer files, capture screenshots, or record video. The [user and build guide](docs/guide.md) covers clipboard sharing, foldable displays, optional Android helpers, and building from source.
+Use this route without Android developer options or USB debugging. [See Helper setup, permissions, and troubleshooting.](docs/guide.md#connect-with-amirror-helper)
 
-### Connect without ADB (amirror Helper)
+## Connect with ADB over USB or Wi-Fi
 
-Install the matching **amirror-helper.apk** on Android 10 or later and connect both devices to the same local network. Open **Connect with Android Helper…** on the Mac, then scan the QR code in amirror Helper on the phone. Approve screen sharing on the phone each time you connect. The QR code expires after two minutes and can pair one session.
+For USB, enable **Developer options → USB debugging** on Android. Plug in the phone, unlock it, approve the Mac, and click **Mirror**.
 
-To click, drag, or use Android navigation from the Mac, enable the Helper’s Accessibility service in Android Settings and allow controls for the current session in the Helper. [See setup, permissions and troubleshooting.](docs/guide.md#connect-with-amirror-helper)
+For Wi-Fi on Android 11 or later, open **Connect Device** (⌘K) on the Mac and choose **ADB QR** under **Android debugging (ADB)**. Scan the ADB QR code using **Developer options → Wireless debugging → Pair device with QR code** in Android Settings.
 
-### Connect without ADB (VNC prototype)
+The ADB mirror supports Mac keyboard input, file transfers, screenshots, and recording. The [user and build guide](docs/guide.md) covers clipboard sharing, foldable displays, and building from source.
+
+## Update amirror
+
+Choose **Check for Updates…** from the amirror menu bar icon. Starting with 1.7, Homebrew installations can use **Install Update** in amirror, then **Relaunch** after it verifies the installation. To upgrade a Homebrew installation from an earlier version, run `brew upgrade --cask xiaolai/tap/amirror`. Direct downloads use the Sparkle updater. [See update steps.](docs/guide.md#update-amirror)
+
+## Connect without ADB (VNC prototype)
 
 1. Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG) on Android. Set a VNC password, enable its Accessibility service for input, start the server, and grant screen sharing on the phone.
 2. In the amirror menu bar, choose **Connect via VNC…**. Enter the server address, port, and password. Use a trusted local network or an encrypted tunnel since VNC traffic is unencrypted.

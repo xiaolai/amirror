@@ -16,14 +16,67 @@ const fps = 24;
 const canvas = {width: 1280, height: 720};
 const frames = (seconds: number) => Math.round(seconds * fps);
 
-type Scene = {
+type SceneCopy = {
   title: string;
   detail: string;
-  asset: string;
   duration: number;
+};
+
+type CaptureScene = SceneCopy & {
+  asset: string;
   start?: number;
   end?: {after: number; asset: string};
 };
+
+type IllustrationScene = SceneCopy & {
+  illustration: string;
+  steps: {label: string; action: string}[];
+};
+
+type Scene = CaptureScene | IllustrationScene;
+
+const setup = {
+  pair: {
+    title: 'Mirror without ADB',
+    detail: 'Install the matching Helper APK on Android 10 or later. Use the same local network on your phone and Mac.',
+    illustration: 'Pair amirror Helper',
+    steps: [
+      {label: 'In amirror on the Mac', action: 'Connect with Android Helper… → Show Pairing Code'},
+      {label: 'In amirror Helper on Android', action: 'Scan pairing code'},
+    ],
+    duration: 6,
+  },
+  codes: {
+    title: 'Choose the right QR code',
+    detail: 'Use the scanner for the connection you chose on the Mac.',
+    illustration: 'Two ways to pair',
+    steps: [
+      {label: 'Helper pairing code', action: 'Scan in the amirror Helper app'},
+      {label: 'Wireless debugging QR', action: 'Scan in Android Settings → Wireless debugging'},
+    ],
+    duration: 6,
+  },
+  share: {
+    title: 'Approve sharing on Android',
+    detail: 'Approve screen sharing for each session. Choose the entire screen if you want to use remote controls.',
+    illustration: 'Optional remote controls',
+    steps: [
+      {label: 'In Android Accessibility settings', action: 'Enable amirror remote controls'},
+      {label: 'In amirror Helper', action: 'Allow controls for this session'},
+    ],
+    duration: 6,
+  },
+  update: {
+    title: 'Update from the menu bar',
+    detail: 'Homebrew installations can update from inside amirror.',
+    illustration: 'Update a Homebrew installation',
+    steps: [
+      {label: 'amirror menu', action: 'Check for Updates…'},
+      {label: 'Update window', action: 'Install Update → Relaunch'},
+    ],
+    duration: 6,
+  },
+} satisfies Record<string, IllustrationScene>;
 
 const scenes = {
   devices: {
@@ -71,14 +124,13 @@ const scenes = {
     start: 0.75,
     duration: 5.5,
   },
-} satisfies Record<string, Scene>;
+} satisfies Record<string, CaptureScene>;
 
-const walkthrough = Object.values(scenes);
+const walkthrough = [...Object.values(setup), ...Object.values(scenes)];
 const preview: Scene[] = [
-  {...scenes.devices, duration: 2.5},
-  {...scenes.controls, duration: 2.5},
-  {...scenes.pinyin, asset: 'mac-input-pinyin.png', start: undefined, end: undefined, duration: 2.5},
-  {...scenes.download, start: 2.8, duration: 2.5},
+  setup.pair,
+  setup.share,
+  {...scenes.pinyin, asset: 'mac-input-pinyin.png', start: undefined, end: undefined, duration: 3},
 ];
 
 const enclosure: React.CSSProperties = {
@@ -90,16 +142,44 @@ const enclosure: React.CSSProperties = {
   boxShadow: '0 16px 44px #04071365',
 };
 
+function Illustration({scene}: {scene: IllustrationScene}) {
+  return (
+    <div style={{width: '100%', padding: '0 24px'}}>
+      <div style={{color: '#c0bcff', fontSize: 21, marginBottom: 16}}>Setup illustration</div>
+      <h2 style={{fontSize: 39, lineHeight: 1.1, letterSpacing: -0.9, margin: '0 0 34px'}}>
+        {scene.illustration}
+      </h2>
+      <div style={{display: 'grid', gap: 14}}>
+        {scene.steps.map(({label, action}) => (
+          <div key={label} style={{padding: '18px 23px 20px', borderRadius: 15, background: '#151a31', border: '1px solid #434a71'}}>
+            <div style={{fontSize: 20, lineHeight: 1.2, color: '#c0bcff', marginBottom: 9}}>{label}</div>
+            <div style={{fontSize: 29, lineHeight: 1.15, fontWeight: 700}}>{action}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Capture({scene}: {scene: CaptureScene}) {
+  const frame = useCurrentFrame();
+  const endAsset = scene.end && frame >= frames(scene.end.after) ? scene.end.asset : undefined;
+  const source = staticFile(endAsset ?? scene.asset);
+  return scene.start === undefined || endAsset
+    ? <Img src={source} style={enclosure} />
+    : <Video src={source} trimBefore={frames(scene.start)} muted style={enclosure} />;
+}
+
 function Chapter({scene}: {scene: Scene}) {
   const frame = useCurrentFrame();
   const lift = interpolate(frame, [0, 9], [10, 0], {extrapolateRight: 'clamp'});
-  const endAsset = scene.end && frame >= frames(scene.end.after) ? scene.end.asset : undefined;
-  const source = staticFile(endAsset ?? scene.asset);
+  const isIllustration = 'illustration' in scene;
 
   return (
     <AbsoluteFill>
       <div style={{position: 'absolute', left: 64, top: 54, fontSize: 29, fontWeight: 700}}>
-        amirror 1.6.11
+        {isIllustration ? 'amirror 1.7' : 'amirror · ADB workflow'}
+        {!isIllustration && <div style={{fontSize: 17, fontWeight: 400, color: '#c9cfe4', marginTop: 8}}>Captured in amirror 1.6.11</div>}
       </div>
       <div style={{
         position: 'absolute', left: 64, top: 148, bottom: 140, width: 345,
@@ -117,9 +197,7 @@ function Chapter({scene}: {scene: Scene}) {
         border: '1px solid #3d4569', borderRadius: 26, background: '#202644',
         display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 24,
       }}>
-        {scene.start === undefined || endAsset
-          ? <Img src={source} style={enclosure} />
-          : <Video src={source} trimBefore={frames(scene.start)} muted style={enclosure} />}
+        {isIllustration ? <Illustration scene={scene} /> : <Capture scene={scene} />}
       </div>
     </AbsoluteFill>
   );
@@ -140,7 +218,7 @@ function Demo({chapters}: {chapters: Scene[]}) {
         const start = from;
         from += duration;
         return (
-          <Sequence key={scene.asset} name={scene.title} from={start} durationInFrames={duration}>
+          <Sequence key={scene.title} name={scene.title} from={start} durationInFrames={duration}>
             <Chapter scene={scene} />
           </Sequence>
         );

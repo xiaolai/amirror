@@ -6,17 +6,17 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 
 1. Unzip **amirror.zip**, drag **amirror** into Applications, then open it. The app includes adb and scrcpy. It supports macOS 14 and later on Apple silicon and Intel.
 2. For USB, enable Developer options and USB debugging on Android, connect a data-capable cable, unlock the device and approve the Mac’s key. Click **Mirror** next to the device name.
-3. For Wi-Fi, open **Connect Device** (⌘K). On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
+3. For Wi-Fi with ADB, open **Connect Device** (⌘K) and choose **ADB QR** under **Android debugging (ADB)**. On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s ADB code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
 4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → amirror Help** for shortcuts and troubleshooting.
 
 ## Connect with amirror Helper
 
-1. Install **amirror-helper.apk** from the matching build on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
+1. Install `amirror-helper-VERSION.apk` from the [same release as your Mac app](https://github.com/xiaolai/amirror/releases) on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
 2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **amirror Helper** and tap **Scan pairing code**. If macOS asks for local network access, allow it for amirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
 3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
 4. For clicks, drags and Android navigation, enable **amirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
 
-Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
+Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. If a display rotation or fold pauses remote controls, pair again to resume them. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
 
 ## Update amirror
 
@@ -24,11 +24,11 @@ Open the amirror menu in the macOS menu bar and choose **Check for Updates…**.
 
 For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch. If you choose **Quit amirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen amirror. Quitting finalizes active recordings and interrupts queued or active transfers.
 
-For a Homebrew installation, choose **Install Update** in the update window. Finish active mirror sessions, recordings, or transfers if prompted. After installation is verified, choose **Relaunch** to open the new version.
+For a Homebrew installation running amirror 1.7 or later, choose **Install Update** in the update window. Finish active mirror sessions, recordings, transfers, or Helper pairing if prompted. After installation is verified, choose **Relaunch** to open the new version. To upgrade an earlier Homebrew installation to 1.7, run `brew upgrade --cask xiaolai/tap/amirror`.
 
 ## Mirror window
 
-Mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.
+ADB mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.
 
 Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit amirror** in the menu bar icon menu to exit. If a file transfer is queued or running, amirror asks before interrupting it. Mirror feedback appears on the device’s card in **Devices**.
 
