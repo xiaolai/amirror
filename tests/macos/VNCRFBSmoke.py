@@ -70,6 +70,8 @@ def start_framebuffer(connection, wire):
 
 def successful_session(connection, wire):
     start_framebuffer(connection, wire)
+    send_update(connection)
+    expect_update_request(wire, 0, 2, 2)
     red, green, blue, white = (
         bytes.fromhex(color) for color in ("0000ff00", "00ff0000", "ff000000", "ffffff00")
     )
@@ -83,10 +85,16 @@ def successful_session(connection, wire):
 
     expect_update_request(wire, 1, 2, 2)
     send_update(connection, rectangle(1, 0, 1, 1, 0, white))
+    assert struct.unpack(">BBHH", read(wire, 6)) == (5, 1, 1, 1)
     expect_update_request(wire, 1, 2, 2)
     send_update(connection, rectangle(0, 0, 3, 1, -223))
+    assert struct.unpack(">BBHH", read(wire, 6)) == (5, 0, 1, 0), "Resize should release the active drag"
+    expect_update_request(wire, 0, 3, 1)
+    send_update(connection)
     expect_update_request(wire, 0, 3, 1)
     send_update(connection, rectangle(0, 0, 3, 1, 0, white + green + red))
+    for mask in (1, 0):
+        assert struct.unpack(">BBHH", read(wire, 6)) == (5, mask, 2, 0)
     assert wire.read(1) == b"", "Client should close the session"
 
 
@@ -143,4 +151,4 @@ if __name__ == "__main__":
         run_case(executable, "none-only", reject_none_only)
         run_case(executable, "wrong-password", reject_password)
         run_case(executable, "invalid-rectangle", reject_invalid_rectangle)
-    print("RFB authentication, framebuffer updates, resize, rectangle bounds, pointer, and Unicode passed.")
+    print("RFB authentication, framebuffer updates, empty updates, resize and drag release, rectangle bounds, pointer, and Unicode passed.")

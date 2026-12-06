@@ -8,6 +8,11 @@ struct RFBFrame: Sendable {
     let pixels: Data
 }
 
+enum RFBDisplayUpdate: Sendable {
+    case frame(RFBFrame)
+    case resized(generation: Int)
+}
+
 enum RFBError: LocalizedError {
     case unsupportedVersion, authenticationRequired, authenticationFailed, invalidPassword
     case invalidEndpoint, invalidFrame, unsupportedMessage, disconnected, timedOut, inputBacklog
@@ -31,6 +36,8 @@ enum RFBError: LocalizedError {
 actor RFBClient {
     private static let version = Data("RFB 003.008\n".utf8)
     private static let maximumPixels = 16_777_216
+    // Allow overlapping dirty rectangles while bounding the total raw pixel data in one update.
+    private static let maximumUpdateBytes = maximumPixels * 4 * 2
     private static let maximumMetadataBytes = 1_048_576
     private let host: String
     private let port: UInt16
@@ -39,6 +46,8 @@ actor RFBClient {
     private var height = 0
     private var pixels = Data()
     private var needsFullFrame = true
+    private var generation = 0
+    private var pressedLocation: (x: Int, y: Int)?
 
     init(host: String, port: UInt16) {
         self.host = host
@@ -46,7 +55,6 @@ actor RFBClient {
     }
 
     func connect(password: String) async throws {
-        let passwordBytes = Array(password.utf8)
         guard Self.validPassword(password) else { throw RFBError.invalidPassword }
         guard connection == nil, !host.isEmpty, let endpointPort = NWEndpoint.Port(rawValue: port),
               port != 0 else { throw RFBError.invalidEndpoint }
@@ -65,7 +73,7 @@ actor RFBClient {
             guard count > 0, try await read(count).contains(2) else { throw RFBError.authenticationRequired }
             try await send(Data([2]))
             let challenge = try await read(16)
-            try await send(Self.challengeResponse(challenge, password: passwordBytes))
+            try await send(Self.challengeResponse(challenge, password: password))
             guard try await read(4).integer(at: 0, byteCount: 4) == 0 else {
                 throw RFBError.authenticationFailed
             }
@@ -95,18 +103,17 @@ actor RFBClient {
         pixels = Data()
     }
 
-    func nextFrame() async throws -> RFBFrame {
+    func nextUpdate() async throws -> RFBDisplayUpdate {
         while true {
             var request = Data([3, needsFullFrame ? 0 : 1, 0, 0, 0, 0])
             request.appendInteger(UInt32(width), byteCount: 2)
             request.appendInteger(UInt32(height), byteCount: 2)
             try await send(request)
-            needsFullFrame = false
             while true {
                 let message = try await read(1)[0]
                 switch message {
                 case 0:
-                    try await readUpdate()
+                    if let update = try await readUpdate() { return update }
                 case 2:
                     continue // Bell.
                 case 3:
@@ -118,14 +125,16 @@ actor RFBClient {
                 }
                 break
             }
-            if !needsFullFrame {
-                return RFBFrame(width: width, height: height, pixels: pixels)
-            }
         }
     }
 
-    func pointer(mask: UInt8, x: Int, y: Int) async throws {
-        guard width > 0, height > 0 else { return }
+    func pointer(mask: UInt8, x: Int, y: Int, generation: Int) async throws {
+        guard generation == self.generation, !needsFullFrame else { return }
+        pressedLocation = mask == 0 ? nil : (x, y)
+        try await sendPointer(mask: mask, x: x, y: y)
+    }
+
+    private func sendPointer(mask: UInt8, x: Int, y: Int) async throws {
         var message = Data([5, mask])
         message.appendInteger(UInt32(min(max(0, x), width - 1)), byteCount: 2)
         message.appendInteger(UInt32(min(max(0, y), height - 1)), byteCount: 2)
@@ -156,8 +165,9 @@ actor RFBClient {
         return message
     }
 
-    private func readUpdate() async throws {
+    private func readUpdate() async throws -> RFBDisplayUpdate? {
         let count = try await read(3).integer(at: 1, byteCount: 2)
+        var rawBytes = 0
         for index in 0..<count {
             let header = try await read(12)
             let x = header.integer(at: 0, byteCount: 2)
@@ -170,7 +180,10 @@ actor RFBClient {
                     throw RFBError.invalidFrame
                 }
                 let rowBytes = rectWidth * 4
-                let rectangle = try await read(rowBytes * rectHeight)
+                let rectangleBytes = rowBytes * rectHeight
+                rawBytes += rectangleBytes
+                guard rawBytes <= Self.maximumUpdateBytes else { throw RFBError.invalidFrame }
+                let rectangle = try await read(rectangleBytes)
                 guard connection != nil else { throw RFBError.disconnected }
                 pixels.withUnsafeMutableBytes { destination in
                     rectangle.withUnsafeBytes { source in
@@ -185,10 +198,19 @@ actor RFBClient {
             case -223:
                 guard index == count - 1 else { throw RFBError.invalidFrame }
                 try resize(width: rectWidth, height: rectHeight)
+                generation += 1
+                if let pressedLocation {
+                    self.pressedLocation = nil
+                    try await sendPointer(mask: 0, x: pressedLocation.x, y: pressedLocation.y)
+                }
+                return .resized(generation: generation)
             default:
                 throw RFBError.unsupportedMessage
             }
         }
+        guard rawBytes > 0 else { return nil }
+        needsFullFrame = false
+        return .frame(RFBFrame(width: width, height: height, pixels: pixels))
     }
 
     private func resize(width: Int, height: Int) throws {
@@ -237,10 +259,10 @@ actor RFBClient {
         }
     }
 
-    private static func challengeResponse(_ challenge: Data, password: [UInt8]) throws -> Data {
+    private static func challengeResponse(_ challenge: Data, password: String) throws -> Data {
         // Type 2 uses a zero-padded DES key with the bits of each byte reversed.
         var key = [UInt8](repeating: 0, count: kCCKeySizeDES)
-        for (index, byte) in password.enumerated() {
+        for (index, byte) in password.utf8.enumerated() {
             key[index] = (0..<8).reduce(UInt8(0)) { ($0 << 1) | ((byte >> $1) & 1) }
         }
         var response = Data(count: challenge.count)

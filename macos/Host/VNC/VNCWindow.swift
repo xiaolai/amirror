@@ -30,21 +30,26 @@ struct VNCWindow: View {
     @State private var text = ""
 
     private var address: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canConnect: Bool {
-        !address.isEmpty && (UInt16(port) ?? 0) > 0 && RFBClient.validPassword(password)
+    private var connectionPort: UInt16? {
+        guard !address.isEmpty, let value = UInt16(port), value > 0,
+              RFBClient.validPassword(password) else { return nil }
+        return value
+    }
+    private var canSendText: Bool {
+        session.image != nil && !text.isEmpty && text.unicodeScalars.count <= 256
     }
 
     var body: some View {
         Group {
             if session.connected {
                 VStack(spacing: VNCMetrics.spacing) {
-                    VNCDisplay(image: session.image, send: session.send)
+                    VNCDisplay(image: session.image, generation: session.generation, send: session.send)
                     HStack {
                         TextField("Text to send to Android", text: $text)
                             .onSubmit(sendText)
                             .disabled(session.image == nil)
                         Button("Send", action: sendText)
-                            .disabled(text.isEmpty || text.unicodeScalars.count > 256 || session.image == nil)
+                            .disabled(!canSendText)
                     }
                     .padding(.horizontal, VNCMetrics.margin)
                     .padding(.bottom, VNCMetrics.spacing)
@@ -85,7 +90,7 @@ struct VNCWindow: View {
                         } else {
                             Button("Connect", action: connect)
                                 .keyboardShortcut(.defaultAction)
-                                .disabled(!canConnect)
+                                .disabled(connectionPort == nil)
                         }
                     }
                 }
@@ -97,13 +102,13 @@ struct VNCWindow: View {
     }
 
     private func connect() {
-        guard canConnect, let endpointPort = UInt16(port) else { return }
-        session.start(host: address, port: endpointPort, password: password)
+        guard let connectionPort else { return }
+        session.start(host: address, port: connectionPort, password: password)
         password = ""
     }
 
     private func sendText() {
-        guard session.image != nil, !text.isEmpty, text.unicodeScalars.count <= 256 else { return }
+        guard canSendText else { return }
         session.send(.text(text))
         text = ""
     }
@@ -116,7 +121,7 @@ struct VNCWindow: View {
 }
 
 private enum VNCInput: Sendable {
-    case pointer(mask: UInt8, x: Int, y: Int)
+    case pointer(mask: UInt8, x: Int, y: Int, generation: Int)
     case press(UInt32)
     case text(String)
 }
@@ -124,6 +129,7 @@ private enum VNCInput: Sendable {
 @MainActor @Observable
 private final class VNCSession {
     private(set) var image: CGImage?
+    private(set) var generation = 0
     private(set) var issue: String?
     private(set) var connected = false
     var connecting: Bool { client != nil && !connected }
@@ -150,12 +156,18 @@ private final class VNCSession {
                 self?.connected = true
                 self?.startInput(client)
                 while !Task.isCancelled {
-                    let frame = try await client.nextFrame()
+                    let update = try await client.nextUpdate()
                     guard self?.client === client else { return }
-                    self?.timeout?.cancel()
-                    self?.timeout = nil
-                    guard let image = Self.makeImage(frame) else { throw RFBError.invalidFrame }
-                    self?.image = image
+                    switch update {
+                    case .frame(let frame):
+                        guard let image = Self.makeImage(frame) else { throw RFBError.invalidFrame }
+                        self?.timeout?.cancel()
+                        self?.timeout = nil
+                        self?.image = image
+                    case .resized(let generation):
+                        self?.generation = generation
+                        self?.image = nil
+                    }
                 }
             } catch {
                 self?.fail(error, client: client)
@@ -176,6 +188,7 @@ private final class VNCSession {
         timeout = nil
         connected = false
         image = nil
+        generation = 0
         if let previous { Task { await previous.close() } }
     }
 
@@ -194,8 +207,8 @@ private final class VNCSession {
                 for await action in stream {
                     try Task.checkCancellation()
                     switch action {
-                    case .pointer(let mask, let x, let y):
-                        try await client.pointer(mask: mask, x: x, y: y)
+                    case .pointer(let mask, let x, let y, let generation):
+                        try await client.pointer(mask: mask, x: x, y: y, generation: generation)
                     case .press(let keysym):
                         try await client.press(keysym)
                     case .text(let value):
@@ -228,6 +241,7 @@ private final class VNCSession {
 
 private struct VNCDisplay: NSViewRepresentable {
     let image: CGImage?
+    let generation: Int
     let send: (VNCInput) -> Void
 
     func makeNSView(context: Context) -> VNCDisplayView {
@@ -235,6 +249,7 @@ private struct VNCDisplay: NSViewRepresentable {
     }
 
     func updateNSView(_ view: VNCDisplayView, context: Context) {
+        view.generation = generation
         view.image = image
         view.send = send
     }
@@ -242,6 +257,11 @@ private struct VNCDisplay: NSViewRepresentable {
 
 private final class VNCDisplayView: NSView {
     private var dragging = false
+    var generation = 0 {
+        didSet {
+            if generation != oldValue { dragging = false }
+        }
+    }
     var send: ((VNCInput) -> Void)?
     var image: CGImage? {
         didSet {
@@ -301,7 +321,6 @@ private final class VNCDisplayView: NSView {
         send?(.press(keysym))
     }
 
-    @discardableResult
     private func sendPointer(_ event: NSEvent, mask: UInt8, clamp: Bool) -> Bool {
         guard let image, bounds.width > 0, bounds.height > 0 else { return false }
         let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
@@ -312,7 +331,7 @@ private final class VNCDisplayView: NSView {
         guard clamp || picture.contains(location) else { return false }
         let x = max(0, min(image.width - 1, Int((location.x - picture.minX) / scale)))
         let y = max(0, min(image.height - 1, Int((location.y - picture.minY) / scale)))
-        send?(.pointer(mask: mask, x: x, y: y))
+        send?(.pointer(mask: mask, x: x, y: y, generation: generation))
         return true
     }
 }

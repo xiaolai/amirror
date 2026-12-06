@@ -22,7 +22,7 @@ struct VNCRFBSmoke {
         try await client.connect(password: "bench123")
         if mode == "invalid-rectangle" {
             do {
-                _ = try await client.nextFrame()
+                _ = try await client.nextUpdate()
                 preconditionFailure("Out-of-bounds rectangle should have been rejected")
             } catch RFBError.invalidFrame {
                 await client.close()
@@ -35,22 +35,38 @@ struct VNCRFBSmoke {
         let blue: [UInt8] = [255, 0, 0]
         let white: [UInt8] = [255, 255, 255]
 
-        let initial = try await client.nextFrame()
+        let initial = try await frame(from: client)
         check(initial, width: 2, height: 2, colors: [red, green, blue, white])
-        try await client.pointer(mask: 1, x: 0, y: 0)
-        try await client.pointer(mask: 0, x: 0, y: 0)
-        try await client.pointer(mask: 1, x: 0, y: 0)
-        try await client.pointer(mask: 1, x: 1, y: 1)
-        try await client.pointer(mask: 0, x: 1, y: 1)
+        try await client.pointer(mask: 1, x: 0, y: 0, generation: 0)
+        try await client.pointer(mask: 0, x: 0, y: 0, generation: 0)
+        try await client.pointer(mask: 1, x: 0, y: 0, generation: 0)
+        try await client.pointer(mask: 1, x: 1, y: 1, generation: 0)
+        try await client.pointer(mask: 0, x: 1, y: 1, generation: 0)
         try await client.press(0xFF0D)
         try await client.type("A中文")
 
-        let patched = try await client.nextFrame()
+        let patched = try await frame(from: client)
         check(patched, width: 2, height: 2, colors: [red, white, blue, white])
         check(initial, width: 2, height: 2, colors: [red, green, blue, white])
-        let resized = try await client.nextFrame()
+        try await client.pointer(mask: 1, x: 1, y: 1, generation: 0)
+        guard case .resized(let generation) = try await client.nextUpdate() else {
+            preconditionFailure("DesktopSize should invalidate the previous display")
+        }
+        try await client.pointer(mask: 1, x: 0, y: 0, generation: 0)
+        try await client.pointer(mask: 1, x: 0, y: 0, generation: generation)
+        let resized = try await frame(from: client)
         check(resized, width: 3, height: 1, colors: [white, green, red])
+        try await client.pointer(mask: 1, x: 2, y: 0, generation: 0)
+        try await client.pointer(mask: 1, x: 2, y: 0, generation: generation)
+        try await client.pointer(mask: 0, x: 2, y: 0, generation: generation)
         await client.close()
+    }
+
+    private static func frame(from client: RFBClient) async throws -> RFBFrame {
+        guard case .frame(let frame) = try await client.nextUpdate() else {
+            preconditionFailure("Expected a pixel update")
+        }
+        return frame
     }
 
     private static func check(_ frame: RFBFrame, width: Int, height: Int, colors: [[UInt8]]) {
