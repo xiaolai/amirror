@@ -12,7 +12,7 @@ Open and control multiple Android phones, tablets or emulators from a Mac. Each 
 ## Connect with amirror Helper
 
 1. Install **amirror-helper.apk** from the matching build on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
-2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **amirror Helper** and tap **Scan Mac QR code**. If macOS asks for local network access, allow it for amirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
+2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **amirror Helper** and tap **Scan pairing code**. If macOS asks for local network access, allow it for amirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
 3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
 4. For clicks, drags and Android navigation, enable **amirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
 

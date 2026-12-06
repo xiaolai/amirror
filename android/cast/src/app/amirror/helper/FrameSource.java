@@ -190,7 +190,7 @@ final class FrameSource {
     private void onImage(ImageReader reader) {
         if (images == reader && pendingReader == null) {
             pendingReader = reader;
-            long delay = Math.max(0, lastFrame + FRAME_INTERVAL_MS - SystemClock.elapsedRealtime());
+            long delay = Math.max(0, lastFrame + FRAME_INTERVAL_MS - SystemClock.uptimeMillis());
             capture.postDelayed(samplePending, delay);
         }
     }

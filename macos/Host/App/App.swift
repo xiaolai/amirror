@@ -6,6 +6,7 @@ import Observation
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions = MirrorSessions()
+    let castSession = CastSession()
     let notificationBridge = NotificationBridge()
 
     lazy var catalog = DeviceCatalog(sessions: sessions)
@@ -127,7 +128,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var canUseHomebrewUpdate: Bool {
         !stoppingForQuit && !confirmingStatusMenuQuit
-            && !vncActivity && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
+            && !vncActivity && !castSession.active && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
             && !sessions.hasViewerProcess && !AndroidAppLauncher.shared.hasViewerProcess
             && !sessions.hasRecordingActivity && !FileTransferActivity.isBusy
     }
@@ -183,6 +184,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 return .terminateCancel
             }
         } else {
+            if updates.homebrewBusy {
+                updates.showAvailableRelease()
+                return .terminateCancel
+            }
             guard requestedQuitFromStatusMenu else { return .terminateCancel }
         }
         stoppingForQuit = true
@@ -282,7 +287,7 @@ struct AmirrorApp: App {
         .windowToolbarStyle(.unified)
 
         Window("Android Helper", id: "android-helper") {
-            CastWindow()
+            CastWindow(session: delegate.castSession)
         }
         .defaultSize(width: CastMetrics.windowWidth, height: CastMetrics.windowHeight)
         .windowResizability(.contentMinSize)

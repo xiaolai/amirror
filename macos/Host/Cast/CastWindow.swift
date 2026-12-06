@@ -17,7 +17,7 @@ struct OpenCastButton: View {
 }
 
 struct CastWindow: View {
-    @State private var session = CastSession()
+    let session: CastSession
     @State private var addresses: [CastAddress] = []
     @State private var selectedAddress: CastAddress?
 
@@ -116,7 +116,7 @@ struct CastWindow: View {
                 Button("Overview", systemImage: "rectangle.on.rectangle") { session.send(.overview) }
             }
             .disabled(!session.hasFrame)
-            Text("Enable control in amirror Helper on Android to use clicks, drags, and navigation.")
+            Text("Enable controls in amirror Helper. If the Android display rotates or changes size, pair again to restore controls.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -125,13 +125,9 @@ struct CastWindow: View {
     }
 
     private func refreshAddresses() {
-        let available = CastAddress.available()
-        if let selectedAddress, available.contains(selectedAddress) {
-            addresses = available
-        } else {
-            addresses = available
-            selectedAddress = available.first
-        }
+        addresses = CastAddress.available()
+        if let selectedAddress, addresses.contains(selectedAddress) { return }
+        selectedAddress = addresses.first
     }
 }
 
@@ -149,7 +145,7 @@ enum CastMetrics {
 }
 
 @MainActor @Observable
-private final class CastSession {
+final class CastSession {
     private(set) var code: CGImage?
     private(set) var image: CGImage?
     private(set) var issue: String?
@@ -159,6 +155,8 @@ private final class CastSession {
 
     @ObservationIgnored private var listener: CastListener?
     @ObservationIgnored private var consumer: Task<Void, Never>?
+
+    var active: Bool { listener != nil }
 
     func start(address: CastAddress) {
         stop()

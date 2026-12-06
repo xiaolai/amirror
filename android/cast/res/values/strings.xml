@@ -18,7 +18,7 @@
     <string name="control_title">amirror remote controls</string>
     <string name="control_description">Lets your paired Mac send taps, drags and navigation during a screen sharing session after you opt in. It stays idle when sharing is off.</string>
     <string name="control_toggle">Allow controls for this session</string>
-    <string name="control_support">Controls work in supported apps. Unlocking, passwords, system settings and permission prompts require interaction on your phone.</string>
+    <string name="control_support">Controls work in supported apps. Unlocking, passwords, system settings and permission prompts require interaction on your phone. Pair again to restore controls after rotating or resizing the display.</string>
     <string name="open_accessibility">Open accessibility settings</string>
     <string name="control_denied">Android couldn’t open Accessibility settings.</string>
     <string name="screen_denied">Screen sharing was canceled. You can try again with the same QR code while it is valid.</string>
