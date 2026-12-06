@@ -136,8 +136,14 @@ final class MirrorSessions {
     }
 
     func showOrStart(_ device: MirrorDevice) {
-        if active.contains(device.id) || windows[device.id] != nil { focus(device.id) }
-        else { start(device) }
+        let id = device.id
+        if device.online, windows[id] == nil, case .close = transitions[id] {
+            transitions[id] = .reopen(device, nil)
+        } else if active.contains(id) || windows[id] != nil {
+            focus(id)
+        } else {
+            start(device)
+        }
     }
 
     func start(_ device: MirrorDevice) {
@@ -194,10 +200,9 @@ final class MirrorSessions {
     }
 
     private func launchViewer(_ device: MirrorDevice, movie: URL?, display: Int, geometry: FoldMirrorGeometry?) {
+        let id = device.id
         guard let executable = executablePath else {
-            cancelRecovery(device.id)
-            active.remove(device.id)
-            closeADBWindow(device.id)
+            failedLaunch(id)
             report("The bundled scrcpy executable is missing. Reinstall amirror and try again.", for: device)
             return
         }
@@ -230,7 +235,6 @@ final class MirrorSessions {
             }
             child.environment = env
             try child.run()
-            let id = device.id
             showingDisplay[id] = display
             processes[id] = child
             started[id] = .now
@@ -239,11 +243,6 @@ final class MirrorSessions {
             if let transport {
                 transports[id] = transport
                 let (window, created) = mirrorWindow(for: device)
-                window.clearBackend(message: "Connecting")
-                let feedback = ViewerFeedback(window: window)
-                let input = HostedADBInput(window: window, target: MirrorInputTarget(environment: env),
-                                           feedback: feedback, send: transport.send,
-                                           windowAction: { [weak window] in window?.resizeVideo($0) })
                 let controls = AndroidControls(adbPath: DeviceDiscovery.adbPath, serial: device.serial,
                                                serverPort: device.port, display: display)
                 var foldScale: ViewerController.FoldScale?
@@ -259,14 +258,30 @@ final class MirrorSessions {
                         preferredWidth = geometry.windowWidth(available: usable, savedScale: stored).map { CGFloat($0) }
                     }
                 }
-                window.installADB(device: device, displayID: display, profile: profile, controls: controls, input: input,
-                                  feedback: feedback, foldScale: foldScale, preferredWidth: preferredWidth)
+                let install = { [weak window, weak transport] in
+                    guard let window, let transport else { return }
+                    window.clearBackend()
+                    let feedback = ViewerFeedback(window: window)
+                    let input = HostedADBInput(window: window, target: MirrorInputTarget(environment: env),
+                                               feedback: feedback, send: transport.send,
+                                               windowAction: { [weak window] in window?.resizeVideo($0) })
+                    window.installADB(device: device, displayID: display, profile: profile, controls: controls, input: input,
+                                      feedback: feedback, foldScale: foldScale, preferredWidth: preferredWidth)
+                }
+                if helperStops[id] == nil { install() }
                 if created { window.show() }
-                transport.start(onFrame: { [weak window] in window?.update($0) }, onFailure: { [weak self, weak child] error in
+                transport.start(onFrame: { [weak self, weak window, weak child] frame in
+                    guard let self, let child, self.processes[id] === child, self.transitions[id] == nil else { return }
+                    if let stopHelper = self.helperStops.removeValue(forKey: id) {
+                        stopHelper()
+                        install()
+                    }
+                    window?.update(frame)
+                }, onFailure: { [weak self, weak child] error in
                     guard let self, let child, self.processes[id] === child, child.isRunning,
                           self.transitions[id] == nil else { return }
                     self.report("Couldn’t display the Android mirror. \(error.localizedDescription)", for: device)
-                    if self.helperPairings[id] != nil {
+                    if self.helperPairings[id] != nil || self.helperStops[id] != nil {
                         self.cancelRecovery(id)
                         self.transitions[id] = .close
                         self.finishBackend(id, child)
@@ -276,11 +291,16 @@ final class MirrorSessions {
                 })
             }
         } catch {
-            cancelRecovery(device.id)
-            active.remove(device.id)
-            closeADBWindow(device.id)
+            failedLaunch(id)
             report("Couldn’t start scrcpy. \(error.localizedDescription)", for: device)
         }
+    }
+
+    private func failedLaunch(_ id: String) {
+        cancelRecovery(id)
+        guard helperStops[id] == nil else { return }
+        active.remove(id)
+        closeADBWindow(id)
     }
 
     private func mirrorWindow(for device: MirrorDevice) -> (MirrorWindow, Bool) {
@@ -348,7 +368,12 @@ final class MirrorSessions {
                 if let window { ViewerFeedback(window: window).present("Connect and authorize this device over ADB, then try again.") }
                 return
             }
-            self.change(connected, movie: nil)
+            guard self.displayChecks[id] == nil else { return }
+            if self.processes[id] != nil {
+                if case .close = self.transitions[id] { self.transitions[id] = .reopen(connected, nil) }
+            } else {
+                self.launch(connected, movie: nil)
+            }
         }, send: send)
         helperStops[id] = stop
         active.insert(id)
@@ -361,8 +386,7 @@ final class MirrorSessions {
 
     func helperEnded(for id: String) {
         guard helperStops.removeValue(forKey: id) != nil else { return }
-        active.remove(id)
-        closeWindow(id)
+        stop(id)
     }
 
     private nonisolated static func terminationHandler(owner: MirrorSessions, device: MirrorDevice)
@@ -405,6 +429,10 @@ final class MirrorSessions {
             }
             return
         }
+        if helperStops[id] != nil {
+            report("Couldn’t switch to ADB. Unlock and authorize the device, then try again.", for: device)
+            return
+        }
         let status = child.terminationStatus
         guard status != 0 else { cancelRecovery(id); closeADBWindow(id); return }
         if status == 2 || (recovery[id] != nil && uptime < .seconds(12)) {
@@ -430,7 +458,7 @@ final class MirrorSessions {
         devicesByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for device in devices where device.online {
             let id = device.id
-            guard let child = processes[id], let visible = showingDisplay[id], displayChecks[id] == nil,
+            guard helperStops[id] == nil, let child = processes[id], let visible = showingDisplay[id], displayChecks[id] == nil,
                   transitions[id] == nil, !recording.contains(id), MirrorProfile.read(id).display < 0 else { continue }
             displayChecks[id] = (false, Task { @MainActor in
                 let next = await awakeDisplay(device)
@@ -560,7 +588,11 @@ final class MirrorSessions {
                 Thread.sleep(forTimeInterval: 0.025)
             }
         }
-        waitForChildren(for: .seconds(4))
+        // EOF normally lets hosted scrcpy finalize. The main actor is blocked here,
+        // so run finishBackend's interrupt fallback synchronously for slow children.
+        waitForChildren(for: .seconds(1))
+        for (id, child) in children where transports[id] != nil && child.isRunning { child.interrupt() }
+        waitForChildren(for: .seconds(3))
         for transport in transports.values { transport.stop() }
         transports.removeAll()
         for child in children.values where child.isRunning { child.terminate() }

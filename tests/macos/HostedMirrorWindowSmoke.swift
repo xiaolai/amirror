@@ -86,8 +86,19 @@ struct HostedMirrorWindowSmoke {
         try await until("Helper to receive Home") { gestures == [.home] }
         try screenshot("helper", window: window)
 
+        for issue in sessions.issues { sessions.dismissIssue(issue.id) }
+        let rejectADB = pidFile.appendingPathExtension("reject")
+        try Data().write(to: rejectADB)
         try activate(menu.item(withTitle: "Switch to ADB"))
-        try await until("ADB to resume") { window.viewport != nil && sessions.hasViewerProcess }
+        try await until("the ADB launch failure") { sessions.issues.contains { $0.device.id == device.id } }
+        try check(window, number: number, frame: frame)
+        guard helperStops == 0, !sessions.hasViewerProcess, window.viewport == viewport else {
+            throw Failure("An unsuccessful ADB launch interrupted the working Helper mirror.")
+        }
+        try FileManager.default.removeItem(at: rejectADB)
+
+        try activate(menu.item(withTitle: "Switch to ADB"))
+        try await until("ADB to resume") { toolbarItem("mirror.keyboard", in: window) != nil && window.viewport != nil }
         try check(window, number: number, frame: frame)
         guard helperStops == 1, toolbarItem("mirror.keyboard", in: window) != nil,
               toolbarItem("mirror.screenPower", in: window) != nil else {
@@ -279,6 +290,9 @@ struct HostedMirrorWindowSmoke {
             try String(getpid()).write(toFile: path, atomically: true, encoding: .utf8)
         } catch {
             exit(1)
+        }
+        if FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).appendingPathExtension("reject").path) {
+            exit(2)
         }
         let image = pixels(width: width, height: height, helper: false)
         let fields = [UInt32(width), UInt32(height), UInt32(image.count), 0].map(\.littleEndian)

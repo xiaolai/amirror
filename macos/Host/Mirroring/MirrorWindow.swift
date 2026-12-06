@@ -127,7 +127,10 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             contentAspectRatio = size
             return
         }
-        if let videoSize, videoSize.width * size.height == size.width * videoSize.height, preferredVideoWidth == nil { return }
+        if let videoSize, videoSize.width * size.height == size.width * videoSize.height, preferredVideoWidth == nil {
+            self.videoSize = size
+            return
+        }
         needsAspectUpdate = true
         adaptToScreen()
     }

@@ -219,7 +219,7 @@ final class CastSession {
             return true
         }
         if pairing, target?.id != device?.id { stop() }
-        target = device
+        selectDevice(device)
         guard let pairingWindow else { return false }
         if pairingWindow.isMiniaturized { pairingWindow.deminiaturize(nil) }
         pairingWindow.makeKeyAndOrderFront(nil)
@@ -228,11 +228,14 @@ final class CastSession {
 
     func selectDevice(_ device: MirrorDevice?) {
         guard !pairing else { return }
+        if target?.id != device?.id { issue = nil }
         target = device
     }
 
     func start(address: CastAddress) {
-        stop()
+        guard !pairing else { return }
+        let target = self.target
+        var reservation: UUID?
         if let target {
             guard let token = sessions?.beginHelperPairing(for: target.id, cancel: { [weak self] in
                 self?.stop()
@@ -240,12 +243,15 @@ final class CastSession {
                 issue = "Stop recording before switching this mirror to Android Helper."
                 return
             }
-            pairingToken = token
+            reservation = token
         }
-        sessionTarget = target
         let (stream, continuation) = AsyncStream<CastListener.Event>.makeStream(bufferingPolicy: .bufferingNewest(1))
         do {
             let listener = try CastListener(address: address, events: continuation)
+            // Keep an existing mirror until the target is reserved and the listener is created.
+            stop()
+            sessionTarget = target
+            pairingToken = reservation
             self.listener = listener
             pairing = true
             consumer = Task { [weak self] in
@@ -256,7 +262,7 @@ final class CastSession {
             }
             listener.start()
         } catch {
-            stop()
+            if let target, let reservation { sessions?.cancelHelperPairing(for: target.id, token: reservation) }
             issue = (error as? CastError ?? .identity).localizedDescription
         }
     }
@@ -311,9 +317,20 @@ final class CastSession {
             show(image)
         case .stopped(let error):
             let hadViewer = viewer != nil
+            let failedDevice = sessionTarget
             stop()
-            issue = error.localizedDescription
-            if hadViewer { pairingWindow?.makeKeyAndOrderFront(nil) }
+            let message = error.localizedDescription
+            if !hadViewer {
+                issue = message
+            } else if let pairingWindow, target?.id == failedDevice?.id {
+                issue = message
+                pairingWindow.makeKeyAndOrderFront(nil)
+            } else if let failedDevice {
+                sessions?.report(message, for: failedDevice)
+            } else {
+                NSApp.activate()
+                NSAlert(error: error).runModal()
+            }
         }
     }
 
