@@ -1,263 +1,210 @@
 import React from 'react';
 import {Video} from '@remotion/media';
 import {
-  AbsoluteFill,
-  Composition,
-  Img,
-  Sequence,
-  interpolate,
-  registerRoot,
-  staticFile,
-  useCurrentFrame,
-  useVideoConfig,
+  AbsoluteFill, Composition, Img, Sequence, interpolate, registerRoot, staticFile,
+  useCurrentFrame, useVideoConfig,
 } from 'remotion';
 
 const fps = 24;
 const canvas = {width: 1280, height: 720};
 const frames = (seconds: number) => Math.round(seconds * fps);
 
-type SceneCopy = {
+type Scene = {
+  id: string;
   title: string;
   detail: string;
   duration: number;
+  label?: string;
+  options?: {title: string; detail: string}[];
+  art: React.FC;
 };
 
-type CaptureScene = SceneCopy & {
-  asset: string;
-  start?: number;
-  end?: {after: number; asset: string};
-};
-
-type IllustrationScene = SceneCopy & {
-  illustration: string;
-  steps: {label: string; action: string}[];
-};
-
-type HandoffScene = SceneCopy & {
-  stages: {label: string; asset: string; action: string}[];
-};
-
-type Scene = CaptureScene | IllustrationScene | HandoffScene;
-
-const handoff: HandoffScene = {
-  title: 'Switch in the same window',
-  detail: 'Keep your mirror in place as you switch between ADB and Android Helper.',
-  stages: [
-    {label: 'ADB mirror', asset: 'handoff-adb.png', action: 'Choose Use Android Helper… from the device’s actions.'},
-    {label: 'Android Helper', asset: 'handoff-helper.png', action: 'Scan the code on the same phone and approve sharing.'},
-    {label: 'Back on ADB', asset: 'handoff-restored.png', action: 'Connect and authorize ADB, then choose Switch to ADB in Mac Controls.'},
-  ],
-  duration: 9,
-};
-
-const setup = {
-  pair: {
-    title: 'Mirror without ADB',
-    detail: 'Install the matching Helper APK on Android 10 or later. Use the same local network on your phone and Mac.',
-    illustration: 'Pair amirror Helper',
-    steps: [
-      {label: 'In amirror on the Mac', action: 'Connect with Android Helper… → Show Pairing Code'},
-      {label: 'In amirror Helper on Android', action: 'Scan pairing code'},
-    ],
-    duration: 6,
-  },
-  codes: {
-    title: 'Choose the right QR code',
-    detail: 'Use the scanner for the connection you chose on the Mac.',
-    illustration: 'Two ways to pair',
-    steps: [
-      {label: 'Helper pairing code', action: 'Scan in the amirror Helper app'},
-      {label: 'Wireless debugging QR', action: 'Scan in Android Settings → Wireless debugging'},
-    ],
-    duration: 6,
-  },
-  share: {
-    title: 'Approve sharing on Android',
-    detail: 'Approve screen sharing for each session. Choose the entire screen if you want to use remote controls.',
-    illustration: 'Optional remote controls',
-    steps: [
-      {label: 'In Android Accessibility settings', action: 'Enable amirror remote controls'},
-      {label: 'In amirror Helper', action: 'Allow controls for this session'},
-    ],
-    duration: 6,
-  },
-  update: {
-    title: 'Update from the menu bar',
-    detail: 'Homebrew installations can update from inside amirror.',
-    illustration: 'Update a Homebrew installation',
-    steps: [
-      {label: 'amirror menu', action: 'Check for Updates…'},
-      {label: 'Update window', action: 'Install Update → Relaunch'},
-    ],
-    duration: 6,
-  },
-} satisfies Record<string, IllustrationScene>;
-
-const scenes = {
-  devices: {
-    title: 'Open a mirror',
-    detail: 'Use ↑ and ↓ to select a device. Press Return to open its mirror.',
-    asset: 'device-library.png',
-    duration: 5,
-  },
-  controls: {
-    title: 'Mac Controls',
-    detail: 'Press ⇧⌘K for volume, power, and keyboard controls.',
-    asset: 'mac-controls.png',
-    duration: 6,
-  },
-  pinyin: {
-    title: 'Type with Pinyin',
-    detail: 'Type zhongwen with macOS Simplified Pinyin. Press Space to commit 中文.',
-    asset: 'clips/pinyin.mp4',
-    start: 0.25,
-    end: {after: 2.25, asset: 'mac-input-pinyin.png'},
-    duration: 7.5,
-  },
-  settings: {
-    title: 'Change mirror settings',
-    detail: 'Apply and Reopen Mirror restarts the full-device mirror. Separate app windows stay open.',
-    asset: 'mirror-settings.png',
-    duration: 6,
-  },
-  separate: {
-    title: 'Open an app window',
-    detail: 'Choose Separate Window in Browse Apps to give an Android app its own Mac window.',
-    asset: 'separate-app.png',
-    duration: 5,
-  },
-  upload: {
-    title: 'Send files',
-    detail: 'In Transfer Files, open the Android folder and choose Send Files.',
-    asset: 'files-send.png',
-    duration: 5,
-  },
-  download: {
-    title: 'Save to Mac',
-    detail: 'Select an Android file. When it arrives, Show in Finder opens the destination.',
-    asset: 'clips/files.mp4',
-    start: 0.75,
-    duration: 5.5,
-  },
-} satisfies Record<string, CaptureScene>;
-
-const walkthrough = [handoff, ...Object.values(setup), ...Object.values(scenes)];
-const preview: Scene[] = [
-  handoff,
-  {...setup.pair, duration: 4},
-];
-
-const enclosure: React.CSSProperties = {
+const windowStyle: React.CSSProperties = {
+  display: 'block',
   maxWidth: '100%',
   maxHeight: '100%',
   objectFit: 'contain',
-  display: 'block',
-  borderRadius: 12,
-  boxShadow: '0 16px 44px #04071365',
+  borderRadius: 10,
+  boxShadow: '0 22px 54px #06101880',
 };
 
-function Illustration({scene}: {scene: IllustrationScene}) {
+function Shot({asset, height, width}: {asset: string; height?: number; width?: number}) {
+  return <Img src={staticFile(asset)} style={{...windowStyle, height, width}} />;
+}
+
+function WindowPair({asset, height, width}: {asset: string; height?: number; width?: number}) {
   return (
-    <div style={{width: '100%', padding: '0 24px'}}>
-      <div style={{color: '#c0bcff', fontSize: 21, marginBottom: 16}}>Setup illustration</div>
-      <h2 style={{fontSize: 39, lineHeight: 1.1, letterSpacing: -0.9, margin: '0 0 34px'}}>
-        {scene.illustration}
-      </h2>
-      <div style={{display: 'grid', gap: 14}}>
-        {scene.steps.map(({label, action}) => (
-          <div key={label} style={{padding: '18px 23px 20px', borderRadius: 15, background: '#151a31', border: '1px solid #434a71'}}>
-            <div style={{fontSize: 20, lineHeight: 1.2, color: '#c0bcff', marginBottom: 9}}>{label}</div>
-            <div style={{fontSize: 29, lineHeight: 1.15, fontWeight: 700}}>{action}</div>
-          </div>
-        ))}
+    <div style={{position: 'relative', width: 680, height: 545}}>
+      <div style={{position: 'absolute', left: 6, top: 15}}>
+        <Shot asset="android-home.png" height={510} />
+      </div>
+      <div style={{position: 'absolute', right: 0, bottom: 48}}>
+        <Shot asset={asset} height={height} width={width} />
       </div>
     </div>
   );
 }
 
-function Capture({scene}: {scene: CaptureScene}) {
+function AppWindows() {
   const frame = useCurrentFrame();
-  const endAsset = scene.end && frame >= frames(scene.end.after) ? scene.end.asset : undefined;
-  const source = staticFile(endAsset ?? scene.asset);
-  return scene.start === undefined || endAsset
-    ? <Img src={source} alt={scene.title} style={enclosure} />
-    : <Video src={source} trimBefore={frames(scene.start)} muted style={enclosure} />;
+  return frame < frames(1.75)
+    ? <Shot asset="app-browser.png" width={610} />
+    : <WindowPair asset="separate-app.png" width={485} />;
 }
 
-function Handoff({scene}: {scene: HandoffScene}) {
-  const frame = useCurrentFrame();
-  const active = Math.min(scene.stages.length - 1, Math.floor(frame * scene.stages.length / frames(scene.duration)));
-  return (
-    <div style={{width: '100%', display: 'grid', gap: 24}}>
-      <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12}}>
-        {scene.stages.map(({label, asset}, index) => (
-          <div key={asset} style={{display: 'grid', justifyItems: 'center', gap: 12}}>
-            <div style={{fontSize: 23, fontWeight: 700, color: index === active ? '#fff' : '#c9cfe4'}}>{label}</div>
-            <Img src={staticFile(asset)} alt="" style={{...enclosure, width: '100%', outline: index === active ? '3px solid #a9a4ff' : undefined}} />
-          </div>
-        ))}
-      </div>
-      <div style={{fontSize: 25, lineHeight: 1.25, minHeight: 63, textAlign: 'center'}}>{scene.stages[active].action}</div>
+const intro: Scene = {
+  id: 'intro',
+  title: 'Android on your Mac',
+  detail: 'Mirror your phone. Control it with the keyboard and trackpad you already use.',
+  duration: 4,
+  art: () => <WindowPair asset="device-library.png" width={435} />,
+};
+const connect: Scene = {
+  id: 'connect',
+  title: 'Connect your device',
+  detail: 'Choose your device in amirror and open its mirror.',
+  duration: 7,
+  options: [
+    {title: 'amirror Helper · Wi-Fi', detail: 'Scan the Helper code and approve sharing.'},
+    {title: 'ADB · USB or Wi-Fi', detail: 'Authorize USB or pair with Wireless debugging.'},
+  ],
+  art: () => <Shot asset="device-library.png" width={610} />,
+};
+const control: Scene = {
+  id: 'control',
+  title: 'Control your phone',
+  detail: 'Use Back, Home, and Recent Apps. Press ⇧⌘K for Mac Controls, including volume and power.',
+  duration: 5,
+  art: () => (
+    <div style={{display: 'flex', alignItems: 'center', gap: 26}}>
+      <Video src={staticFile('clips/navigation.mp4')} muted style={{...windowStyle, height: 535}} />
+      <Shot asset="mac-controls.png" width={260} />
     </div>
-  );
-}
+  ),
+};
+const type: Scene = {
+  id: 'type',
+  label: 'ADB',
+  title: 'Type with your Mac',
+  detail: 'Use your usual input method. Here, Pinyin turns zhongwen into 中文 in an Android text field.',
+  duration: 6,
+  art: () => <Video src={staticFile('clips/pinyin.mp4')} muted style={{...windowStyle, height: 545}} />,
+};
+const apps: Scene = {
+  id: 'apps',
+  label: 'ADB',
+  title: 'Give an app its own window',
+  detail: 'Browse installed apps and choose Separate Window on a compatible device.',
+  duration: 5,
+  art: AppWindows,
+};
+const send: Scene = {
+  id: 'send',
+  label: 'ADB',
+  title: 'Send files to Android',
+  detail: 'Open Transfer Files and choose where the files should go.',
+  duration: 4,
+  art: () => <Shot asset="files-send.png" width={650} />,
+};
+const save: Scene = {
+  id: 'save',
+  label: 'ADB',
+  title: 'Save files to your Mac',
+  detail: 'Select an Android file, save it, then use Show in Finder to open the destination.',
+  duration: 5,
+  art: () => <Video src={staticFile('clips/files.mp4')} trimBefore={frames(0.25)} muted style={{...windowStyle, width: 650}} />,
+};
+const settings: Scene = {
+  id: 'settings',
+  label: 'ADB',
+  title: 'Set up each mirror',
+  detail: 'Choose the display, frame, and video quality. From device actions, take a screenshot or record the screen.',
+  duration: 6,
+  art: () => <Shot asset="mirror-settings.png" width={610} />,
+};
+const end: Scene = {
+  id: 'end',
+  title: 'amirror',
+  detail: 'Get it for macOS 14 or later.',
+  duration: 4,
+  options: [{title: 'github.com/xiaolai/amirror', detail: 'Signed download and Homebrew install'}],
+  art: intro.art,
+};
+
+const walkthrough = [intro, connect, control, type, apps, send, save, settings, end];
+const preview = [
+  {...intro, duration: 3},
+  {...connect, detail: 'Use Helper over Wi-Fi, or connect with ADB over USB or Wi-Fi.', options: undefined, duration: 3},
+  {...type, detail: 'Type in Android with macOS Pinyin.', duration: 3},
+  {...apps, detail: 'Open compatible Android apps alongside your Mac apps.', duration: 3},
+  {...save, detail: 'Move files between Android and Finder.', duration: 3},
+];
 
 function Chapter({scene}: {scene: Scene}) {
   const frame = useCurrentFrame();
-  const lift = interpolate(frame, [0, 9], [10, 0], {extrapolateRight: 'clamp'});
-  const isIllustration = 'illustration' in scene;
-  const isHandoff = 'stages' in scene;
-
+  const entrance = interpolate(frame, [0, 11], [12, 0], {extrapolateRight: 'clamp'});
+  const Art = scene.art;
   return (
     <AbsoluteFill>
-      <div style={{position: 'absolute', left: 64, top: 54, fontSize: 29, fontWeight: 700}}>
-        {isIllustration || isHandoff ? 'amirror 1.7.1' : 'amirror · ADB workflow'}
-        {!isIllustration && !isHandoff && <div style={{fontSize: 17, fontWeight: 400, color: '#c9cfe4', marginTop: 8}}>Captured in amirror 1.6.11</div>}
+      <div style={{position: 'absolute', inset: '50px 65px auto', display: 'flex', alignItems: 'center', gap: 14}}>
+        {scene.id !== 'end' && <span style={{fontWeight: 700, fontSize: 22, letterSpacing: 0.3}}>amirror</span>}
+        {scene.label && <span style={{color: '#9ddacc', fontSize: 19}}>{scene.label}</span>}
       </div>
       <div style={{
-        position: 'absolute', left: 64, top: 148, bottom: 140, width: 345,
+        position: 'absolute', left: 65, top: 115, bottom: 92, width: 415,
         display: 'flex', flexDirection: 'column', justifyContent: 'center',
-        transform: `translateY(${lift}px)`,
+        transform: `translateY(${entrance}px)`,
       }}>
-        <div style={{width: 36, height: 4, background: '#a9a4ff', borderRadius: 2, marginBottom: 24}} />
-        <h1 style={{fontSize: 60, lineHeight: 0.99, letterSpacing: -2.6, margin: '0 0 25px'}}>
+        <h1 style={{fontSize: 61, lineHeight: 1.02, letterSpacing: -2.8, margin: '0 0 24px', textWrap: 'balance'}}>
           {scene.title}
         </h1>
-        <p style={{fontSize: 25, lineHeight: 1.35, color: '#c9cfe4', margin: 0}}>{scene.detail}</p>
+        <p style={{fontSize: 26, lineHeight: 1.35, color: '#c2d4dc', margin: 0, textWrap: 'pretty'}}>
+          {scene.detail}
+        </p>
+        {scene.options && (
+          <div style={{display: 'grid', gap: 17, marginTop: 28}}>
+            {scene.options.map((option) => (
+              <div key={option.title} style={{borderLeft: '2px solid #83dfcb', paddingLeft: 14}}>
+                <div style={{fontSize: 23, fontWeight: 700, marginBottom: 4}}>{option.title}</div>
+                <div style={{fontSize: 20, lineHeight: 1.25, color: '#c2d4dc'}}>{option.detail}</div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div style={{
-        position: 'absolute', inset: '42px 44px 42px 447px',
-        border: '1px solid #3d4569', borderRadius: 26, background: '#202644',
-        display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 24,
+        position: 'absolute', inset: '52px 62px 76px 515px',
+        display: 'flex', justifyContent: 'center', alignItems: 'center',
+        transform: `translateY(${entrance / 2}px)`,
       }}>
-        {isIllustration ? <Illustration scene={scene} /> : isHandoff ? <Handoff scene={scene} /> : <Capture scene={scene} />}
+        <Art />
       </div>
     </AbsoluteFill>
   );
 }
 
-function Demo({chapters}: {chapters: Scene[]}) {
+function Demo({variant}: {variant: "walkthrough" | "preview"}) {
+  const chapters = variant === "walkthrough" ? walkthrough : preview;
   const frame = useCurrentFrame();
   const {durationInFrames} = useVideoConfig();
   let from = 0;
-
   return (
     <AbsoluteFill style={{
-      background: 'linear-gradient(135deg, #242141 0%, #13182b 56%, #101526 100%)',
-      color: '#f8f8ff', fontFamily: 'Arial, PingFang SC, sans-serif',
+      background: 'radial-gradient(ellipse at 77% 46%, #234f56 0%, #132e3b 44%, #0d202b 74%)',
+      color: '#f6fbfc', fontFamily: 'Arial, PingFang SC, sans-serif',
     }}>
       {chapters.map((scene) => {
         const duration = frames(scene.duration);
         const start = from;
         from += duration;
         return (
-          <Sequence key={scene.title} name={scene.title} from={start} durationInFrames={duration}>
+          <Sequence key={scene.id} name={scene.title} from={start} durationInFrames={duration}>
             <Chapter scene={scene} />
           </Sequence>
         );
       })}
-      <div style={{position: 'absolute', bottom: 54, left: 64, width: 304, height: 3, background: '#454b68'}}>
-        <div style={{width: `${100 * (frame + 1) / durationInFrames}%`, height: '100%', background: '#a9a4ff'}} />
+      <div style={{position: 'absolute', bottom: 46, left: 65, right: 65, height: 2, background: '#44626b'}}>
+        <div style={{width: `${100 * (frame + 1) / durationInFrames}%`, height: '100%', background: '#83dfcb'}} />
       </div>
     </AbsoluteFill>
   );
@@ -266,9 +213,9 @@ function Demo({chapters}: {chapters: Scene[]}) {
 function DemoCompositions() {
   return (
     <>
-      <Composition id="AmirrorWalkthrough" component={Demo} defaultProps={{chapters: walkthrough}}
+      <Composition id="AmirrorWalkthrough" component={Demo} defaultProps={{variant: "walkthrough"}}
         durationInFrames={walkthrough.reduce((sum, scene) => sum + frames(scene.duration), 0)} fps={fps} {...canvas} />
-      <Composition id="AmirrorPreview" component={Demo} defaultProps={{chapters: preview}}
+      <Composition id="AmirrorPreview" component={Demo} defaultProps={{variant: "preview"}}
         durationInFrames={preview.reduce((sum, scene) => sum + frames(scene.duration), 0)} fps={fps} {...canvas} />
     </>
   );
