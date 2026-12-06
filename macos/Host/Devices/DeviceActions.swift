@@ -27,7 +27,7 @@ struct DeviceActions: View {
                     Button("Stop Recording", systemImage: "stop.circle") { sessions.change(device, movie: nil) }
                 } else {
                     Button("Record Screen…", systemImage: "record.circle") { recordScreen() }
-                        .disabled(choosingRecordingDestination || sessions.isPreparingOrRecording(device.id))
+                        .disabled(choosingRecordingDestination || !sessions.canStartRecording(device.id))
                 }
                 Button("Send Text…", systemImage: "text.bubble") { showingSendText = true }
                 AppLauncherMenu(device: device, sessions: sessions)
@@ -79,7 +79,7 @@ struct DeviceActions: View {
         Task {
             defer { choosingRecordingDestination = false }
             guard let url = await destination(.mpeg4Movie, action: "Record"),
-                  !sessions.isPreparingOrRecording(device.id) else { return }
+                  sessions.canStartRecording(device.id) else { return }
             sessions.change(device, movie: url)
         }
     }
