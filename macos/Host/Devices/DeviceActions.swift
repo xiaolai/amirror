@@ -18,6 +18,8 @@ struct DeviceActions: View {
             if sessions.active.contains(device.id) {
                 Button("Stop Mirroring", systemImage: "stop.circle") { sessions.stop(device.id) }
             }
+            OpenCastButton(device: device)
+                .disabled(sessions.isPreparingOrRecording(device.id))
             if connected {
                 Button("Save Screenshot…", systemImage: "camera") { saveScreenshot() }
                     .disabled(takingScreenshot)
@@ -106,7 +108,7 @@ private struct MirrorSettings: View {
     private var saved: MirrorProfile { MirrorProfile.read(device.id) }
     private var recording: Bool { sessions.isPreparingOrRecording(device.id) }
     private var clipboardLocked: Bool { recording || AndroidAppLauncher.shared.hasOpenWindows(device.id) }
-    private var restartsViewer: Bool { profile.requiresViewerRestart(from: saved) && sessions.active.contains(device.id) && !recording }
+    private var restartsViewer: Bool { profile.requiresViewerRestart(from: saved) && sessions.isMirroringADB(device.id) && !recording }
 
     init(device: MirrorDevice, sessions: MirrorSessions) {
         self.device = device
@@ -154,10 +156,10 @@ private struct MirrorSettings: View {
                     .accessibilityLabel("Reconnect after a connection loss")
             }.formStyle(.grouped)
             if restartsViewer {
-                Text("This device’s mirror will reopen. Separate app windows stay open.")
+                Text("The ADB connection will restart in this mirror window.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if recording && profile.requiresViewerRestart(from: saved) {
-                Text("Video and frame changes take effect when the mirror reopens after recording.")
+                Text("Video and frame changes take effect when recording ends.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let applyIssue {
@@ -166,7 +168,7 @@ private struct MirrorSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(restartsViewer ? "Apply and Reopen Mirror" : "Apply") { apply() }
+                Button(restartsViewer ? "Apply and Reconnect" : "Apply") { apply() }
                     .keyboardShortcut(.defaultAction)
             }
         }

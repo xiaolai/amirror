@@ -9,6 +9,9 @@ enum MirrorMetrics {
     static let itemSpacing: CGFloat = 12
     static let labelSpacing: CGFloat = 3
     static let iconButtonTarget: CGFloat = 28
+    static let initialVideoSize = CGSize(width: 460, height: 700)
+    static let videoScreenMargin: CGFloat = 12
+    static let gestureDragThreshold: CGFloat = 4
     // Follow scrcpy’s get_preferred_display_bounds() for an initial folded mirror.
     static let foldedScreenMargin: CGFloat = 48
     static let settingsMinimumWidth: CGFloat = 400

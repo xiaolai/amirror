@@ -1,0 +1,187 @@
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -21,6 +21,7 @@
+     'src/fps_counter.c',
+     'src/frame_buffer.c',
+     'src/hwdec.c',
++    'src/hosted_viewer.c',
+     'src/icon.c',
+     'src/input_manager.c',
+     'src/keyboard_sdk.c',
+--- a/app/src/events.h
++++ b/app/src/events.h
+@@ -22,6 +22,7 @@
+     SC_EVENT_AOA_OPEN_ERROR,
+     SC_EVENT_DISCONNECTED_ICON_LOADED,
+     SC_EVENT_DISCONNECTED_TIMEOUT,
++    SC_EVENT_HOST_INPUT,
+ };
+
+ bool
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -70,6 +70,7 @@
+
+     SDL_Window *window;
+     SDL_Renderer *renderer;
++    struct sc_host_viewer *host;
+ #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
+     SDL_GLContext gl_context;
+ #endif
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -5,6 +5,7 @@
+ #include <SDL3/SDL.h>
+
+ #include "events.h"
++#include "hosted_viewer.h"
+ #include "icon.h"
+ #include "options.h"
+ #include "util/log.h"
+@@ -265,6 +266,18 @@
+     }
+
+     SDL_Renderer *renderer = screen->renderer;
++    struct sc_host_viewer *host = screen->host;
++    if (host) {
++        if (!sc_texture_get(&screen->tex)) {
++            return;
++        }
++        if (!sc_host_viewer_begin_frame(host, renderer, screen->content_size.width,
++                                                       screen->content_size.height)) {
++            LOGE("Could not create hosted render target: %s", SDL_GetError());
++            sc_push_event(SC_EVENT_DECODER_ERROR);
++            return;
++        }
++    }
+     struct sc_screen_bg_color bg = screen->bg;
+     SDL_SetRenderDrawColor(renderer, bg.r, bg.g, bg.b, 0);
+     sc_sdl_render_clear(renderer);
+@@ -290,6 +303,10 @@
+         .w = screen->rect.w * scale,
+         .h = screen->rect.h * scale,
+     };
++    if (host) {
++        geometry = (SDL_FRect) { 0, 0, screen->content_size.width,
++                                      screen->content_size.height };
++    }
+     enum sc_orientation orientation = screen->orientation;
+
+     const SDL_FRect *srcrect = NULL;
+@@ -340,7 +357,11 @@
+     }
+
+ end:
+-    sc_sdl_render_present(renderer);
++    if (host) {
++        sc_host_viewer_frame(host, renderer);
++    } else {
++        sc_sdl_render_present(renderer);
++    }
+ }
+
+ static void
+@@ -518,6 +539,7 @@
+ sc_screen_init(struct sc_screen *screen,
+                const struct sc_screen_params *params) {
+     screen->controller = params->controller;
++    screen->host = NULL;
+
+     screen->resize_pending = false;
+     screen->window_shown = false;
+@@ -689,6 +711,15 @@
+     if (!screen->frame) {
+         LOG_OOM();
+         goto error_destroy_texture;
++    }
++
++    if (params->video && sc_host_viewer_requested()) {
++        screen->host = sc_host_viewer_create();
++        if (!screen->host) {
++            LOGE("Could not attach to the amirror host window");
++            av_frame_free(&screen->frame);
++            goto error_destroy_texture;
++        }
+     }
+
+     struct sc_input_manager_params im_params = {
+@@ -806,13 +837,17 @@
+     }
+
+     screen->window_shown = true;
+-    sc_sdl_show_window(screen->window);
++    if (!screen->host) {
++        sc_sdl_show_window(screen->window);
++    }
+     sc_screen_update_content_rect(screen);
+ }
+
+ void
+ sc_screen_hide_window(struct sc_screen *screen) {
+-    sc_sdl_hide_window(screen->window);
++    if (!screen->host) {
++        sc_sdl_hide_window(screen->window);
++    }
+     screen->window_shown = false;
+ }
+
+@@ -844,6 +879,7 @@
+     if (screen->disconnect_started) {
+         sc_disconnect_destroy(&screen->disconnect);
+     }
++    sc_host_viewer_destroy(screen->host);
+     sc_texture_destroy(&screen->tex);
+     av_frame_free(&screen->frame);
+ #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
+@@ -1055,6 +1091,9 @@
+ void
+ sc_screen_toggle_fullscreen(struct sc_screen *screen) {
+     assert(screen->video);
++    if (screen->host) {
++        return; // Fullscreen belongs to the host window.
++    }
+
+     bool req_fullscreen =
+         !(SDL_GetWindowFlags(screen->window) & SDL_WINDOW_FULLSCREEN);
+@@ -1171,6 +1210,9 @@
+ void
+ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+     switch (event->type) {
++        case SC_EVENT_HOST_INPUT:
++            sc_host_viewer_receive(screen->host, event->user.data1, screen);
++            return;
+         case SC_EVENT_OPEN_WINDOW: {
+             struct sc_size *size = event->user.data1;
+             assert(size);
+@@ -1227,8 +1269,8 @@
+         case SC_EVENT_DEVICE_DISCONNECTED:
+             assert(!screen->disconnected);
+             screen->disconnected = true;
+-            if (!screen->window_shown) {
+-                // No window open
++            if (screen->host || !screen->window_shown) {
++                // The host owns its disconnection UI.
+                 return;
+             }
+
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -1018,11 +1018,13 @@
+         return;
+     }
+
+-    // mouse_x and mouse_y are expressed in pixels relative to the window
+-    float mouse_x;
+-    float mouse_y;
+-    uint32_t buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
+-    (void) buttons; // Actual buttons are tracked manually to ignore shortcuts
++    // Hosted events supply positions explicitly because SDL's Cocoa window
++    // stays hidden and has no local mouse state.
++    float mouse_x = event->mouse_x;
++    float mouse_y = event->mouse_y;
++    if (!im->screen->host) {
++        SDL_GetMouseState(&mouse_x, &mouse_y);
++    }
+
+     struct sc_mouse_scroll_event evt = {
+         .position = sc_input_manager_get_position(im, mouse_x, mouse_y),

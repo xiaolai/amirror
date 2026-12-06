@@ -14,5 +14,8 @@ libusb (LGPL 2.1 or later), SDL (zlib), and dav1d (BSD). The Sources directory
 contains the scrcpy and native dependency source archives. To rebuild or relink
 the viewer with modified libraries, see release/build_macos.sh and app/deps/
 in the scrcpy source archive. The Intel and Apple silicon scrcpy slices are
-combined into a universal executable. amirror uses the upstream server
-unchanged.
+combined into a universal executable for separate Android app windows.
+Full-device mirroring uses scrcpy-hosted, built from the same pinned sources
+with a local frame and input bridge. See hosted-scrcpy.patch, hosted_viewer.c,
+hosted_viewer.h and build-hosted-scrcpy.sh in Sources. Both clients use the
+upstream server.

@@ -103,6 +103,10 @@ final class MirrorSessions {
                 return false
             }
     }
+    @ObservationIgnored private var windows: [String: MirrorWindow] = [:]
+    @ObservationIgnored private var transports: [String: HostedADBTransport] = [:]
+    private var helperStops: [String: () -> Void] = [:]
+    @ObservationIgnored private var devicesByID: [String: MirrorDevice]?
     @ObservationIgnored private var files: [String: Recording] = [:]
     @ObservationIgnored private var transitions: [String: Transition] = [:]
     @ObservationIgnored private var recovery: [String: Recovery] = [:]
@@ -120,14 +124,14 @@ final class MirrorSessions {
 
     private let executablePath: String?
     private let awakeDisplay: @Sendable (MirrorDevice) async -> Int?
-    init(scrcpy: String? = MirrorTools.scrcpyPath,
+    init(scrcpy: String? = MirrorTools.hostedScrcpyPath,
          awakeDisplay: @escaping @Sendable (MirrorDevice) async -> Int? = MirrorSessions.readAwakeDisplay) {
         executablePath = scrcpy
         self.awakeDisplay = awakeDisplay
     }
 
     func showOrStart(_ device: MirrorDevice) {
-        if active.contains(device.id) { focus(device.id) }
+        if active.contains(device.id) || windows[device.id] != nil { focus(device.id) }
         else { start(device) }
     }
 
@@ -188,6 +192,7 @@ final class MirrorSessions {
         guard let executable = executablePath else {
             cancelRecovery(device.id)
             active.remove(device.id)
+            closeWindow(device.id)
             report("The bundled scrcpy executable is missing. Reinstall amirror and try again.", for: device)
             return
         }
@@ -195,56 +200,127 @@ final class MirrorSessions {
         child.executableURL = URL(fileURLWithPath: executable)
         let title = device.isEmulator ? "\(device.name) · \(device.serial)" : device.name
         var profile = MirrorProfile.read(device.id)
-        let followsDisplay = profile.display < 0
         profile.display = display
         let file = movie.map(Recording.init)
         child.arguments = ["--serial", device.serial, "--window-title", title] + profile.arguments
             + (file.map { ["--record", $0.temporary.path, "--record-format=mp4"] } ?? [])
         var env = MirrorTools.environment
-        // SDL otherwise upgrades each viewer to a separate foreground Dock application.
         env["SDL_MAC_BACKGROUND_APP"] = "1"
-        if let geometry, let screen = NSScreen.main ?? NSScreen.screens.first {
-            let hash = SHA256.hash(data: Data(device.id.utf8)).map { String(format: "%02x", $0) }.joined()
-            let key = "mirror.scale." + hash
-            let stored = UserDefaults.standard.object(forKey: key) as? Double
-            // Same usable-area margin as scrcpy's get_preferred_display_bounds().
-            let usable = screen.visibleFrame.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: MirrorMetrics.foldedScreenMargin).size
-            if let width = geometry.windowWidth(available: usable, savedScale: stored) {
-                child.arguments?.append("--window-width=\(width)")
-                env["ADB_MIRROR_SCALE_KEY"] = key
-                env["ADB_MIRROR_PANEL_INCHES"] = String(Double(geometry.current.inches.width))
-                env["ADB_MIRROR_PANEL_HEIGHT_INCHES"] = String(Double(geometry.current.inches.height))
-            }
-        }
         env["ADB_SERVER_SOCKET"] = "tcp:127.0.0.1:\(device.port)"
         env["ANDROID_ADB_SERVER_PORT"] = String(device.port)
-        if let chrome = MirrorTools.viewerChromePath, executable == MirrorTools.scrcpyPath {
-            env["DYLD_INSERT_LIBRARIES"] = chrome
-            env["ADB_MIRROR_CHROME"] = "1"
-            env["ADB_MIRROR_MODEL"] = device.frameModel.isEmpty ? device.name : device.frameModel
-            env["ADB_MIRROR_FRAME"] = profile.preferredFrame.rawValue
-            env["ADB_MIRROR_SERIAL"] = device.serial
-            env["ADB_MIRROR_DISPLAY_ID"] = String(display)
-            env["ADB_MIRROR_FOLLOWS_DISPLAY"] = followsDisplay ? "1" : "0"
-            env["ADB_MIRROR_EMULATOR"] = device.isEmulator ? "1" : "0"
-        }
-        child.environment = env
+        env["ADB_MIRROR_SERIAL"] = device.serial
+        env["ADB_MIRROR_DISPLAY_ID"] = String(display)
+        // Injected executables used by the session smoke test have no frame bridge.
+        let hosted = executable == MirrorTools.hostedScrcpyPath
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         child.terminationHandler = Self.terminationHandler(owner: self, device: device)
         do {
+            let transport = try hosted ? HostedADBTransport() : nil
+            if let transport {
+                env["AMIRROR_HOST_VIEWER"] = "1"
+                env.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
+                transport.attach(to: child)
+            }
+            child.environment = env
             try child.run()
-            showingDisplay[device.id] = display
-            processes[device.id] = child
-            started[device.id] = .now
-            active.insert(device.id)
-            if let file { files[device.id] = file; recording.insert(device.id) }
+            let id = device.id
+            showingDisplay[id] = display
+            processes[id] = child
+            started[id] = .now
+            active.insert(id)
+            if let file { files[id] = file; recording.insert(id) }
+            if let transport {
+                transports[id] = transport
+                let (window, created) = mirrorWindow(for: device)
+                window.clearBackend(message: "Connecting")
+                let feedback = ViewerFeedback(window: window)
+                let input = HostedADBInput(window: window, target: MirrorInputTarget(environment: env),
+                                           feedback: feedback, send: transport.send,
+                                           windowAction: { [weak window] in window?.resizeVideo($0) })
+                let controls = AndroidControls(adbPath: DeviceDiscovery.adbPath, serial: device.serial,
+                                               serverPort: device.port, display: display)
+                var foldScale: ViewerController.FoldScale?
+                var preferredWidth: CGFloat?
+                if let geometry {
+                    let hash = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+                    let key = "mirror.scale." + hash
+                    foldScale = ViewerController.FoldScale(key: key, panelInches: geometry.current.inches)
+                    if let screen = window.screen ?? NSScreen.main {
+                        let usable = screen.visibleFrame.insetBy(dx: MirrorMetrics.foldedScreenMargin,
+                                                                dy: MirrorMetrics.foldedScreenMargin).size
+                        let stored = UserDefaults.standard.object(forKey: key) as? Double
+                        preferredWidth = geometry.windowWidth(available: usable, savedScale: stored).map { CGFloat($0) }
+                    }
+                }
+                window.installADB(device: device, displayID: display, profile: profile, controls: controls, input: input,
+                                  feedback: feedback, foldScale: foldScale, preferredWidth: preferredWidth)
+                if created { window.show() }
+                transport.start(onFrame: { [weak window] in window?.update($0) }, onFailure: { [weak self, weak child] error in
+                    guard let self, let child, self.processes[id] === child, child.isRunning,
+                          self.transitions[id] == nil else { return }
+                    self.report("Couldn’t display the Android mirror. \(error.localizedDescription)", for: device)
+                    self.stop(id)
+                })
+            }
         } catch {
             cancelRecovery(device.id)
             active.remove(device.id)
+            closeWindow(device.id)
             report("Couldn’t start scrcpy. \(error.localizedDescription)", for: device)
         }
+    }
+
+    private func mirrorWindow(for device: MirrorDevice) -> (MirrorWindow, Bool) {
+        if let window = windows[device.id] { return (window, false) }
+        let title = device.isEmulator ? "\(device.name) · \(device.serial)" : device.name
+        let window = MirrorWindow(title: title, screen: NSScreen.main)
+        window.onClose = { [weak self] in
+            self?.windows.removeValue(forKey: device.id)
+            self?.stop(device.id)
+        }
+        windows[device.id] = window
+        return (window, true)
+    }
+
+    private func closeWindow(_ id: String) {
+        guard let window = windows.removeValue(forKey: id) else { return }
+        window.onClose = nil
+        window.close()
+    }
+
+    /// The user selects the same phone when pairing. Helper v1 has no ADB identifier.
+    func useHelper(for device: MirrorDevice, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void,
+                   stop: @escaping () -> Void) -> MirrorWindow? {
+        let id = device.id
+        guard !isPreparingOrRecording(id) else { return nil }
+        cancelRecovery(id)
+        displayChecks.removeValue(forKey: id)?.task.cancel()
+        let (window, _) = mirrorWindow(for: device)
+        window.installHelper(model: device.frameModel.isEmpty ? device.name : device.frameModel,
+                             switchToADB: { [weak self, weak window] in
+            guard let self else { return }
+            let connected = self.devicesByID == nil ? device : self.devicesByID?[id]
+            guard let connected, connected.online else {
+                if let window { ViewerFeedback(window: window).present("Connect and authorize this device over ADB, then try again.") }
+                return
+            }
+            self.change(connected, movie: nil)
+        }, send: send)
+        helperStops[id] = stop
+        active.insert(id)
+        if let child = processes[id] {
+            transitions[id] = .close
+            finishBackend(id, child)
+        }
+        return window
+    }
+
+    func helperEnded(for id: String) {
+        guard helperStops.removeValue(forKey: id) != nil else { return }
+        active.remove(id)
+        closeWindow(id)
     }
 
     private nonisolated static func terminationHandler(owner: MirrorSessions, device: MirrorDevice)
@@ -271,8 +347,9 @@ final class MirrorSessions {
         guard processes[id] === child else { return }
         displayChecks.removeValue(forKey: id)?.task.cancel()
         showingDisplay.removeValue(forKey: id)
+        transports.removeValue(forKey: id)?.stop()
         processes.removeValue(forKey: id)
-        active.remove(id)
+        if helperStops[id] == nil { active.remove(id) }
         if let failure = finishRecording(id) {
             report("Recording could not be saved. \(failure.reason)", for: device, recoveryFile: failure.recoveryFile)
         }
@@ -280,14 +357,14 @@ final class MirrorSessions {
         let transition = transitions.removeValue(forKey: id)
         if let transition {
             switch transition {
-            case .close: break
+            case .close: if helperStops[id] == nil { closeWindow(id) }
             case let .reopen(next, movie): launch(next, movie: movie)
             case let .follow(next, display): launch(next, movie: nil, display: display)
             }
             return
         }
         let status = child.terminationStatus
-        guard status != 0 else { cancelRecovery(id); return }
+        guard status != 0 else { cancelRecovery(id); closeWindow(id); return }
         if status == 2 || (recovery[id] != nil && uptime < .seconds(12)) {
             if MirrorProfile.read(id).reconnect {
                 if uptime > .seconds(12) { recovery.removeValue(forKey: id) }
@@ -295,16 +372,19 @@ final class MirrorSessions {
                 retry.earliest = .now.advanced(by: .seconds(1 + retry.attempts))
                 recovery[id] = retry
                 if !reconnecting.contains(id) { waitingDevices.append(device) }
+                windows[id]?.clearBackend(message: "Reconnecting")
                 return
             }
         }
         cancelRecovery(id)
+        closeWindow(id)
         report(status == 2 ? "Disconnected. Reconnect the device and choose Mirror." :
             "Couldn’t mirror this device. Unlock and authorize it, then check the display selection and video quality in Mirror Settings.",
             for: device)
     }
 
     func sync(_ devices: [MirrorDevice]) {
+        devicesByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for device in devices where device.online {
             let id = device.id
             guard let child = processes[id], let visible = showingDisplay[id], displayChecks[id] == nil,
@@ -316,7 +396,8 @@ final class MirrorSessions {
                 guard let next, next != visible, processes[id] === child, transitions[id] == nil,
                       !recording.contains(id), MirrorProfile.read(id).display < 0 else { return }
                 transitions[id] = .follow(device, next)
-                if child.isRunning { child.interrupt() }
+                windows[id]?.clearBackend(message: "Switching display")
+                finishBackend(id, child)
             })
         }
         for device in waitingDevices {
@@ -324,6 +405,7 @@ final class MirrorSessions {
             guard var retry = recovery[id], processes[id] == nil else { continue }
             if retry.deadline <= .now || retry.attempts >= 3 {
                 cancelRecovery(id)
+                closeWindow(id)
                 report("Couldn’t reconnect. Check USB or wireless debugging, then choose Mirror again.", for: device)
                 continue
             }
@@ -344,12 +426,17 @@ final class MirrorSessions {
         let previous = MirrorProfile.read(device.id)
         guard profile != previous else { return }
         profile.save(device.id)
-        if !profile.reconnect { cancelRecovery(device.id) }
-        if profile.requiresViewerRestart(from: previous), active.contains(device.id),
+        if !profile.reconnect, recovery[device.id] != nil {
+            if waitingDevices.contains(where: { $0.id == device.id }) { closeWindow(device.id) }
+            cancelRecovery(device.id)
+        }
+        if profile.requiresViewerRestart(from: previous), isMirroringADB(device.id),
            !isPreparingOrRecording(device.id) {
             change(device, movie: nil)
         }
     }
+
+    func isMirroringADB(_ id: String) -> Bool { active.contains(id) && helperStops[id] == nil }
 
     func isPreparingOrRecording(_ id: String) -> Bool {
         if case .reopen(_, .some) = transitions[id] { return true }
@@ -357,58 +444,60 @@ final class MirrorSessions {
     }
 
     func change(_ device: MirrorDevice, movie: URL?) {
-        cancelRecovery(device.id)
-        displayChecks.removeValue(forKey: device.id)?.task.cancel()
-        guard let child = processes[device.id] else {
-            if device.online { launch(device, movie: movie) }
+        guard device.online else { return }
+        let id = device.id
+        cancelRecovery(id)
+        displayChecks.removeValue(forKey: id)?.task.cancel()
+        helperStops.removeValue(forKey: id)?()
+        windows[id]?.clearBackend(message: "Connecting")
+        guard let child = processes[id] else {
+            launch(device, movie: movie)
             return
         }
-        transitions[device.id] = .reopen(device, movie)
-        if child.isRunning { child.interrupt() }
+        transitions[id] = .reopen(device, movie)
+        finishBackend(id, child)
     }
+
+    private func finishBackend(_ id: String, _ child: Process) {
+        guard child.isRunning else { return }
+        guard let transport = transports[id] else { child.interrupt(); return }
+        transport.finishInput()
+        // The child may still be connecting and has not started reading its socket.
+        Task { [weak self, weak child] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, let child, processes[id] === child, child.isRunning else { return }
+            child.interrupt()
+        }
+    }
+
     @ObservationIgnored private var focusRequest: Task<Void, Never>?
 
     func focus(_ id: String) {
-        guard let child = processes[id], child.isRunning,
-              let app = NSRunningApplication(processIdentifier: child.processIdentifier) else { return }
-        // AppKit may restore the previous frontmost app when a status menu closes.
-        // Transfer activation after menu tracking ends, from an active controller.
+        guard let window = windows[id] else { return }
+        // A status menu can restore the previous frontmost app when tracking ends.
         focusRequest?.cancel()
-        focusRequest = Task { @MainActor in
+        focusRequest = Task { [weak self, weak window] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            NSApp.activate()
-            for _ in 0..<12 where !NSApp.isActive {
-                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
-            }
-            guard self.processes[id] === child, child.isRunning else { return }
-            NSApp.yieldActivation(to: app)
-            app.activate(from: NSRunningApplication.current, options: [.activateAllWindows])
-            // Accessory viewers have no Dock tile to raise their SDL window.
-            DistributedNotificationCenter.default().postNotificationName(
-                .init("local.adbmirror.mac.showViewer"), object: String(child.processIdentifier),
-                userInfo: nil, deliverImmediately: true)
-            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
-            guard self.processes[id] === child, child.isRunning,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier != child.processIdentifier else { return }
-            // Multiple SDL windows belong to separate processes with the same executable.
-            // Target the chosen process when workspace activation selected its sibling.
-            bringMirrorWindowForward(child.processIdentifier)
+            guard let window, self?.windows[id] === window else { return }
+            window.show()
         }
     }
 
     func stop(_ id: String) {
         cancelRecovery(id)
         displayChecks.removeValue(forKey: id)?.task.cancel()
+        helperStops.removeValue(forKey: id)?()
+        closeWindow(id)
         if processes[id] == nil { active.remove(id) }
         transitions[id] = processes[id] == nil ? nil : .close
-        if let child = processes[id], child.isRunning { child.interrupt() }
+        if let child = processes[id] { finishBackend(id, child) }
     }
 
     @discardableResult
     func stopAll() -> [RecordingSaveFailure] {
         waitingDevices.removeAll()
         recovery.removeAll()
-        for id in Array(active) { stop(id) }
+        for id in active.union(windows.keys) { stop(id) }
         let children = processes
         // Termination callbacks cannot run on the main actor until this method returns.
         processes.removeAll()
@@ -423,6 +512,8 @@ final class MirrorSessions {
             }
         }
         waitForChildren(for: .seconds(4))
+        for transport in transports.values { transport.stop() }
+        transports.removeAll()
         for child in children.values where child.isRunning { child.terminate() }
         waitForChildren(for: .seconds(2))
         for child in children.values where child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }

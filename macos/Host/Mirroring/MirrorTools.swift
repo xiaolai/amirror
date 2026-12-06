@@ -12,6 +12,7 @@ enum MirrorTools {
     }
 
     static var adbPath: String? { executable("adb") }
+    static var hostedScrcpyPath: String? { executable("scrcpy-hosted") }
     static var scrcpyPath: String? { executable("scrcpy") }
 
     static var viewerChromePath: String? {

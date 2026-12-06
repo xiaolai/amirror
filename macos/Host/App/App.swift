@@ -6,7 +6,7 @@ import Observation
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     let sessions = MirrorSessions()
-    let castSession = CastSession()
+    lazy var castSession = CastSession(sessions: sessions)
     let notificationBridge = NotificationBridge()
 
     lazy var catalog = DeviceCatalog(sessions: sessions)
@@ -222,6 +222,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         updates.stop()
         polling?.cancel()
         notificationBridge.shutdown()
+        castSession.stop()
         AndroidAppLauncher.shared.stopAll()
         return sessions.stopAll()
     }
@@ -288,7 +289,7 @@ struct AmirrorApp: App {
         .windowToolbarStyle(.unified)
 
         Window("Android Helper", id: "android-helper") {
-            CastWindow(session: delegate.castSession)
+            CastWindow(session: delegate.castSession, catalog: delegate.catalog)
         }
         .defaultSize(width: CastMetrics.windowWidth, height: CastMetrics.windowHeight)
         .windowResizability(.contentMinSize)

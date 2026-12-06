@@ -205,19 +205,19 @@ private struct ProbeDisplay: NSViewRepresentable {
     let image: CGImage?
     let send: (CastGesture, CastPoint, CastPoint) -> Void
 
-    func makeNSView(context: Context) -> CastDisplayView {
-        let view = CastDisplayView()
+    func makeNSView(context: Context) -> MirrorDisplayView {
+        let view = MirrorDisplayView()
         view.setAccessibilityHelp("Click or drag to control Android.")
         return view
     }
 
-    func updateNSView(_ view: CastDisplayView, context: Context) {
+    func updateNSView(_ view: MirrorDisplayView, context: Context) {
         view.image = image
-        view.send = send
+        view.gesture = send
     }
 
-    static func dismantleNSView(_ view: CastDisplayView, coordinator: ()) {
-        view.send = nil
+    static func dismantleNSView(_ view: MirrorDisplayView, coordinator: ()) {
+        view.gesture = nil
         view.image = nil
     }
 }

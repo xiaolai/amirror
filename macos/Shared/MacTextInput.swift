@@ -8,8 +8,12 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate, ViewerTextPanel {
     private let editor = MirrorTextView()
     private let delivery: MirrorTextDelivery
 
-    init?(viewer: NSWindow, feedback: ViewerFeedback) {
+    convenience init?(viewer: NSWindow, feedback: ViewerFeedback) {
         guard let target = MirrorInputTarget() else { return nil }
+        self.init(viewer: viewer, feedback: feedback, target: target)
+    }
+
+    init(viewer: NSWindow, feedback: ViewerFeedback, target: MirrorInputTarget) {
         self.viewer = viewer
         self.delivery = MirrorTextDelivery(target: target, feedback: feedback)
         let content = NSRect(origin: .zero, size: ChromeMetrics.textPanelSize)

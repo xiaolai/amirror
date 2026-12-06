@@ -50,6 +50,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     private let setScreenPower: ((Bool) -> Bool)?
     private let keyboard: Keyboard?
     private let foldScale: FoldScale?
+    private let switchToADB: (() -> Void)?
     private let shell: ChassisView
     private var chassis: ChassisPanel?
     private var crown: NSTitlebarAccessoryViewController?
@@ -75,7 +76,8 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     init(window: NSWindow, model: String, frameStyle: String, feedback: ViewerFeedback,
          supportedControls: Set<PhoneControl>, sendControl: @escaping @MainActor (PhoneControl) async throws -> Void,
          readPosture: (@MainActor () async throws -> PhonePosture)? = nil,
-         setScreenPower: ((Bool) -> Bool)? = nil, keyboard: Keyboard? = nil, foldScale: FoldScale? = nil) {
+         setScreenPower: ((Bool) -> Bool)? = nil, keyboard: Keyboard? = nil, foldScale: FoldScale? = nil, frameOverride: Bool? = nil,
+         switchToADB: (() -> Void)? = nil) {
         self.window = window
         self.feedback = feedback
         self.supportedControls = supportedControls
@@ -84,14 +86,19 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         self.setScreenPower = setScreenPower
         self.keyboard = keyboard
         self.foldScale = foldScale
+        self.switchToADB = switchToADB
+        self.fullScreen = window.styleMask.contains(.fullScreen)
+        if window.level == .floating { self.unpinnedLevel = .normal }
         let silhouette = DeviceSilhouette(rawValue: frameStyle)
-        self.showFrame = frameStyle == "auto" || silhouette != nil
+        self.showFrame = frameOverride ?? (frameStyle == "auto" || silhouette != nil)
         self.shell = ChassisView(silhouette: silhouette ?? DeviceSilhouette(model: model),
                                  supportedControls: supportedControls)
         super.init()
     }
 
-    func install() {
+    var frameIsVisible: Bool { showFrame }
+
+    func install(adjustInitialSize: Bool = true) {
         guard let window else { return }
         let initialVideoSize = window.contentView?.bounds.size
         let initialTop = window.frame.maxY
@@ -116,7 +123,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             center.addObserver(self, selector: #selector(saveResizeScale), name: NSWindow.didEndLiveResizeNotification, object: window)
         }
         applyFrame()
-        if let size = initialVideoSize, size.width > 0, size.height > 0 {
+        if adjustInitialSize, let size = initialVideoSize, size.width > 0, size.height > 0 {
             // Adding a toolbar removes screen area from the original SDL layout.
             // Keep the original video aspect ratio, including on a small Mac display.
             let decorations = window.frame.height - (window.contentView?.bounds.height ?? size.height)
@@ -172,6 +179,10 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         NotificationCenter.default.removeObserver(self)
         if let chassis { window?.removeChildWindow(chassis); chassis.orderOut(nil) }
         self.chassis = nil
+        if let window, let crown, let index = window.titlebarAccessoryViewControllers.firstIndex(of: crown) {
+            window.removeTitlebarAccessoryViewController(at: index)
+        }
+        crown = nil
     }
 
     private func update(_ next: PhonePosture) {
@@ -267,7 +278,9 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             return toolbarMenu(id, menu: keyboardMenu, symbol: "keyboard", help: keyboard.help())
         }
         if id == Self.pinItem {
-            return toolbarButton(id, label: "Keep on Top", symbol: "pin", action: #selector(togglePin))
+            let pinned = unpinnedLevel != nil
+            return toolbarButton(id, label: pinned ? "Stop Keeping on Top" : "Keep on Top",
+                                 symbol: pinned ? "pin.fill" : "pin", action: #selector(togglePin))
         }
         if id == Self.screenItem, setScreenPower != nil {
             return toolbarMenu(id, menu: screenMenu, symbol: "display", help: "Ask Android to turn its screen off or on while mirroring.")
@@ -336,6 +349,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             input.submenu = keyboardMenu
             menu.addItem(input)
         }
+        if switchToADB != nil { menu.addItem(menuAction("Switch to ADB", action: #selector(useADB))) }
         let close = menuAction("Close Mirror Window", action: #selector(closeMirror))
         close.keyEquivalent = "q"
         menu.addItem(close)
@@ -393,6 +407,8 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         menu.representedObject = action.rawValue
         return menu
     }
+
+    @objc private func useADB() { switchToADB?() }
 
     @objc private func closeMirror() { window?.performClose(nil) }
 

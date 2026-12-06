@@ -95,7 +95,8 @@ final class ViewerKeyboardInput: NSObject {
                                 keyCode: event.keyCode) ?? event
     }
 
-    init(window: NSWindow, session: Session, feedback: ViewerFeedback) {
+    init(window: NSWindow, session: Session, feedback: ViewerFeedback,
+         target: MirrorInputTarget? = MirrorInputTarget()) {
         self.window = window
         self.session = session
         self.feedback = feedback
@@ -127,7 +128,7 @@ final class ViewerKeyboardInput: NSObject {
                                                name: NSWindow.didResignKeyNotification, object: window)
         switch session {
         case .fullDevice:
-            bindTarget(MirrorInputTarget())
+            bindTarget(target)
         case .standalone:
             binding = Task.detached(priority: .userInitiated) { [weak self] in
                 let record = FileHandle.standardInput.readDataToEndOfFile()

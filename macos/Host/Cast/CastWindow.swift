@@ -14,14 +14,15 @@ extension EnvironmentValues {
 }
 
 struct OpenCastButton: View {
+    var device: MirrorDevice? = nil
     var onOpen: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
     @Environment(\.castSession) private var session
 
     var body: some View {
-        Button("Connect with Android Helper…", systemImage: "qrcode.viewfinder") {
+        Button(device == nil ? "Connect with Android Helper…" : "Use Android Helper…", systemImage: "qrcode.viewfinder") {
             NSApp.activate()
-            if session?.showExistingWindow() != true { openWindow(id: "android-helper") }
+            if session?.prepare(device: device) != true { openWindow(id: "android-helper") }
             onOpen()
         }
     }
@@ -29,6 +30,7 @@ struct OpenCastButton: View {
 
 struct CastWindow: View {
     let session: CastSession
+    let catalog: DeviceCatalog
     @State private var addresses: [CastAddress] = []
     @State private var selectedAddress: CastAddress?
 
@@ -39,6 +41,12 @@ struct CastWindow: View {
             .onAppear(perform: refreshAddresses)
     }
 
+    private var pairingDevices: [MirrorDevice] {
+        var devices = catalog.devices
+        if let target = session.target, !devices.contains(where: { $0.id == target.id }) { devices.append(target) }
+        return devices
+    }
+
     private var pairing: some View {
         VStack(alignment: .leading, spacing: CastMetrics.spacing) {
             Text("Connect with amirror Helper")
@@ -46,6 +54,22 @@ struct CastWindow: View {
                 .accessibilityAddTraits(.isHeader)
             Text("Connect both devices to the same network. Click Show Pairing Code, then scan it in the amirror Helper app on Android and approve screen sharing.")
                 .fixedSize(horizontal: false, vertical: true)
+
+            if !pairingDevices.isEmpty {
+                Picker("Mirror window", selection: Binding(get: { session.target?.id }, set: { id in
+                    session.selectDevice(pairingDevices.first { $0.id == id })
+                })) {
+                    Text("New window").tag(nil as String?)
+                    ForEach(pairingDevices) { device in
+                        Text(catalog.menuName(for: device)).tag(Optional(device.id))
+                    }
+                }
+                .disabled(session.pairing)
+                if let target = session.target {
+                    Text("Scan the pairing code on \(target.name).")
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if addresses.count > 1 {
                 Picker("Mac address", selection: $selectedAddress) {
@@ -168,10 +192,15 @@ final class CastSession {
     private(set) var pairing = false
     private(set) var waitingForScreen = false
 
+    private(set) var target: MirrorDevice?
+    @ObservationIgnored private var sessionTarget: MirrorDevice?
+    @ObservationIgnored private weak var sessions: MirrorSessions?
     @ObservationIgnored private var listener: CastListener?
     @ObservationIgnored private var consumer: Task<Void, Never>?
     @ObservationIgnored private weak var pairingWindow: NSWindow?
-    @ObservationIgnored private var viewer: CastViewerWindow?
+    @ObservationIgnored private var viewer: MirrorWindow?
+
+    init(sessions: MirrorSessions) { self.sessions = sessions }
 
     var active: Bool { listener != nil }
 
@@ -183,15 +212,27 @@ final class CastSession {
         if viewer == nil { stop() }
     }
 
-    func showExistingWindow() -> Bool {
-        guard let window: NSWindow = viewer ?? pairingWindow else { return false }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
+    func prepare(device: MirrorDevice?) -> Bool {
+        if let viewer, device == nil || sessionTarget?.id == device?.id {
+            viewer.show()
+            return true
+        }
+        if pairing, target?.id != device?.id { stop() }
+        target = device
+        guard let pairingWindow else { return false }
+        if pairingWindow.isMiniaturized { pairingWindow.deminiaturize(nil) }
+        pairingWindow.makeKeyAndOrderFront(nil)
         return true
+    }
+
+    func selectDevice(_ device: MirrorDevice?) {
+        guard !pairing else { return }
+        target = device
     }
 
     func start(address: CastAddress) {
         stop()
+        sessionTarget = target
         let (stream, continuation) = AsyncStream<CastListener.Event>.makeStream(bufferingPolicy: .bufferingNewest(1))
         do {
             let listener = try CastListener(address: address, events: continuation)
@@ -209,11 +250,13 @@ final class CastSession {
         }
     }
 
-    func stop() {
+    func stop() { stop(detaching: false) }
+
+    private func stop(detaching: Bool) {
         let previousViewer = viewer
+        let previousTarget = sessionTarget
         viewer = nil
-        previousViewer?.onClose = nil
-        previousViewer?.close()
+        sessionTarget = nil
         listener?.stop()
         listener = nil
         consumer?.cancel()
@@ -222,6 +265,12 @@ final class CastSession {
         issue = nil
         pairing = false
         waitingForScreen = false
+        if let previousTarget {
+            if !detaching { sessions?.helperEnded(for: previousTarget.id) }
+        } else {
+            previousViewer?.onClose = nil
+            previousViewer?.close()
+        }
     }
 
     private func send(_ gesture: CastGesture, from start: CastPoint = .zero, to end: CastPoint = .zero) {
@@ -261,124 +310,30 @@ final class CastSession {
         pairing = false
         waitingForScreen = false
         code = nil
-        let viewer = CastViewerWindow(image: image, screen: pairingWindow?.screen, send: { [weak self] in
+        let send: (CastGesture, CastPoint, CastPoint) -> Void = { [weak self] in
             self?.send($0, from: $1, to: $2)
-        })
-        viewer.onClose = { [weak self] in
-            self?.viewer = nil
-            self?.stop()
+        }
+        let viewer: MirrorWindow
+        if let device = sessionTarget {
+            guard let window = sessions?.useHelper(for: device, send: send, stop: { [weak self] in
+                self?.stop(detaching: true)
+            }) else {
+                stop()
+                issue = "Stop recording before switching this mirror to Android Helper."
+                return
+            }
+            viewer = window
+        } else {
+            viewer = MirrorWindow(title: "Android Screen", screen: pairingWindow?.screen)
+            viewer.installHelper(model: viewer.title, switchToADB: nil, send: send)
+            viewer.onClose = { [weak self] in
+                self?.viewer = nil
+                self?.stop()
+            }
         }
         self.viewer = viewer
         pairingWindow?.orderOut(nil)
+        viewer.update(image)
         viewer.show()
-    }
-}
-
-private final class CastViewerWindow: NSWindow, NSWindowDelegate {
-    private let display = CastDisplayView()
-    private var chrome: ViewerController?
-    private var needsAspectUpdate = false
-    var onClose: (() -> Void)?
-
-    init(image: CGImage, screen: NSScreen?, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
-        let size = Self.imageSize(image)
-        let screen = screen ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? CGRect(origin: .zero, size: size)
-        let usable = visible.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: MirrorMetrics.foldedScreenMargin)
-        let fitted = Self.fit(size, in: CGSize(width: min(size.width, usable.width), height: min(size.height, usable.height)))
-        super.init(contentRect: NSRect(x: visible.midX - fitted.width / 2, y: visible.midY - fitted.height / 2,
-                                      width: fitted.width, height: fitted.height),
-                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        title = "Android Screen"
-        isReleasedWhenClosed = false
-        collectionBehavior = .fullScreenPrimary
-        // Match the video viewport's letterboxing in the ADB viewer.
-        backgroundColor = .black
-        contentView = display
-        contentAspectRatio = size
-        delegate = self
-        display.image = image
-        display.send = send
-        let navigation: [PhoneControl: CastGesture] = [.back: .back, .home: .home, .recents: .overview]
-        chrome = ViewerController(window: self, model: title, frameStyle: DeviceFrameStyle.plain.rawValue,
-                                  feedback: ViewerFeedback(window: self), supportedControls: Set(navigation.keys),
-                                  sendControl: { control in
-            if let gesture = navigation[control] { send(gesture, .zero, .zero) }
-        })
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func show() {
-        makeKeyAndOrderFront(nil)
-        chrome?.install()
-    }
-
-    func update(_ image: CGImage) {
-        let previous = display.image.map(Self.imageSize)
-        display.image = image
-        let size = Self.imageSize(image)
-        if let previous, previous.width * size.height == size.width * previous.height { return }
-        needsAspectUpdate = true
-        adaptToScreen()
-    }
-
-    func windowDidEndLiveResize(_ notification: Notification) { adaptToScreen() }
-
-    func windowDidExitFullScreen(_ notification: Notification) { adaptToScreen() }
-
-    func windowWillClose(_ notification: Notification) {
-        chrome?.uninstall()
-        chrome = nil
-        display.image = nil
-        display.send = nil
-        let didClose = onClose
-        onClose = nil
-        didClose?()
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if modifiers == [.command, .shift], key == "k" {
-            if !event.isARepeat { chrome?.presentControls() }
-            return true
-        }
-        if modifiers == .command, key == "w" {
-            if !event.isARepeat { performClose(nil) }
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    override func cancelOperation(_ sender: Any?) { performClose(sender) }
-
-    private func adaptToScreen() {
-        guard needsAspectUpdate, !styleMask.contains(.fullScreen), !inLiveResize, let image = display.image else { return }
-        needsAspectUpdate = false
-        let size = Self.imageSize(image)
-        contentAspectRatio = size
-        let current = display.bounds.size
-        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? frame
-        let decorations = frame.height - current.height
-        let usable = visible.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: 0)
-        let available = CGSize(width: usable.width, height: usable.height - decorations - CastMetrics.spacing)
-        let landscapeChanged = (current.width > current.height) != (size.width > size.height)
-        let preference = landscapeChanged ? CGSize(width: current.height, height: current.width) : current
-        let fitted = Self.fit(size, in: CGSize(width: min(preference.width, available.width),
-                                              height: min(preference.height, available.height)))
-        let width = fitted.width
-        let height = fitted.height + decorations
-        let x = min(max(frame.midX - width / 2, usable.minX), usable.maxX - width)
-        let y = min(max(frame.maxY - height, visible.minY + CastMetrics.spacing), visible.maxY - height)
-        let next = NSRect(x: x, y: y, width: width, height: height)
-        if next != frame { setFrame(next, display: true) }
-    }
-
-    private static func imageSize(_ image: CGImage) -> CGSize { CGSize(width: image.width, height: image.height) }
-
-    private static func fit(_ size: CGSize, in available: CGSize) -> CGSize {
-        let scale = min(max(1, available.width) / size.width, max(1, available.height) / size.height)
-        return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
     }
 }

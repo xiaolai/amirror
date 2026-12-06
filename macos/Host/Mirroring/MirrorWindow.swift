@@ -1,0 +1,205 @@
+import AppKit
+
+/// The window outlives the transport. Backend changes replace its callbacks and
+/// controls while keeping the same content view, window level, and placement.
+final class MirrorWindow: NSWindow, NSWindowDelegate {
+    private enum Backend: Equatable { case adb(Int), helper }
+
+    private let display = MirrorDisplayView()
+    private var chrome: ViewerController?
+    private let mirrorTitle: String
+    private var initialDisplay = true
+    private var needsAspectUpdate = false
+    private var videoSize: CGSize?
+    private var lastBackend: Backend?
+    private var preserveNextFrame = false
+    private var preferredVideoWidth: CGFloat?
+    private var preferredFrame: DeviceFrameStyle?
+    private var frameOverride: Bool?
+    private var resetPointer: (() -> Void)?
+    private var closeInput: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    init(title: String, screen: NSScreen?) {
+        mirrorTitle = title
+        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        let size = MirrorMetrics.initialVideoSize
+        super.init(contentRect: NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                                      width: size.width, height: size.height),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        self.title = title
+        isReleasedWhenClosed = false
+        collectionBehavior = .fullScreenPrimary
+        backgroundColor = .black
+        contentView = display
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var viewport: NSRect? { display.viewport }
+
+    func show() {
+        if isMiniaturized { deminiaturize(nil) }
+        NSApp.activate()
+        makeKeyAndOrderFront(nil)
+    }
+
+    func installADB(device: MirrorDevice, displayID: Int, profile: MirrorProfile, controls: AndroidControls,
+                    input: HostedADBInput, feedback: ViewerFeedback, foldScale: ViewerController.FoldScale?,
+                    preferredWidth: CGFloat?) {
+        if preferredFrame != profile.preferredFrame {
+            preferredFrame = profile.preferredFrame
+            frameOverride = nil
+        }
+        let switchingPanel: Bool
+        if case let .adb(previous) = lastBackend { switchingPanel = previous != displayID }
+        else { switchingPanel = false }
+        preserveNextFrame = !initialDisplay && !switchingPanel
+        preferredVideoWidth = initialDisplay || switchingPanel ? preferredWidth : nil
+        lastBackend = .adb(displayID)
+        display.mouse = input.mouse
+        display.drop = input.drop
+        display.setAccessibilityHelp("Click or drag to control the phone.")
+        resetPointer = input.resetPointer
+        closeInput = input.close
+        let controller = ViewerController(
+            window: self, model: device.frameModel.isEmpty ? device.name : device.frameModel,
+            frameStyle: profile.preferredFrame.rawValue, feedback: feedback,
+            supportedControls: Set(PhoneControl.allCases), sendControl: controls.send,
+            readPosture: controls.posture, setScreenPower: input.setScreenPower,
+            keyboard: input.keyboard, foldScale: foldScale, frameOverride: frameOverride)
+        input.makeControlsMenu = { [weak controller] in controller?.makeControlsMenu() ?? NSMenu() }
+        setChrome(controller)
+    }
+
+    func installHelper(model: String, switchToADB: (() -> Void)?,
+                       send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
+        clearBackend()
+        preserveNextFrame = !initialDisplay
+        preferredVideoWidth = nil
+        lastBackend = .helper
+        display.gesture = send
+        display.setAccessibilityHelp("Click or drag after enabling controls in amirror Helper.")
+        let navigation: [PhoneControl: CastGesture] = [.back: .back, .home: .home, .recents: .overview]
+        let controller = ViewerController(
+            window: self, model: model, frameStyle: DeviceFrameStyle.plain.rawValue, feedback: ViewerFeedback(window: self),
+            supportedControls: Set(navigation.keys), sendControl: { control in
+                if let gesture = navigation[control] { send(gesture, .zero, .zero) }
+            }, frameOverride: frameOverride, switchToADB: switchToADB)
+        setChrome(controller)
+    }
+
+    private func setChrome(_ controller: ViewerController) {
+        let frame = self.frame
+        chrome = controller
+        controller.install(adjustInitialSize: false)
+        if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
+        title = mirrorTitle
+        subtitle = ""
+    }
+
+    func clearBackend(message: String? = nil) {
+        let frame = self.frame
+        if let chrome {
+            frameOverride = chrome.frameIsVisible
+            chrome.uninstall()
+            toolbar = nil
+            self.chrome = nil
+        }
+        closeInput?()
+        closeInput = nil
+        resetPointer = nil
+        display.reset()
+        subtitle = ""
+        title = message.map { "\(mirrorTitle) · \($0)" } ?? mirrorTitle
+        if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
+    }
+
+    func update(_ image: CGImage) {
+        let size = CGSize(width: image.width, height: image.height)
+        if display.image?.width != image.width || display.image?.height != image.height { resetPointer?() }
+        display.image = image
+        if preserveNextFrame {
+            preserveNextFrame = false
+            needsAspectUpdate = false
+            videoSize = size
+            contentAspectRatio = size
+            return
+        }
+        if let videoSize, videoSize.width * size.height == size.width * videoSize.height, preferredVideoWidth == nil { return }
+        needsAspectUpdate = true
+        adaptToScreen()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { adaptToScreen() }
+
+    func windowDidExitFullScreen(_ notification: Notification) { adaptToScreen() }
+
+    func windowWillClose(_ notification: Notification) {
+        clearBackend()
+        let didClose = onClose
+        onClose = nil
+        didClose?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == [.command, .shift], key == "k" {
+            if !event.isARepeat { chrome?.presentControls() }
+            return true
+        }
+        if modifiers == .command, key == "w" {
+            if !event.isARepeat { performClose(nil) }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    func resizeVideo(_ action: HostedADBInput.WindowAction) {
+        guard let size = videoSize, !styleMask.contains(.fullScreen) else { return }
+        let pixelWidth = size.width / backingScaleFactor
+        preferredVideoWidth = action == .pixelPerfect ? pixelWidth : viewport?.width
+        needsAspectUpdate = true
+        adaptToScreen()
+    }
+
+    private func adaptToScreen() {
+        guard needsAspectUpdate, !styleMask.contains(.fullScreen), !inLiveResize, let image = display.image else { return }
+        needsAspectUpdate = false
+        let size = CGSize(width: image.width, height: image.height)
+        let previous = videoSize
+        videoSize = size
+        contentAspectRatio = size
+        let current = display.bounds.size
+        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let decorations = frame.height - current.height
+        let usable = visible.insetBy(dx: MirrorMetrics.foldedScreenMargin, dy: 0)
+        let available = CGSize(width: usable.width, height: visible.height - decorations - MirrorMetrics.videoScreenMargin)
+        var preference = current
+        if initialDisplay {
+            preference = size
+            if let preferredVideoWidth {
+                preference = CGSize(width: preferredVideoWidth, height: preferredVideoWidth * size.height / size.width)
+            }
+        } else if previous != nil, let preferredVideoWidth {
+            // Fold changes have a physical scale preference supplied by MirrorSessions.
+            preference = CGSize(width: preferredVideoWidth, height: preferredVideoWidth * size.height / size.width)
+        } else if (current.width > current.height) != (size.width > size.height) {
+            preference = CGSize(width: current.height, height: current.width)
+        }
+        self.preferredVideoWidth = nil
+        initialDisplay = false
+        let scale = min(max(1, min(preference.width, available.width)) / size.width,
+                        max(1, min(preference.height, available.height)) / size.height)
+        let width = max(1, (size.width * scale).rounded())
+        let height = max(1, (size.height * scale).rounded()) + decorations
+        let x = min(max(frame.midX - width / 2, usable.minX), usable.maxX - width)
+        let y = min(max(frame.maxY - height, visible.minY + MirrorMetrics.videoScreenMargin), visible.maxY - height)
+        let next = NSRect(x: x, y: y, width: width, height: height)
+        if next != frame { setFrame(next, display: true) }
+    }
+}

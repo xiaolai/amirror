@@ -54,6 +54,7 @@ fi
 # Keep the Google Developer ID signature already present on the upstream adb binary.
 codesign --verify --strict "$bundle/Contents/Helpers/adb"
 codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/libMirrorChrome.dylib"
+codesign "${sign_args[@]}" "$bundle/Contents/Helpers/scrcpy-hosted"
 codesign "${sign_args[@]}" --entitlements "$resources/Viewer.entitlements" "$bundle/Contents/Helpers/scrcpy"
 
 # Sign the actual files in the versioned framework, from the inside out.
