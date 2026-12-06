@@ -72,16 +72,6 @@ The menu beside each phone includes:
 
 For a phone using Google Password Manager, use **Import Passwords…** in the amirror toolbar on the Mac. Export the desired logins in Apple Passwords using the File menu, then use the Google Password Manager button. In the browser, confirm the Google Account used on your phone, select **Import** and choose the CSV. Delete the plaintext export after import. Google syncs the imported passwords to that account’s devices. Later edits in Apple Passwords require another import. This path works without ADB or an Android companion.
 
-## Connect to a VNC server
-
-The experimental VNC window supports screen viewing, clicks, drags and text input with a separately installed Android VNC server. VNC screen and input traffic is unencrypted. Use a trusted local network or an encrypted tunnel.
-
-1. On Android, install [droidVNC-NG](https://github.com/bk138/droidVNC-NG). Set a VNC password of 1–8 ASCII characters, enable the server’s Accessibility service for remote input, start the server and approve screen sharing.
-2. In the amirror menu bar, choose **Connect via VNC…**. Enter the server address, port (5900 by default) and password, then click **Connect**.
-3. Click or drag in the mirror. To send text, focus an Android text field, compose in **Text to send to Android** on the Mac, then click **Send**. Character support depends on the server version and the receiving Android field.
-
-If Android hides a protected screen or stops sharing when the device locks, unlock it on the phone and restart sharing if prompted.
-
 ## Build and distribution
 
 Run `./build.sh` on macOS with Xcode (including Icon Composer support), CMake, Meson, Ninja, pkg-config, a JDK (21 recommended), Android SDK platforms 34/35 and build-tools 35/36. Android signing identities live outside the project. Keep the contents of `ADB_MIRROR_ANDROID_SIGNING_DIR` (default `~/Library/Application Support/ADB Mirror Build/optional-helpers`) for updates. The output directory defaults to `dist`. The build verifies pinned tool and source downloads, builds universal executables, and emits **amirror.app**, **amirror.zip**, and the signed standalone **amirror-helper.apk**. Third-party notices and corresponding source archives ship in the application resources. The Helper's ZXing license and notices ship inside the APK.

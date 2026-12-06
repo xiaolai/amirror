@@ -40,7 +40,6 @@ struct DevicePicker: View {
                     .disabled(catalog.isScanning)
                     .help("Refresh devices (⌘R)")
                     OpenCastButton()
-                    OpenVNCButton()
                     OpenPasswordImportButton()
                         .help("Import Apple passwords into your Google Account")
                 }

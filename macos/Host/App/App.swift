@@ -25,7 +25,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var requestedQuitFromStatusMenu = false
     private var requestedUpdateQuit = false
     private var updateRelaunchURL: URL?
-    private var vncActivity = false
     private var stoppingForQuit = false
     private var closeWindowMonitor: Any?
 
@@ -122,13 +121,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    func setVNCActivity(_ active: Bool) {
-        vncActivity = active
-    }
-
     private var canUseHomebrewUpdate: Bool {
         !stoppingForQuit && !confirmingStatusMenuQuit
-            && !vncActivity && !castSession.active && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
+            && !castSession.active && sessions.active.isEmpty && sessions.waitingDevices.isEmpty
             && !sessions.hasViewerProcess && !AndroidAppLauncher.shared.hasViewerProcess
             && !sessions.hasRecordingActivity && !FileTransferActivity.isBusy
     }
@@ -281,13 +276,6 @@ struct AmirrorApp: App {
         }
         .windowResizability(.contentSize)
 
-        Window("Android VNC", id: "vnc") {
-            VNCWindow(activityChanged: delegate.setVNCActivity)
-        }
-        .defaultSize(width: VNCMetrics.windowWidth, height: VNCMetrics.windowHeight)
-        .windowResizability(.contentMinSize)
-        .windowToolbarStyle(.unified)
-
         Window("Android Helper", id: "android-helper") {
             CastWindow(session: delegate.castSession, catalog: delegate.catalog)
         }
@@ -401,7 +389,6 @@ private struct DeviceMenu: View {
         Divider()
         OpenDevicesButton()
         OpenCastButton()
-        OpenVNCButton()
         if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
             Text("Device feedback is available in Devices.")
         }
