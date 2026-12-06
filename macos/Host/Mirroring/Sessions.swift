@@ -106,6 +106,7 @@ final class MirrorSessions {
     @ObservationIgnored private var windows: [String: MirrorWindow] = [:]
     @ObservationIgnored private var transports: [String: HostedADBTransport] = [:]
     private var helperStops: [String: () -> Void] = [:]
+    @ObservationIgnored private var helperPairings: [String: HelperPairing] = [:]
     @ObservationIgnored private var devicesByID: [String: MirrorDevice]?
     @ObservationIgnored private var files: [String: Recording] = [:]
     @ObservationIgnored private var transitions: [String: Transition] = [:]
@@ -116,6 +117,10 @@ final class MirrorSessions {
     @ObservationIgnored private var showingDisplay: [String: Int] = [:]
 
     private enum Transition { case close, reopen(MirrorDevice, URL?), follow(MirrorDevice, Int) }
+    private struct HelperPairing {
+        let token = UUID()
+        let cancel: () -> Void
+    }
     private struct Recovery {
         var deadline = ContinuousClock.now.advanced(by: .seconds(60))
         var earliest = ContinuousClock.now.advanced(by: .seconds(1))
@@ -192,7 +197,7 @@ final class MirrorSessions {
         guard let executable = executablePath else {
             cancelRecovery(device.id)
             active.remove(device.id)
-            closeWindow(device.id)
+            closeADBWindow(device.id)
             report("The bundled scrcpy executable is missing. Reinstall amirror and try again.", for: device)
             return
         }
@@ -261,13 +266,19 @@ final class MirrorSessions {
                     guard let self, let child, self.processes[id] === child, child.isRunning,
                           self.transitions[id] == nil else { return }
                     self.report("Couldn’t display the Android mirror. \(error.localizedDescription)", for: device)
-                    self.stop(id)
+                    if self.helperPairings[id] != nil {
+                        self.cancelRecovery(id)
+                        self.transitions[id] = .close
+                        self.finishBackend(id, child)
+                    } else {
+                        self.stop(id)
+                    }
                 })
             }
         } catch {
             cancelRecovery(device.id)
             active.remove(device.id)
-            closeWindow(device.id)
+            closeADBWindow(device.id)
             report("Couldn’t start scrcpy. \(error.localizedDescription)", for: device)
         }
     }
@@ -290,11 +301,42 @@ final class MirrorSessions {
         window.close()
     }
 
+    /// ADB can finish while the phone is still approving Helper screen sharing.
+    private func closeADBWindow(_ id: String) {
+        if helperPairings[id] != nil, let window = windows[id] {
+            active.insert(id)
+            window.clearBackend(message: "Waiting for Android Helper")
+        } else {
+            closeWindow(id)
+        }
+    }
+
+    func beginHelperPairing(for id: String, cancel: @escaping () -> Void) -> UUID? {
+        guard helperPairings[id] == nil, helperStops[id] == nil, !isPreparingOrRecording(id) else { return nil }
+        let pairing = HelperPairing(cancel: cancel)
+        helperPairings[id] = pairing
+        if windows[id] != nil { active.insert(id) }
+        return pairing.token
+    }
+
+    func cancelHelperPairing(for id: String, token: UUID) {
+        guard helperPairings[id]?.token == token else { return }
+        helperPairings.removeValue(forKey: id)
+        guard processes[id] == nil, displayChecks[id] == nil else { return }
+        active.remove(id)
+        if recovery[id] != nil {
+            windows[id]?.clearBackend(message: "Reconnecting")
+        } else {
+            closeWindow(id)
+        }
+    }
+
     /// The user selects the same phone when pairing. Helper v1 has no ADB identifier.
-    func useHelper(for device: MirrorDevice, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void,
+    func useHelper(for device: MirrorDevice, token: UUID, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void,
                    stop: @escaping () -> Void) -> MirrorWindow? {
         let id = device.id
-        guard !isPreparingOrRecording(id) else { return nil }
+        guard helperPairings[id]?.token == token, !isPreparingOrRecording(id) else { return nil }
+        helperPairings.removeValue(forKey: id)
         cancelRecovery(id)
         displayChecks.removeValue(forKey: id)?.task.cancel()
         let (window, _) = mirrorWindow(for: device)
@@ -357,14 +399,14 @@ final class MirrorSessions {
         let transition = transitions.removeValue(forKey: id)
         if let transition {
             switch transition {
-            case .close: if helperStops[id] == nil { closeWindow(id) }
+            case .close: if helperStops[id] == nil { closeADBWindow(id) }
             case let .reopen(next, movie): launch(next, movie: movie)
             case let .follow(next, display): launch(next, movie: nil, display: display)
             }
             return
         }
         let status = child.terminationStatus
-        guard status != 0 else { cancelRecovery(id); closeWindow(id); return }
+        guard status != 0 else { cancelRecovery(id); closeADBWindow(id); return }
         if status == 2 || (recovery[id] != nil && uptime < .seconds(12)) {
             if MirrorProfile.read(id).reconnect {
                 if uptime > .seconds(12) { recovery.removeValue(forKey: id) }
@@ -372,12 +414,13 @@ final class MirrorSessions {
                 retry.earliest = .now.advanced(by: .seconds(1 + retry.attempts))
                 recovery[id] = retry
                 if !reconnecting.contains(id) { waitingDevices.append(device) }
-                windows[id]?.clearBackend(message: "Reconnecting")
+                if helperPairings[id] != nil { closeADBWindow(id) }
+                else { windows[id]?.clearBackend(message: "Reconnecting") }
                 return
             }
         }
         cancelRecovery(id)
-        closeWindow(id)
+        closeADBWindow(id)
         report(status == 2 ? "Disconnected. Reconnect the device and choose Mirror." :
             "Couldn’t mirror this device. Unlock and authorize it, then check the display selection and video quality in Mirror Settings.",
             for: device)
@@ -405,7 +448,7 @@ final class MirrorSessions {
             guard var retry = recovery[id], processes[id] == nil else { continue }
             if retry.deadline <= .now || retry.attempts >= 3 {
                 cancelRecovery(id)
-                closeWindow(id)
+                closeADBWindow(id)
                 report("Couldn’t reconnect. Check USB or wireless debugging, then choose Mirror again.", for: device)
                 continue
             }
@@ -427,7 +470,7 @@ final class MirrorSessions {
         guard profile != previous else { return }
         profile.save(device.id)
         if !profile.reconnect, recovery[device.id] != nil {
-            if waitingDevices.contains(where: { $0.id == device.id }) { closeWindow(device.id) }
+            if waitingDevices.contains(where: { $0.id == device.id }) { closeADBWindow(device.id) }
             cancelRecovery(device.id)
         }
         if profile.requiresViewerRestart(from: previous), isMirroringADB(device.id),
@@ -436,7 +479,10 @@ final class MirrorSessions {
         }
     }
 
-    func isMirroringADB(_ id: String) -> Bool { active.contains(id) && helperStops[id] == nil }
+    func isMirroringADB(_ id: String) -> Bool {
+        active.contains(id) && helperStops[id] == nil
+            && (helperPairings[id] == nil || processes[id] != nil || displayChecks[id] != nil)
+    }
 
     func isPreparingOrRecording(_ id: String) -> Bool {
         if case .reopen(_, .some) = transitions[id] { return true }
@@ -484,6 +530,7 @@ final class MirrorSessions {
     }
 
     func stop(_ id: String) {
+        helperPairings.removeValue(forKey: id)?.cancel()
         cancelRecovery(id)
         displayChecks.removeValue(forKey: id)?.task.cancel()
         helperStops.removeValue(forKey: id)?()
@@ -497,7 +544,7 @@ final class MirrorSessions {
     func stopAll() -> [RecordingSaveFailure] {
         waitingDevices.removeAll()
         recovery.removeAll()
-        for id in active.union(windows.keys) { stop(id) }
+        for id in active.union(windows.keys).union(helperPairings.keys) { stop(id) }
         let children = processes
         // Termination callbacks cannot run on the main actor until this method returns.
         processes.removeAll()

@@ -194,6 +194,7 @@ final class CastSession {
 
     private(set) var target: MirrorDevice?
     @ObservationIgnored private var sessionTarget: MirrorDevice?
+    @ObservationIgnored private var pairingToken: UUID?
     @ObservationIgnored private weak var sessions: MirrorSessions?
     @ObservationIgnored private var listener: CastListener?
     @ObservationIgnored private var consumer: Task<Void, Never>?
@@ -232,6 +233,15 @@ final class CastSession {
 
     func start(address: CastAddress) {
         stop()
+        if let target {
+            guard let token = sessions?.beginHelperPairing(for: target.id, cancel: { [weak self] in
+                self?.stop()
+            }) else {
+                issue = "Stop recording before switching this mirror to Android Helper."
+                return
+            }
+            pairingToken = token
+        }
         sessionTarget = target
         let (stream, continuation) = AsyncStream<CastListener.Event>.makeStream(bufferingPolicy: .bufferingNewest(1))
         do {
@@ -246,6 +256,7 @@ final class CastSession {
             }
             listener.start()
         } catch {
+            stop()
             issue = (error as? CastError ?? .identity).localizedDescription
         }
     }
@@ -255,8 +266,10 @@ final class CastSession {
     private func stop(detaching: Bool) {
         let previousViewer = viewer
         let previousTarget = sessionTarget
+        let previousToken = pairingToken
         viewer = nil
         sessionTarget = nil
+        pairingToken = nil
         listener?.stop()
         listener = nil
         consumer?.cancel()
@@ -266,7 +279,11 @@ final class CastSession {
         pairing = false
         waitingForScreen = false
         if let previousTarget {
-            if !detaching { sessions?.helperEnded(for: previousTarget.id) }
+            if let previousToken {
+                sessions?.cancelHelperPairing(for: previousTarget.id, token: previousToken)
+            } else if !detaching {
+                sessions?.helperEnded(for: previousTarget.id)
+            }
         } else {
             previousViewer?.onClose = nil
             previousViewer?.close()
@@ -315,13 +332,15 @@ final class CastSession {
         }
         let viewer: MirrorWindow
         if let device = sessionTarget {
-            guard let window = sessions?.useHelper(for: device, send: send, stop: { [weak self] in
+            guard let pairingToken,
+                  let window = sessions?.useHelper(for: device, token: pairingToken, send: send, stop: { [weak self] in
                 self?.stop(detaching: true)
             }) else {
                 stop()
                 issue = "Stop recording before switching this mirror to Android Helper."
                 return
             }
+            self.pairingToken = nil
             viewer = window
         } else {
             viewer = MirrorWindow(title: "Android Screen", screen: pairingWindow?.screen)

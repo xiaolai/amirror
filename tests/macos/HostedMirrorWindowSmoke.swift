@@ -31,9 +31,17 @@ struct HostedMirrorWindowSmoke {
 
     @MainActor
     private static func runWindowSmoke() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let sessions = MirrorSessions(awakeDisplay: { _ in 0 })
+        let pidFile = directory.appendingPathComponent("scrcpy.pid")
         let device = MirrorDevice(id: UUID().uuidString, name: "Mirror handoff test", detail: "Fixture",
-                                  serial: "fixture", port: 0, online: true, isEmulator: false)
+                                  serial: pidFile.path, port: 0, online: true, isEmulator: false)
+        var profile = MirrorProfile()
+        profile.reconnect = false
+        profile.save(device.id)
+        defer { UserDefaults.standard.removeObject(forKey: "mirror.profile." + device.id) }
         defer { sessions.stopAll() }
         sessions.start(device)
         try await until("the first ADB frame") {
@@ -51,7 +59,14 @@ struct HostedMirrorWindowSmoke {
 
         var gestures: [CastGesture] = []
         var helperStops = 0
-        let helper = sessions.useHelper(for: device, send: { gesture, _, _ in gestures.append(gesture) },
+        let token = try reserve(sessions, device)
+        try disconnectADB(pidFile)
+        try await until("ADB loss while Helper is pairing") { !sessions.hasViewerProcess && window.viewport == nil }
+        guard mirrorWindows() == [window], window.windowNumber == number, window.frame == frame,
+              window.level == .floating, sessions.active.contains(device.id), sessions.reconnecting.isEmpty else {
+            throw Failure("ADB loss changed the pending Helper window with auto-reconnect disabled.")
+        }
+        let helper = sessions.useHelper(for: device, token: token, send: { gesture, _, _ in gestures.append(gesture) },
                                         stop: { helperStops += 1 })
         guard helper === window else { throw Failure("Helper opened a different window.") }
         helper?.update(helperImage())
@@ -82,13 +97,94 @@ struct HostedMirrorWindowSmoke {
         try activate(toolbarItem("mirror.pin", in: window))
         guard window.level == .normal else { throw Failure("Pin control could not restore the original window level.") }
 
-        window.performClose(nil)
-        try await until("the mirror to close") { sessions.active.isEmpty && !sessions.hasViewerProcess }
-        guard mirrorWindows().isEmpty, sessions.issues.isEmpty else {
-            throw Failure("Closing the mirror did not shut down its backend cleanly.")
+        let liveToken = try reserve(sessions, device)
+        sessions.cancelHelperPairing(for: device.id, token: liveToken)
+        guard mirrorWindows() == [window], window.viewport != nil, sessions.isMirroringADB(device.id) else {
+            throw Failure("Canceling a pending pairing disturbed the live ADB mirror.")
         }
-        print("ADB → Helper → ADB preserved AppKit window \(number), its user-set frame, and its floating level.")
-        print("Helper Home targeted the active backend, ADB controls returned, and closing stopped scrcpy.")
+
+        let lostToken = try reserve(sessions, device)
+        try disconnectADB(pidFile)
+        try await until("ADB teardown before cancel or expiry") { !sessions.hasViewerProcess && window.viewport == nil }
+        sessions.cancelHelperPairing(for: device.id, token: lostToken)
+        try checkClosed(sessions)
+        // A canceled attempt cannot adopt a new reservation for the same device.
+        let nextToken = try reserve(sessions, device)
+        try checkStale(sessions, device, lostToken)
+        sessions.cancelHelperPairing(for: device.id, token: nextToken)
+
+        profile.reconnect = true
+        profile.save(device.id)
+        sessions.start(device)
+        try await until("a new ADB mirror") { mirrorWindows().first?.viewport != nil }
+        guard let nextWindow = mirrorWindows().first else { throw Failure("The new ADB window did not appear.") }
+        let reconnectToken = try reserve(sessions, device)
+        try disconnectADB(pidFile)
+        try await until("ADB recovery") { sessions.reconnecting.contains(device.id) }
+        sessions.cancelHelperPairing(for: device.id, token: reconnectToken)
+        guard mirrorWindows() == [nextWindow], nextWindow.title.hasSuffix("Reconnecting") else {
+            throw Failure("Canceling pairing did not restore ADB recovery in the existing window.")
+        }
+        try await until("the same window to reconnect over ADB") {
+            sessions.sync([device])
+            return nextWindow.viewport != nil && sessions.hasViewerProcess
+        }
+
+        var canceled = false
+        let closeToken = try reserve(sessions, device) { canceled = true }
+        try disconnectADB(pidFile)
+        try await until("ADB loss before explicit close") { sessions.reconnecting.contains(device.id) }
+        nextWindow.performClose(nil)
+        guard canceled else { throw Failure("Closing the reserved window did not cancel pairing.") }
+        try checkStale(sessions, device, closeToken)
+        sessions.sync([device])
+        try checkClosed(sessions)
+
+        sessions.start(device)
+        try await until("ADB before closing during pairing") { mirrorWindows().first?.viewport != nil }
+        guard let liveWindow = mirrorWindows().first else { throw Failure("The live ADB window did not appear.") }
+        canceled = false
+        let liveCloseToken = try reserve(sessions, device) { canceled = true }
+        liveWindow.performClose(nil)
+        guard canceled else { throw Failure("Closing a live ADB window did not cancel pairing.") }
+        try checkStale(sessions, device, liveCloseToken)
+        try await until("the closed window's ADB process to finish") { sessions.active.isEmpty && !sessions.hasViewerProcess }
+        try checkStale(sessions, device, liveCloseToken)
+        try checkClosed(sessions)
+        print("ADB loss before Helper's first frame preserved AppKit window \(number), its frame, and its floating level.")
+        print("Cancel restored live ADB or reconnect, released a disconnected window, and rejected old pairing frames.")
+        print("Closing during pairing canceled it before and after ADB loss, with no resurrected window.")
+    }
+
+    @MainActor
+    private static func reserve(_ sessions: MirrorSessions, _ device: MirrorDevice,
+                                cancel: @escaping () -> Void = {}) throws -> UUID {
+        guard let token = sessions.beginHelperPairing(for: device.id, cancel: cancel) else {
+            throw Failure("The Helper pairing could not reserve the mirror.")
+        }
+        return token
+    }
+
+    private static func disconnectADB(_ pidFile: URL) throws {
+        let value = try String(contentsOf: pidFile, encoding: .utf8)
+        guard let pid = Int32(value), pid > 0, kill(pid, SIGUSR1) == 0 else {
+            throw Failure("The ADB fixture did not receive the disconnect signal.")
+        }
+    }
+
+    @MainActor
+    private static func checkStale(_ sessions: MirrorSessions, _ device: MirrorDevice, _ token: UUID) throws {
+        guard sessions.useHelper(for: device, token: token, send: { _, _, _ in }, stop: {}) == nil else {
+            throw Failure("A stale first frame reopened the mirror window.")
+        }
+    }
+
+    @MainActor
+    private static func checkClosed(_ sessions: MirrorSessions) throws {
+        guard mirrorWindows().isEmpty, sessions.active.isEmpty, !sessions.hasViewerProcess,
+              sessions.reconnecting.isEmpty else {
+            throw Failure("The mirror window or its backend survived teardown.")
+        }
     }
 
     @MainActor
@@ -177,6 +273,13 @@ struct HostedMirrorWindowSmoke {
     }
 
     private static func runADBFixture() {
+        signal(SIGUSR1) { _ in _exit(2) }
+        guard let path = ProcessInfo.processInfo.environment["ADB_MIRROR_SERIAL"] else { exit(1) }
+        do {
+            try String(getpid()).write(toFile: path, atomically: true, encoding: .utf8)
+        } catch {
+            exit(1)
+        }
         let image = pixels(width: width, height: height, helper: false)
         let fields = [UInt32(width), UInt32(height), UInt32(image.count), 0].map(\.littleEndian)
         fields.withUnsafeBytes(write)
