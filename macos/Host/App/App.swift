@@ -364,7 +364,10 @@ final class DeviceCatalog {
             sessions.sync(updated)
             scanError = nil
         } catch {
-            if !Task.isCancelled { scanError = error.localizedDescription }
+            if !Task.isCancelled {
+                sessions.updateADBDiscovery([])
+                scanError = error.localizedDescription
+            }
         }
     }
 }

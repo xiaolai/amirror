@@ -34,7 +34,7 @@ struct HostedMirrorWindowSmoke {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let sessions = MirrorSessions(awakeDisplay: { _ in 0 })
+        let sessions = MirrorSessions(handoffTimeout: .seconds(3), awakeDisplay: { _ in 0 })
         let pidFile = directory.appendingPathComponent("scrcpy.pid")
         let device = MirrorDevice(id: UUID().uuidString, name: "Mirror handoff test", detail: "Fixture",
                                   serial: pidFile.path, port: 0, online: true, isEmulator: false)
@@ -86,19 +86,114 @@ struct HostedMirrorWindowSmoke {
         try await until("Helper to receive Home") { gestures == [.home] }
         try screenshot("helper", window: window)
 
-        for issue in sessions.issues { sessions.dismissIssue(issue.id) }
-        let rejectADB = pidFile.appendingPathExtension("reject")
-        try Data().write(to: rejectADB)
-        try activate(menu.item(withTitle: "Switch to ADB"))
-        try await until("the ADB launch failure") { sessions.issues.contains { $0.device.id == device.id } }
-        try check(window, number: number, frame: frame)
-        guard helperStops == 0, !sessions.hasViewerProcess, window.viewport == viewport else {
-            throw Failure("An unsuccessful ADB launch interrupted the working Helper mirror.")
+        let modeFile = pidFile.appendingPathExtension("mode")
+        let frameFile = pidFile.appendingPathExtension("frame")
+        func expectHelper() throws {
+            try check(window, number: number, frame: frame)
+            guard helperStops == 0, sessions.active.contains(device.id), !sessions.isMirroringADB(device.id),
+                  toolbarItem("mirror.controls", in: window) === controls,
+                  let viewport = window.viewport, viewport.width > viewport.height else {
+                throw Failure("The replacement disturbed Helper's frame, controls, or active session.")
+            }
         }
-        try FileManager.default.removeItem(at: rejectADB)
+        func failedAttempt(_ reason: String, message: String) async throws {
+            try await until(reason) { !sessions.issues.isEmpty && !sessions.hasViewerProcess }
+            try expectHelper()
+            guard sessions.canStartRecording(device.id), !sessions.hasRecordingActivity, sessions.reconnecting.isEmpty else {
+                throw Failure("The failed replacement left behind a recording or reconnect gate.")
+            }
+            guard sessions.issues.contains(where: { $0.message.contains(message) }) else {
+                throw Failure("The failure did not report \(message).")
+            }
+            for issue in sessions.issues { sessions.dismissIssue(issue.id) }
+        }
+        func switchToADB() throws {
+            try activate(menu.item(withTitle: "Switch to ADB"))
+        }
+        func holdFirstFrame() throws {
+            try? FileManager.default.removeItem(at: pidFile)
+            try "hold".write(to: modeFile, atomically: true, encoding: .utf8)
+        }
+        func awaitReplacement() async throws {
+            try await until("a replacement waiting for its first frame") {
+                sessions.hasViewerProcess && FileManager.default.fileExists(atPath: pidFile.path)
+            }
+        }
 
-        try activate(menu.item(withTitle: "Switch to ADB"))
-        try await until("ADB to resume") { toolbarItem("mirror.keyboard", in: window) != nil && window.viewport != nil }
+        sessions.sync([])
+        try switchToADB()
+        try await failedAttempt("stale discovery to reject the switch", message: "Connect and authorize")
+        sessions.sync([device])
+
+        guard let tool = MirrorTools.hostedScrcpyPath else { throw Failure("Missing hosted fixture.") }
+        let fixture = URL(fileURLWithPath: tool)
+        let backup = fixture.appendingPathExtension("backup")
+        try FileManager.default.moveItem(at: fixture, to: backup)
+        do {
+            defer {
+                try? FileManager.default.removeItem(at: fixture)
+                try? FileManager.default.moveItem(at: backup, to: fixture)
+            }
+            try "#!/nonexistent-amirror-test-interpreter\n".write(to: fixture, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool)
+            try switchToADB()
+            try await failedAttempt("a launch error to preserve Helper", message: "Couldn’t start scrcpy")
+        }
+
+        try holdFirstFrame()
+        try switchToADB()
+        try await awaitReplacement()
+        try expectHelper()
+        let latestHelperFrame = helperImage()
+        window.update(latestHelperFrame)
+        guard (window.contentView as? MirrorDisplayView)?.image === latestHelperFrame else {
+            throw Failure("Helper frames stopped reaching the window during the handoff.")
+        }
+        guard !sessions.canStartRecording(device.id), !sessions.hasRecordingActivity else {
+            throw Failure("A plain handoff must block a competing recording without claiming to record.")
+        }
+        try switchToADB()
+        try activate(menu.item(withTitle: "Home"))
+        try await until("Helper control while ADB is connecting") { gestures == [.home, .home] }
+        try disconnectADB(pidFile)
+        try await failedAttempt("child exit before its first frame", message: "exited before sending")
+
+        try "invalid".write(to: modeFile, atomically: true, encoding: .utf8)
+        try switchToADB()
+        try await failedAttempt("an invalid frame to reject the replacement", message: "couldn’t read the screen")
+
+        try holdFirstFrame()
+        let movie = directory.appendingPathComponent("recording.mp4")
+        try "existing recording".write(to: movie, atomically: true, encoding: .utf8)
+        sessions.change(device, movie: movie)
+        try await awaitReplacement()
+        guard sessions.hasRecordingActivity, sessions.isPreparingOrRecording(device.id), sessions.recording.isEmpty else {
+            throw Failure("Recording must be gated while waiting for the first frame.")
+        }
+        try await failedAttempt("first frame timeout", message: "Timed out waiting")
+        try await until("the discarded recording to be removed") {
+            (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?
+                .allSatisfy { !$0.hasPrefix(".adb-mirror-") } == true
+        }
+        guard try String(contentsOf: movie, encoding: .utf8) == "existing recording" else {
+            throw Failure("The failed recording replacement touched the destination.")
+        }
+
+        try holdFirstFrame()
+        try switchToADB()
+        try await awaitReplacement()
+        sessions.updateADBDiscovery([])
+        try await failedAttempt("discovery loss during handoff", message: "ADB connection changed")
+        sessions.sync([device])
+
+        try holdFirstFrame()
+        try switchToADB()
+        try await awaitReplacement()
+        try expectHelper()
+        try Data().write(to: frameFile)
+        try await until("ADB to resume") { sessions.isMirroringADB(device.id) && window.viewport != nil }
+        try FileManager.default.removeItem(at: modeFile)
+        try FileManager.default.removeItem(at: frameFile)
         try check(window, number: number, frame: frame)
         guard helperStops == 1, toolbarItem("mirror.keyboard", in: window) != nil,
               toolbarItem("mirror.screenPower", in: window) != nil else {
@@ -162,6 +257,33 @@ struct HostedMirrorWindowSmoke {
         try await until("the closed window's ADB process to finish") { sessions.active.isEmpty && !sessions.hasViewerProcess }
         try checkStale(sessions, device, liveCloseToken)
         try checkClosed(sessions)
+        for helperDisconnects in [false, true] {
+            let token = try reserve(sessions, device)
+            var stopped = 0
+            guard let viewer = sessions.useHelper(for: device, token: token, send: { _, _, _ in }, stop: { stopped += 1 }) else {
+                throw Failure("Could not install Helper for the teardown test.")
+            }
+            viewer.update(helperImage())
+            viewer.show()
+            guard let controls = toolbarItem("mirror.controls", in: viewer) as? NSMenuToolbarItem else {
+                throw Failure("Could not find the teardown test's Helper controls.")
+            }
+            controls.menu.delegate?.menuNeedsUpdate?(controls.menu)
+            try holdFirstFrame()
+            try activate(controls.menu.item(withTitle: "Switch to ADB"))
+            try await awaitReplacement()
+            if helperDisconnects { sessions.helperEnded(for: device.id) }
+            else { viewer.performClose(nil) }
+            try Data().write(to: frameFile)
+            try await until("both backends to finish") { sessions.active.isEmpty && !sessions.hasViewerProcess }
+            try checkClosed(sessions)
+            guard stopped == (helperDisconnects ? 0 : 1), !sessions.hasRecordingActivity else {
+                throw Failure("Teardown did not clear both backends.")
+            }
+            try FileManager.default.removeItem(at: frameFile)
+        }
+        print("Helper stayed live through stale discovery, launch error, early exit, invalid video and first-frame timeout. Retry committed on the first valid frame.")
+        print("Close and Helper disconnect both discarded the in-flight ADB backend, including late frames.")
         print("ADB loss before Helper's first frame preserved AppKit window \(number), its frame, and its floating level.")
         print("Cancel restored live ADB or reconnect, released a disconnected window, and rejected old pairing frames.")
         print("Closing during pairing canceled it before and after ADB loss, with no resurrected window.")
@@ -286,13 +408,23 @@ struct HostedMirrorWindowSmoke {
     private static func runADBFixture() {
         signal(SIGUSR1) { _ in _exit(2) }
         guard let path = ProcessInfo.processInfo.environment["ADB_MIRROR_SERIAL"] else { exit(1) }
+        let pidFile = URL(fileURLWithPath: path)
+        let mode = try? String(contentsOf: pidFile.appendingPathExtension("mode"), encoding: .utf8)
         do {
-            try String(getpid()).write(toFile: path, atomically: true, encoding: .utf8)
+            if let record = CommandLine.arguments.firstIndex(of: "--record") {
+                try Data("replacement data".utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[record + 1]))
+            }
+            try String(getpid()).write(to: pidFile, atomically: true, encoding: .utf8)
         } catch {
             exit(1)
         }
-        if FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).appendingPathExtension("reject").path) {
-            exit(2)
+        if mode == "hold" {
+            let framePath = pidFile.appendingPathExtension("frame").path
+            while !FileManager.default.fileExists(atPath: framePath) { usleep(20_000) }
+        }
+        if mode == "invalid" {
+            [UInt32](repeating: 0, count: 4).withUnsafeBytes(write)
+            while true { sleep(1) }
         }
         let image = pixels(width: width, height: height, helper: false)
         let fields = [UInt32(width), UInt32(height), UInt32(image.count), 0].map(\.littleEndian)
