@@ -24,7 +24,7 @@ Open the amirror menu in the macOS menu bar and choose **Check for Updates…**.
 
 For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch. If you choose **Quit amirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen amirror. Quitting finalizes active recordings and interrupts queued or active transfers.
 
-For a Homebrew installation, choose **Copy Upgrade Command** and paste it into Terminal to run `brew upgrade --cask xiaolai/tap/amirror`.
+For a Homebrew installation, choose **Install Update** in the update window. Finish active mirror sessions, recordings, or transfers if prompted. After installation is verified, choose **Relaunch** to open the new version.
 
 ## Mirror window
 
