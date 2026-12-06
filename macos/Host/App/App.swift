@@ -237,6 +237,13 @@ struct AmirrorApp: App {
         }
         .windowResizability(.contentSize)
 
+        Window("Android VNC", id: "vnc") {
+            VNCWindow()
+        }
+        .defaultSize(width: VNCMetrics.windowWidth, height: VNCMetrics.windowHeight)
+        .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified)
+
         Window("amirror Help", id: "help") {
             MirrorHelp()
         }
@@ -338,6 +345,7 @@ private struct DeviceMenu: View {
         }
         Divider()
         OpenDevicesButton()
+        OpenVNCButton()
         if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
             Text("Device feedback is available in Devices.")
         }

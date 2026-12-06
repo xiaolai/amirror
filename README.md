@@ -35,6 +35,14 @@ Enable **Developer options → USB debugging** on Android. Plug in the phone, un
 
 Use your Mac keyboard to type on the phone, transfer files, capture screenshots, or record video. The [user and build guide](docs/guide.md) covers clipboard sharing, foldable displays, optional Android helpers, and building from source.
 
+### Connect without ADB (VNC prototype)
+
+1. Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG) on Android. Set a VNC password, enable its Accessibility service for input, start the server, and grant screen sharing on the phone.
+2. In the amirror menu bar, choose **Connect via VNC…**. Enter the server address, port, and password. Use a trusted local network or an encrypted tunnel since VNC traffic is unencrypted.
+3. Click or drag on the mirrored screen. To enter Chinese, focus an Android text field, compose with your Mac input method in **Text to send to Android**, then choose **Send**.
+
+Use the VNC window for mirroring and input. The existing ADB connection provides features such as file transfer and separate Android app windows. If Android obscures the secure unlock screen or ends screen sharing, unlock the phone locally and restart sharing if prompted.
+
 ## Repository layout
 
 Run `./build.sh [output]` from the repository root. The output directory defaults to `dist`.
