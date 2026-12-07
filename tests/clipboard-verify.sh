@@ -17,6 +17,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastAddress.swift \
   macos/Host/Cast/CastIdentity.swift \
   macos/Host/Cast/CastListener.swift \
+  macos/Host/Cast/CastVideoDecoder.swift \
   macos/Host/Mirroring/MirrorProfile.swift \
   macos/Host/Clipboard/ClipboardPrivacyPolicy.swift \
   tests/macos/UniversalClipboardSmoke.swift \

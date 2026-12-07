@@ -2,3 +2,6 @@
 .DS_Store
 .env
 .wt/
+android/cast/build/
+android/cast/.gradle/
+android/cast/local.properties

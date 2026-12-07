@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 final class FrameSource {
     private static final int MAX_SIDE = 1280;
     private static final int MAX_JPEG_LENGTH = 8 * 1024 * 1024;
-    private static final long FRAME_INTERVAL_MS = 112;
+    private static final long FRAME_INTERVAL_MS = 40;
     private final Context context;
     private final MediaProjection projection;
     private final Handler capture;
@@ -291,9 +291,9 @@ final class FrameSource {
     static final class Frame {
         final byte[] jpeg;
         final long timestamp;
+        final FrameGeometryState.Geometry geometry;
+        final int version;
         private final FrameGeometryState.PixelMask mask;
-        private final FrameGeometryState.Geometry geometry;
-        private final int version;
 
         Frame(byte[] jpeg, FrameGeometryState.PixelMask mask,
               FrameGeometryState.Geometry geometry, int version, long timestamp) {
@@ -303,6 +303,8 @@ final class FrameSource {
             this.version = version;
             this.timestamp = timestamp;
         }
+
+        boolean getHasMask() { return mask != null; }
 
         int x(int relative) { return relative * (geometry.width - 1) / 10_000; }
         int y(int relative) { return relative * (geometry.height - 1) / 10_000; }

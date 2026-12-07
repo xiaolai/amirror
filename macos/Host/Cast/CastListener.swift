@@ -32,6 +32,25 @@ struct CastCapabilities: Equatable, Sendable, Decodable {
     let deviceName: String
     let frameSeq: UInt64
     let screenLocked: Bool
+    let videoCodec: String?
+
+    init(
+        controlsActive: Bool,
+        blockedReason: String,
+        deviceId: String,
+        deviceName: String,
+        frameSeq: UInt64,
+        screenLocked: Bool,
+        videoCodec: String? = nil
+    ) {
+        self.controlsActive = controlsActive
+        self.blockedReason = blockedReason
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.frameSeq = frameSeq
+        self.screenLocked = screenLocked
+        self.videoCodec = videoCodec
+    }
 
     static func decodePacket(_ data: Data) -> Self? {
         guard data.count > packetMagic.count, data.count <= maximumPacketBytes else { return nil }
@@ -135,6 +154,7 @@ final class CastListener: @unchecked Sendable {
     private var stopped = false
     private var hasFrame = false
     private var outstandingSends = 0
+    private let h264Decoder = CastH264Decoder()
 
     init(address: CastAddress, events: AsyncStream<Event>.Continuation) throws {
         guard CastAddress.isPrivate(address.address) else { throw CastError.network }
@@ -297,6 +317,15 @@ final class CastListener: @unchecked Sendable {
                 self.readFrameHeader(from: connection, id: id)
                 return
             }
+            if let video = CastVideoPacket.decodePacket(data) {
+                self.timer?.schedule(deadline: .now() + .seconds(25))
+                if let image = self.h264Decoder.decode(video) {
+                    self.hasFrame = true
+                    self.events.yield(.frame(image))
+                }
+                self.readFrameHeader(from: connection, id: id)
+                return
+            }
             guard let image = Self.decodeJPEG(data) else { self.finish(.invalidImage); return }
             self.timer?.schedule(deadline: .now() + .seconds(25))
             self.hasFrame = true
@@ -342,6 +371,7 @@ final class CastListener: @unchecked Sendable {
         timer?.cancel()
         timer = nil
         token.removeAll()
+        h264Decoder.reset()
         if let error { events.yield(.stopped(error)) }
         events.finish()
     }

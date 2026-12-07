@@ -55,6 +55,8 @@ public final class CastService extends Service {
     private static final long HEARTBEAT_INTERVAL_MS = 5_000;
     private static int currentStatus;
     private static boolean running;
+    private static volatile boolean currentControlsActive;
+    private static volatile String currentVideoCodec = "jpeg";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final BroadcastReceiver screenState = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -74,6 +76,8 @@ public final class CastService extends Service {
 
     static int status() { return currentStatus; }
     static boolean isRunning() { return running; }
+    static boolean isControlsActive() { return running && currentControlsActive; }
+    static String activeVideoCodec() { return currentVideoCodec; }
 
     static void clearResult() {
         if (!running) {
@@ -141,11 +145,14 @@ public final class CastService extends Service {
                 throw new IllegalStateException("Invalid projection consent");
             }
             boolean controlsRequested = intent.getBooleanExtra(CONTROLS, false);
+            boolean preferH264 = DeviceIdentity.preferH264(this);
             Object controlGrant = controlsRequested ? ControlService.grant() : null;
-            Session next = new Session(pairing, projection, controlsRequested, controlGrant,
+            Session next = new Session(pairing, projection, controlsRequested, preferH264, controlGrant,
                     DeviceIdentity.deviceId(this), DeviceIdentity.deviceName());
             session = next;
             running = true;
+            currentControlsActive = controlsRequested && controlGrant != null && ControlService.isAvailable();
+            currentVideoCodec = preferH264 ? "h264" : "jpeg";
             currentStatus = R.string.connecting;
             new Thread(next::run, "amirror casting connection").start();
         } catch (RuntimeException e) {
@@ -242,6 +249,7 @@ public final class CastService extends Service {
         closing.close();
         session = null;
         running = false;
+        currentControlsActive = false;
         currentStatus = status;
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -262,35 +270,55 @@ public final class CastService extends Service {
         private final Pairing pairing;
         private final MediaProjection projection;
         private final boolean controlsRequested;
+        private final boolean preferH264;
         private final Object grant;
         private final String deviceId;
         private final String deviceName;
         private final HandlerThread captureThread;
         private final Handler captureHandler;
-        private final FrameSource frames;
+        private final FrameSource jpegSource;
+        private final H264StreamSource h264Source;
+        private final AtomicBoolean usingH264;
         private final Socket transport = new Socket();
         private final AtomicBoolean alive = new AtomicBoolean(true);
         private final AtomicBoolean pendingInput = new AtomicBoolean();
         private final AtomicBoolean pausedForLock = new AtomicBoolean(false);
         private final AtomicBoolean statusDirty = new AtomicBoolean(true);
         private final AtomicLong frameSeq = new AtomicLong(0);
-        private final ArrayBlockingQueue<FrameSource.Frame> queue = new ArrayBlockingQueue<>(1);
+        // Bounded queue with capacity 8 for H.264 config+IDR bursts; drops stale JPEG frames cleanly.
+        private final ArrayBlockingQueue<FrameSource.Frame> queue = new ArrayBlockingQueue<>(8);
         private final ArrayBlockingQueue<ClipboardPacket> clipboardQueue = new ArrayBlockingQueue<>(4);
         private volatile FrameSource.Frame presented;
 
         Session(Pairing pairing, MediaProjection projection, boolean controlsRequested,
-                Object grant, String deviceId, String deviceName) {
+                boolean preferH264, Object grant, String deviceId, String deviceName) {
             this.pairing = pairing;
             this.projection = projection;
             this.controlsRequested = controlsRequested;
+            this.preferH264 = preferH264;
             this.grant = grant;
             this.deviceId = deviceId;
             this.deviceName = deviceName;
+            this.usingH264 = new AtomicBoolean(preferH264);
             captureThread = new HandlerThread("amirror screen projection");
             captureThread.start();
             captureHandler = new Handler(captureThread.getLooper());
-            frames = new FrameSource(CastService.this, projection, captureHandler,
-                    this::offer, () -> main.post(() -> finish(this, R.string.connection_ended)));
+            Runnable onStop = () -> main.post(() -> finish(this, R.string.connection_ended));
+            jpegSource = new FrameSource(CastService.this, projection, captureHandler, this::offer, onStop);
+            h264Source = preferH264
+                    ? new H264StreamSource(CastService.this, projection, captureHandler,
+                            this::offer, this::fallbackToJpeg, onStop)
+                    : null;
+        }
+
+        private void fallbackToJpeg() {
+            if (!alive.get() || !usingH264.compareAndSet(true, false)) {
+                return;
+            }
+            queue.clear();
+            currentVideoCodec = "jpeg";
+            statusDirty.set(true);
+            jpegSource.start();
         }
 
         void queueClipboard(ClipboardPacket packet) {
@@ -310,12 +338,33 @@ public final class CastService extends Service {
         }
 
         private void offer(FrameSource.Frame frame) {
-            queue.poll();
-            if (frame != null && alive.get() && !pausedForLock.get()) {
-                queue.offer(frame);
-            } else {
+            if (frame == null || !alive.get() || pausedForLock.get()) {
+                queue.clear();
                 presented = null;
+                return;
             }
+            if (!usingH264.get()) {
+                // JPEG frames are independent; always keep only the freshest frame.
+                queue.clear();
+                queue.offer(frame);
+                return;
+            }
+            // For H.264, never drop SPS/PPS config packets; keep buffer bounded.
+            if (!queue.offer(frame)) {
+                FrameSource.Frame head = queue.peek();
+                VideoPacket.Decoded decoded = head == null ? null : VideoPacket.INSTANCE.decode(head.jpeg);
+                if (decoded == null || !decoded.isConfig()) {
+                    queue.poll();
+                    queue.offer(frame);
+                }
+            }
+        }
+
+        private boolean isFrameCurrent(FrameSource.Frame frame, boolean controls) {
+            if (usingH264.get() && h264Source != null) {
+                return h264Source.current(frame, controls);
+            }
+            return jpegSource.current(frame, controls);
         }
 
         private boolean controlsActiveNow() {
@@ -336,13 +385,18 @@ public final class CastService extends Service {
         }
 
         private void sendStatus(DataOutputStream out) throws IOException {
+            boolean controlsNow = controlsActiveNow();
+            String codecNow = usingH264.get() ? "h264" : "jpeg";
+            currentControlsActive = controlsNow;
+            currentVideoCodec = codecNow;
             StatusPacket status = new StatusPacket(
-                    controlsActiveNow(),
+                    controlsNow,
                     blockedReasonNow(),
                     deviceId,
                     deviceName,
                     frameSeq.get(),
-                    pausedForLock.get() || !canShare(CastService.this));
+                    pausedForLock.get() || !canShare(CastService.this),
+                    codecNow);
             byte[] encoded = status.encode();
             out.writeInt(encoded.length);
             out.write(encoded);
@@ -387,7 +441,11 @@ public final class CastService extends Service {
                     sendStatus(out);
                     captureHandler.post(() -> {
                         if (alive.get()) {
-                            frames.start();
+                            if (usingH264.get() && h264Source != null) {
+                                h264Source.start();
+                            } else {
+                                jpegSource.start();
+                            }
                         }
                     });
                     new Thread(() -> readInput(in), "amirror controls receiver").start();
@@ -426,8 +484,8 @@ public final class CastService extends Service {
                     lastHeartbeat = now;
                     sendStatus(out);
                 }
-                if (locked || frame == null || !frames.current(frame, false)) {
-                    // Never resend stale JPEG frames as fake keepalives.
+                if (locked || frame == null || !isFrameCurrent(frame, false)) {
+                    // Never resend stale frames as fake keepalives.
                     continue;
                 }
                 frameSeq.incrementAndGet();
@@ -474,7 +532,7 @@ public final class CastService extends Service {
                             try {
                                 FrameSource.Frame frame = presented;
                                 if (session == this && frame != null && alive.get() && !pausedForLock.get()
-                                        && frames.current(frame, true) && canShare(CastService.this)) {
+                                        && isFrameCurrent(frame, true) && canShare(CastService.this)) {
                                     ControlService.submit(grant, frame, action, x0, y0, x1, y1);
                                 }
                             } finally {
@@ -504,7 +562,14 @@ public final class CastService extends Service {
                 transport.close();
             } catch (IOException ignored) { }
             captureHandler.post(() -> {
-                frames.close();
+                if (usingH264.get() && h264Source != null) {
+                    h264Source.close(true);
+                } else {
+                    if (h264Source != null) {
+                        h264Source.close(false);
+                    }
+                    jpegSource.close();
+                }
                 captureThread.quitSafely();
             });
         }

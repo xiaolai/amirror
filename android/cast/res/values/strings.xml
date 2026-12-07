@@ -37,4 +37,20 @@
     <string name="notification_channel">Screen sharing</string>
     <string name="send_clipboard">Send Clipboard to Mac</string>
     <string name="stop">Stop sharing</string>
+    <string name="mode_full_control">Full Control</string>
+    <string name="mode_view_only">View Only</string>
+    <string name="mode_connecting">Connecting</string>
+    <string name="codec_h264_badge">Hardware H.264</string>
+    <string name="codec_jpeg_badge">Adaptive JPEG</string>
+    <string name="stream_settings_title">Video &amp; Clipboard</string>
+    <string name="video_h264_title">Hardware H.264 streaming</string>
+    <string name="video_h264_subtitle">Low-latency 30 fps hardware video with automatic JPEG fallback.</string>
+    <string name="clipboard_privacy_title">Universal Clipboard privacy</string>
+    <string name="clipboard_privacy_note">Sensitive password clips are automatically excluded when sending to your Mac.</string>
+    <string name="pairing_expires_in">Pairing code valid for %1$ds</string>
+    <string name="wizard_title">Enable Remote Controls (Android 13+)</string>
+    <string name="wizard_step_1">Open App Info, tap ⋮ in the top right, and choose Allow restricted settings.</string>
+    <string name="wizard_step_2">Open Accessibility Settings and turn on amirror remote controls.</string>
+    <string name="wizard_step_3">Return here — controls will activate automatically on your next session.</string>
+    <string name="clipboard_sent">Clipboard queued for Mac.</string>
 </resources>

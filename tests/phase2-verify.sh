@@ -28,6 +28,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/App/TerminationPolicy.swift \
   macos/Host/Cast/CastIdentity.swift \
   macos/Host/Cast/CastListener.swift \
+  macos/Host/Cast/CastVideoDecoder.swift \
   macos/Host/Cast/CastAddress.swift \
   macos/Host/Devices/DeviceTracker.swift \
   macos/Host/Devices/Devices.swift \

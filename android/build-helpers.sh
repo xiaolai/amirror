@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 destination=${1:?Pass the app Resources directory}
 cast_apk=${2:-}
+mkdir -p "$destination"
 export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Library/Android/sdk"}}
 if [[ -n "${MIRROR_ANDROID_JAVA_HOME:-}" ]]; then
   export JAVA_HOME="$MIRROR_ANDROID_JAVA_HOME"
@@ -40,5 +41,6 @@ bash clipboard-agent/build.sh "$work/amirror-clipboard-agent.jar"
 if [[ -n "$cast_apk" ]]; then
   bash cast/build.sh "$work/amirror-helper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
   install -m 644 "$work/amirror-helper.apk" "$cast_apk"
+  install -m 644 "$work/amirror-helper.apk" "$destination/amirror-helper.apk"
 fi
 install -m 644 "$work/notification-companion.apk" "$work/ImageClipboardHelper.apk" "$work/amirror-clipboard-agent.jar" "$destination/"

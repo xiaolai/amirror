@@ -46,6 +46,12 @@ final class FrameGeometryState {
             this.nonBlack = nonBlack;
         }
 
+        static PixelMask fullScreen() {
+            BitSet all = new BitSet(MASK_SIDE * MASK_SIDE);
+            all.set(0, MASK_SIDE * MASK_SIDE);
+            return new PixelMask(all, (BitSet) all.clone());
+        }
+
         static PixelMask fromSampler(int sampleWidth, int sampleHeight, PixelSampler sampler) {
             BitSet opaque = new BitSet(MASK_SIDE * MASK_SIDE);
             BitSet nonBlack = new BitSet(MASK_SIDE * MASK_SIDE);

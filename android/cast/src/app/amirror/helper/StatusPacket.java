@@ -11,19 +11,26 @@ final class StatusPacket {
     final String deviceName;
     final long frameSeq;
     final boolean screenLocked;
+    final String videoCodec;
 
     StatusPacket(boolean controlsActive, String blockedReason, String deviceId,
                  String deviceName, long frameSeq, boolean screenLocked) {
+        this(controlsActive, blockedReason, deviceId, deviceName, frameSeq, screenLocked, null);
+    }
+
+    StatusPacket(boolean controlsActive, String blockedReason, String deviceId,
+                 String deviceName, long frameSeq, boolean screenLocked, String videoCodec) {
         this.controlsActive = controlsActive;
         this.blockedReason = blockedReason == null ? "" : blockedReason;
         this.deviceId = deviceId == null ? "" : deviceId;
         this.deviceName = deviceName == null ? "" : deviceName;
         this.frameSeq = frameSeq;
         this.screenLocked = screenLocked;
+        this.videoCodec = videoCodec;
     }
 
     byte[] encode() {
-        StringBuilder json = new StringBuilder(192);
+        StringBuilder json = new StringBuilder(224);
         json.append('{');
         json.append("\"controlsActive\":").append(controlsActive).append(',');
         json.append("\"blockedReason\":\"").append(escape(blockedReason)).append("\",");
@@ -31,6 +38,9 @@ final class StatusPacket {
         json.append("\"deviceName\":\"").append(escape(deviceName)).append("\",");
         json.append("\"frameSeq\":").append(frameSeq).append(',');
         json.append("\"screenLocked\":").append(screenLocked);
+        if (videoCodec != null && !videoCodec.isEmpty()) {
+            json.append(",\"videoCodec\":\"").append(escape(videoCodec)).append("\"");
+        }
         json.append('}');
         byte[] body = json.toString().getBytes(StandardCharsets.UTF_8);
         byte[] packet = new byte[MAGIC.length + body.length];

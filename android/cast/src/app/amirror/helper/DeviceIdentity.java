@@ -9,6 +9,7 @@ final class DeviceIdentity {
     private static final String PREFS = "amirror_helper_prefs";
     private static final String KEY_DEVICE_ID = "device_id";
     private static final String KEY_CONTROLS_OPT_IN = "controls_opt_in";
+    private static final String KEY_PREFER_H264 = "prefer_h264";
 
     static String deviceId(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -48,5 +49,15 @@ final class DeviceIdentity {
     static void setControlsOptIn(Context context, boolean enabled) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         prefs.edit().putBoolean(KEY_CONTROLS_OPT_IN, enabled).apply();
+    }
+
+    static boolean preferH264(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_PREFER_H264, true);
+    }
+
+    static void setPreferH264(Context context, boolean enabled) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(KEY_PREFER_H264, enabled).apply();
     }
 }
