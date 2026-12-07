@@ -272,7 +272,7 @@ struct ConnectView: View {
     private var trustedHelpers: [TrustedHelperDevice] { CastTrustStore.devices() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ConnectMetrics.sectionGap) {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
                 Text("Connect Phone")
                     .font(.title2.bold())
@@ -282,30 +282,107 @@ struct ConnectView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .padding([.top, .horizontal], ConnectMetrics.inset)
+            .padding(.bottom, ConnectMetrics.rowSpacing)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: ConnectMetrics.sectionGap) {
-                    if !onlineDevices.isEmpty || !nearbyConnectServices.isEmpty {
-                        detectedDevicesSection
+            Form {
+                if !onlineDevices.isEmpty || !nearbyConnectServices.isEmpty {
+                    Section("Ready to Connect") {
+                        ForEach(onlineDevices) { device in
+                            HStack(spacing: ConnectMetrics.rowSpacing) {
+                                Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
+                                    .symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading) {
+                                    Text(device.name).font(.body.weight(.medium)).lineLimit(1)
+                                    Text(device.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                let isActive = sessions?.active.contains(device.id) == true
+                                if isActive {
+                                    Button("Show") {
+                                        sessions?.showOrStart(device)
+                                        dismiss()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                } else {
+                                    Button("Mirror") {
+                                        sessions?.showOrStart(device)
+                                        dismiss()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        ForEach(nearbyConnectServices) { service in
+                            HStack(spacing: ConnectMetrics.rowSpacing) {
+                                Image(systemName: "wifi")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: service.name).font(.body.weight(.medium)).lineLimit(1)
+                                    Text(verbatim: service.endpoint.address).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Connect") { startConnection(service.endpoint) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
                     }
+                }
 
-                    liveQRSection
-
-                    if !trustedHelpers.isEmpty {
-                        trustedDevicesSection
+                Section("Wireless Pairing") {
+                    Picker("Wireless pairing mode", selection: $qrMode) {
+                        ForEach(UnifiedQRMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
 
+                    if qrMode == .helper {
+                        helperQRCard
+                    } else {
+                        adbQRCard
+                    }
+                }
+
+                if !trustedHelpers.isEmpty {
+                    Section("Trusted Helper Phones") {
+                        ForEach(trustedHelpers) { trusted in
+                            HStack(spacing: ConnectMetrics.rowSpacing) {
+                                Image(systemName: "checkmark.shield")
+                                    .foregroundStyle(.secondary)
+                                Text(trusted.name)
+                                    .font(.callout)
+                                Spacer()
+                                Button("Forget", role: .destructive) {
+                                    CastTrustStore.forget(deviceID: trusted.deviceID)
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
+                Section {
                     advancedDisclosureSection
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(attempting)
             }
+            .formStyle(.grouped)
+            .disabled(attempting)
 
             if let message {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, ConnectMetrics.inset)
+                    .padding(.top, ConnectMetrics.rowSpacing)
             }
 
             if let pairedGUID {
@@ -317,16 +394,21 @@ struct ConnectView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(attempting)
                 }
+                .padding(.horizontal, ConnectMetrics.inset)
+                .padding(.top, ConnectMetrics.rowSpacing)
             }
+
+            Divider()
 
             HStack {
                 if let progress { ProgressView(progress).controlSize(.small) }
                 Spacer()
                 Button("Close") { close() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.bordered)
             }
+            .padding(ConnectMetrics.inset)
         }
-        .padding(ConnectMetrics.inset)
         .frame(minWidth: ConnectMetrics.minimumWidth, idealWidth: ConnectMetrics.idealWidth,
                minHeight: ConnectMetrics.minimumHeight, idealHeight: ConnectMetrics.idealHeight, alignment: .topLeading)
         .onAppear { prepareHelperQR() }
@@ -355,71 +437,6 @@ struct ConnectView: View {
                 castSession?.stop()
             }
         }
-    }
-
-    private var detectedDevicesSection: some View {
-        VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
-            Text("Ready to Connect")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(onlineDevices) { device in
-                HStack(spacing: ConnectMetrics.rowSpacing) {
-                    Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading) {
-                        Text(device.name).font(.body.weight(.medium)).lineLimit(1)
-                        Text(device.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    let isActive = sessions?.active.contains(device.id) == true
-                    Button(isActive ? "Show" : "Mirror") {
-                        sessions?.showOrStart(device)
-                        dismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(ConnectMetrics.cardPadding)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
-            }
-            ForEach(nearbyConnectServices) { service in
-                HStack(spacing: ConnectMetrics.rowSpacing) {
-                    Image(systemName: "wifi")
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading) {
-                        Text(verbatim: service.name).font(.body.weight(.medium)).lineLimit(1)
-                        Text(verbatim: service.endpoint.address).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Connect") { startConnection(service.endpoint) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                .padding(ConnectMetrics.cardPadding)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
-            }
-        }
-    }
-
-    private var liveQRSection: some View {
-        VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
-            Picker("Wireless pairing mode", selection: $qrMode) {
-                ForEach(UnifiedQRMode.allCases, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-
-            if qrMode == .helper {
-                helperQRCard
-            } else {
-                adbQRCard
-            }
-        }
-        .padding(ConnectMetrics.cardPadding)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
     }
 
     @ViewBuilder
@@ -522,29 +539,6 @@ struct ConnectView: View {
             .frame(width: ConnectMetrics.qrSide, height: ConnectMetrics.qrSide)
             .padding(ConnectMetrics.qrMargin)
             .background(.white) // QR quiet zone must remain white in Light and Dark appearances.
-            .clipShape(RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
-    }
-
-    private var trustedDevicesSection: some View {
-        VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
-            Text("Trusted Helper Phones")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(trustedHelpers) { trusted in
-                HStack(spacing: ConnectMetrics.rowSpacing) {
-                    Image(systemName: "checkmark.shield")
-                        .foregroundStyle(.secondary)
-                    Text(trusted.name)
-                        .font(.callout)
-                    Spacer()
-                    Button("Forget") {
-                        CastTrustStore.forget(deviceID: trusted.deviceID)
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                }
-            }
-        }
     }
 
     private var advancedDisclosureSection: some View {
@@ -607,9 +601,10 @@ struct ConnectView: View {
                                     if let target = ADBEndpoint(entry.address) { startConnection(target) }
                                 }
                                 .accessibilityLabel("Retry connecting to \(entry.name)")
-                                Button {
+                                Button(role: .destructive) {
                                     savedData = (try? JSONEncoder().encode(saved.filter { $0.id != entry.id })) ?? Data()
                                 } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
                                 .accessibilityLabel("Forget " + entry.name)
                                 .help("Forget \(entry.name)")
                             }

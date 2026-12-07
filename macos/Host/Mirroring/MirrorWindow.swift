@@ -14,8 +14,6 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var lastBackend: Backend?
     private var preserveNextFrame = false
     private var preferredVideoWidth: CGFloat?
-    private var preferredFrame: DeviceFrameStyle?
-    private var frameOverride: Bool?
     private var resetPointer: (() -> Void)?
     private var closeInput: (() -> Void)?
     private var helperModel: String = ""
@@ -56,11 +54,9 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
 
     func installADB(device: MirrorDevice, displayID: Int, profile: MirrorProfile, controls: AndroidControls,
                     input: HostedADBInput, feedback: ViewerFeedback, foldScale: ViewerController.FoldScale?,
-                    preferredWidth: CGFloat?) {
-        if preferredFrame != profile.preferredFrame {
-            preferredFrame = profile.preferredFrame
-            frameOverride = nil
-        }
+                    preferredWidth: CGFloat?,
+                    onScreenshot: (() -> Void)? = nil,
+                    onClipboard: ((ViewerController.ClipboardAction) -> Void)? = nil) {
         let switchingPanel: Bool
         if case let .adb(previous) = lastBackend { switchingPanel = previous != displayID }
         else { switchingPanel = false }
@@ -74,11 +70,11 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         resetPointer = input.resetPointer
         closeInput = input.close
         let controller = ViewerController(
-            window: self, model: device.frameModel.isEmpty ? device.name : device.frameModel,
-            frameStyle: profile.preferredFrame.rawValue, feedback: feedback,
+            window: self, feedback: feedback,
             supportedControls: Set(PhoneControl.allCases), sendControl: controls.send,
             readPosture: controls.posture, setScreenPower: input.setScreenPower,
-            keyboard: input.keyboard, foldScale: foldScale, frameOverride: frameOverride)
+            keyboard: input.keyboard, foldScale: foldScale,
+            onScreenshot: onScreenshot, onClipboard: onClipboard)
         input.makeControlsMenu = { [weak controller] in controller?.makeControlsMenu() ?? NSMenu() }
         setChrome(controller)
     }
@@ -129,16 +125,15 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         let feedback = helperFeedback ?? ViewerFeedback(window: self)
         helperFeedback = feedback
         if let existing = chrome {
-            frameOverride = existing.frameIsVisible
             existing.uninstall()
             toolbar = nil
             chrome = nil
         }
         let controller = ViewerController(
-            window: self, model: helperModel, frameStyle: DeviceFrameStyle.plain.rawValue, feedback: feedback,
+            window: self, feedback: feedback,
             supportedControls: supported, sendControl: { control in
                 if let gesture = navigation[control] { send(gesture, .zero, .zero) }
-            }, frameOverride: frameOverride, switchToADB: helperSwitchToADB)
+            }, switchToADB: helperSwitchToADB)
         setChrome(controller)
         updateHelperBadge(controlsActive: controlsActive, blockedReason: blockedReason)
     }
@@ -176,7 +171,6 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     func clearBackend(transition: MirrorTransition? = nil, preserveFrame: Bool = true) {
         let frame = self.frame
         if let chrome {
-            frameOverride = chrome.frameIsVisible
             chrome.uninstall()
             toolbar = nil
             self.chrome = nil
@@ -219,7 +213,12 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
 
     func windowDidEndLiveResize(_ notification: Notification) { adaptToScreen() }
 
-    func windowDidExitFullScreen(_ notification: Notification) { adaptToScreen() }
+    func windowWillEnterFullScreen(_ notification: Notification) { display.roundedCorners = false }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        display.roundedCorners = true
+        adaptToScreen()
+    }
 
     func windowWillClose(_ notification: Notification) {
         clearBackend(transition: nil, preserveFrame: false)
@@ -238,6 +237,18 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         if modifiers == .command, key == "w" {
             if !event.isARepeat { performClose(nil) }
             return true
+        }
+        if modifiers == .command, !event.isARepeat {
+            switch key {
+            case "1":
+                if chrome?.performShortcutControl(.back) == true { return true }
+            case "2":
+                if chrome?.performShortcutControl(.home) == true { return true }
+            case "3":
+                if chrome?.performShortcutControl(.recents) == true { return true }
+            default:
+                break
+            }
         }
         return super.performKeyEquivalent(with: event)
     }

@@ -16,7 +16,7 @@ struct DeviceActions: View {
     var body: some View {
         Menu {
             if sessions.active.contains(device.id) {
-                Button("Stop Mirroring", systemImage: "stop.circle") { sessions.stop(device.id) }
+                Button("Stop Mirroring", systemImage: "stop.circle", role: .destructive) { sessions.stop(device.id) }
             }
             OpenCastButton(device: device)
                 .disabled(sessions.isPreparingOrRecording(device.id))
@@ -24,7 +24,7 @@ struct DeviceActions: View {
                 Button("Save Screenshot…", systemImage: "camera") { saveScreenshot() }
                     .disabled(takingScreenshot)
                 if sessions.recording.contains(device.id) {
-                    Button("Stop Recording", systemImage: "stop.circle") { sessions.change(device, movie: nil) }
+                    Button("Stop Recording", systemImage: "stop.circle", role: .destructive) { sessions.change(device, movie: nil) }
                 } else {
                     Button("Record Screen…", systemImage: "record.circle") { recordScreen() }
                         .disabled(choosingRecordingDestination || !sessions.canStartRecording(device.id))
@@ -121,11 +121,6 @@ private struct MirrorSettings: View {
             Text("Mirror Settings").font(.title2.bold())
             Text(device.name).foregroundStyle(.secondary)
             Form {
-                Picker("Device frame", selection: $profile.preferredFrame) {
-                    ForEach(DeviceFrameStyle.allCases, id: \.self) { style in
-                        Text(style.title).tag(style)
-                    }
-                }
                 Picker("Display", selection: $profile.display) {
                     Text("Follow active screen").tag(-1)
                     if !displays.contains(where: { $0.id == 0 }) { Text("Default display").tag(0) }

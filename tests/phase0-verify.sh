@@ -41,7 +41,6 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Shared/ViewerFeedback.swift \
   macos/Shared/ViewerController.swift \
   macos/Shared/AndroidControls.swift \
-  macos/Shared/Chassis.swift \
   macos/Shared/ChromeMetrics.swift \
   tests/macos/StandaloneInputSmoke.swift \
   -o "$stage/StandaloneInputSmoke"
@@ -70,17 +69,10 @@ android/build-helpers.sh "$stage/apk-resources" "$stage/amirror-helper.apk"
 [[ -s "$stage/apk-resources/ImageClipboardHelper.apk" ]]
 [[ -s "$stage/apk-resources/notification-companion.apk" ]]
 
-echo "==> 6. macOS Host + ViewerChrome Compilation Check (arm64)"
+echo "==> 6. macOS Pure-Swift Host Compilation Check (arm64, zero DYLD/ViewerChrome)"
 sparkle="$(bash packaging/sparkle-distribution.sh)"
 target="arm64-apple-macos14.0"
-xcrun clang -target "$target" -O2 -c macos/Host/Mirroring/WindowFocus.c -o "$stage/WindowFocus.o"
-xcrun clang -target "$target" -O2 -c macos/ViewerChrome/Bootstrap.c -o "$stage/Bootstrap.o"
-xcrun swiftc -swift-version 6 -O -emit-library -target "$target" \
-  -Xlinker -install_name -Xlinker @rpath/libMirrorChrome.dylib \
-  macos/ViewerChrome/*.swift macos/Shared/*.swift "$stage/Bootstrap.o" \
-  -o "$stage/libMirrorChrome.dylib"
-xcrun swiftc -import-objc-header macos/Host/Mirroring/WindowFocus.h "$stage/WindowFocus.o" \
-  -framework ApplicationServices -swift-version 6 -O -parse-as-library -target "$target" \
+xcrun swiftc -swift-version 6 -O -parse-as-library -target "$target" \
   -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   macos/Host/*/*.swift macos/Shared/*.swift \
   -o "$stage/amirror"

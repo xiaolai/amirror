@@ -1,7 +1,7 @@
 import Foundation
 
 enum PhoneControl: String, CaseIterable, Sendable {
-    case back, home, recents, allApps, volumeUp, volumeDown, power
+    case back, home, recents, allApps, rotate, volumeUp, volumeDown, power
 }
 
 enum PhonePosture: String, Sendable {
@@ -140,12 +140,18 @@ struct AndroidControls: Sendable {
         case .home: key = 3
         case .recents: key = 187
         case .allApps: try await openAllApps(); return
+        case .rotate: try await rotateDisplay(); return
         case .volumeUp: key = 24
         case .volumeDown: key = 25
         case .power: key = 26
         }
         let output = try await shell("input" + inputDisplay + " keyevent \(key)")
         if !output.isEmpty { throw Failure(reason: "Android did not accept this button on the selected display.") }
+    }
+
+    private func rotateDisplay() async throws {
+        let cmd = #"settings put system accelerometer_rotation 0; r="$(settings get system user_rotation 2>/dev/null)"; case "$r" in 0) n=1;; 1) n=2;; 2) n=3;; *) n=0;; esac; settings put system user_rotation "$n""#
+        _ = try await shell(cmd)
     }
 
     private var inputDisplay: String {

@@ -48,96 +48,110 @@ struct CastWindow: View {
     }
 
     private var pairing: some View {
-        VStack(alignment: .leading, spacing: CastMetrics.spacing) {
-            Text("Connect with amirror Helper")
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            Text("Connect both devices to the same network. Click Show Pairing Code, then scan it in the amirror Helper app on Android and approve screen sharing.")
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !pairingDevices.isEmpty {
-                Picker("Mirror window", selection: Binding(get: { session.target?.id }, set: { id in
-                    session.selectDevice(pairingDevices.first { $0.id == id })
-                })) {
-                    Text("New window").tag(nil as String?)
-                    ForEach(pairingDevices) { device in
-                        Text(catalog.menuName(for: device)).tag(Optional(device.id))
-                    }
-                }
-                .disabled(session.pairing)
-                if let target = session.target {
-                    Text("Scan the pairing code on \(target.name).")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if addresses.count > 1 {
-                Picker("Mac address", selection: $selectedAddress) {
-                    ForEach(addresses) { address in
-                        Text(address.label).tag(Optional(address))
-                    }
-                }
-                .disabled(session.pairing)
-            } else if let address = selectedAddress {
-                LabeledContent("Mac address", value: address.label)
+        Form {
+            Section {
+                Text("Connect both devices to the same network, then scan this pairing code in the amirror Helper app on Android and approve screen sharing.")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !pairingDevices.isEmpty {
+                    Picker("Mirror window", selection: Binding(get: { session.target?.id }, set: { id in
+                        session.selectDevice(pairingDevices.first { $0.id == id })
+                    })) {
+                        Text("New window").tag(nil as String?)
+                        ForEach(pairingDevices) { device in
+                            Text(catalog.menuName(for: device)).tag(Optional(device.id))
+                        }
+                    }
+                    .disabled(session.pairing)
+                    if let target = session.target {
+                        Text("Scan the pairing code on \(target.name).")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if addresses.count > 1 {
+                    Picker("Mac address", selection: $selectedAddress) {
+                        ForEach(addresses) { address in
+                            Text(address.label).tag(Optional(address))
+                        }
+                    }
+                    .disabled(session.pairing)
+                } else if let address = selectedAddress {
+                    LabeledContent("Mac address", value: address.label)
+                }
+            } header: {
+                Text("Android Helper")
             }
 
-            if let code = session.code {
-                VStack(spacing: CastMetrics.spacing) {
-                    Image(code, scale: 1, label: Text("amirror Helper pairing QR code"))
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: CastMetrics.codeSize, height: CastMetrics.codeSize)
-                        .padding(CastMetrics.codeMargin)
-                        .background(.white) // QR quiet zone must remain white in either appearance.
-                    Text("This code is valid for two minutes and one connection.")
+            Section("Pairing Code") {
+                if let code = session.code {
+                    VStack(spacing: CastMetrics.spacing) {
+                        Image(code, scale: 1, label: Text("amirror Helper pairing QR code"))
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: CastMetrics.codeSize, height: CastMetrics.codeSize)
+                            .padding(CastMetrics.codeMargin)
+                            .background(.white) // QR quiet zone must remain white in either appearance.
+                        Text("This code is valid for two minutes and one connection.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("amirror-helper-qr")
+                } else if session.waitingForScreen {
+                    ProgressView("Waiting for the Android screen…")
+                        .frame(maxWidth: .infinity)
+                } else if session.pairing {
+                    ProgressView("Creating a secure pairing code…")
+                        .frame(maxWidth: .infinity)
+                } else if selectedAddress == nil {
+                    ContentUnavailableView(
+                        "No local network",
+                        systemImage: "wifi.slash",
+                        description: Text("Connect your Mac to a local network to create a pairing code.")
+                    )
+                }
+                if !session.pairing {
+                    Text("For remote input, enable controls in amirror Helper.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("amirror-helper-qr")
-            } else if session.waitingForScreen {
-                ProgressView("Waiting for the Android screen…")
-                    .frame(maxWidth: .infinity)
-            } else if session.pairing {
-                ProgressView("Creating a secure pairing code…")
-                    .frame(maxWidth: .infinity)
-            } else if selectedAddress == nil {
-                Text("Connect your Mac to a local network to create a pairing code.")
-                    .foregroundStyle(.secondary)
-            }
-            if !session.pairing {
-                Text("For remote input, enable controls in amirror Helper.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let issue = session.issue {
-                Label(issue, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let issue = session.issue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
-            HStack {
-                Spacer()
-                if session.pairing {
-                    Button("Cancel Pairing") { session.stop() }
-                        .keyboardShortcut(.cancelAction)
-                } else {
-                    Button("Refresh Network") {
-                        refreshAddresses()
-                        if let selectedAddress { session.start(address: selectedAddress) }
+            Section {
+                HStack {
+                    Spacer()
+                    if session.pairing {
+                        Button("Cancel Pairing", role: .cancel) { session.stop() }
+                            .buttonStyle(.bordered)
+                            .keyboardShortcut(.cancelAction)
+                    } else {
+                        Button("Refresh Network") {
+                            refreshAddresses()
+                            if let selectedAddress { session.start(address: selectedAddress) }
+                        }
+                        .buttonStyle(.bordered)
+                        Button("New Pairing Code") {
+                            if let selectedAddress { session.start(address: selectedAddress) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(selectedAddress == nil)
                     }
-                    Button("New Pairing Code") {
-                        if let selectedAddress { session.start(address: selectedAddress) }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(selectedAddress == nil)
                 }
             }
         }
-        .padding(CastMetrics.margin)
-        .frame(maxWidth: CastMetrics.formWidth, maxHeight: .infinity, alignment: .topLeading)
+        .formStyle(.grouped)
+        .frame(maxWidth: CastMetrics.formWidth, maxHeight: .infinity)
     }
 
     private func refreshAddresses() {

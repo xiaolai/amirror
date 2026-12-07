@@ -146,13 +146,18 @@ final class AndroidAppLauncher {
     private let defaults: UserDefaults
     private(set) var favorites: [String: [LaunchableApp]]
     private struct WindowKey: Hashable { let device: String; let package: String }
+    private struct HostedAppWindow {
+        let process: Process
+        let transport: HostedADBTransport
+        let window: MirrorWindow
+    }
     @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
-    private var windows: [WindowKey: Process] = [:] {
+    private var windows: [WindowKey: HostedAppWindow] = [:] {
         didSet { viewerProcessesChanged?() }
     }
     private var quitting = false
 
-    var hasViewerProcess: Bool { windows.values.contains { $0.isRunning } }
+    var hasViewerProcess: Bool { windows.values.contains { $0.process.isRunning } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -162,7 +167,7 @@ final class AndroidAppLauncher {
     }
 
     func hasOpenWindows(_ deviceID: String) -> Bool {
-        windows.contains { $0.key.device == deviceID && $0.value.isRunning }
+        windows.contains { $0.key.device == deviceID && $0.value.process.isRunning }
     }
 
     func toggle(_ app: LaunchableApp, deviceID: String) {
@@ -205,53 +210,62 @@ final class AndroidAppLauncher {
 
     private func newWindow(_ app: LaunchableApp, device: MirrorDevice) async throws {
         let key = WindowKey(device: device.id, package: app.id)
-        if let child = windows[key], child.isRunning {
-            bringMirrorWindowForward(child.processIdentifier)
+        if let existing = windows[key], existing.process.isRunning {
+            existing.window.show()
             return
         }
-        guard let scrcpy = MirrorTools.scrcpyPath else { throw CaptureError(text: "The bundled viewer is missing.") }
+        guard let scrcpy = MirrorTools.hostedScrcpyPath else {
+            throw CaptureError(text: "The bundled hosted viewer is missing.")
+        }
         let child = Process()
         let profile = MirrorProfile.read(device.id)
         child.executableURL = URL(fileURLWithPath: scrcpy)
         child.arguments = ["--serial", device.serial, "--window-title", "\(app.name) · \(device.name)",
                            "--new-display", "--flex-display", "--no-vd-destroy-content",
-                           "--max-fps=\(profile.fps)", "--no-audio"] + profile.quality.arguments
+                           "--max-fps=\(profile.fps)", "--no-audio", "--no-clipboard-autosync"] + profile.quality.arguments
         var env = AppLaunchTools.environment(device)
-        if !profile.sharedClipboard {
-            child.arguments?.append("--no-clipboard-autosync")
-        }
-        // The virtual display does not exist yet. Only this child can read its ID from stdin.
+        env["AMIRROR_HOST_VIEWER"] = "1"
+        env.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
+        env["ADB_MIRROR_SERIAL"] = device.serial
         env.removeValue(forKey: "ADB_MIRROR_DISPLAY_ID")
-        let inputTarget: Pipe?
-        if let chrome = MirrorTools.viewerChromePath, let adb = MirrorTools.adbPath {
-            let pipe = Pipe()
-            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-            inputTarget = pipe
-            env["DYLD_INSERT_LIBRARIES"] = chrome
-            env["ADB_MIRROR_CHROME"] = "1"
-            env["ADB_MIRROR_STANDALONE_INPUT"] = "1"
-            env["ADB_MIRROR_SERIAL"] = device.serial
-            env["ADB"] = adb
-        } else {
-            inputTarget = nil
-        }
+        let transport = try HostedADBTransport()
+        transport.attach(to: child)
         child.environment = env
-        if let inputTarget { child.standardInput = inputTarget }
-        else { child.standardInput = FileHandle.nullDevice }
-        defer { try? inputTarget?.fileHandleForWriting.close() }
         let pipe = Pipe()
         child.standardOutput = pipe
         child.standardError = pipe
+
+        let window = MirrorWindow(title: "\(app.name) · \(device.name)", screen: NSScreen.main)
+        window.clearBackend(transition: .connecting(onCancel: { [weak self] in
+            self?.closeAppWindow(for: key)
+        }))
+        window.onClose = { [weak self] in
+            self?.closeAppWindow(for: key)
+        }
+
         let (displayIDs, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
         child.terminationHandler = { [weak self] ended in
             continuation.finish()
             Task { @MainActor in
-                guard self?.windows[key] === ended else { return }
-                self?.windows.removeValue(forKey: key)
+                guard self?.windows[key]?.process === ended else { return }
+                let removed = self?.windows.removeValue(forKey: key)
+                removed?.transport.stop()
+                removed?.window.onClose = nil
+                removed?.window.close()
             }
         }
         try child.run()
-        windows[key] = child
+        windows[key] = HostedAppWindow(process: child, transport: transport, window: window)
+        window.show()
+
+        transport.start(onFrame: { [weak self, weak child, weak window] image in
+            guard let self, let child, let window, self.windows[key]?.process === child, child.isRunning else { return }
+            window.update(image)
+        }, onFailure: { [weak self, weak child] _ in
+            guard let self, let child, self.windows[key]?.process === child else { return }
+            self.closeAppWindow(for: key)
+        })
+
         Task.detached(priority: .utility) {
             // Drain stderr/stdout for the whole viewer lifetime without retaining its log.
             var line = Data()
@@ -280,21 +294,37 @@ final class AndroidAppLauncher {
                 if !child.isRunning && child.terminationStatus == 0 { throw CancellationError() }
                 throw CaptureError(text: "Android did not create a display for this app.")
             }
-            guard !quitting, windows[key] === child, child.isRunning else { throw CancellationError() }
+            guard !quitting, windows[key]?.process === child, child.isRunning else { throw CancellationError() }
             try await AppLaunchTools.start(app, on: device, display: display)
-            guard !quitting, windows[key] === child, child.isRunning else { throw CancellationError() }
-            // A broken handoff leaves Android Keys available in the still-running viewer.
-            try? inputTarget?.fileHandleForWriting.write(contentsOf: Data("\(display)\n".utf8))
+            guard !quitting, windows[key]?.process === child, child.isRunning else { throw CancellationError() }
+            var boundEnv = env
+            boundEnv["ADB_MIRROR_DISPLAY_ID"] = String(display)
+            let feedback = ViewerFeedback(window: window)
+            let input = HostedADBInput(window: window, target: MirrorInputTarget(environment: boundEnv),
+                                       feedback: feedback, send: transport.send,
+                                       windowAction: { [weak window] in window?.resizeVideo($0) })
+            let controls = AndroidControls(adbPath: DeviceDiscovery.adbPath, serial: device.serial,
+                                           serverPort: device.port, display: display)
+            window.installADB(device: device, displayID: display, profile: profile, controls: controls,
+                              input: input, feedback: feedback, foldScale: nil, preferredWidth: nil)
         } catch {
-            if child.isRunning { child.interrupt() }
-            else if child.terminationStatus == 0 { throw CancellationError() }
+            closeAppWindow(for: key)
+            if !child.isRunning && child.terminationStatus == 0 { throw CancellationError() }
             throw error
         }
     }
 
+    private func closeAppWindow(for key: WindowKey) {
+        guard let hosted = windows.removeValue(forKey: key) else { return }
+        hosted.transport.stop()
+        hosted.window.onClose = nil
+        hosted.window.close()
+        if hosted.process.isRunning { hosted.process.interrupt() }
+    }
+
     func stopAll() {
         quitting = true
-        for child in windows.values where child.isRunning { child.interrupt() }
+        for key in Array(windows.keys) { closeAppWindow(for: key) }
         windows.removeAll()
     }
 }

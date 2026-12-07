@@ -1,22 +1,35 @@
 import AppKit
 
 private enum NavigationItem: String, CaseIterable {
-    case back, home, recents, allApps, frame
+    case back, home, recents, rotate
+
     var label: String {
-        switch self { case .back: "Back"; case .home: "Home"; case .recents: "Recent Apps"; case .allApps: "All Apps"; case .frame: "Phone Frame" }
+        switch self {
+        case .back: "Back"
+        case .home: "Home"
+        case .recents: "Overview"
+        case .rotate: "Rotate"
+        }
     }
+
     var symbol: String {
         switch self {
         case .back: "chevron.backward"
         case .home: "house"
         case .recents: "rectangle.on.rectangle"
-        case .allApps: "square.grid.2x2"
-        case .frame: "iphone"
+        case .rotate: "rotate.right"
         }
     }
-    var action: PhoneControl? {
-        switch self { case .back: .back; case .home: .home; case .recents: .recents; case .allApps: .allApps; case .frame: nil }
+
+    var action: PhoneControl {
+        switch self {
+        case .back: .back
+        case .home: .home
+        case .recents: .recents
+        case .rotate: .rotate
+        }
     }
+
     var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier("mirror." + rawValue) }
 }
 
@@ -29,6 +42,11 @@ protocol ViewerTextPanel: AnyObject {
 
 @MainActor
 final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation, NSMenuDelegate {
+    enum ClipboardAction: Sendable {
+        case copyMacText
+        case copyMacImage
+    }
+
     struct Keyboard {
         let help: () -> String
         let modeBadge: () -> String
@@ -56,6 +74,13 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
 
     static let controlsHelp = "Open Mac controls with Shift-Command-K."
 
+    private static let sideControls: [(String, PhoneControl)] = [
+        ("All Apps", .allApps),
+        ("Volume Up", .volumeUp),
+        ("Volume Down", .volumeDown),
+        ("Power", .power),
+    ]
+
     private weak var window: NSWindow?
     private let feedback: ViewerFeedback
     private let supportedControls: Set<PhoneControl>
@@ -65,18 +90,19 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     private let keyboard: Keyboard?
     private let foldScale: FoldScale?
     private let switchToADB: (() -> Void)?
-    private let shell: ChassisView
-    private var chassis: ChassisPanel?
-    private var crown: NSTitlebarAccessoryViewController?
-    private var showFrame: Bool
+    private let onScreenshot: (() -> Void)?
+    private let onClipboard: ((ClipboardAction) -> Void)?
     private var fullScreen = false
     private var macTextPanel: (any ViewerTextPanel)?
     private var unpinnedLevel: NSWindow.Level?
     private static let controlsItem = NSToolbarItem.Identifier("mirror.controls")
     private static let keyboardItem = NSToolbarItem.Identifier("mirror.keyboard")
+    private static let clipboardItem = NSToolbarItem.Identifier("mirror.clipboard")
+    private static let screenshotItem = NSToolbarItem.Identifier("mirror.screenshot")
     private static let pinItem = NSToolbarItem.Identifier("mirror.pin")
     private static let screenItem = NSToolbarItem.Identifier("mirror.screenPower")
     private let keyboardMenu = NSMenu(title: "Keyboard")
+    private let clipboardMenu = NSMenu(title: "Clipboard")
     private let controlsMenu = NSMenu(title: "Mac Controls")
     private let screenMenu = NSMenu(title: "Phone Screen")
     private var lastScreenRequest: String?
@@ -84,14 +110,16 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     private var posture = PhonePosture.unknown
     private var resizePanelInches: CGSize?
     private var navigationItems: [NavigationItem] {
-        NavigationItem.allCases.filter { $0.action.map(supportedControls.contains) ?? true }
+        NavigationItem.allCases.filter { supportedControls.contains($0.action) }
     }
 
-    init(window: NSWindow, model: String, frameStyle: String, feedback: ViewerFeedback,
+    init(window: NSWindow, feedback: ViewerFeedback,
          supportedControls: Set<PhoneControl>, sendControl: @escaping @MainActor (PhoneControl) async throws -> Void,
          readPosture: (@MainActor () async throws -> PhonePosture)? = nil,
-         setScreenPower: ((Bool) -> Bool)? = nil, keyboard: Keyboard? = nil, foldScale: FoldScale? = nil, frameOverride: Bool? = nil,
-         switchToADB: (() -> Void)? = nil) {
+         setScreenPower: ((Bool) -> Bool)? = nil, keyboard: Keyboard? = nil, foldScale: FoldScale? = nil,
+         switchToADB: (() -> Void)? = nil,
+         onScreenshot: (() -> Void)? = nil,
+         onClipboard: ((ClipboardAction) -> Void)? = nil) {
         self.window = window
         self.feedback = feedback
         self.supportedControls = supportedControls
@@ -101,21 +129,15 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         self.keyboard = keyboard
         self.foldScale = foldScale
         self.switchToADB = switchToADB
+        self.onScreenshot = onScreenshot
+        self.onClipboard = onClipboard
         self.fullScreen = window.styleMask.contains(.fullScreen)
         if window.level == .floating { self.unpinnedLevel = .normal }
-        let silhouette = DeviceSilhouette(rawValue: frameStyle)
-        self.showFrame = frameOverride ?? (frameStyle == "auto" || silhouette != nil)
-        self.shell = ChassisView(silhouette: silhouette ?? DeviceSilhouette(model: model),
-                                 supportedControls: supportedControls)
         super.init()
     }
 
-    var frameIsVisible: Bool { showFrame }
-
-    func install(adjustInitialSize: Bool = true) {
+    func install(adjustInitialSize: Bool = false) {
         guard let window else { return }
-        let initialVideoSize = window.contentView?.bounds.size
-        let initialTop = window.frame.maxY
         let bar = NSToolbar(identifier: "Mirror.Device.Toolbar")
         bar.delegate = self
         bar.displayMode = .iconOnly
@@ -124,34 +146,16 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         window.toolbar = bar
         keyboard?.observeMode { [weak self] in self?.updateInputIndicator() }
         updateInputIndicator()
-        shell.send = { [weak self] in self?.send($0) }
+
         let center = NotificationCenter.default
-        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didDeminiaturizeNotification,
-                     NSWindow.didChangeScreenNotification] {
-            center.addObserver(self, selector: #selector(syncGeometry), name: name, object: window)
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
+            center.addObserver(self, selector: #selector(syncPanelPosition), name: name, object: window)
         }
-        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willMiniaturizeNotification] {
-            center.addObserver(self, selector: #selector(hideChassis(_:)), name: name, object: window)
-        }
-        center.addObserver(self, selector: #selector(restoreChassis), name: NSWindow.didExitFullScreenNotification, object: window)
+        center.addObserver(self, selector: #selector(enteredFullScreen), name: NSWindow.willEnterFullScreenNotification, object: window)
+        center.addObserver(self, selector: #selector(exitedFullScreen), name: NSWindow.didExitFullScreenNotification, object: window)
         if foldScale != nil {
             center.addObserver(self, selector: #selector(beginScaleResize), name: NSWindow.willStartLiveResizeNotification, object: window)
             center.addObserver(self, selector: #selector(saveResizeScale), name: NSWindow.didEndLiveResizeNotification, object: window)
-        }
-        applyFrame()
-        if adjustInitialSize, let size = initialVideoSize, size.width > 0, size.height > 0 {
-            // Adding a toolbar removes screen area from the original SDL layout.
-            // Keep the original video aspect ratio, including on a small Mac display.
-            let decorations = window.frame.height - (window.contentView?.bounds.height ?? size.height)
-            let available = (window.screen?.visibleFrame.height ?? (size.height + decorations)) - decorations - ChromeMetrics.bottom
-            let scale = min(1, max(1, available) / size.height)
-            let desired = NSSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-            window.setContentSize(desired)
-            var frame = window.frame
-            frame.origin.y = min(initialTop, window.screen?.visibleFrame.maxY ?? initialTop) - frame.height
-            if let visible = window.screen?.visibleFrame { frame.origin.y = max(visible.minY + ChromeMetrics.bottom, frame.origin.y) }
-            window.setFrame(frame, display: true)
-            syncGeometry()
         }
         guard let readPosture else { return }
         polling = Task { [weak self] in
@@ -165,10 +169,21 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         }
     }
 
+    func performShortcutControl(_ control: PhoneControl) -> Bool {
+        guard supportedControls.contains(control) else { return false }
+        send(control)
+        return true
+    }
+
+    @objc private func syncPanelPosition() {
+        macTextPanel?.reposition()
+    }
+
+    @objc private func enteredFullScreen() { fullScreen = true }
+    @objc private func exitedFullScreen() { fullScreen = false }
+
     @objc private func beginScaleResize() {
         guard !fullScreen, let panelInches = foldScale?.panelInches, let size = window?.contentView?.bounds.size else { return }
-        // SDL transposes its content window when Android rotates. Take the orientation
-        // before the drag so a wide letterbox added by the user does not turn the phone.
         if (size.width > size.height) == (panelInches.width > panelInches.height) {
             resizePanelInches = panelInches
         } else {
@@ -182,9 +197,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
               let size = window?.contentView?.bounds.size else { return }
         let scale = min(size.width / panel.width, size.height / panel.height)
         guard scale.isFinite, scale > 0 else { return }
-        let defaults = UserDefaults(suiteName: "local.adbmirror.mac")
-        defaults?.set(Double(scale), forKey: key)
-        defaults?.synchronize()
+        UserDefaults.standard.set(Double(scale), forKey: key)
     }
 
     func uninstall() {
@@ -193,18 +206,11 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         polling?.cancel()
         feedback.clear()
         NotificationCenter.default.removeObserver(self)
-        if let chassis { window?.removeChildWindow(chassis); chassis.orderOut(nil) }
-        self.chassis = nil
-        if let window, let crown, let index = window.titlebarAccessoryViewControllers.firstIndex(of: crown) {
-            window.removeTitlebarAccessoryViewController(at: index)
-        }
-        crown = nil
     }
 
     private func update(_ next: PhonePosture) {
         guard posture != next else { return }
         posture = next
-        shell.posture = next
         updateInputIndicator()
     }
 
@@ -224,66 +230,10 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         }
     }
 
-    @objc private func hideChassis(_ notification: Notification) {
-        if notification.name == NSWindow.willEnterFullScreenNotification { fullScreen = true; crown?.isHidden = true }
-        chassis?.orderOut(nil)
-    }
-
-    @objc private func restoreChassis() {
-        fullScreen = false
-        applyFrame()
-    }
-
-    private func applyFrame() {
-        guard let window else { return }
-        if showFrame && !fullScreen {
-            if chassis == nil {
-                let panel = ChassisPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                                         backing: .buffered, defer: false)
-                panel.isOpaque = false
-                panel.backgroundColor = .clear
-                panel.hasShadow = true
-                panel.isReleasedWhenClosed = false
-                panel.hidesOnDeactivate = false
-                panel.isExcludedFromWindowsMenu = true
-                panel.setAccessibilityLabel("Device frame")
-                panel.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
-                panel.contentView = shell
-                chassis = panel
-            }
-            if crown == nil {
-                let controller = NSTitlebarAccessoryViewController()
-                let view = ReceiverLip(frame: NSRect(x: 0, y: 0, width: window.frame.width, height: ChromeMetrics.top))
-                view.heightAnchor.constraint(equalToConstant: ChromeMetrics.top).isActive = true
-                controller.view = view
-                controller.layoutAttribute = .bottom
-                window.addTitlebarAccessoryViewController(controller)
-                crown = controller
-            }
-            crown?.isHidden = false
-            if let chassis, chassis.parent == nil { window.addChildWindow(chassis, ordered: .below) }
-            syncGeometry()
-        } else {
-            crown?.isHidden = true
-            if let chassis { if chassis.parent != nil { window.removeChildWindow(chassis) }; chassis.orderOut(nil) }
-        }
-    }
-
-    @objc private func syncGeometry() {
-        macTextPanel?.reposition()
-        guard showFrame, !fullScreen, let window, window.isVisible, !window.isMiniaturized,
-              let content = window.contentView, let chassis else { return }
-        let video = window.convertToScreen(content.convert(content.bounds, to: nil))
-        let width = shell.silhouette.rail + ChromeMetrics.sideReach
-        let lipHeight = crown?.view.bounds.height ?? ChromeMetrics.top
-        let body = NSRect(x: video.minX - width, y: video.minY - ChromeMetrics.bottom,
-                          width: video.width + 2 * width, height: video.height + lipHeight + ChromeMetrics.bottom)
-        if chassis.frame != body { chassis.setFrame(body, display: true); chassis.invalidateShadow() }
-        if !chassis.isVisible { chassis.order(.below, relativeTo: window.windowNumber) }
-    }
-
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         var items = [Self.controlsItem] + navigationItems.map(\.identifier)
+        if onClipboard != nil { items.append(Self.clipboardItem) }
+        if onScreenshot != nil { items.append(Self.screenshotItem) }
         if keyboard != nil { items.append(Self.keyboardItem) }
         items.append(Self.pinItem)
         if setScreenPower != nil { items.append(Self.screenItem) }
@@ -301,27 +251,38 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             item.visibilityPriority = .high
             return item
         }
+        if id == Self.clipboardItem, onClipboard != nil {
+            let item = toolbarMenu(id, menu: clipboardMenu, symbol: "doc.on.clipboard", help: "Clipboard actions")
+            item.visibilityPriority = .standard
+            return item
+        }
+        if id == Self.screenshotItem, onScreenshot != nil {
+            let item = toolbarButton(id, label: "Screenshot", symbol: "camera", action: #selector(takeScreenshot))
+            item.visibilityPriority = .standard
+            return item
+        }
         if id == Self.keyboardItem, let keyboard {
             let modeText = keyboard.modeBadge()
             let item = toolbarMenu(id, menu: keyboardMenu, symbol: "keyboard", help: "\(modeText)\n\(keyboard.help())")
             item.label = modeText
+            item.visibilityPriority = .low
             return item
         }
         if id == Self.pinItem {
             let pinned = unpinnedLevel != nil
-            return toolbarButton(id, label: pinned ? "Stop Keeping on Top" : "Keep on Top",
-                                 symbol: pinned ? "pin.fill" : "pin", action: #selector(togglePin))
+            let item = toolbarButton(id, label: pinned ? "Stop Keeping on Top" : "Keep on Top",
+                                     symbol: pinned ? "pin.fill" : "pin", action: #selector(togglePin))
+            item.visibilityPriority = .low
+            return item
         }
         if id == Self.screenItem, setScreenPower != nil {
-            return toolbarMenu(id, menu: screenMenu, symbol: "display", help: "Ask Android to turn its screen off or on while mirroring.")
+            let item = toolbarMenu(id, menu: screenMenu, symbol: "display", help: "Turn Android screen off or on while mirroring.")
+            item.visibilityPriority = .low
+            return item
         }
         guard let action = navigationItems.first(where: { $0.identifier == id }) else { return nil }
-        let symbol = action == .frame && showFrame ? "iphone.radiowaves.left.and.right" : action.symbol
-        let item = toolbarButton(id, label: action.label, symbol: symbol, action: #selector(performNavigation(_:)))
-        if action == .frame {
-            item.toolTip = showFrame ? "Hide Phone Frame" : "Show Phone Frame"
-            item.visibilityPriority = .low
-        }
+        let item = toolbarButton(id, label: action.label, symbol: action.symbol, action: #selector(performNavigation(_:)))
+        item.visibilityPriority = action == .rotate ? .standard : .high
         item.menuFormRepresentation = navigationMenuItem(action)
         return item
     }
@@ -342,6 +303,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         switch menu {
         case controlsMenu: populateControlsMenu(menu)
         case keyboardMenu: populateKeyboardMenu(menu)
+        case clipboardMenu: populateClipboardMenu(menu)
         case screenMenu: populateScreenMenu(menu)
         default: break
         }
@@ -355,11 +317,22 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
 
     private func populateControlsMenu(_ menu: NSMenu) {
         for item in navigationItems { menu.addItem(navigationMenuItem(item)) }
-        menu.addItem(.separator())
-        for (label, control) in ChassisView.sideControls where supportedControls.contains(control) {
+        if !navigationItems.isEmpty { menu.addItem(.separator()) }
+        for (label, control) in Self.sideControls where supportedControls.contains(control) {
             let item = menuAction(label, action: #selector(sendSideButton(_:)))
             item.representedObject = control.rawValue
             menu.addItem(item)
+        }
+        if onScreenshot != nil {
+            menu.addItem(menuAction("Save Screenshot…", action: #selector(takeScreenshot)))
+        }
+        if onClipboard != nil {
+            let clipSubmenu = NSMenu(title: "Clipboard")
+            populateClipboardMenu(clipSubmenu)
+            let clipItem = NSMenuItem()
+            clipItem.title = clipSubmenu.title
+            clipItem.submenu = clipSubmenu
+            menu.addItem(clipItem)
         }
         if setScreenPower != nil {
             let screenMenu = NSMenu(title: "Phone Screen")
@@ -383,6 +356,11 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         let close = menuAction("Close Mirror Window", action: #selector(closeMirror))
         close.keyEquivalent = "w"
         menu.addItem(close)
+    }
+
+    private func populateClipboardMenu(_ menu: NSMenu) {
+        menu.addItem(menuAction("Copy Mac Text to Phone", action: #selector(copyMacText)))
+        menu.addItem(menuAction("Copy Mac Image to Phone", action: #selector(copyMacImage)))
     }
 
     private func populateKeyboardMenu(_ menu: NSMenu) {
@@ -425,9 +403,6 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(performNavigationMenuItem(_:)), item.representedObject as? String == NavigationItem.frame.rawValue {
-            item.state = showFrame ? .on : .off
-        }
         if item.action == #selector(togglePin) { item.state = unpinnedLevel == nil ? .off : .on }
         return true
     }
@@ -439,8 +414,10 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     }
 
     @objc private func useADB() { switchToADB?() }
-
     @objc private func closeMirror() { window?.performClose(nil) }
+    @objc private func takeScreenshot() { onScreenshot?() }
+    @objc private func copyMacText() { onClipboard?(.copyMacText) }
+    @objc private func copyMacImage() { onClipboard?(.copyMacImage) }
 
     @objc private func showMacTextInput() {
         guard let window, let keyboard else { return }
@@ -490,28 +467,15 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     }
 
     @objc private func performNavigationMenuItem(_ item: NSMenuItem) {
-        if let name = item.representedObject as? String, let action = NavigationItem(rawValue: name) { perform(action) }
+        if let name = item.representedObject as? String, let action = NavigationItem(rawValue: name) { send(action.action) }
     }
 
     @objc private func performNavigation(_ item: NSToolbarItem) {
-        if let action = NavigationItem.allCases.first(where: { $0.identifier == item.itemIdentifier }) { perform(action) }
+        if let action = NavigationItem.allCases.first(where: { $0.identifier == item.itemIdentifier }) { send(action.action) }
     }
 
     @objc private func sendSideButton(_ item: NSMenuItem) {
         if let rawValue = item.representedObject as? String, let control = PhoneControl(rawValue: rawValue) { send(control) }
-    }
-
-    private func perform(_ item: NavigationItem) {
-        if let action = item.action { send(action) }
-        else {
-            showFrame.toggle()
-            applyFrame()
-            let toolbarItem = window?.toolbar?.items.first { $0.itemIdentifier == item.identifier }
-            let label = showFrame ? "Hide Phone Frame" : "Show Phone Frame"
-            toolbarItem?.toolTip = label
-            toolbarItem?.image = NSImage(systemSymbolName: showFrame ? "iphone.radiowaves.left.and.right" : item.symbol,
-                                         accessibilityDescription: label)
-        }
     }
 
     private func send(_ command: PhoneControl) {

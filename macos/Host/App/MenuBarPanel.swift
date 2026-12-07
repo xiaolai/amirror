@@ -132,6 +132,7 @@ struct MenuBarPanel: View {
 
         return HStack(spacing: MirrorMetrics.menuBarRowSpacing) {
             Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
+                .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(reconnecting ? Color.secondary : Color.accentColor)
             VStack(alignment: .leading) {
                 Text(name)
@@ -148,19 +149,24 @@ struct MenuBarPanel: View {
                 Button("Retry") { sessions.retryReconnect(device.id) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                Button("Cancel") { sessions.stop(device.id) }
+                Button("Cancel", role: .cancel) { sessions.stop(device.id) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+            } else if active {
+                Button("Show") {
+                    sessions.showOrStart(device)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             } else {
-                Button(active ? "Show" : "Mirror") {
+                Button("Mirror") {
                     sessions.showOrStart(device)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
         }
-        .padding(MirrorMetrics.menuBarRowPadding)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: MirrorMetrics.menuBarRowRadius, style: .continuous))
+        .padding(.vertical, MirrorMetrics.labelSpacing)
     }
 
     private var issuesSection: some View {
@@ -170,6 +176,7 @@ struct MenuBarPanel: View {
                     HStack(alignment: .top, spacing: MirrorMetrics.menuBarRowSpacing) {
                         Label("\(issue.device.name): \(issue.message)", systemImage: "exclamationmark.triangle")
                             .font(.caption)
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Dismiss") { sessions.dismissIssue(issue.id) }
@@ -184,21 +191,18 @@ struct MenuBarPanel: View {
                         .controlSize(.mini)
                     }
                 }
-                .padding(MirrorMetrics.menuBarRowPadding)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: MirrorMetrics.menuBarRowRadius, style: .continuous))
             }
             if let clipboardIssue = catalog.clipboardIssue {
                 HStack(alignment: .top, spacing: MirrorMetrics.menuBarRowSpacing) {
                     Label(clipboardIssue, systemImage: "exclamationmark.triangle")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Dismiss") { catalog.clipboardIssue = nil }
                         .buttonStyle(.borderless)
                         .controlSize(.mini)
                 }
-                .padding(MirrorMetrics.menuBarRowPadding)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: MirrorMetrics.menuBarRowRadius, style: .continuous))
             }
         }
     }
@@ -215,6 +219,13 @@ struct MenuBarPanel: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
                 Spacer()
             }
 

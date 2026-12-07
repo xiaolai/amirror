@@ -19,8 +19,6 @@ trap 'rm -rf "$stage"' EXIT
 bundle="$stage/amirror.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
 resources=macos/Resources
-focus=macos/Host/Mirroring/WindowFocus
-chrome=macos/ViewerChrome
 shared=macos/Shared
 sparkle="$(bash packaging/sparkle-distribution.sh)"
 framework="$bundle/Contents/Frameworks/Sparkle.framework"
@@ -29,18 +27,11 @@ cp "$resources/Info.plist" "$bundle/Contents/"
 cp "$resources/send-text.pl" "$bundle/Contents/Resources/"
 for arch in arm64 x86_64; do
   target="$arch-apple-macos14.0"
-  xcrun clang -target "$target" -O2 -c "$focus.c" -o "$stage/WindowFocus-$arch.o"
-  xcrun clang -target "$target" -O2 -c "$chrome/Bootstrap.c" -o "$stage/ChromeBootstrap-$arch.o"
-  xcrun swiftc -swift-version 6 -O -emit-library -target "$target" \
-    -Xlinker -install_name -Xlinker @rpath/libMirrorChrome.dylib \
-    "$chrome"/*.swift "$shared"/*.swift "$stage/ChromeBootstrap-$arch.o" -o "$stage/MirrorChrome-$arch.dylib"
-  xcrun swiftc -import-objc-header "$focus.h" "$stage/WindowFocus-$arch.o" \
-    -framework ApplicationServices -swift-version 6 -O -parse-as-library -target "$target" \
+  xcrun swiftc -swift-version 6 -O -parse-as-library -target "$target" \
     -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     macos/Host/*/*.swift "$shared"/*.swift -o "$stage/amirror-$arch"
 done
 xcrun lipo -create "$stage/amirror-arm64" "$stage/amirror-x86_64" -output "$bundle/Contents/MacOS/amirror"
-xcrun lipo -create "$stage/MirrorChrome-arm64.dylib" "$stage/MirrorChrome-x86_64.dylib" -output "$bundle/Contents/Frameworks/libMirrorChrome.dylib"
 packaging/third-party/package.sh "$bundle" "$stage/tools"
 cp "$sparkle/LICENSE" "$bundle/Contents/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
 android/build-helpers.sh "$bundle/Contents/Resources" "$stage/amirror-helper.apk"
@@ -53,9 +44,8 @@ if [[ -n "${ADB_MIRROR_SIGN_IDENTITY:-}" ]]; then
 fi
 # Keep the Google Developer ID signature already present on the upstream adb binary.
 codesign --verify --strict "$bundle/Contents/Helpers/adb"
-codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/libMirrorChrome.dylib"
 codesign "${sign_args[@]}" "$bundle/Contents/Helpers/scrcpy-hosted"
-codesign "${sign_args[@]}" --entitlements "$resources/Viewer.entitlements" "$bundle/Contents/Helpers/scrcpy"
+codesign "${sign_args[@]}" "$bundle/Contents/Helpers/scrcpy"
 
 # Sign the actual files in the versioned framework, from the inside out.
 sparkle_version="$framework/Versions/Current"

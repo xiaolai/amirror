@@ -15,11 +15,6 @@ enum MirrorTools {
     static var hostedScrcpyPath: String? { executable("scrcpy-hosted") }
     static var scrcpyPath: String? { executable("scrcpy") }
 
-    static var viewerChromePath: String? {
-        let path = Bundle.main.privateFrameworksURL?.appendingPathComponent("libMirrorChrome.dylib").path
-        return path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-    }
-
     static var environment: [String: String] {
         var environment = ProcessInfo.processInfo.environment
         if let adbPath { environment["ADB"] = adbPath }

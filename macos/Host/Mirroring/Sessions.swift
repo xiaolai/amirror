@@ -92,6 +92,8 @@ final class MirrorSessions {
     }
     @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
     @ObservationIgnored var onProfileConfigured: ((MirrorDevice) -> Void)?
+    @ObservationIgnored var onScreenshotRequested: ((MirrorDevice, Int) -> Void)?
+    @ObservationIgnored var onClipboardRequested: ((MirrorDevice, ViewerController.ClipboardAction) -> Void)?
     @ObservationIgnored private var processes: [String: Process] = [:] {
         didSet { viewerProcessesChanged?() }
     }
@@ -282,8 +284,15 @@ final class MirrorSessions {
                             preferredWidth = geometry.windowWidth(available: usable, savedScale: stored).map { CGFloat($0) }
                         }
                     }
+                    let screenshotAction: (() -> Void)? = self?.onScreenshotRequested.map { handler in
+                        { handler(device, display) }
+                    }
+                    let clipboardAction: ((ViewerController.ClipboardAction) -> Void)? = self?.onClipboardRequested.map { handler in
+                        { action in handler(device, action) }
+                    }
                     window.installADB(device: device, displayID: display, profile: profile, controls: controls, input: input,
-                                      feedback: feedback, foldScale: foldScale, preferredWidth: preferredWidth)
+                                      feedback: feedback, foldScale: foldScale, preferredWidth: preferredWidth,
+                                      onScreenshot: screenshotAction, onClipboard: clipboardAction)
                 }
                 if !replacingHelper { installADB() }
                 if created { window.show() }

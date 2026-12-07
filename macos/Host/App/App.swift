@@ -1,7 +1,8 @@
 import Accessibility
 import AppKit
-import SwiftUI
 import Observation
+import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -20,7 +21,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         canUseHomebrew: { [weak self] in self?.canUseHomebrewUpdate == true },
         terminateForHomebrew: { [weak self] in self?.quitForUpdate(reopening: $0) ?? false }
     )
-    private var polling: Task<Void, Never>?
+    private var deviceTracker: ADBDeviceTracker?
+    private var reconcileTask: Task<Void, Never>?
     private var confirmingQuit = false
     private var isSystemPoweringOff = false
     private var requestedUpdateQuit = false
@@ -60,6 +62,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             UniversalClipboardHub.shared.syncDevices(self.catalog.devices)
         }
+        sessions.onScreenshotRequested = { [weak self] device, display in
+            self?.saveScreenshotFromToolbar(device: device, display: display)
+        }
+        sessions.onClipboardRequested = { [weak self] device, action in
+            self?.performToolbarClipboardAction(device: device, action: action)
+        }
         castSession.onClipboardConnected = { id, name, send in
             UniversalClipboardHub.shared.attachHelper(deviceID: id, deviceName: name, send: send)
         }
@@ -70,11 +78,79 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             UniversalClipboardHub.shared.receiveHelperClipboard(packet, from: id, deviceName: name)
         }
         updates.start()
-        polling = Task {
+
+        // Event-driven `adb track-devices` for instant USB hotplug and near-zero idle CPU.
+        let tracker = ADBDeviceTracker { [weak self] in
+            await self?.refreshDevicesAndBridges()
+        }
+        deviceTracker = tracker
+        tracker.start()
+
+        // Initial scan + low-frequency reconciliation fallback (30s) for wireless/multi-server edge cases.
+        reconcileTask = Task { [weak self] in
             while !Task.isCancelled {
-                await catalog.refresh()
-                notificationBridge.updateDevices(catalog.scanError == nil ? catalog.devices : [])
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                await self?.refreshDevicesAndBridges()
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+    }
+
+    private func refreshDevicesAndBridges() async {
+        await catalog.refresh()
+        notificationBridge.updateDevices(catalog.scanError == nil ? catalog.devices : [])
+    }
+
+    private func saveScreenshotFromToolbar(device: MirrorDevice, display: Int) {
+        Task { @MainActor in
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.allowedContentTypes = [.png]
+            panel.prompt = "Save"
+            let name = device.name.components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: "-")
+            let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
+            panel.nameFieldStringValue = "\(name) \(stamp).png"
+            let hostWindow = NSApp.keyWindow ?? NSApp.mainWindow
+            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+                if let hostWindow, hostWindow.isVisible, hostWindow.attachedSheet == nil {
+                    panel.beginSheetModal(for: hostWindow) { continuation.resume(returning: $0) }
+                } else {
+                    panel.begin { continuation.resume(returning: $0) }
+                }
+            }
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try await MirrorCapture.screenshot(device, display: display, to: url)
+            } catch {
+                sessions.report("Couldn’t save screenshot. \(error.localizedDescription)", for: device)
+            }
+        }
+    }
+
+    private func performToolbarClipboardAction(device: MirrorDevice, action: ViewerController.ClipboardAction) {
+        Task { @MainActor in
+            switch action {
+            case .copyMacText:
+                guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+                    sessions.report("Copy text on your Mac first.", for: device)
+                    return
+                }
+                do {
+                    try await PhoneClipboard.send(text, to: device, paste: false)
+                } catch {
+                    sessions.report(error.localizedDescription, for: device)
+                }
+            case .copyMacImage:
+                let target = ImageClipboard.Target(
+                    adbPath: DeviceDiscovery.adbPath,
+                    serial: device.serial,
+                    port: device.port,
+                    hardwareSerial: device.hardwareSerial
+                )
+                do {
+                    try await ImageClipboard.copy(to: target)
+                } catch {
+                    sessions.report(error.localizedDescription, for: device)
+                }
             }
         }
     }
@@ -303,7 +379,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func shutdown() -> [RecordingSaveFailure] {
         updates.stop()
-        polling?.cancel()
+        reconcileTask?.cancel()
+        deviceTracker?.stop()
         UniversalClipboardHub.shared.shutdown()
         notificationBridge.shutdown()
         castSession.stop()
@@ -392,6 +469,14 @@ struct AmirrorApp: App {
                 .environment(\.castSession, delegate.castSession)
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            let clipboard = UniversalClipboardHub.shared
+            let clipboardSummary: String? = clipboard.activeDeviceCount > 0
+                ? (clipboard.lastSyncSummary ?? "Universal Clipboard · \(clipboard.activeDeviceCount) active")
+                : nil
+            AppSettingsView(updates: delegate.updates, clipboardStatus: clipboardSummary)
+        }
     }
 }
 

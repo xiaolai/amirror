@@ -64,10 +64,21 @@ struct MirrorTransition {
 }
 
 private final class MirrorVideoLayerView: NSView {
+    var roundedCorners = true {
+        didSet {
+            layer?.cornerRadius = roundedCorners ? MirrorMetrics.videoCornerRadius : 0
+            layer?.maskedCorners = roundedCorners ? [.layerMinXMinYCorner, .layerMaxXMinYCorner] : []
+            layer?.masksToBounds = roundedCorners
+        }
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.contentsGravity = .resizeAspect
+        layer?.cornerRadius = MirrorMetrics.videoCornerRadius
+        layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer?.masksToBounds = true
     }
 
     required init?(coder: NSCoder) { nil }
@@ -75,12 +86,60 @@ private final class MirrorVideoLayerView: NSView {
 }
 
 private struct MirrorHUDCardSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: MirrorMetrics.hudCornerRadius, style: .continuous)
-        if #available(macOS 26, *) {
+        if reduceTransparency {
+            content.background(.regularMaterial, in: shape)
+        } else if #available(macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+private struct MirrorGlassButtonModifier: ViewModifier {
+    let prominent: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            if prominent {
+                content.buttonStyle(.borderedProminent)
+            } else {
+                content.buttonStyle(.bordered)
+            }
+        } else if #available(macOS 26, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                content.buttonStyle(.borderedProminent)
+            } else {
+                content.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+private struct MirrorGlassActionContainer<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if reduceTransparency {
+            content()
+        } else if #available(macOS 26, *) {
+            GlassEffectContainer(spacing: MirrorMetrics.hudButtonSpacing) {
+                content()
+            }
+        } else {
+            content()
         }
     }
 }
@@ -107,37 +166,39 @@ private struct MirrorTransitionHUD: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if transition.onRetry != nil || transition.onCancel != nil {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: MirrorMetrics.hudButtonSpacing) {
-                            if let onCancel = transition.onCancel {
-                                Button(action: onCancel) {
-                                    Text(transition.cancelTitle ?? "Cancel")
-                                        .fixedSize()
+                    MirrorGlassActionContainer {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: MirrorMetrics.hudButtonSpacing) {
+                                if let onCancel = transition.onCancel {
+                                    Button(role: .cancel, action: onCancel) {
+                                        Text(transition.cancelTitle ?? "Cancel")
+                                            .fixedSize()
+                                    }
+                                    .modifier(MirrorGlassButtonModifier(prominent: false))
                                 }
-                                .buttonStyle(.bordered)
+                                if let onRetry = transition.onRetry {
+                                    Button(action: onRetry) {
+                                        Text(transition.retryTitle ?? "Retry")
+                                            .fixedSize()
+                                    }
+                                    .modifier(MirrorGlassButtonModifier(prominent: true))
+                                }
                             }
-                            if let onRetry = transition.onRetry {
-                                Button(action: onRetry) {
-                                    Text(transition.retryTitle ?? "Retry")
-                                        .fixedSize()
+                            VStack(spacing: MirrorMetrics.hudButtonSpacing) {
+                                if let onRetry = transition.onRetry {
+                                    Button(action: onRetry) {
+                                        Text(transition.retryTitle ?? "Retry")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .modifier(MirrorGlassButtonModifier(prominent: true))
                                 }
-                                .buttonStyle(.borderedProminent)
-                            }
-                        }
-                        VStack(spacing: MirrorMetrics.hudButtonSpacing) {
-                            if let onRetry = transition.onRetry {
-                                Button(action: onRetry) {
-                                    Text(transition.retryTitle ?? "Retry")
-                                        .frame(maxWidth: .infinity)
+                                if let onCancel = transition.onCancel {
+                                    Button(role: .cancel, action: onCancel) {
+                                        Text(transition.cancelTitle ?? "Cancel")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .modifier(MirrorGlassButtonModifier(prominent: false))
                                 }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            if let onCancel = transition.onCancel {
-                                Button(action: onCancel) {
-                                    Text(transition.cancelTitle ?? "Cancel")
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -167,9 +228,13 @@ struct MirrorStatusBadge {
 }
 
 private struct MirrorStatusBadgeSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: MirrorMetrics.badgeCornerRadius, style: .continuous)
-        if #available(macOS 26, *) {
+        if reduceTransparency {
+            content.background(.regularMaterial, in: shape)
+        } else if #available(macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content.background(.regularMaterial, in: shape)
@@ -187,7 +252,7 @@ private struct MirrorStatusBadgeView: View {
                     .font(.caption.weight(.medium))
                 if let actionTitle = badge.actionTitle, let onAction = badge.onAction {
                     Button(actionTitle, action: onAction)
-                        .buttonStyle(.bordered)
+                        .modifier(MirrorGlassButtonModifier(prominent: false))
                         .controlSize(.mini)
                 }
             }
@@ -205,6 +270,11 @@ final class MirrorDisplayView: NSView {
     private let hudHost = NSHostingView(rootView: MirrorTransitionHUD(transition: nil))
     private let badgeHost = NSHostingView(rootView: MirrorStatusBadgeView(badge: nil))
     private var start: (gesture: CastPoint, view: CGPoint)?
+    var roundedCorners: Bool {
+        get { videoView.roundedCorners }
+        set { videoView.roundedCorners = newValue }
+    }
+
     var gesture: ((CastGesture, CastPoint, CastPoint) -> Void)?
     var mouse: ((NSEvent, CGPoint?) -> Void)?
     var onEscape: (() -> Void)?

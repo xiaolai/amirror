@@ -18,7 +18,6 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Shared/ViewerFeedback.swift \
   macos/Shared/ViewerController.swift \
   macos/Shared/AndroidControls.swift \
-  macos/Shared/Chassis.swift \
   macos/Shared/MacTextInput.swift \
   tests/macos/Phase1Smoke.swift \
   -o "$stage/Phase1Smoke"
@@ -35,7 +34,6 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Devices/Connect.swift \
   macos/Host/Devices/ConnectMetrics.swift \
   macos/Host/Devices/ConnectWireless.swift \
-  macos/Host/Devices/DeviceCardBorders.swift \
   macos/Host/Devices/DeviceCatalog.swift \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/HostedADBInput.swift \
