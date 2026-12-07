@@ -65,8 +65,9 @@ struct Phase1VisualSmoke {
         castSession.stop()
         connectWindow.orderOut(nil)
 
-        // 2. Actionable .window MenuBarPanel
-        let menuRoot = MenuBarPanel(sessions: sessions, catalog: catalog, updates: updates, quit: {})
+        // 2. Actionable .window MenuBarPanel (with Universal Clipboard status indicator)
+        let menuRoot = MenuBarPanel(sessions: sessions, catalog: catalog, updates: updates,
+                                    clipboardStatus: "Universal Clipboard · 2 active", quit: {})
             .environment(\.castSession, castSession)
         let menuHosting = NSHostingView(rootView: menuRoot)
         let menuSize = menuHosting.fittingSize

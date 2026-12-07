@@ -179,6 +179,56 @@ enum ImageClipboard {
         try await transfers.publish(png, to: target, apk: apk)
     }
 
+    struct StagedImage: Sendable {
+        let token: String
+        let contentURI: String
+        let user: String
+        let digest: String
+    }
+
+    /// Stages PNG bytes via UploadProvider so a UID-2000 ClipboardAgent can attempt non-focus-stealing
+    /// IClipboard.setPrimaryClip first before falling back to PublishActivity.
+    static func stagePNG(_ png: Data, to target: Target, apk: URL? = nil) async throws -> StagedImage {
+        guard !png.isEmpty, png.count <= maxBytes else {
+            throw Failure("The Android clipboard PNG must be between 1 byte and 8 MiB.")
+        }
+        guard let digest = AndroidProviderTrust.digest(of: apk ?? bundledAPK) else { throw Failure(installRequired) }
+        let user = try await currentUser(target)
+        do {
+            guard try await status("protocol", user: user, digest: digest, target: target) == protocolVersion else {
+                throw Failure(installRequired)
+            }
+            let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+            let write = try await runTrusted(
+                ["content", "write", "--user", user, "--uri", "\(uploadURI)/\(token)/\(hash)"],
+                user: user, digest: digest, input: png, on: target
+            )
+            guard write.exitCode == 0,
+                  try await waitFor("ready", token: token, user: user, digest: digest, target: target) else {
+                throw Failure("Android could not stage the clipboard image.")
+            }
+            return StagedImage(
+                token: token,
+                contentURI: "content://mirror.clipboard.image.provider/\(token).png",
+                user: user,
+                digest: digest
+            )
+        } catch AndroidProviderTrust.Mismatch.unverified {
+            throw Failure(installRequired)
+        }
+    }
+
+    static func publishStagedViaActivity(_ staged: StagedImage, on target: Target) async throws {
+        let launch = try await runTrusted(["am", "start", "--user", staged.user,
+                                           "-n", "\(package)/.PublishActivity", "--es", "token", staged.token],
+                                          user: staged.user, digest: staged.digest, on: target)
+        guard launch.exitCode == 0,
+              try await waitFor("published", token: staged.token, user: staged.user, digest: staged.digest, target: target) else {
+            throw Failure("Android did not confirm the image on its clipboard. Unlock the device and try again.")
+        }
+    }
+
     private static func transfer(_ png: Data, to target: Target, apk: URL?) async throws -> String {
         guard !png.isEmpty, png.count <= maxBytes else {
             throw Failure("The Android clipboard PNG must be between 1 byte and 8 MiB.")

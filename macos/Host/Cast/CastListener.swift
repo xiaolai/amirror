@@ -41,6 +41,48 @@ struct CastCapabilities: Equatable, Sendable, Decodable {
     }
 }
 
+struct CastClipboardPacket: Equatable, Sendable {
+    enum Kind: UInt8, Sendable {
+        case text = 1
+        case imagePNG = 2
+    }
+
+    static let packetMagic: [UInt8] = [0x41, 0x4D, 0x43, 0x01] // "AMC\x01"
+    static let maxTextBytes = 262_130
+    static let maxImageBytes = 8 * 1024 * 1024
+
+    let kind: Kind
+    let payload: Data
+
+    var text: String? {
+        kind == .text ? String(data: payload, encoding: .utf8) : nil
+    }
+
+    static func decodePacket(_ data: Data) -> Self? {
+        guard data.count >= packetMagic.count + 2 else { return nil }
+        guard Array(data.prefix(packetMagic.count)) == packetMagic else { return nil }
+        guard let kind = Kind(rawValue: data[packetMagic.count]) else { return nil }
+        let payload = data.dropFirst(packetMagic.count + 1)
+        switch kind {
+        case .text:
+            guard (1...maxTextBytes).contains(payload.count) else { return nil }
+        case .imagePNG:
+            guard (1...maxImageBytes).contains(payload.count) else { return nil }
+        }
+        return Self(kind: kind, payload: Data(payload))
+    }
+
+    static func encodeOutgoingTextPacket(_ text: String) -> Data? {
+        let utf8 = Data(text.utf8)
+        guard (1...maxTextBytes).contains(utf8.count) else { return nil }
+        var packet = Data([6]) // action 6 = Mac -> Android Helper clipboard text
+        var length = UInt32(utf8.count).bigEndian
+        withUnsafeBytes(of: &length) { packet.append(contentsOf: $0) }
+        packet.append(utf8)
+        return packet
+    }
+}
+
 enum CastGesture: UInt8 {
     case tap = 1, drag, back, home, overview
 
@@ -66,6 +108,7 @@ final class CastListener: @unchecked Sendable {
         case pairing(String)
         case connected
         case status(CastCapabilities)
+        case clipboard(CastClipboardPacket)
         case frame(CGImage)
         case stopped(CastError)
     }
@@ -245,6 +288,12 @@ final class CastListener: @unchecked Sendable {
             if let status = CastCapabilities.decodePacket(data) {
                 self.timer?.schedule(deadline: .now() + .seconds(25))
                 self.events.yield(.status(status))
+                self.readFrameHeader(from: connection, id: id)
+                return
+            }
+            if let clip = CastClipboardPacket.decodePacket(data) {
+                self.timer?.schedule(deadline: .now() + .seconds(25))
+                self.events.yield(.clipboard(clip))
                 self.readFrameHeader(from: connection, id: id)
                 return
             }

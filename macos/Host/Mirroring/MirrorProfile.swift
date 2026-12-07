@@ -28,19 +28,71 @@ enum DeviceFrameStyle: String, Codable, CaseIterable {
     }
 }
 
+enum ClipboardSyncMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case textOnly
+    case textAndImages
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .textOnly: "Text Only"
+        case .textAndImages: "Text & Images"
+        }
+    }
+
+    var syncsText: Bool { self != .off }
+    var syncsImages: Bool { self == .textAndImages }
+}
+
 struct MirrorProfile: Codable, Equatable {
     var quality = VideoQuality.balanced
     var fps = 60
     var audio = true
     var display = -1
     var reconnect = true
+    private var clipboardMode: ClipboardSyncMode?
     private var syncClipboard: Bool?
+    var clipboardSyncMode: ClipboardSyncMode {
+        get {
+            if let clipboardMode { return clipboardMode }
+            if let syncClipboard { return syncClipboard ? .textOnly : .off }
+            return .textAndImages
+        }
+        set {
+            clipboardMode = newValue
+            syncClipboard = newValue != .off
+        }
+    }
     var sharedClipboard: Bool {
-        get { syncClipboard ?? true }
-        set { syncClipboard = newValue }
+        get { clipboardSyncMode != .off }
+        set {
+            if newValue {
+                if clipboardSyncMode == .off { clipboardSyncMode = .textOnly }
+            } else {
+                clipboardSyncMode = .off
+            }
+        }
     }
     private var frameStyle: DeviceFrameStyle?
     private var keepScreenAwake: Bool?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        quality = try container.decodeIfPresent(VideoQuality.self, forKey: .quality) ?? .balanced
+        fps = try container.decodeIfPresent(Int.self, forKey: .fps) ?? 60
+        audio = try container.decodeIfPresent(Bool.self, forKey: .audio) ?? true
+        display = try container.decodeIfPresent(Int.self, forKey: .display) ?? -1
+        reconnect = try container.decodeIfPresent(Bool.self, forKey: .reconnect) ?? true
+        clipboardMode = try container.decodeIfPresent(ClipboardSyncMode.self, forKey: .clipboardMode)
+        syncClipboard = try container.decodeIfPresent(Bool.self, forKey: .syncClipboard)
+        frameStyle = try container.decodeIfPresent(DeviceFrameStyle.self, forKey: .frameStyle)
+        keepScreenAwake = try container.decodeIfPresent(Bool.self, forKey: .keepScreenAwake)
+    }
 
     var keepsPhoneScreenAwake: Bool {
         get { keepScreenAwake ?? false }
@@ -59,8 +111,8 @@ struct MirrorProfile: Codable, Equatable {
     }
 
     var arguments: [String] {
-        var options = quality.arguments + ["--max-fps=\(fps)", "--display-id=\(max(0, display))"]
-        if !sharedClipboard { options.append("--no-clipboard-autosync") }
+        // UniversalClipboardHub owns clipboard sync; disable scrcpy's built-in autosync to avoid dual-sync races.
+        var options = quality.arguments + ["--max-fps=\(fps)", "--display-id=\(max(0, display))", "--no-clipboard-autosync"]
         if !audio { options.append("--no-audio") }
         if keepsPhoneScreenAwake {
             // scrcpy takes seconds and stores the Android timeout in signed 32-bit milliseconds.

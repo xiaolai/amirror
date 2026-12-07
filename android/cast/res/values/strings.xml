@@ -35,5 +35,6 @@
     <string name="pairing_rejected">The Mac didn’t accept this pairing code. It may have expired or belong to a different device.</string>
     <string name="connection_ended">Screen sharing ended. Scan a new QR code to share again.</string>
     <string name="notification_channel">Screen sharing</string>
+    <string name="send_clipboard">Send Clipboard to Mac</string>
     <string name="stop">Stop sharing</string>
 </resources>

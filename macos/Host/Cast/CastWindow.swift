@@ -210,6 +210,10 @@ final class CastSession {
     @ObservationIgnored private var consumer: Task<Void, Never>?
     @ObservationIgnored private weak var pairingWindow: NSWindow?
     @ObservationIgnored private var viewer: MirrorWindow?
+    @ObservationIgnored private var clipboardDeviceID: String?
+    @ObservationIgnored var onClipboardConnected: ((String, String, @escaping (Data) -> Void) -> Void)?
+    @ObservationIgnored var onClipboardDisconnected: ((String) -> Void)?
+    @ObservationIgnored var onClipboardReceived: ((CastClipboardPacket, String, String) -> Void)?
 
     init(sessions: MirrorSessions) { self.sessions = sessions }
 
@@ -284,6 +288,10 @@ final class CastSession {
         let previousViewer = viewer
         let previousTarget = sessionTarget
         let previousToken = pairingToken
+        if let clipID = clipboardDeviceID {
+            clipboardDeviceID = nil
+            onClipboardDisconnected?(clipID)
+        }
         viewer = nil
         sessionTarget = nil
         pairingToken = nil
@@ -327,6 +335,10 @@ final class CastSession {
             waitingForScreen = true
         case .status(let status):
             handleStatus(status)
+        case .clipboard(let packet):
+            let id = clipboardDeviceID ?? sessionTarget?.id ?? capabilities?.deviceId ?? "helper"
+            let name = capabilities?.deviceName.isEmpty == false ? capabilities!.deviceName : (sessionTarget?.name ?? "Android Phone")
+            onClipboardReceived?(packet, id, name)
         case .frame(let image):
             show(image)
         case .stopped(let error):
@@ -366,6 +378,15 @@ final class CastSession {
             return
         }
         capabilities = status
+        let clipID = sessionTarget?.id ?? (status.deviceId.isEmpty ? "helper" : "helper/\(status.deviceId)")
+        if clipboardDeviceID != clipID {
+            if let old = clipboardDeviceID { onClipboardDisconnected?(old) }
+            clipboardDeviceID = clipID
+            let name = status.deviceName.isEmpty ? (sessionTarget?.name ?? "Android Phone") : status.deviceName
+            onClipboardConnected?(clipID, name) { [weak self] packet in
+                self?.listener?.send(packet)
+            }
+        }
         if let viewer {
             if status.screenLocked {
                 viewer.showHelperLocked(onCancel: { [weak self] in self?.stop() })

@@ -52,6 +52,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             AccessibilityNotification.Announcement(message).post()
         }
         ClipboardShortcut.shared.restore()
+        UniversalClipboardHub.shared.start()
+        catalog.onDevicesUpdated = { devices in
+            UniversalClipboardHub.shared.syncDevices(devices)
+        }
+        sessions.onProfileConfigured = { [weak self] _ in
+            guard let self else { return }
+            UniversalClipboardHub.shared.syncDevices(self.catalog.devices)
+        }
+        castSession.onClipboardConnected = { id, name, send in
+            UniversalClipboardHub.shared.attachHelper(deviceID: id, deviceName: name, send: send)
+        }
+        castSession.onClipboardDisconnected = { id in
+            UniversalClipboardHub.shared.detachHelper(deviceID: id)
+        }
+        castSession.onClipboardReceived = { packet, id, name in
+            UniversalClipboardHub.shared.receiveHelperClipboard(packet, from: id, deviceName: name)
+        }
         updates.start()
         polling = Task {
             while !Task.isCancelled {
@@ -287,6 +304,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func shutdown() -> [RecordingSaveFailure] {
         updates.stop()
         polling?.cancel()
+        UniversalClipboardHub.shared.shutdown()
         notificationBridge.shutdown()
         castSession.stop()
         AndroidAppLauncher.shared.stopAll()
@@ -365,8 +383,12 @@ struct AmirrorApp: App {
         let hasFeedback = !delegate.sessions.issues.isEmpty || delegate.catalog.clipboardIssue != nil
         MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
                      systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
+            let clipboard = UniversalClipboardHub.shared
+            let clipboardSummary: String? = clipboard.activeDeviceCount > 0
+                ? (clipboard.lastSyncSummary ?? "Universal Clipboard · \(clipboard.activeDeviceCount) active")
+                : nil
             MenuBarPanel(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
-                         quit: delegate.requestQuit)
+                         clipboardStatus: clipboardSummary, quit: delegate.requestQuit)
                 .environment(\.castSession, delegate.castSession)
         }
         .menuBarExtraStyle(.window)

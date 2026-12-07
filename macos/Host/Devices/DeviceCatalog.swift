@@ -9,6 +9,7 @@ final class DeviceCatalog {
     var scanError: String?
     var clipboardIssue: String?
     var presentConnectSheet = false
+    @ObservationIgnored var onDevicesUpdated: (([MirrorDevice]) -> Void)?
     private(set) var cardBorders = DeviceCardBorders()
     private let sessions: MirrorSessions
 
@@ -38,10 +39,12 @@ final class DeviceCatalog {
             cardBorders.assign(to: updated.map(\.id) + sessions.waitingDevices.map(\.id), using: &random)
             devices = updated
             sessions.sync(updated)
+            onDevicesUpdated?(updated)
             scanError = nil
         } catch {
             if !Task.isCancelled {
                 sessions.updateADBDiscovery([])
+                onDevicesUpdated?([])
                 scanError = error.localizedDescription
             }
         }

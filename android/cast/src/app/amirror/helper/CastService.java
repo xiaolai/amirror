@@ -8,24 +8,32 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.PowerManager;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -41,6 +49,7 @@ public final class CastService extends Service {
     static final String PAIRING = "pairing";
     static final String CONTROLS = "controls";
     private static final String STOP = "app.amirror.helper.STOP";
+    static final String SEND_CLIPBOARD = "app.amirror.helper.SEND_CLIPBOARD";
     private static final String CHANNEL = "screen-sharing";
     private static final int NOTIFICATION_ID = 1;
     private static final long HEARTBEAT_INTERVAL_MS = 5_000;
@@ -98,6 +107,12 @@ public final class CastService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int start) {
+        if (intent != null && SEND_CLIPBOARD.equals(intent.getAction())) {
+            if (session != null) {
+                enqueueCurrentClipboard(session);
+            }
+            return START_NOT_STICKY;
+        }
         if (intent != null && STOP.equals(intent.getAction())) {
             if (session != null) {
                 finish(session, R.string.connection_ended);
@@ -146,6 +161,8 @@ public final class CastService extends Service {
                 new Intent(this, MainActivity.class), flags);
         PendingIntent stop = PendingIntent.getService(this, 1,
                 new Intent(this, CastService.class).setAction(STOP), flags);
+        PendingIntent sendClip = PendingIntent.getService(this, 2,
+                new Intent(this, CastService.class).setAction(SEND_CLIPBOARD), flags);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.helper_mark)
                 .setContentTitle(getString(R.string.app_name))
@@ -155,8 +172,67 @@ public final class CastService extends Service {
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(
+                        (android.graphics.drawable.Icon) null, getString(R.string.send_clipboard), sendClip).build())
+                .addAction(new Notification.Action.Builder(
                         (android.graphics.drawable.Icon) null, getString(R.string.stop), stop).build())
                 .build();
+    }
+
+    private void enqueueCurrentClipboard(Session activeSession) {
+        try {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null || !clipboard.hasPrimaryClip()) {
+                return;
+            }
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return;
+            }
+            ClipDescription desc = clip.getDescription();
+            PersistableBundle extras = desc == null ? null : desc.getExtras();
+            boolean isSensitive = extras != null
+                    && extras.getBoolean(ClipboardPacket.EXTRA_IS_SENSITIVE, false);
+            if (isSensitive) {
+                return;
+            }
+            ClipData.Item item = clip.getItemAt(0);
+            CharSequence text = item.getText();
+            if (text != null && text.length() > 0) {
+                ClipboardPacket packet = ClipboardPacket.forText(text.toString(), false);
+                if (packet != null) {
+                    activeSession.queueClipboard(packet);
+                }
+                return;
+            }
+            Uri uri = item.getUri();
+            if (uri != null && "content".equals(uri.getScheme())) {
+                String mime = getContentResolver().getType(uri);
+                if (mime != null && mime.toLowerCase().startsWith("image/")) {
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) {
+                            return;
+                        }
+                        ByteArrayOutputStream buf = new ByteArrayOutputStream(32 * 1024);
+                        byte[] chunk = new byte[16 * 1024];
+                        int total = 0;
+                        int n;
+                        while ((n = in.read(chunk)) > 0) {
+                            total += n;
+                            if (total > ClipboardPacket.MAX_IMAGE_BYTES) {
+                                return;
+                            }
+                            buf.write(chunk, 0, n);
+                        }
+                        ClipboardPacket packet = ClipboardPacket.forImage(buf.toByteArray(), false);
+                        if (packet != null) {
+                            activeSession.queueClipboard(packet);
+                        }
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Skip unreadable or background-restricted clipboard reads cleanly.
+        }
     }
 
     private void finish(Session closing, int status) {
@@ -199,6 +275,7 @@ public final class CastService extends Service {
         private final AtomicBoolean statusDirty = new AtomicBoolean(true);
         private final AtomicLong frameSeq = new AtomicLong(0);
         private final ArrayBlockingQueue<FrameSource.Frame> queue = new ArrayBlockingQueue<>(1);
+        private final ArrayBlockingQueue<ClipboardPacket> clipboardQueue = new ArrayBlockingQueue<>(4);
         private volatile FrameSource.Frame presented;
 
         Session(Pairing pairing, MediaProjection projection, boolean controlsRequested,
@@ -214,6 +291,12 @@ public final class CastService extends Service {
             captureHandler = new Handler(captureThread.getLooper());
             frames = new FrameSource(CastService.this, projection, captureHandler,
                     this::offer, () -> main.post(() -> finish(this, R.string.connection_ended)));
+        }
+
+        void queueClipboard(ClipboardPacket packet) {
+            if (alive.get() && packet != null) {
+                clipboardQueue.offer(packet);
+            }
         }
 
         void setLocked(boolean locked) {
@@ -324,7 +407,15 @@ public final class CastService extends Service {
             boolean lastLocked = pausedForLock.get();
             long lastHeartbeat = System.currentTimeMillis();
             while (alive.get()) {
-                FrameSource.Frame frame = queue.poll(500, TimeUnit.MILLISECONDS);
+                ClipboardPacket clipPacket = clipboardQueue.poll();
+                while (clipPacket != null) {
+                    byte[] encoded = clipPacket.encode();
+                    out.writeInt(encoded.length);
+                    out.write(encoded);
+                    out.flush();
+                    clipPacket = clipboardQueue.poll();
+                }
+                FrameSource.Frame frame = queue.poll(250, TimeUnit.MILLISECONDS);
                 boolean locked = pausedForLock.get() || !canShare(CastService.this);
                 boolean controls = controlsActiveNow();
                 long now = System.currentTimeMillis();
@@ -351,6 +442,24 @@ public final class CastService extends Service {
             try {
                 while (alive.get()) {
                     int action = in.readUnsignedByte();
+                    if (action == 6) {
+                        int length = in.readInt();
+                        if (length <= 0 || length > ClipboardPacket.MAX_TEXT_BYTES) {
+                            return;
+                        }
+                        byte[] bytes = new byte[length];
+                        in.readFully(bytes);
+                        String text = new String(bytes, StandardCharsets.UTF_8);
+                        main.post(() -> {
+                            try {
+                                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                                if (clipboard != null) {
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("amirror", text));
+                                }
+                            } catch (RuntimeException ignored) { }
+                        });
+                        continue;
+                    }
                     int x0 = in.readInt();
                     int y0 = in.readInt();
                     int x1 = in.readInt();

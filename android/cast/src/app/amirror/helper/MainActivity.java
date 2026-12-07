@@ -115,8 +115,10 @@ public final class MainActivity extends Activity {
                 status = R.string.connected_view;
             }
             message(status, 16);
+            add(ScreenLayout.button(this, R.string.send_clipboard, v -> startService(
+                    new Intent(this, CastService.class).setAction(CastService.SEND_CLIPBOARD))), 16);
             add(ScreenLayout.button(this, R.string.stop, v -> stopService(
-                    new Intent(this, CastService.class))), 20);
+                    new Intent(this, CastService.class))), 12);
             return;
         }
         if (form.qr == null) {

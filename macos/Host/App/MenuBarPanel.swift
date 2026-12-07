@@ -6,6 +6,7 @@ struct MenuBarPanel: View {
     let sessions: MirrorSessions
     let catalog: DeviceCatalog
     let updates: AppUpdates
+    var clipboardStatus: String? = nil
     let quit: () -> Void
     @Environment(\.openWindow) private var openWindow
     @AppStorage(AppTerminationPreferences.keepRunningInMenuBarKey) private var keepRunningInMenuBar = false
@@ -18,6 +19,19 @@ struct MenuBarPanel: View {
             headerSection
             Divider()
             devicesSection
+
+            if let clipboardStatus {
+                HStack(spacing: MirrorMetrics.menuBarRowSpacing) {
+                    Image(systemName: "doc.on.clipboard")
+                        .foregroundStyle(.secondary)
+                    Text(clipboardStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, MirrorMetrics.menuBarRowPadding)
+            }
 
             if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
                 Divider()

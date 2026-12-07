@@ -141,9 +141,13 @@ private struct MirrorSettings: View {
                 Picker("Frame rate limit", selection: $profile.fps) {
                     ForEach([15, 30, 60, 90, 120], id: \.self) { Text("\($0) fps").tag($0) }
                 }
-                Toggle("Sync text clipboard with this Mac", isOn: $profile.sharedClipboard)
-                    .accessibilityLabel("Sync text clipboard with this Mac")
-                    .disabled(clipboardLocked)
+                Picker("Clipboard sync", selection: $profile.clipboardSyncMode) {
+                    ForEach(ClipboardSyncMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .accessibilityLabel("Clipboard sync")
+                .disabled(clipboardLocked)
                 if clipboardLocked {
                     Text("Close separate app windows and stop recording to change clipboard sync.").font(.callout)
                 }
@@ -183,7 +187,7 @@ private struct MirrorSettings: View {
     }
 
     private func apply() {
-        guard !clipboardLocked || saved.sharedClipboard == profile.sharedClipboard else {
+        guard !clipboardLocked || saved.clipboardSyncMode == profile.clipboardSyncMode else {
             applyIssue = "Close separate app windows and stop recording before applying the clipboard change."
             return
         }

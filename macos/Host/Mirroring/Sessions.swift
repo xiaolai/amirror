@@ -91,6 +91,7 @@ final class MirrorSessions {
         issues.removeAll { $0.id == id }
     }
     @ObservationIgnored var viewerProcessesChanged: (() -> Void)?
+    @ObservationIgnored var onProfileConfigured: ((MirrorDevice) -> Void)?
     @ObservationIgnored private var processes: [String: Process] = [:] {
         didSet { viewerProcessesChanged?() }
     }
@@ -611,6 +612,7 @@ final class MirrorSessions {
         let previous = MirrorProfile.read(device.id)
         guard profile != previous else { return }
         profile.save(device.id)
+        onProfileConfigured?(device)
         if !profile.reconnect, recovery[device.id] != nil {
             if waitingDevices.contains(where: { $0.id == device.id }) { closeADBWindow(device.id) }
             cancelRecovery(device.id)

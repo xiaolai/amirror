@@ -160,9 +160,15 @@ enum MirrorTextRouting {
 @MainActor
 final class MirrorClipboardGuard {
     static let shared = MirrorClipboardGuard()
+    static let suppressEchoNotification = Notification.Name("amirror.clipboard.suppressEcho")
     private var restoreTask: Task<Void, Never>?
 
     func protectDuringPaste(transientText: String, pasteboard: NSPasteboard = .general) {
+        NotificationCenter.default.post(
+            name: Self.suppressEchoNotification,
+            object: nil,
+            userInfo: ["text": transientText]
+        )
         let previous = pasteboard.string(forType: .string)
         guard let previous, previous != transientText else { return }
         restoreTask?.cancel()
