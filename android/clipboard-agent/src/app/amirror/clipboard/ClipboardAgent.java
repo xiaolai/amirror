@@ -10,8 +10,11 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.IInterface;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.os.RemoteException;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -274,7 +277,25 @@ public final class ClipboardAgent {
     }
 
     private void registerPrimaryClipListener() throws Exception {
-        Class<?> listenerInterface = Class.forName("android.content.IOnPrimaryClipChangedListener");
+        final String descriptor = "android.content.IOnPrimaryClipChangedListener";
+        Class<?> listenerInterface = Class.forName(descriptor);
+        final Binder listenerBinder = new Binder() {
+            @Override
+            protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+                if (code == INTERFACE_TRANSACTION) {
+                    if (reply != null) {
+                        reply.writeString(descriptor);
+                    }
+                    return true;
+                }
+                if (code == FIRST_CALL_TRANSACTION) {
+                    data.enforceInterface(descriptor);
+                    onPrimaryClipChanged();
+                    return true;
+                }
+                return super.onTransact(code, data, reply, flags);
+            }
+        };
         Object proxy = Proxy.newProxyInstance(
                 listenerInterface.getClassLoader(),
                 new Class<?>[] {listenerInterface},
@@ -285,10 +306,13 @@ public final class ClipboardAgent {
                         return null;
                     }
                     if ("asBinder".equals(name)) {
-                        return new Binder();
+                        return listenerBinder;
                     }
                     return null;
                 });
+        if (proxy instanceof IInterface) {
+            listenerBinder.attachInterface((IInterface) proxy, descriptor);
+        }
         for (Method m : iClipboard.getClass().getMethods()) {
             if (!"addPrimaryClipChangedListener".equals(m.getName())) {
                 continue;

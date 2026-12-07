@@ -5,8 +5,8 @@ enum ConnectMetrics {
     static let qrMargin: CGFloat = 12
     static let minimumWidth: CGFloat = 420
     static let idealWidth: CGFloat = 500
-    static let minimumHeight: CGFloat = 520
-    static let idealHeight: CGFloat = 640
+    static let minimumHeight: CGFloat = 560
+    static let idealHeight: CGFloat = 700
     static let inset: CGFloat = 20
     static let paragraphGap: CGFloat = 10
     static let sectionGap: CGFloat = 14

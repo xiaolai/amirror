@@ -101,9 +101,16 @@ final class FrameSource {
     }
 
     void start() {
+        startWithExistingDisplay(null);
+    }
+
+    void startWithExistingDisplay(VirtualDisplay existing) {
         try {
             FrameGeometryState.Geometry initial = readDisplay();
             if (initial == null || !CastService.canShare(context)) {
+                if (existing != null) {
+                    existing.release();
+                }
                 stopped.run();
                 return;
             }
@@ -111,9 +118,15 @@ final class FrameSource {
             setImageReader(initial.width, initial.height);
             projection.registerCallback(projectionEvents, capture);
             displays.registerDisplayListener(displayEvents, capture);
-            display = projection.createVirtualDisplay("amirror screen", images.getWidth(), images.getHeight(),
-                    initial.density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    images.getSurface(), null, capture);
+            if (existing != null) {
+                display = existing;
+                display.resize(images.getWidth(), images.getHeight(), initial.density);
+                display.setSurface(images.getSurface());
+            } else {
+                display = projection.createVirtualDisplay("amirror screen", images.getWidth(), images.getHeight(),
+                        initial.density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        images.getSurface(), null, capture);
+            }
             if (display == null) {
                 stopped.run();
             }

@@ -306,22 +306,25 @@ final class CastListener: @unchecked Sendable {
             guard let self, self.active?.id == id else { return }
             guard !complete, error == nil, let data, data.count == length else { self.finish(.disconnected); return }
             if let status = CastCapabilities.decodePacket(data) {
-                self.timer?.schedule(deadline: .now() + .seconds(25))
+                if status.screenLocked {
+                    self.timer?.schedule(deadline: .now() + .seconds(25))
+                }
                 self.events.yield(.status(status))
                 self.readFrameHeader(from: connection, id: id)
                 return
             }
             if let clip = CastClipboardPacket.decodePacket(data) {
-                self.timer?.schedule(deadline: .now() + .seconds(25))
                 self.events.yield(.clipboard(clip))
                 self.readFrameHeader(from: connection, id: id)
                 return
             }
             if let video = CastVideoPacket.decodePacket(data) {
-                self.timer?.schedule(deadline: .now() + .seconds(25))
                 if let image = self.h264Decoder.decode(video) {
+                    self.timer?.schedule(deadline: .now() + .seconds(25))
                     self.hasFrame = true
                     self.events.yield(.frame(image))
+                } else if video.isConfig && !self.hasFrame {
+                    self.timer?.schedule(deadline: .now() + .seconds(25))
                 }
                 self.readFrameHeader(from: connection, id: id)
                 return

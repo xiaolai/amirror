@@ -120,6 +120,12 @@ sub write_message {
     }
 }
 
+sub is_clipboard_sensitive {
+    my $dump = eval { adb_command(3, 'shell', 'dumpsys', 'clipboard') };
+    return 0 unless defined $dump && length($dump);
+    return ($dump =~ /(?:IS_SENSITIVE|isSensitive)\s*=\s*true/i) ? 1 : 0;
+}
+
 sub read_clipboard {
     local $SIG{ALRM} = sub { die "Android did not return the clipboard.\n" };
     alarm 8;
@@ -233,7 +239,8 @@ my $ok = eval {
                 send_inject_text($value);
             } elsif ($kind eq 'P') {
                 with_clipboard_lock(sub {
-                    my $previous = eval { read_clipboard() };
+                    my $sensitive = eval { is_clipboard_sensitive() } || 0;
+                    my $previous = $sensitive ? undef : eval { read_clipboard() };
                     send_clipboard($value, $sequence++);
                     send_display_key(279);
                     if (defined $previous && length($previous) && $previous ne $value) {

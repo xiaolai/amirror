@@ -89,7 +89,9 @@ enum CastTrustStore {
     static func validateAndTrust(deviceID: String, name: String, targetADBDeviceID: String?,
                                  defaults: UserDefaults = .standard) -> BindingResult {
         let trimmedID = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else { return .allowed }
+        guard !trimmedID.isEmpty else {
+            return targetADBDeviceID == nil ? .allowed : .rejectedMismatch(existingName: nil)
+        }
         var list = devices(defaults: defaults)
 
         if let targetADBDeviceID {

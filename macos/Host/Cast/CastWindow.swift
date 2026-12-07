@@ -219,6 +219,7 @@ final class CastSession {
     private(set) var capabilities: CastCapabilities?
     @ObservationIgnored private var sessionTarget: MirrorDevice?
     @ObservationIgnored private var pairingToken: UUID?
+    @ObservationIgnored private var identityValidated = false
     @ObservationIgnored private weak var sessions: MirrorSessions?
     @ObservationIgnored private var listener: CastListener?
     @ObservationIgnored private var consumer: Task<Void, Never>?
@@ -274,7 +275,7 @@ final class CastSession {
             }
             reservation = token
         }
-        let (stream, continuation) = AsyncStream<CastListener.Event>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream<CastListener.Event>.makeStream(bufferingPolicy: .bufferingNewest(32))
         do {
             let listener = try CastListener(address: address, events: continuation)
             // Keep an existing mirror until the target is reserved and the listener is created.
@@ -309,6 +310,7 @@ final class CastSession {
         viewer = nil
         sessionTarget = nil
         pairingToken = nil
+        identityValidated = false
         listener?.stop()
         listener = nil
         consumer?.cancel()
@@ -350,10 +352,12 @@ final class CastSession {
         case .status(let status):
             handleStatus(status)
         case .clipboard(let packet):
+            guard identityValidated else { return }
             let id = clipboardDeviceID ?? sessionTarget?.id ?? capabilities?.deviceId ?? "helper"
             let name = capabilities?.deviceName.isEmpty == false ? capabilities!.deviceName : (sessionTarget?.name ?? "Android Phone")
             onClipboardReceived?(packet, id, name)
         case .frame(let image):
+            guard sessionTarget == nil || identityValidated else { return }
             show(image)
         case .stopped(let error):
             let hadViewer = viewer != nil
@@ -391,6 +395,7 @@ final class CastSession {
             }
             return
         }
+        identityValidated = true
         capabilities = status
         let clipID = sessionTarget?.id ?? (status.deviceId.isEmpty ? "helper" : "helper/\(status.deviceId)")
         if clipboardDeviceID != clipID {

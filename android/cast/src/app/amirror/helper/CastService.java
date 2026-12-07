@@ -145,7 +145,9 @@ public final class CastService extends Service {
                 throw new IllegalStateException("Invalid projection consent");
             }
             boolean controlsRequested = intent.getBooleanExtra(CONTROLS, false);
-            boolean preferH264 = DeviceIdentity.preferH264(this);
+            // H.264 hardware streaming is view-only; when remote controls are requested, use
+            // pixel-verified 25fps JPEG so ControlService inspects genuine rendered pixels.
+            boolean preferH264 = DeviceIdentity.preferH264(this) && !controlsRequested;
             Object controlGrant = controlsRequested ? ControlService.grant() : null;
             Session next = new Session(pairing, projection, controlsRequested, preferH264, controlGrant,
                     DeviceIdentity.deviceId(this), DeviceIdentity.deviceName());
@@ -311,14 +313,17 @@ public final class CastService extends Service {
                     : null;
         }
 
-        private void fallbackToJpeg() {
+        private void fallbackToJpeg(android.hardware.display.VirtualDisplay existingDisplay) {
             if (!alive.get() || !usingH264.compareAndSet(true, false)) {
+                if (existingDisplay != null) {
+                    existingDisplay.release();
+                }
                 return;
             }
             queue.clear();
             currentVideoCodec = "jpeg";
             statusDirty.set(true);
-            jpegSource.start();
+            jpegSource.startWithExistingDisplay(existingDisplay);
         }
 
         void queueClipboard(ClipboardPacket packet) {
@@ -332,6 +337,12 @@ public final class CastService extends Service {
                 if (locked) {
                     presented = null;
                     queue.clear();
+                } else {
+                    captureHandler.post(() -> {
+                        if (alive.get() && usingH264.get() && h264Source != null) {
+                            h264Source.requestSyncFrame();
+                        }
+                    });
                 }
                 statusDirty.set(true);
             }

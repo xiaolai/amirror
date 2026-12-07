@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
 import android.util.DisplayMetrics
@@ -27,7 +28,7 @@ internal class H264StreamSource(
     private val projection: MediaProjection,
     private val capture: Handler,
     private val output: Consumer<FrameSource.Frame?>,
-    private val onFallbackToJpeg: Runnable,
+    private val onFallbackToJpeg: Consumer<VirtualDisplay?>,
     private val stopped: Runnable,
 ) {
     private val displays: DisplayManager? = context.getSystemService(DisplayManager::class.java)
@@ -40,6 +41,7 @@ internal class H264StreamSource(
     private var closed = false
     private var fellBack = false
     private var hasEmittedConfig = false
+    private var cachedConfigPacket: ByteArray? = null
 
     private val projectionEvents = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -110,18 +112,15 @@ internal class H264StreamSource(
                 capture,
             )
             if (virtualDisplay == null) {
-                releaseEncoderAndDisplay(stopProjection = false)
                 triggerFallback()
                 false
             } else {
                 true
             }
         } catch (e: IOException) {
-            releaseEncoderAndDisplay(stopProjection = false)
             triggerFallback()
             false
         } catch (e: RuntimeException) {
-            releaseEncoderAndDisplay(stopProjection = false)
             triggerFallback()
             false
         }
@@ -133,17 +132,46 @@ internal class H264StreamSource(
         return state.isFrameCurrent(frame.version, frame.geometry, frame.hasMask, controls, fresh)
     }
 
+    fun requestSyncFrame() {
+        if (closed) return
+        val config = cachedConfigPacket
+        val geometry = state.currentGeometry()
+        if (config != null && geometry != null && state.isVisible() && CastService.canShare(context)) {
+            output.accept(
+                FrameSource.Frame(
+                    config,
+                    null,
+                    geometry,
+                    state.frameVersion(),
+                    SystemClock.uptimeMillis(),
+                ),
+            )
+        }
+        try {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            codec?.setParameters(params)
+        } catch (_: RuntimeException) {
+            // Encoder may be rebuilding.
+        }
+    }
+
     fun close(stopProjection: Boolean = true) {
         if (closed) return
         closed = true
-        releaseEncoderAndDisplay(stopProjection = stopProjection)
+        releaseEncoderAndDisplay(stopProjection = stopProjection, releaseDisplay = true)
     }
 
     private fun triggerFallback() {
         if (fellBack || closed) return
         fellBack = true
         closed = true
-        onFallbackToJpeg.run()
+        val existingDisplay = virtualDisplay
+        virtualDisplay = null
+        try { existingDisplay?.surface = null } catch (_: RuntimeException) { }
+        releaseEncoderAndDisplay(stopProjection = false, releaseDisplay = false)
+        onFallbackToJpeg.accept(existingDisplay)
     }
 
     private fun resize(newWidth: Int, newHeight: Int) {
@@ -166,10 +194,8 @@ internal class H264StreamSource(
             virtualDisplay?.resize(encodedWidth, encodedHeight, density)
             virtualDisplay?.surface = surface
         } catch (e: IOException) {
-            releaseEncoderAndDisplay(stopProjection = false)
             triggerFallback()
         } catch (e: RuntimeException) {
-            releaseEncoderAndDisplay(stopProjection = false)
             triggerFallback()
         }
     }
@@ -179,6 +205,7 @@ internal class H264StreamSource(
         encodedWidth = VideoPacket.roundToEven((sourceWidth * factor).toInt(), minSize = 64, maxSize = MAX_SIDE)
         encodedHeight = VideoPacket.roundToEven((sourceHeight * factor).toInt(), minSize = 64, maxSize = MAX_SIDE)
         hasEmittedConfig = false
+        cachedConfigPacket = null
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encodedWidth, encodedHeight).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -228,15 +255,15 @@ internal class H264StreamSource(
                                     size = info.size,
                                 )
                                 if (wire != null) {
-                                    val mask = if (state.controlsReadyForSample()) {
-                                        FrameGeometryState.PixelMask.fullScreen()
-                                    } else {
-                                        null
+                                    if ((flags and VideoPacket.FLAG_CONFIG) != 0) {
+                                        cachedConfigPacket = wire
                                     }
+                                    // Keep H.264 strictly view-only (null pixel mask) so ControlService never
+                                    // authorizes gestures on pixels that were not pixel-verified.
                                     output.accept(
                                         FrameSource.Frame(
                                             wire,
-                                            mask,
+                                            null,
                                             geometry,
                                             state.frameVersion(),
                                             SystemClock.uptimeMillis(),
@@ -255,7 +282,6 @@ internal class H264StreamSource(
 
             override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
                 if (mc === codec && !closed) {
-                    releaseEncoderAndDisplay(stopProjection = false)
                     triggerFallback()
                 }
             }
@@ -279,9 +305,11 @@ internal class H264StreamSource(
         inputSurface = null
     }
 
-    private fun releaseEncoderAndDisplay(stopProjection: Boolean) {
-        try { virtualDisplay?.release() } catch (_: RuntimeException) { }
-        virtualDisplay = null
+    private fun releaseEncoderAndDisplay(stopProjection: Boolean, releaseDisplay: Boolean) {
+        if (releaseDisplay) {
+            try { virtualDisplay?.release() } catch (_: RuntimeException) { }
+            virtualDisplay = null
+        }
         releaseEncoderOnly()
         try { displays?.unregisterDisplayListener(displayEvents) } catch (_: RuntimeException) { }
         try { projection.unregisterCallback(projectionEvents) } catch (_: RuntimeException) { }

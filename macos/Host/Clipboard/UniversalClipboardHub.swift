@@ -6,6 +6,12 @@ import Observation
 
 /// Persistent ADB UID-2000 clipboard agent bridge for a single online Android device.
 private final class ADBClipboardSession: @unchecked Sendable {
+    enum SendOutcome: Sendable {
+        case delivered
+        case failed
+        case cancelled
+    }
+
     let device: MirrorDevice
     let mode: ClipboardSyncMode
     private let onText: @MainActor (String) -> Void
@@ -18,7 +24,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
     private var remoteJar: String?
     private var stopped = false
     private var ready = false
-    private var ackContinuations: [CheckedContinuation<Bool, Never>] = []
+    private var ackContinuations: [CheckedContinuation<SendOutcome, Never>] = []
 
     init(device: MirrorDevice, mode: ClipboardSyncMode,
          onText: @escaping @MainActor (String) -> Void,
@@ -42,7 +48,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
             self.ready = false
             let pending = self.ackContinuations
             self.ackContinuations.removeAll()
-            for cont in pending { cont.resume(returning: false) }
+            for cont in pending { cont.resume(returning: .cancelled) }
             self.connection?.cancel()
             self.connection = nil
             if let process = self.process, process.isRunning {
@@ -63,28 +69,36 @@ private final class ADBClipboardSession: @unchecked Sendable {
         }
     }
 
-    func sendText(_ text: String) async -> Bool {
-        guard let packet = ADBClipboardWire.encode(.text, payload: Data(text.utf8)) else { return false }
+    func sendText(_ text: String) async -> SendOutcome {
+        guard let packet = ADBClipboardWire.encode(.text, payload: Data(text.utf8)) else { return .failed }
         return await sendFrameAwaitingAck(packet)
     }
 
-    func sendURI(_ uri: String) async -> Bool {
-        guard let packet = ADBClipboardWire.encode(.uriClip, payload: Data(uri.utf8)) else { return false }
+    func sendURI(_ uri: String) async -> SendOutcome {
+        guard let packet = ADBClipboardWire.encode(.uriClip, payload: Data(uri.utf8)) else { return .failed }
         return await sendFrameAwaitingAck(packet)
     }
 
-    private func sendFrameAwaitingAck(_ frame: Data) async -> Bool {
+    private func sendFrameAwaitingAck(_ frame: Data) async -> SendOutcome {
         await withCheckedContinuation { continuation in
             queue.async { [weak self] in
-                guard let self, !self.stopped, self.ready, let connection = self.connection else {
-                    continuation.resume(returning: false)
+                guard let self else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                if self.stopped {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                guard self.ready, let connection = self.connection else {
+                    continuation.resume(returning: .failed)
                     return
                 }
                 self.ackContinuations.append(continuation)
                 connection.send(content: frame, completion: .contentProcessed { [weak self] error in
                     guard let self, error != nil else { return }
                     if !self.ackContinuations.isEmpty {
-                        self.ackContinuations.removeFirst().resume(returning: false)
+                        self.ackContinuations.removeFirst().resume(returning: self.stopped ? .cancelled : .failed)
                     }
                 })
             }
@@ -203,7 +217,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
         case .ack:
             if !ackContinuations.isEmpty {
                 let ok = frame.payload.first == 1
-                ackContinuations.removeFirst().resume(returning: ok)
+                ackContinuations.removeFirst().resume(returning: ok ? .delivered : .failed)
             }
         case .text:
             if let text = String(data: frame.payload, encoding: .utf8), !text.isEmpty {
@@ -245,6 +259,9 @@ final class UniversalClipboardHub {
     @ObservationIgnored private var devicesByID: [String: MirrorDevice] = [:]
     @ObservationIgnored private var helperSinks: [String: (name: String, send: (Data) -> Void)] = [:]
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
+    @ObservationIgnored private var outgoingImageTask: Task<Void, Never>?
+    @ObservationIgnored private var incomingImageTask: Task<Void, Never>?
+    @ObservationIgnored private var lastIncomingRawImageSHA: String?
     @ObservationIgnored private var lastChangeCount: Int = NSPasteboard.general.changeCount
     @ObservationIgnored private var suppressObserver: NSObjectProtocol?
 
@@ -278,6 +295,11 @@ final class UniversalClipboardHub {
     func shutdown() {
         pollingTask?.cancel()
         pollingTask = nil
+        outgoingImageTask?.cancel()
+        outgoingImageTask = nil
+        incomingImageTask?.cancel()
+        incomingImageTask = nil
+        lastIncomingRawImageSHA = nil
         for session in adbSessions.values { session.stop() }
         adbSessions.removeAll()
         helperSinks.removeAll()
@@ -338,40 +360,55 @@ final class UniversalClipboardHub {
 
     func detachHelper(deviceID: String) {
         helperSinks.removeValue(forKey: deviceID)
+        incomingImageTask?.cancel()
+        incomingImageTask = nil
         updateActiveCount()
     }
 
+    private func effectiveMode(for deviceID: String) -> ClipboardSyncMode {
+        if let session = adbSessions[deviceID] {
+            return session.mode
+        }
+        return MirrorProfile.read(deviceID).clipboardSyncMode
+    }
+
     func receiveHelperClipboard(_ packet: CastClipboardPacket, from deviceID: String, deviceName: String) {
+        let mode = effectiveMode(for: deviceID)
+        guard mode != .off else { return }
         switch packet.kind {
         case .text:
             if let text = packet.text {
                 receiveAndroidText(text, from: deviceID, deviceName: deviceName)
             }
         case .imagePNG:
+            guard mode.syncsImages else { return }
             receiveAndroidImage(packet.payload, from: deviceID, deviceName: deviceName)
         }
     }
 
     private func updateActiveCount() {
-        activeDeviceCount = adbSessions.count + helperSinks.count
+        activeDeviceCount = activeSyncTargets().count
     }
 
     private func activeSyncTargets() -> [(id: String, mode: ClipboardSyncMode)] {
         var result: [(String, ClipboardSyncMode)] = []
-        for (id, session) in adbSessions {
+        for (id, session) in adbSessions where session.mode != .off {
             result.append((id, session.mode))
         }
         for id in helperSinks.keys where adbSessions[id] == nil {
-            result.append((id, .textAndImages))
+            let mode = MirrorProfile.read(id).clipboardSyncMode
+            if mode != .off {
+                result.append((id, mode))
+            }
         }
         return result
     }
 
     private func pollPasteboardIfChanged() {
         let pasteboard = NSPasteboard.general
-        let currentCount = pasteboard.changeCount
-        guard currentCount != lastChangeCount else { return }
-        lastChangeCount = currentCount
+        let beforeCount = pasteboard.changeCount
+        guard beforeCount != lastChangeCount else { return }
+        lastChangeCount = beforeCount
         guard activeDeviceCount > 0 else { return }
 
         // Inspect pasteboard types BEFORE reading any bytes (hard privacy gate).
@@ -388,6 +425,8 @@ final class UniversalClipboardHub {
         let allTargets = activeSyncTargets()
         if let text = pasteboard.string(forType: .string), !text.isEmpty,
            text.utf8.count <= ADBClipboardWire.maxTextBytes {
+            // Re-check changeCount after payload capture to prevent TOCTOU clipboard swap races.
+            guard pasteboard.changeCount == beforeCount else { return }
             let sha = ClipboardArbitrator.sha256Hex(text)
             let targets = arbitrator.targetDevicesForMacClip(sha256: sha, allDevices: allTargets, isImage: false)
             guard !targets.isEmpty else { return }
@@ -400,11 +439,13 @@ final class UniversalClipboardHub {
 
         let supportsImages = allTargets.contains { $0.mode.syncsImages }
         if supportsImages, let rawImage = try? ImageClipboard.readImage(pasteboard) {
-            Task.detached(priority: .utility) { [weak self] in
-                guard let png = try? ImageClipboard.normalize(rawImage) else { return }
+            guard pasteboard.changeCount == beforeCount else { return }
+            outgoingImageTask?.cancel()
+            outgoingImageTask = Task.detached(priority: .utility) { [weak self] in
+                guard !Task.isCancelled, let png = try? ImageClipboard.normalize(rawImage) else { return }
                 let sha = ClipboardArbitrator.sha256Hex(png)
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
+                    guard let self, !Task.isCancelled else { return }
                     let targets = self.arbitrator.targetDevicesForMacClip(
                         sha256: sha, allDevices: self.activeSyncTargets(), isImage: true
                     )
@@ -437,11 +478,20 @@ final class UniversalClipboardHub {
 
     private func receiveAndroidImage(_ rawBytes: Data, from deviceID: String, deviceName: String) {
         guard !rawBytes.isEmpty, rawBytes.count <= ImageClipboard.maxBytes else { return }
-        Task.detached(priority: .utility) { [weak self] in
-            guard let png = try? ImageClipboard.normalize(rawBytes) else { return }
+        let mode = effectiveMode(for: deviceID)
+        guard mode.syncsImages else { return }
+        // Deduplicate raw image payload BEFORE spawning decode/re-encode work and bound to 1 active decode task.
+        let rawSHA = ClipboardArbitrator.sha256Hex(rawBytes)
+        guard rawSHA != lastIncomingRawImageSHA,
+              !arbitrator.shouldDropIncomingFromAndroid(sha256: rawSHA, deviceID: deviceID) else { return }
+        lastIncomingRawImageSHA = rawSHA
+        incomingImageTask?.cancel()
+        incomingImageTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled, let png = try? ImageClipboard.normalize(rawBytes) else { return }
             let sha = ClipboardArbitrator.sha256Hex(png)
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.effectiveMode(for: deviceID).syncsImages else { return }
                 guard !self.arbitrator.shouldDropIncomingFromAndroid(sha256: sha, deviceID: deviceID) else { return }
                 self.arbitrator.recordIncomingFromAndroid(sha256: sha, deviceID: deviceID)
                 self.writeStampedPNGToMacPasteboard(png, originDeviceID: deviceID)
@@ -476,24 +526,28 @@ final class UniversalClipboardHub {
     }
 
     private func pushTextToDevice(_ text: String, deviceID: String) {
+        guard effectiveMode(for: deviceID) != .off else { return }
         if let helper = helperSinks[deviceID], let packet = CastClipboardPacket.encodeOutgoingTextPacket(text) {
             helper.send(packet)
             return
         }
         if let session = adbSessions[deviceID] {
             let device = session.device
-            Task.detached(priority: .utility) {
-                let delivered = await session.sendText(text)
-                if !delivered {
-                    // Graceful fallback to existing PhoneClipboard if agent was temporarily unavailable.
-                    try? await PhoneClipboard.send(text, to: device, paste: false)
+            Task.detached(priority: .utility) { [weak self] in
+                let outcome = await session.sendText(text)
+                guard outcome == .failed else { return }
+                let stillActive = await MainActor.run { [weak self] in
+                    guard let self, self.adbSessions[deviceID] === session else { return false }
+                    return session.mode != .off
                 }
+                guard stillActive else { return }
+                try? await PhoneClipboard.send(text, to: device, paste: false)
             }
         }
     }
 
     private func pushImageToDevice(_ png: Data, deviceID: String) {
-        guard let session = adbSessions[deviceID] else { return }
+        guard let session = adbSessions[deviceID], session.mode.syncsImages else { return }
         let device = session.device
         let target = ImageClipboard.Target(
             adbPath: DeviceDiscovery.adbPath,
@@ -501,15 +555,17 @@ final class UniversalClipboardHub {
             port: device.port,
             hardwareSerial: device.hardwareSerial
         )
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             do {
                 let staged = try await ImageClipboard.stagePNG(png, to: target)
-                // Attempt non-focus-stealing direct UID-2000 IClipboard.setPrimaryClip first.
-                let directOK = await session.sendURI(staged.contentURI)
-                if !directOK {
-                    // Fall back cleanly to PublishActivity if OEM restricts shell URI clips.
-                    try await ImageClipboard.publishStagedViaActivity(staged, on: target)
+                let outcome = await session.sendURI(staged.contentURI)
+                guard outcome == .failed else { return }
+                let stillActive = await MainActor.run { [weak self] in
+                    guard let self, self.adbSessions[deviceID] === session else { return false }
+                    return session.mode.syncsImages
                 }
+                guard stillActive else { return }
+                try await ImageClipboard.publishStagedViaActivity(staged, on: target)
             } catch {
                 // ImageClipboardHelper APK may not be installed on this phone; stay quiet on background sync.
             }
