@@ -23,7 +23,13 @@ struct DevicePicker: View {
                minHeight: DeviceLibraryMetrics.minimumHeight, maxHeight: .infinity)
         .background { DeviceLibraryMetrics.surfaceColor }
         .sheet(isPresented: $connecting) {
-            ConnectView { Task { await catalog.refresh() } }
+            ConnectView(catalog: catalog, sessions: sessions) { Task { await catalog.refresh() } }
+        }
+        .onChange(of: catalog.presentConnectSheet) { _, requested in
+            if requested {
+                catalog.presentConnectSheet = false
+                connecting = true
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -69,8 +75,8 @@ struct DevicePicker: View {
                             Text("Connect an Android phone with amirror Helper, USB debugging, or wireless ADB.")
                         }
                     } actions: {
-                        OpenCastButton()
-                        Button("Connect with ADB…") { connecting = true }
+                        Button("Connect Phone…") { connecting = true }
+                            .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }

@@ -6,7 +6,7 @@ import Security
 import UniformTypeIdentifiers
 
 enum CastError: LocalizedError {
-    case identity, expired, network, disconnected, screenTimeout, invalidImage, inputBacklog
+    case identity, expired, network, disconnected, screenTimeout, invalidImage, inputBacklog, deviceMismatch
 
     var errorDescription: String? {
         switch self {
@@ -17,7 +17,27 @@ enum CastError: LocalizedError {
         case .screenTimeout: "The phone stopped sending its screen. Pair again to resume."
         case .invalidImage: "The phone sent an invalid screen image. Pair again to resume."
         case .inputBacklog: "The phone stopped accepting controls. Pair again to resume."
+        case .deviceMismatch: "A different phone scanned this pairing code. Pair it in a new window instead."
         }
+    }
+}
+
+struct CastCapabilities: Equatable, Sendable, Decodable {
+    static let packetMagic: [UInt8] = [0x41, 0x4D, 0x53, 0x01] // "AMS\x01"
+    private static let maximumPacketBytes = 4096
+
+    let controlsActive: Bool
+    let blockedReason: String
+    let deviceId: String
+    let deviceName: String
+    let frameSeq: UInt64
+    let screenLocked: Bool
+
+    static func decodePacket(_ data: Data) -> Self? {
+        guard data.count > packetMagic.count, data.count <= maximumPacketBytes else { return nil }
+        let prefix = Array(data.prefix(packetMagic.count))
+        guard prefix == packetMagic else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data.dropFirst(packetMagic.count))
     }
 }
 
@@ -45,6 +65,7 @@ final class CastListener: @unchecked Sendable {
     enum Event: Sendable {
         case pairing(String)
         case connected
+        case status(CastCapabilities)
         case frame(CGImage)
         case stopped(CastError)
     }
@@ -221,6 +242,12 @@ final class CastListener: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, complete, error in
             guard let self, self.active?.id == id else { return }
             guard !complete, error == nil, let data, data.count == length else { self.finish(.disconnected); return }
+            if let status = CastCapabilities.decodePacket(data) {
+                self.timer?.schedule(deadline: .now() + .seconds(25))
+                self.events.yield(.status(status))
+                self.readFrameHeader(from: connection, id: id)
+                return
+            }
             guard let image = Self.decodeJPEG(data) else { self.finish(.invalidImage); return }
             self.timer?.schedule(deadline: .now() + .seconds(25))
             self.hasFrame = true

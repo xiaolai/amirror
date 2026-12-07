@@ -31,8 +31,22 @@ protocol ViewerTextPanel: AnyObject {
 final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation, NSMenuDelegate {
     struct Keyboard {
         let help: () -> String
+        let modeBadge: () -> String
+        let observeMode: (@escaping () -> Void) -> Void
         let populateMenu: (NSMenu) -> Void
         let makeTextPanel: (NSWindow, ViewerFeedback) -> (any ViewerTextPanel)?
+
+        init(help: @escaping () -> String,
+             modeBadge: @escaping () -> String = { "Mac IME" },
+             observeMode: @escaping (@escaping () -> Void) -> Void = { _ in },
+             populateMenu: @escaping (NSMenu) -> Void,
+             makeTextPanel: @escaping (NSWindow, ViewerFeedback) -> (any ViewerTextPanel)?) {
+            self.help = help
+            self.modeBadge = modeBadge
+            self.observeMode = observeMode
+            self.populateMenu = populateMenu
+            self.makeTextPanel = makeTextPanel
+        }
     }
 
     struct FoldScale {
@@ -108,6 +122,8 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         bar.allowsUserCustomization = false
         window.toolbarStyle = .unifiedCompact
         window.toolbar = bar
+        keyboard?.observeMode { [weak self] in self?.updateInputIndicator() }
+        updateInputIndicator()
         shell.send = { [weak self] in self?.send($0) }
         let center = NotificationCenter.default
         for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didDeminiaturizeNotification,
@@ -189,11 +205,22 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         guard posture != next else { return }
         posture = next
         shell.posture = next
-        switch next {
-        case .folded: window?.subtitle = "Folded"
-        case .halfOpen: window?.subtitle = "Partially folded"
-        case .unfolded: window?.subtitle = "Unfolded"
-        case .unknown: window?.subtitle = ""
+        updateInputIndicator()
+    }
+
+    private func updateInputIndicator() {
+        let postureText: String? = switch posture {
+        case .folded: "Folded"
+        case .halfOpen: "Partially folded"
+        case .unfolded: "Unfolded"
+        case .unknown: nil
+        }
+        let modeText = keyboard?.modeBadge()
+        window?.subtitle = [postureText, modeText].compactMap { $0 }.joined(separator: " · ")
+        if let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == Self.keyboardItem }),
+           let modeText, let keyboard {
+            item.label = modeText
+            item.toolTip = "\(modeText)\n\(keyboard.help())"
         }
     }
 
@@ -275,7 +302,10 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             return item
         }
         if id == Self.keyboardItem, let keyboard {
-            return toolbarMenu(id, menu: keyboardMenu, symbol: "keyboard", help: keyboard.help())
+            let modeText = keyboard.modeBadge()
+            let item = toolbarMenu(id, menu: keyboardMenu, symbol: "keyboard", help: "\(modeText)\n\(keyboard.help())")
+            item.label = modeText
+            return item
         }
         if id == Self.pinItem {
             let pinned = unpinnedLevel != nil

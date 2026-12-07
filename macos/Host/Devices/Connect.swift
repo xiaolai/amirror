@@ -47,6 +47,30 @@ enum ConnectMethod: String, CaseIterable {
     }
 }
 
+enum UnifiedQRMode: String, CaseIterable {
+    case helper, adb
+
+    var title: String {
+        switch self {
+        case .helper: "amirror Helper QR"
+        case .adb: "ADB Wireless QR"
+        }
+    }
+}
+
+enum AdvancedConnectTab: String, CaseIterable {
+    case pair, connect, nearby, usb
+
+    var title: String {
+        switch self {
+        case .pair: "Pair Code"
+        case .connect: "IP:Port"
+        case .nearby: "Nearby"
+        case .usb: "USB Setup"
+        }
+    }
+}
+
 struct ConnectError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -58,19 +82,20 @@ enum ADBConnection {
     }
 
     static func perform(endpoint: ADBEndpoint, code: String?, adb: String,
-                        timeout: Duration = .seconds(18)) async throws {
+                        serverPort: Int? = nil, timeout: Duration = .seconds(18)) async throws {
         if let code, !validCode(code) {
             throw ConnectError(message: "Enter the six digits shown on the phone.")
         }
 
-        _ = try await handshake(endpoint: endpoint, secret: code, adb: adb, timeout: timeout)
+        _ = try await handshake(endpoint: endpoint, secret: code, adb: adb, serverPort: serverPort, timeout: timeout)
     }
 
     static func handshake(endpoint: ADBEndpoint, secret: String?, adb: String,
-                          timeout: Duration = .seconds(18)) async throws -> String? {
+                          serverPort: Int? = nil, timeout: Duration = .seconds(18)) async throws -> String? {
+        let port = await resolvePort(serverPort)
         let isPairing = secret != nil
         let arguments = [isPairing ? "pair" : "connect", endpoint.address]
-        let output = try await run(adb, arguments: arguments, input: secret, timeout: timeout)
+        let output = try await run(adb, port: port, arguments: arguments, input: secret, timeout: timeout)
         let expected = isPairing ? ["successfully paired to "] : ["connected to ", "already connected to "]
         let lines = output.text.lowercased().components(separatedBy: .newlines).map {
             $0.replacingOccurrences(of: "enter pairing code:", with: "").trimmingCharacters(in: .whitespaces)
@@ -91,7 +116,7 @@ enum ADBConnection {
         if !isPairing {
             let deadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(4)))
             while true {
-                let state = try await run(adb, arguments: ["-s", endpoint.address, "get-state"], input: nil, timeout: timeout)
+                let state = try await run(adb, port: port, arguments: ["-s", endpoint.address, "get-state"], input: nil, timeout: timeout)
                 let text = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if state.status == 0 && text == "device" { break }
                 if text.localizedCaseInsensitiveContains("unauthorized") {
@@ -108,8 +133,9 @@ enum ADBConnection {
         return String(output.text[start.upperBound..<end])
     }
 
-    static func services(adb: String) async throws -> [WirelessService] {
-        let result = try await run(adb, arguments: ["mdns", "services"], input: nil, timeout: .seconds(5))
+    static func services(adb: String, serverPort: Int? = nil) async throws -> [WirelessService] {
+        let port = await resolvePort(serverPort)
+        let result = try await run(adb, port: port, arguments: ["mdns", "services"], input: nil, timeout: .seconds(5))
         guard result.status == 0, result.text.contains("List of discovered mdns services") else {
             throw ConnectError(message: "Nearby discovery is unavailable. Check Local Network access for amirror or use Connect with an address.")
         }
@@ -118,23 +144,25 @@ enum ADBConnection {
 
     // Pairing and connection are separate services. Only follow the device GUID
     // from the completed pairing handshake; another phone may share its host.
-    static func finishPairing(guid: String?, adb: String, wait: Duration = .seconds(12),
+    static func finishPairing(guid: String?, adb: String, serverPort: Int? = nil,
+                              wait: Duration = .seconds(12),
                               interval: Duration = .seconds(1)) async throws -> Bool {
         guard let guid, !guid.isEmpty else { return false }
+        let port = await resolvePort(serverPort)
         let deadline = ContinuousClock.now.advanced(by: wait)
         let instance = guid + "._adb-tls-connect._tcp"
         repeat {
             try Task.checkCancellation()
-            let list = try? await run(adb, arguments: ["devices"], input: nil, timeout: .seconds(3))
+            let list = try? await run(adb, port: port, arguments: ["devices"], input: nil, timeout: .seconds(3))
             try Task.checkCancellation()
             if list?.text.split(whereSeparator: \.isNewline).contains(where: { row in
                 let fields = row.split(whereSeparator: \.isWhitespace)
                 return fields.count == 2 && (fields[0] == instance || fields[0] == instance + ".") && fields[1] == "device"
             }) == true { return true }
-            let found = (try? await services(adb: adb)) ?? []
+            let found = (try? await services(adb: adb, serverPort: port)) ?? []
             try Task.checkCancellation()
             if let target = found.first(where: { $0.kind == .connect && $0.name == guid }) {
-                try await perform(endpoint: target.endpoint, code: nil, adb: adb)
+                try await perform(endpoint: target.endpoint, code: nil, adb: adb, serverPort: port)
                 return true
             }
             if ContinuousClock.now >= deadline { return false }
@@ -142,18 +170,23 @@ enum ADBConnection {
         } while true
     }
 
+    private static func resolvePort(_ explicit: Int?) async -> Int {
+        if let explicit, (1...65535).contains(explicit) { return explicit }
+        return await DeviceDiscovery.preferredADBPort()
+    }
+
     private struct Output: Sendable {
         let text: String
         let status: Int32
     }
 
-    private static func run(_ path: String, arguments: [String], input: String?,
+    private static func run(_ path: String, port: Int, arguments: [String], input: String?,
                             timeout: Duration) async throws -> Output {
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let child = Process()
             child.executableURL = URL(fileURLWithPath: path)
-            child.arguments = ["-P", "5037"] + arguments
+            child.arguments = ["-P", String(port)] + arguments
             child.environment = DeviceDiscovery.localADBEnvironment
             let output = Pipe()
             child.standardOutput = output
@@ -199,9 +232,17 @@ enum ADBConnection {
 
 @MainActor
 struct ConnectView: View {
+    let catalog: DeviceCatalog?
+    let sessions: MirrorSessions?
     let onConnected: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var method = ConnectMethod.qr
+    @Environment(\.castSession) private var castSession
+
+    @State private var qrMode = UnifiedQRMode.helper
+    @State private var addresses: [CastAddress] = []
+    @State private var selectedAddress: CastAddress?
+    @State private var showAdvanced = false
+    @State private var advancedTab = AdvancedConnectTab.pair
     @State private var pairAddress = ""
     @State private var connectAddress = ""
     @State private var endpointName = ""
@@ -211,176 +252,413 @@ struct ConnectView: View {
     @State private var services: [WirelessService] = []
     @State private var discoveryError: String?
     @State private var message: String?
-    @State private var paired = false
-    @State private var followup: String?
+    @State private var pairedGUID: String?
     @State private var progress: String?
     @State private var job: Task<Void, Never>?
     @AppStorage(SavedEndpoints.key) private var savedData = Data()
 
-    private var saved: [SavedEndpoint] { SavedEndpoints.decode(savedData) }
-    private var endpoint: ADBEndpoint? { ADBEndpoint(method == .pair ? pairAddress : connectAddress) }
-    private var attempting: Bool { progress != nil }
-
-    private var methodPicker: some View {
-        Picker("Connection method", selection: $method) {
-            ForEach(ConnectMethod.allCases, id: \.self) { option in
-                option.title.tag(option)
-            }
-        }
-        .labelsHidden()
+    init(catalog: DeviceCatalog? = nil, sessions: MirrorSessions? = nil, onConnected: @escaping () -> Void) {
+        self.catalog = catalog
+        self.sessions = sessions
+        self.onConnected = onConnected
     }
 
+    private var saved: [SavedEndpoint] { SavedEndpoints.decode(savedData) }
+    private var pairEndpoint: ADBEndpoint? { ADBEndpoint(pairAddress) }
+    private var connectEndpoint: ADBEndpoint? { ADBEndpoint(connectAddress) }
+    private var attempting: Bool { progress != nil }
+    private var onlineDevices: [MirrorDevice] { catalog?.devices.filter(\.online) ?? [] }
+    private var nearbyConnectServices: [WirelessService] { services.filter { $0.kind == .connect } }
+    private var trustedHelpers: [TrustedHelperDevice] { CastTrustStore.devices() }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
-            Text("Connect a device").font(.title2.bold())
-            OpenCastButton { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .disabled(attempting)
-            Divider()
-            Text("Android debugging (ADB)").font(.headline)
-            ViewThatFits(in: .horizontal) {
-                methodPicker
-                    .pickerStyle(.segmented)
-                    .fixedSize(horizontal: true, vertical: false)
-                methodPicker
-                    .pickerStyle(.menu)
+        VStack(alignment: .leading, spacing: ConnectMetrics.sectionGap) {
+            VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
+                Text("Connect Phone")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("Plug in via USB for 1-tap mirroring, or scan the live QR code below on the same Wi-Fi.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .disabled(attempting)
-            .onChange(of: method) { _, new in
-                code = ""
-                message = nil
-                if new == .qr { qr = WirelessQR(); expired = false }
-            }
+
             ScrollView {
-                VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
-                    switch method {
-                    case .qr:
-                        Text("Scan this code in Android Settings → Developer options → Wireless debugging → Pair device with QR code. Keep both devices on the same Wi-Fi network.")
-                        if expired {
-                            Button("New QR Code") { qr = WirelessQR(); expired = false }
-                        } else if let image = qr.image {
-                            HStack {
-                                Spacer()
-                                Image(image, scale: 1, label: Text("Wireless debugging pairing QR code"))
-                                    .interpolation(.none).resizable()
-                                    .frame(width: ConnectMetrics.qrSide, height: ConnectMetrics.qrSide)
-                                    .padding(ConnectMetrics.qrMargin)
-                                    .background(.white)
-                                Spacer()
-                            }
-                        }
-                        if !expired && !attempting {
-                            Text("Waiting for Wireless debugging to scan…").foregroundStyle(.secondary)
-                        }
-                        Button("Pair with a Code Instead") { method = .pair }
-                    case .nearby:
-                        if paired { Label("Paired with this Mac", systemImage: "checkmark.circle") }
-                        if let followup { Text(followup).font(.callout) }
-                        Text("Choose the device shown in Android’s Wireless debugging settings.")
-                        if services.isEmpty {
-                            Text("No devices discovered yet. Check that Wireless debugging is on and both devices are on the same Wi-Fi. For a routed network, use Connect with an address.")
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(services) { service in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(verbatim: service.name).lineLimit(1)
-                                    Text(verbatim: service.endpoint.address).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button(service.kind == .pairing ? "Pair with Code" : "Connect") {
-                                    if service.kind == .pairing {
-                                        pairAddress = service.endpoint.address
-                                        method = .pair
-                                    } else {
-                                        startConnection(service.endpoint)
-                                    }
-                                }
-                            }
-                        }
-                    case .usb:
-                        Text("Enable Developer options by tapping Build number seven times in About phone. Some phones list it under Software information.")
-                        Text("Turn on USB debugging. Connect a data cable, unlock the phone and approve this Mac when prompted.")
-                    case .pair:
-                        Text("Open Developer options → Wireless debugging → Pair device with pairing code. Keep the pairing screen open.")
-                        LabeledContent("Pairing address") { TextField("Host and pairing port", text: $pairAddress) }
-                        if endpoint == nil {
-                            Text("Enter the host and pairing port shown on the phone, separated by a colon.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        LabeledContent("Pairing code") { SecureField("Six digits", text: $code) }
-                        if !ADBConnection.validCode(code) {
-                            Text("Enter exactly six digits from the current pairing screen.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    case .connect:
-                        if paired { Label("Paired with this Mac", systemImage: "checkmark.circle") }
-                        Text("Use the connection port on Android’s main Wireless debugging screen, or an authorized private-network address.")
-                        LabeledContent("Connection address") { TextField("Hostname or IP and port", text: $connectAddress) }
-                        if endpoint == nil {
-                            Text("Enter a hostname or IP address followed by a colon and a port from 1 to 65535. Put IPv6 addresses in brackets.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        LabeledContent("Save as") { TextField("Optional device name", text: $endpointName) }
-                        if !saved.isEmpty {
-                            Divider()
-                            Text("Saved addresses").font(.headline)
-                            ForEach(saved) { entry in
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(verbatim: entry.name)
-                                        Text(verbatim: entry.address).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("Retry") {
-                                        connectAddress = entry.address
-                                        endpointName = entry.name
-                                        if let target = ADBEndpoint(entry.address) { startConnection(target) }
-                                    }
-                                    .accessibilityLabel("Retry connecting to \(entry.name)")
-                                    Button {
-                                        savedData = (try? JSONEncoder().encode(saved.filter { $0.id != entry.id })) ?? Data()
-                                    } label: { Image(systemName: "minus.circle") }
-                                    .accessibilityLabel("Forget " + entry.name)
-                                    .help("Forget \(entry.name)")
-                                }
-                            }
-                        }
+                VStack(alignment: .leading, spacing: ConnectMetrics.sectionGap) {
+                    if !onlineDevices.isEmpty || !nearbyConnectServices.isEmpty {
+                        detectedDevicesSection
                     }
-                    if let discoveryError, method == .qr || method == .nearby {
-                        Text(discoveryError).font(.callout).foregroundStyle(.secondary)
+
+                    liveQRSection
+
+                    if !trustedHelpers.isEmpty {
+                        trustedDevicesSection
                     }
+
+                    advancedDisclosureSection
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, ConnectMetrics.paragraphGap)
                 .disabled(attempting)
             }
-            if let message { Text(message).font(.callout) }
+
+            if let message {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let pairedGUID {
+                HStack(spacing: ConnectMetrics.rowSpacing) {
+                    Label("Paired with this Mac", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Button("Retry Connection") { retryPairedGUID(pairedGUID) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(attempting)
+                }
+            }
+
             HStack {
                 if let progress { ProgressView(progress).controlSize(.small) }
                 Spacer()
-                Button("Close") { close() }.keyboardShortcut(.cancelAction)
-                if method == .pair || method == .connect {
-                    Button(method == .pair ? "Pair" : "Connect") {
-                        guard let endpoint else { return }
-                        if method == .pair {
-                            let secret = code
-                            code = ""
-                            startPairing(endpoint, secret: secret)
-                        } else {
-                            startConnection(endpoint)
-                        }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(attempting || endpoint == nil || (method == .pair && !ADBConnection.validCode(code)))
-                }
+                Button("Close") { close() }
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(ConnectMetrics.inset)
         .frame(minWidth: ConnectMetrics.minimumWidth, idealWidth: ConnectMetrics.idealWidth,
                minHeight: ConnectMetrics.minimumHeight, idealHeight: ConnectMetrics.idealHeight, alignment: .topLeading)
-        .task(id: method.rawValue + qr.name) { await discover() }
-        .onDisappear { job?.cancel(); code = "" }
+        .onAppear { prepareHelperQR() }
+        .onChange(of: qrMode) { _, mode in
+            message = nil
+            if mode == .helper {
+                prepareHelperQR()
+            } else {
+                castSession?.stop()
+                qr = WirelessQR()
+                expired = false
+            }
+        }
+        .onChange(of: selectedAddress) { _, next in
+            guard qrMode == .helper, let next, let castSession else { return }
+            castSession.stop()
+            castSession.start(address: next)
+        }
+        .task(id: "\(qrMode.rawValue)|\(showAdvanced)|\(qr.name)") {
+            await discoverADBServices()
+        }
+        .onDisappear {
+            job?.cancel()
+            code = ""
+            if castSession?.pairing == true && castSession?.waitingForScreen == false {
+                castSession?.stop()
+            }
+        }
+    }
+
+    private var detectedDevicesSection: some View {
+        VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
+            Text("Ready to Connect")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(onlineDevices) { device in
+                HStack(spacing: ConnectMetrics.rowSpacing) {
+                    Image(systemName: device.isEmulator ? "macwindow" : "smartphone")
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading) {
+                        Text(device.name).font(.body.weight(.medium)).lineLimit(1)
+                        Text(device.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    let isActive = sessions?.active.contains(device.id) == true
+                    Button(isActive ? "Show" : "Mirror") {
+                        sessions?.showOrStart(device)
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(ConnectMetrics.cardPadding)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
+            }
+            ForEach(nearbyConnectServices) { service in
+                HStack(spacing: ConnectMetrics.rowSpacing) {
+                    Image(systemName: "wifi")
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading) {
+                        Text(verbatim: service.name).font(.body.weight(.medium)).lineLimit(1)
+                        Text(verbatim: service.endpoint.address).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Connect") { startConnection(service.endpoint) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(ConnectMetrics.cardPadding)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
+            }
+        }
+    }
+
+    private var liveQRSection: some View {
+        VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
+            Picker("Wireless pairing mode", selection: $qrMode) {
+                ForEach(UnifiedQRMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+
+            if qrMode == .helper {
+                helperQRCard
+            } else {
+                adbQRCard
+            }
+        }
+        .padding(ConnectMetrics.cardPadding)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var helperQRCard: some View {
+        VStack(spacing: ConnectMetrics.paragraphGap) {
+            Text("Scan with amirror Helper on Android — no developer options needed.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let castSession {
+                if let codeImage = castSession.code {
+                    qrImageView(codeImage, label: "amirror Helper pairing QR code")
+                    Text("Live pairing code — valid for 2 minutes.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if castSession.waitingForScreen {
+                    ProgressView("Connected — approve screen sharing on your phone…")
+                        .controlSize(.regular)
+                } else if castSession.pairing {
+                    ProgressView("Preparing secure QR code…")
+                        .controlSize(.regular)
+                } else if selectedAddress == nil {
+                    Text("Connect your Mac to Wi-Fi or Ethernet to generate a pairing code.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Refresh Network") { prepareHelperQR() }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button("Refresh Pairing Code") {
+                        if let selectedAddress { castSession.start(address: selectedAddress) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                if let issue = castSession.issue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("Open Connect Phone from the Devices window to pair with amirror Helper.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if addresses.count > 1, let selectedAddress {
+                HStack {
+                    Menu("Network: \(selectedAddress.label)") {
+                        ForEach(addresses) { address in
+                            Button(address.label) { self.selectedAddress = address }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var adbQRCard: some View {
+        VStack(spacing: ConnectMetrics.paragraphGap) {
+            Text("Scan in Android Settings → Developer options → Wireless debugging → Pair device with QR code.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if expired {
+                Button("Refresh ADB QR Code") {
+                    qr = WirelessQR()
+                    expired = false
+                }
+                .buttonStyle(.borderedProminent)
+            } else if let image = qr.image {
+                qrImageView(image, label: "Wireless debugging pairing QR code")
+                if !attempting {
+                    Text("Waiting for Wireless debugging to scan…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let discoveryError {
+                Text(discoveryError)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func qrImageView(_ image: CGImage, label: LocalizedStringKey) -> some View {
+        Image(image, scale: 1, label: Text(label))
+            .interpolation(.none)
+            .resizable()
+            .frame(width: ConnectMetrics.qrSide, height: ConnectMetrics.qrSide)
+            .padding(ConnectMetrics.qrMargin)
+            .background(.white) // QR quiet zone must remain white in Light and Dark appearances.
+            .clipShape(RoundedRectangle(cornerRadius: ConnectMetrics.cardRadius, style: .continuous))
+    }
+
+    private var trustedDevicesSection: some View {
+        VStack(alignment: .leading, spacing: ConnectMetrics.rowSpacing) {
+            Text("Trusted Helper Phones")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(trustedHelpers) { trusted in
+                HStack(spacing: ConnectMetrics.rowSpacing) {
+                    Image(systemName: "checkmark.shield")
+                        .foregroundStyle(.secondary)
+                    Text(trusted.name)
+                        .font(.callout)
+                    Spacer()
+                    Button("Forget") {
+                        CastTrustStore.forget(deviceID: trusted.deviceID)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private var advancedDisclosureSection: some View {
+        DisclosureGroup("Advanced / Developer Connection", isExpanded: $showAdvanced) {
+            VStack(alignment: .leading, spacing: ConnectMetrics.paragraphGap) {
+                Picker("Advanced mode", selection: $advancedTab) {
+                    ForEach(AdvancedConnectTab.allCases, id: \.self) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                switch advancedTab {
+                case .pair:
+                    Text("Open Developer options → Wireless debugging → Pair device with pairing code.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    LabeledContent("Pairing address") { TextField("Host and pairing port", text: $pairAddress) }
+                    LabeledContent("Pairing code") { SecureField("Six digits", text: $code) }
+                    HStack {
+                        Spacer()
+                        Button("Pair") {
+                            guard let endpoint = pairEndpoint else { return }
+                            let secret = code
+                            code = ""
+                            startPairing(endpoint, secret: secret)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(attempting || pairEndpoint == nil || !ADBConnection.validCode(code))
+                    }
+                case .connect:
+                    Text("Use the connection port from Wireless debugging or an authorized private-network address.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    LabeledContent("Connection address") { TextField("Hostname or IP and port", text: $connectAddress) }
+                    LabeledContent("Save as") { TextField("Optional device name", text: $endpointName) }
+                    HStack {
+                        Spacer()
+                        Button("Connect") {
+                            guard let endpoint = connectEndpoint else { return }
+                            startConnection(endpoint)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(attempting || connectEndpoint == nil)
+                    }
+                    if !saved.isEmpty {
+                        Divider()
+                        Text("Saved addresses").font(.subheadline.weight(.semibold))
+                        ForEach(saved) { entry in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: entry.name)
+                                    Text(verbatim: entry.address).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Retry") {
+                                    connectAddress = entry.address
+                                    endpointName = entry.name
+                                    if let target = ADBEndpoint(entry.address) { startConnection(target) }
+                                }
+                                .accessibilityLabel("Retry connecting to \(entry.name)")
+                                Button {
+                                    savedData = (try? JSONEncoder().encode(saved.filter { $0.id != entry.id })) ?? Data()
+                                } label: { Image(systemName: "minus.circle") }
+                                .accessibilityLabel("Forget " + entry.name)
+                                .help("Forget \(entry.name)")
+                            }
+                        }
+                    }
+                case .nearby:
+                    if services.isEmpty {
+                        Text("No Wireless debugging mDNS services discovered yet.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(services) { service in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: service.name).lineLimit(1)
+                                Text(verbatim: service.endpoint.address).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(service.kind == .pairing ? "Pair with Code" : "Connect") {
+                                if service.kind == .pairing {
+                                    pairAddress = service.endpoint.address
+                                    advancedTab = .pair
+                                } else {
+                                    startConnection(service.endpoint)
+                                }
+                            }
+                        }
+                    }
+                case .usb:
+                    Text("1. Tap Build number seven times in About phone to unlock Developer options.")
+                        .font(.callout)
+                    Text("2. Enable USB debugging, plug in a data cable, unlock the phone, and approve this Mac.")
+                        .font(.callout)
+                }
+            }
+            .padding(.top, ConnectMetrics.rowSpacing)
+        }
+    }
+
+    private func prepareHelperQR() {
+        addresses = CastAddress.available()
+        if selectedAddress == nil || !addresses.contains(selectedAddress!) {
+            selectedAddress = CastAddress.preferred(from: addresses)
+        }
+        guard qrMode == .helper, let selectedAddress, let castSession else { return }
+        if !castSession.pairing && !castSession.active {
+            castSession.selectDevice(nil)
+            castSession.start(address: selectedAddress)
+        }
     }
 
     private func close() {
@@ -389,12 +667,12 @@ struct ConnectView: View {
         dismiss()
     }
 
-    private func discover() async {
-        guard method == .qr || method == .nearby else { return }
+    private func discoverADBServices() async {
+        let shouldPollQR = qrMode == .adb
         let sessionName = qr.name
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         while !Task.isCancelled {
-            if method == .qr && ContinuousClock.now >= deadline {
+            if shouldPollQR && ContinuousClock.now >= deadline {
                 expired = true
                 return
             }
@@ -404,7 +682,7 @@ struct ConnectView: View {
                     try Task.checkCancellation()
                     services = found
                     discoveryError = nil
-                    if method == .qr,
+                    if shouldPollQR,
                        let peer = found.first(where: { $0.kind == .pairing && $0.name == sessionName }) {
                         startPairing(peer.endpoint, secret: qr.secret)
                         return
@@ -422,8 +700,7 @@ struct ConnectView: View {
     private func startPairing(_ peer: ADBEndpoint, secret: String) {
         guard !attempting else { return }
         progress = "Pairing with the phone…"
-        paired = false
-        followup = nil
+        pairedGUID = nil
         message = nil
         job = Task {
             defer { progress = nil; job = nil }
@@ -431,7 +708,7 @@ struct ConnectView: View {
                 let adb = DeviceDiscovery.adbPath
                 let guid = try await ADBConnection.handshake(endpoint: peer, secret: secret, adb: adb)
                 try Task.checkCancellation()
-                paired = true
+                pairedGUID = guid
                 onConnected()
                 progress = "Paired. Looking for the phone’s connection service…"
                 do {
@@ -441,15 +718,35 @@ struct ConnectView: View {
                         dismiss()
                         return
                     }
-                    followup = "If your phone already appears in Android Devices, close this window. Otherwise choose its connection service below, or enter the current port under Connect."
+                    message = "Paired successfully. Tap Retry Connection once Wireless debugging finishes advertising."
                 } catch {
                     try Task.checkCancellation()
-                    followup = error.localizedDescription
+                    message = error.localizedDescription
                 }
-                method = .nearby
             } catch {
                 guard !Task.isCancelled else { return }
-                if method == .qr { expired = true }
+                if qrMode == .adb { expired = true }
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func retryPairedGUID(_ guid: String) {
+        guard !attempting else { return }
+        progress = "Connecting to paired phone…"
+        message = nil
+        job = Task {
+            defer { progress = nil; job = nil }
+            do {
+                if try await ADBConnection.finishPairing(guid: guid, adb: DeviceDiscovery.adbPath, wait: .seconds(8)) {
+                    try Task.checkCancellation()
+                    onConnected()
+                    dismiss()
+                    return
+                }
+                message = "Still waiting for the phone’s wireless connection service. Check that Wireless debugging is enabled, then tap Retry Connection."
+            } catch {
+                guard !Task.isCancelled else { return }
                 message = error.localizedDescription
             }
         }
@@ -457,7 +754,8 @@ struct ConnectView: View {
 
     private func startConnection(_ target: ADBEndpoint) {
         guard !attempting else { return }
-        let name = method == .connect ? endpointName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let name = showAdvanced && advancedTab == .connect
+            ? endpointName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // Remember intentionally named endpoints even if the route is temporarily down.
         if !name.isEmpty {
             savedData = SavedEndpoints.save(.init(name: name, address: target.address), in: saved)

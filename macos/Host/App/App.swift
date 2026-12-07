@@ -365,11 +365,11 @@ struct AmirrorApp: App {
         let hasFeedback = !delegate.sessions.issues.isEmpty || delegate.catalog.clipboardIssue != nil
         MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
                      systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
-            DeviceMenu(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
-                       quit: delegate.requestQuit)
+            MenuBarPanel(sessions: delegate.sessions, catalog: delegate.catalog, updates: delegate.updates,
+                         quit: delegate.requestQuit)
                 .environment(\.castSession, delegate.castSession)
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -382,91 +382,5 @@ private struct OpenDevicesButton: View {
             openWindow(id: "devices")
         }
             .keyboardShortcut("1")
-    }
-}
-
-@MainActor @Observable
-final class DeviceCatalog {
-    var devices: [MirrorDevice] = []
-    var scanned = false
-    var isScanning = false
-    var scanError: String?
-    var clipboardIssue: String?
-    private(set) var cardBorders = DeviceCardBorders()
-    private let sessions: MirrorSessions
-
-    init(sessions: MirrorSessions) { self.sessions = sessions }
-
-    func onlineDevice(_ id: String?) -> MirrorDevice? {
-        guard scanError == nil else { return nil }
-        return devices.first { $0.id == id && $0.online }
-    }
-
-    func menuName(for device: MirrorDevice) -> String {
-        let duplicate = devices.contains { $0.online && $0.name == device.name && $0.id != device.id }
-        return duplicate ? "\(device.name) · \(device.detail)" : device.name
-    }
-
-    func refresh() async {
-        guard !isScanning else { return }
-        isScanning = true
-        defer {
-            scanned = true
-            isScanning = false
-        }
-        do {
-            let updated = try await DeviceDiscovery.scan()
-            guard !Task.isCancelled else { return }
-            var random = SystemRandomNumberGenerator()
-            cardBorders.assign(to: updated.map(\.id) + sessions.waitingDevices.map(\.id), using: &random)
-            devices = updated
-            sessions.sync(updated)
-            scanError = nil
-        } catch {
-            if !Task.isCancelled {
-                sessions.updateADBDiscovery([])
-                scanError = error.localizedDescription
-            }
-        }
-    }
-}
-
-@MainActor
-private struct DeviceMenu: View {
-    let sessions: MirrorSessions
-    let catalog: DeviceCatalog
-    let updates: AppUpdates
-    let quit: () -> Void
-    @AppStorage(AppTerminationPreferences.keepRunningInMenuBarKey) private var keepRunningInMenuBar = false
-
-    var body: some View {
-        let available = catalog.devices.filter(\.online)
-        if let error = catalog.scanError {
-            Text(error)
-        } else if available.isEmpty {
-            Text(catalog.scanned ? "No devices connected" : "Looking for devices…")
-        } else {
-            ForEach(available, id: \.id) { device in
-                let active = sessions.active.contains(device.id)
-                let name = catalog.menuName(for: device)
-                Button {
-                    sessions.showOrStart(device)
-                } label: {
-                    Label(active ? "Show \(name)" : "Mirror \(name)",
-                          systemImage: device.isEmulator ? "macwindow" : "smartphone")
-                }
-                AppLauncherMenu(device: device, sessions: sessions)
-            }
-        }
-        Divider()
-        OpenDevicesButton()
-        OpenCastButton()
-        if !sessions.issues.isEmpty || catalog.clipboardIssue != nil {
-            Text("Device feedback is available in Devices.")
-        }
-        UpdateMenu(updates: updates)
-        Toggle("Keep Running in Menu Bar When Windows Close", isOn: $keepRunningInMenuBar)
-        Divider()
-        Button("Quit amirror", action: quit)
     }
 }

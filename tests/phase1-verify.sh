@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+
+echo "==> Running Phase 0 baseline checks"
+bash tests/phase0-verify.sh
+
+echo "==> 7. macOS Phase 1 Smoke (headless)"
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Cast/CastAddress.swift \
+  macos/Host/Cast/CastIdentity.swift \
+  macos/Host/Cast/CastListener.swift \
+  macos/Host/Devices/Devices.swift \
+  macos/Host/Mirroring/MirrorTools.swift \
+  macos/Shared/ChromeMetrics.swift \
+  macos/Shared/ViewerFeedback.swift \
+  macos/Shared/ViewerController.swift \
+  macos/Shared/AndroidControls.swift \
+  macos/Shared/Chassis.swift \
+  macos/Shared/MacTextInput.swift \
+  tests/macos/Phase1Smoke.swift \
+  -o "$stage/Phase1Smoke"
+"$stage/Phase1Smoke"
+
+echo "==> 8. macOS ConnectionSmoke (headless)"
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/App/Metrics.swift \
+  macos/Host/Cast/CastAddress.swift \
+  macos/Host/Cast/CastIdentity.swift \
+  macos/Host/Cast/CastListener.swift \
+  macos/Host/Cast/CastPairingCode.swift \
+  macos/Host/Cast/CastWindow.swift \
+  macos/Host/Devices/Connect.swift \
+  macos/Host/Devices/ConnectMetrics.swift \
+  macos/Host/Devices/ConnectWireless.swift \
+  macos/Host/Devices/DeviceCardBorders.swift \
+  macos/Host/Devices/DeviceCatalog.swift \
+  macos/Host/Devices/Devices.swift \
+  macos/Host/Mirroring/HostedADBInput.swift \
+  macos/Host/Mirroring/HostedADBTransport.swift \
+  macos/Host/Mirroring/MirrorDisplayView.swift \
+  macos/Host/Mirroring/MirrorProfile.swift \
+  macos/Host/Mirroring/MirrorTools.swift \
+  macos/Host/Mirroring/MirrorWindow.swift \
+  macos/Host/Mirroring/Sessions.swift \
+  macos/Shared/*.swift \
+  tests/macos/ConnectionSmoke.swift \
+  -o "$stage/ConnectionSmoke"
+"$stage/ConnectionSmoke"
+
+echo "==> 9. TextClipboardLockSmoke & ClipboardSafeInputSmoke (headless)"
+python3 tests/macos/TextClipboardLockSmoke.py
+python3 tests/macos/ClipboardSafeInputSmoke.py
+
+echo "==> 10. Android StatusAndPrefsSmoke (headless JVM)"
+if [[ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
+  export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+mkdir -p "$stage/android-p1"
+javac --release 11 -d "$stage/android-p1" \
+  android/cast/src/app/amirror/helper/StatusPacket.java \
+  tests/android/cast/StatusAndPrefsSmoke.java
+java -cp "$stage/android-p1" app.amirror.helper.StatusAndPrefsSmoke
+
+echo "ALL PHASE 1 HEADLESS VERIFICATION CHECKS PASSED."

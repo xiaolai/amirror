@@ -61,7 +61,9 @@ final class FrameSource {
             if (id == Display.DEFAULT_DISPLAY && display != null) {
                 FrameGeometryState.Geometry fresh = readDisplay();
                 if (fresh == null) {
-                    stopped.run();
+                    // Display off / doze pauses sharing instead of tearing down the projection.
+                    state.invalidate();
+                    output.accept(null);
                     return;
                 }
                 FrameGeometryState.DisplayAction action = state.onDisplayChanged(fresh);
@@ -210,13 +212,11 @@ final class FrameSource {
             }
             long now = SystemClock.uptimeMillis();
             if (!CastService.canShare(context)) {
-                stopped.run();
                 return;
             }
             FrameGeometryState.Geometry live = readDisplay();
             FrameGeometryState.Geometry geometry = state.syncForSample(live);
             if (geometry == null) {
-                stopped.run();
                 return;
             }
             lastFrame = now;

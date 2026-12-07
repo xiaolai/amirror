@@ -62,6 +62,77 @@ struct CastIdentity {
     }
 }
 
+struct TrustedHelperDevice: Identifiable, Codable, Equatable, Sendable {
+    let deviceID: String
+    var name: String
+    var boundADBDeviceID: String?
+    var lastSeen: Date
+    var id: String { deviceID }
+}
+
+enum CastTrustStore {
+    static let storageKey = "amirror.trustedHelperDevices.v1"
+
+    enum BindingResult: Equatable {
+        case allowed
+        case rejectedMismatch(existingName: String?)
+    }
+
+    static func devices(defaults: UserDefaults = .standard) -> [TrustedHelperDevice] {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([TrustedHelperDevice].self, from: data) else {
+            return []
+        }
+        return decoded.sorted { $0.lastSeen > $1.lastSeen }
+    }
+
+    static func validateAndTrust(deviceID: String, name: String, targetADBDeviceID: String?,
+                                 defaults: UserDefaults = .standard) -> BindingResult {
+        let trimmedID = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return .allowed }
+        var list = devices(defaults: defaults)
+
+        if let targetADBDeviceID {
+            // Prevent Phone B from hijacking Phone A's existing ADB mirror window.
+            if let existingForWindow = list.first(where: { $0.boundADBDeviceID == targetADBDeviceID && $0.deviceID != trimmedID }) {
+                return .rejectedMismatch(existingName: existingForWindow.name)
+            }
+            if let existingForPhone = list.first(where: { $0.deviceID == trimmedID }),
+               let otherTarget = existingForPhone.boundADBDeviceID, otherTarget != targetADBDeviceID {
+                return .rejectedMismatch(existingName: existingForPhone.name)
+            }
+        }
+
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = cleanName.isEmpty ? "Android Phone" : cleanName
+        if let index = list.firstIndex(where: { $0.deviceID == trimmedID }) {
+            list[index].name = resolvedName
+            if let targetADBDeviceID { list[index].boundADBDeviceID = targetADBDeviceID }
+            list[index].lastSeen = Date()
+        } else {
+            list.append(TrustedHelperDevice(
+                deviceID: trimmedID,
+                name: resolvedName,
+                boundADBDeviceID: targetADBDeviceID,
+                lastSeen: Date()
+            ))
+        }
+        save(list, defaults: defaults)
+        return .allowed
+    }
+
+    static func forget(deviceID: String, defaults: UserDefaults = .standard) {
+        let updated = devices(defaults: defaults).filter { $0.deviceID != deviceID }
+        save(updated, defaults: defaults)
+    }
+
+    private static func save(_ list: [TrustedHelperDevice], defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(list) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+}
+
 /// The narrow set of DER encodings needed by the fixed X.509 certificate template above.
 private enum DER {
     static func field(_ tag: UInt8, _ bytes: Data) -> Data {

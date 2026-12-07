@@ -10,6 +10,17 @@ struct MirrorDevice: Identifiable, Hashable, Sendable {
     let online: Bool
     let isEmulator: Bool
     var frameModel: String = ""
+
+    var isWireless: Bool {
+        !isEmulator && (serial.contains(":") || serial.contains("._adb"))
+    }
+
+    var hardwareSerial: String {
+        if id.hasPrefix("phone/") {
+            return String(id.dropFirst("phone/".count))
+        }
+        return serial
+    }
 }
 
 private struct Transport: Hashable, Sendable {
@@ -305,6 +316,14 @@ enum DeviceDiscovery {
         let processes = (try? await run(URL(fileURLWithPath: "/bin/ps"),
             ["-ww", "-p", pids, "-o", "pid=,command="], timeout: 3)) ?? ""
         return serverPorts(listeners: listeners, processList: processes)
+    }
+
+    static func preferredADBPort() async -> Int {
+        if let raw = ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"],
+           let envPort = Int(raw), (1...65535).contains(envPort) {
+            return envPort
+        }
+        return await activePorts().first ?? 5037
     }
 
     private static func describe(_ link: Transport, adb: URL) async -> Discovered {

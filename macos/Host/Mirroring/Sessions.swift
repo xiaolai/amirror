@@ -130,7 +130,7 @@ final class MirrorSessions {
         let cancel: () -> Void
     }
     private struct Recovery {
-        var deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        var deadline = ContinuousClock.now.advanced(by: .seconds(600))
         var earliest = ContinuousClock.now.advanced(by: .seconds(1))
         var attempts = 0
     }
@@ -373,8 +373,8 @@ final class MirrorSessions {
     func retryReconnect(_ id: String) {
         guard var retry = recovery[id] else { return }
         retry.earliest = .now
-        retry.deadline = ContinuousClock.now.advanced(by: .seconds(60))
-        if retry.attempts >= 3 { retry.attempts = 2 }
+        retry.deadline = ContinuousClock.now.advanced(by: .seconds(600))
+        retry.attempts = 0
         recovery[id] = retry
         if let connected = devicesByID?[id], connected.online, processes[id] == nil {
             waitingDevices.removeAll { $0.id == id }
@@ -404,8 +404,10 @@ final class MirrorSessions {
         }
     }
 
-    /// The user selects the same phone when pairing. Helper v1 has no ADB identifier.
-    func useHelper(for device: MirrorDevice, token: UUID, send: @escaping (CastGesture, CastPoint, CastPoint) -> Void,
+    /// The user selects the same phone when pairing. Helper v2 authenticates device identity via CastTrustStore.
+    func useHelper(for device: MirrorDevice, token: UUID,
+                   controlsActive: Bool = true, blockedReason: String = "",
+                   send: @escaping (CastGesture, CastPoint, CastPoint) -> Void,
                    stop: @escaping () -> Void) -> MirrorWindow? {
         let id = device.id
         guard helperPairings[id]?.token == token, !isPreparingOrRecording(id) else { return nil }
@@ -416,7 +418,7 @@ final class MirrorSessions {
         window.installHelper(model: device.frameModel.isEmpty ? device.name : device.frameModel,
                              switchToADB: { [weak self] in
             self?.beginADBHandoff(device, movie: nil)
-        }, send: send)
+        }, controlsActive: controlsActive, blockedReason: blockedReason, send: send)
         helperStops[id] = stop
         active.insert(id)
         if let child = processes[id] {
@@ -526,7 +528,8 @@ final class MirrorSessions {
             if MirrorProfile.read(id).reconnect {
                 if uptime > .seconds(12) { recovery.removeValue(forKey: id) }
                 var retry = recovery[id] ?? Recovery()
-                retry.earliest = .now.advanced(by: .seconds(1 + retry.attempts))
+                let backoff = min(15, 1 << min(retry.attempts, 4))
+                retry.earliest = .now.advanced(by: .seconds(backoff))
                 recovery[id] = retry
                 if !reconnecting.contains(id) { waitingDevices.append(device) }
                 if helperPairings[id] != nil { closeADBWindow(id) }
@@ -549,7 +552,16 @@ final class MirrorSessions {
         devicesByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, handoff) in adbHandoffs {
             let connected = devicesByID?[id]
-            if connected?.online != true || connected?.serial != handoff.device.serial || connected?.port != handoff.device.port {
+            guard let connected, connected.online else {
+                failADBHandoff(id, "The ADB connection changed or is no longer available.")
+                continue
+            }
+            // Validate by hardware identity; do not let a USB plug/unplug abort an active healthy wireless handoff.
+            if handoff.device.isWireless {
+                if connected.hardwareSerial != handoff.device.hardwareSerial {
+                    failADBHandoff(id, "The ADB connection changed or is no longer available.")
+                }
+            } else if connected.serial != handoff.device.serial || connected.port != handoff.device.port {
                 failADBHandoff(id, "The ADB connection changed or is no longer available.")
             }
         }
@@ -576,7 +588,7 @@ final class MirrorSessions {
         for device in waitingDevices {
             let id = device.id
             guard var retry = recovery[id], processes[id] == nil else { continue }
-            if retry.deadline <= .now || retry.attempts >= 3 {
+            if retry.deadline <= .now {
                 cancelRecovery(id)
                 closeADBWindow(id)
                 report("Couldn’t reconnect. Check USB or wireless debugging, then choose Mirror again.", for: device)

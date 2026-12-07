@@ -23,6 +23,12 @@ enum ChromeMetrics {
     static let railButtonHeightFraction: CGFloat = 1 / 8
     static let powerButtonOffsetFraction: CGFloat = 1 / 2
     static let maximumCornerRadiusFraction: CGFloat = 1 / 3
+    static let bannerCornerRadius: CGFloat = 12
+    static let bannerPadding: CGFloat = 12
+    static let bannerSpacing: CGFloat = 6
+    static let bannerInset: CGFloat = 12
+    static let bannerMaxWidth: CGFloat = 340
+    static let bannerAutoDismissSeconds: TimeInterval = 6
 }
 
 // The colors depict a physical handset and are independent of the system appearance.

@@ -28,10 +28,32 @@ struct CastAddress: Hashable, Identifiable, Sendable {
             }
         }
         return choices.sorted {
-            let lhs = $0.interface.hasPrefix("en")
-            let rhs = $1.interface.hasPrefix("en")
-            return lhs == rhs ? $0.id.localizedStandardCompare($1.id) == .orderedAscending : lhs
+            let lhsRank = Self.priority(of: $0)
+            let rhsRank = Self.priority(of: $1)
+            return lhsRank == rhsRank
+                ? $0.id.localizedStandardCompare($1.id) == .orderedAscending
+                : lhsRank < rhsRank
         }
+    }
+
+    static func preferred(from addresses: [Self]) -> Self? {
+        addresses.min { lhs, rhs in
+            let l = priority(of: lhs)
+            let r = priority(of: rhs)
+            return l == r ? lhs.id.localizedStandardCompare(rhs.id) == .orderedAscending : l < r
+        }
+    }
+
+    private static func priority(of candidate: Self) -> Int {
+        let bytes = candidate.address.rawValue
+        let isLAN = bytes[0] == 192 && bytes[1] == 168
+            || bytes[0] == 10
+            || (bytes[0] == 172 && (16...31).contains(bytes[1]))
+        let isEthernetOrWiFi = candidate.interface.hasPrefix("en")
+        if isEthernetOrWiFi && isLAN { return 0 }
+        if isLAN { return 1 }
+        if isEthernetOrWiFi { return 2 }
+        return 3
     }
 
     static func isPrivate(_ address: IPv4Address) -> Bool {

@@ -29,6 +29,9 @@ final class HostedADBInput: NSObject {
         self.windowAction = windowAction
         input = ViewerKeyboardInput(window: window, session: .fullDevice, feedback: feedback, target: target)
         super.init()
+        input.sendDirectASCII = { [send] text in
+            send(HostedInputPacket.make(.text, payload: Data(text.utf8)))
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow,
                   event.window == nil || event.window === window else { return event }
@@ -42,6 +45,12 @@ final class HostedADBInput: NSObject {
         ViewerController.Keyboard(
             help: { [weak input] in
                 [input?.inputStatus, ViewerKeyboardInput.modeHelp].compactMap { $0 }.joined(separator: "\n")
+            },
+            modeBadge: { [weak input] in
+                input?.mode.badgeTitle ?? ViewerKeyboardInput.Mode.mac.badgeTitle
+            },
+            observeMode: { [weak input] handler in
+                input?.modeChanged = { _ in handler() }
             },
             populateMenu: { [weak input] menu in input?.populateKeyboardMenu(menu) },
             makeTextPanel: { [target] window, feedback in

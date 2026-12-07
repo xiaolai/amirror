@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -52,7 +53,12 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         Object retained = getLastNonConfigurationInstance();
-        form = retained instanceof Form ? (Form) retained : new Form();
+        if (retained instanceof Form) {
+            form = (Form) retained;
+        } else {
+            form = new Form();
+            form.controls = DeviceIdentity.controlsOptIn(this);
+        }
         FrameLayout safe = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -92,7 +98,6 @@ public final class MainActivity extends Activity {
     private void render() {
         if (pairingExpired()) {
             form.qr = null;
-            form.controls = false;
             form.message = R.string.pairing_expired;
         }
         renderedStatus = CastService.status();
@@ -116,6 +121,7 @@ public final class MainActivity extends Activity {
         }
         if (form.qr == null) {
             message(R.string.intro, 16);
+            renderReadinessCard();
             int status = form.message != 0 ? form.message : renderedStatus;
             if (status != 0) {
                 message(status, 12);
@@ -128,15 +134,15 @@ public final class MainActivity extends Activity {
         controls.setMinHeight(dp(48));
         controls.setText(R.string.control_toggle);
         controls.setEnabled(renderedControls && !form.asking);
-        if (!renderedControls) {
-            form.controls = false;
-        }
-        controls.setChecked(form.controls);
-        controls.setOnCheckedChangeListener((view, checked) -> form.controls = checked);
+        controls.setChecked(renderedControls && form.controls);
+        controls.setOnCheckedChangeListener((view, checked) -> {
+            form.controls = checked;
+            DeviceIdentity.setControlsOptIn(this, checked);
+        });
         add(controls, 20);
         message(R.string.control_support, 8);
         if (!renderedControls) {
-            add(ScreenLayout.button(this, R.string.open_accessibility, v -> openAccessibility()), 8);
+            renderRestrictedSettingsGuide();
         }
         if (form.message != 0) {
             message(form.message, 12);
@@ -147,6 +153,37 @@ public final class MainActivity extends Activity {
         View cancel = ScreenLayout.button(this, R.string.cancel_pairing, v -> cancelPairing());
         cancel.setEnabled(!form.asking);
         add(cancel, 8);
+    }
+
+    private void renderReadinessCard() {
+        TextView heading = new TextView(this);
+        heading.setText(renderedControls ? R.string.controls_ready : R.string.controls_off_view_only);
+        heading.setTextSize(18);
+        heading.setAccessibilityHeading(true);
+        add(heading, 20);
+
+        if (renderedControls) {
+            Switch optIn = new Switch(this);
+            optIn.setMinHeight(dp(48));
+            optIn.setText(R.string.control_toggle);
+            optIn.setChecked(form.controls);
+            optIn.setOnCheckedChangeListener((view, checked) -> {
+                form.controls = checked;
+                DeviceIdentity.setControlsOptIn(this, checked);
+            });
+            add(optIn, 8);
+            message(R.string.control_support, 6);
+        } else {
+            renderRestrictedSettingsGuide();
+        }
+    }
+
+    private void renderRestrictedSettingsGuide() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            message(R.string.restricted_settings_guide, 8);
+            add(ScreenLayout.button(this, R.string.open_app_info, v -> openAppInfo()), 8);
+        }
+        add(ScreenLayout.button(this, R.string.open_accessibility, v -> openAccessibility()), 8);
     }
 
     private void message(int string, int marginTop) {
@@ -187,6 +224,17 @@ public final class MainActivity extends Activity {
                 form.message = R.string.camera_permission;
                 render();
             }
+        }
+    }
+
+    private void openAppInfo() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null));
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            form.message = R.string.control_denied;
+            render();
         }
     }
 
@@ -241,7 +289,8 @@ public final class MainActivity extends Activity {
                 if (result == RESULT_OK && Pairing.parse(qr) != null) {
                     form.qr = qr;
                     form.scannedAt = SystemClock.elapsedRealtime();
-                    form.controls = false;
+                    // Preserve the user's saved controls opt-in preference across scans.
+                    form.controls = DeviceIdentity.controlsOptIn(this);
                 } else if (data.getBooleanExtra(ScannerActivity.CAMERA_FAILED, false)) {
                     form.message = R.string.camera_error;
                 }
@@ -254,7 +303,6 @@ public final class MainActivity extends Activity {
                         .putExtra(CastService.PAIRING, form.qr)
                         .putExtra(CastService.CONTROLS, form.controls && ControlService.isAvailable());
                 form.qr = null;
-                form.controls = false;
                 try {
                     startForegroundService(start);
                 } catch (IllegalStateException | SecurityException e) {
@@ -273,7 +321,6 @@ public final class MainActivity extends Activity {
 
     private void cancelPairing() {
         form.qr = null;
-        form.controls = false;
         form.message = 0;
         render();
     }

@@ -124,13 +124,16 @@ struct CastWindow: View {
                     Button("Cancel Pairing") { session.stop() }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Refresh Network", action: refreshAddresses)
+                    Button("Refresh Network") {
+                        refreshAddresses()
+                        if let selectedAddress { session.start(address: selectedAddress) }
+                    }
+                    Button("New Pairing Code") {
+                        if let selectedAddress { session.start(address: selectedAddress) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(selectedAddress == nil)
                 }
-                Button("Show Pairing Code") {
-                    if let selectedAddress { session.start(address: selectedAddress) }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(selectedAddress == nil || session.pairing)
             }
         }
         .padding(CastMetrics.margin)
@@ -139,8 +142,14 @@ struct CastWindow: View {
 
     private func refreshAddresses() {
         addresses = CastAddress.available()
-        if let selectedAddress, addresses.contains(selectedAddress) { return }
-        selectedAddress = addresses.first
+        if let selectedAddress, addresses.contains(selectedAddress) {
+            if !session.pairing && !session.active { session.start(address: selectedAddress) }
+            return
+        }
+        selectedAddress = CastAddress.preferred(from: addresses)
+        if let selectedAddress, !session.pairing && !session.active {
+            session.start(address: selectedAddress)
+        }
     }
 }
 
@@ -193,6 +202,7 @@ final class CastSession {
     private(set) var waitingForScreen = false
 
     private(set) var target: MirrorDevice?
+    private(set) var capabilities: CastCapabilities?
     @ObservationIgnored private var sessionTarget: MirrorDevice?
     @ObservationIgnored private var pairingToken: UUID?
     @ObservationIgnored private weak var sessions: MirrorSessions?
@@ -204,6 +214,7 @@ final class CastSession {
     init(sessions: MirrorSessions) { self.sessions = sessions }
 
     var active: Bool { listener != nil }
+    var trustedDevices: [TrustedHelperDevice] { CastTrustStore.devices() }
 
     func watchPairingWindow(_ window: NSWindow) { pairingWindow = window }
 
@@ -282,6 +293,7 @@ final class CastSession {
         consumer = nil
         code = nil
         issue = nil
+        capabilities = nil
         pairing = false
         waitingForScreen = false
         if let previousTarget {
@@ -313,6 +325,8 @@ final class CastSession {
         case .connected:
             code = nil
             waitingForScreen = true
+        case .status(let status):
+            handleStatus(status)
         case .frame(let image):
             show(image)
         case .stopped(let error):
@@ -334,9 +348,41 @@ final class CastSession {
         }
     }
 
+    private func handleStatus(_ status: CastCapabilities) {
+        let validation = CastTrustStore.validateAndTrust(
+            deviceID: status.deviceId,
+            name: status.deviceName,
+            targetADBDeviceID: sessionTarget?.id
+        )
+        if case .rejectedMismatch = validation {
+            let error = CastError.deviceMismatch
+            stop()
+            issue = error.localizedDescription
+            if let pairingWindow {
+                pairingWindow.makeKeyAndOrderFront(nil)
+            } else if let failedDevice = target {
+                sessions?.report(error.localizedDescription, for: failedDevice)
+            }
+            return
+        }
+        capabilities = status
+        if let viewer {
+            if status.screenLocked {
+                viewer.showHelperLocked(onCancel: { [weak self] in self?.stop() })
+            }
+            viewer.updateHelperCapabilities(controlsActive: status.controlsActive, blockedReason: status.blockedReason)
+        }
+    }
+
     private func show(_ image: CGImage) {
         if let viewer {
             viewer.update(image)
+            if let capabilities {
+                viewer.updateHelperCapabilities(
+                    controlsActive: capabilities.controlsActive,
+                    blockedReason: capabilities.blockedReason
+                )
+            }
             return
         }
 
@@ -347,10 +393,15 @@ final class CastSession {
         let send: (CastGesture, CastPoint, CastPoint) -> Void = { [weak self] in
             self?.send($0, from: $1, to: $2)
         }
+        let controlsActive = capabilities?.controlsActive ?? true
+        let blockedReason = capabilities?.blockedReason ?? ""
         let viewer: MirrorWindow
         if let device = sessionTarget {
             guard let pairingToken,
-                  let window = sessions?.useHelper(for: device, token: pairingToken, send: send, stop: { [weak self] in
+                  let window = sessions?.useHelper(for: device, token: pairingToken,
+                                                   controlsActive: controlsActive,
+                                                   blockedReason: blockedReason,
+                                                   send: send, stop: { [weak self] in
                 self?.stop(detaching: true)
             }) else {
                 stop()
@@ -360,8 +411,10 @@ final class CastSession {
             self.pairingToken = nil
             viewer = window
         } else {
-            viewer = MirrorWindow(title: "Android Screen", screen: pairingWindow?.screen)
-            viewer.installHelper(model: viewer.title, switchToADB: nil, send: send)
+            let title = capabilities?.deviceName.isEmpty == false ? capabilities!.deviceName : "Android Screen"
+            viewer = MirrorWindow(title: title, screen: pairingWindow?.screen)
+            viewer.installHelper(model: title, switchToADB: nil,
+                                 controlsActive: controlsActive, blockedReason: blockedReason, send: send)
             viewer.onClose = { [weak self] in
                 self?.viewer = nil
                 self?.stop()

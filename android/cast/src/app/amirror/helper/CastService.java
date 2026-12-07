@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
@@ -42,13 +43,21 @@ public final class CastService extends Service {
     private static final String STOP = "app.amirror.helper.STOP";
     private static final String CHANNEL = "screen-sharing";
     private static final int NOTIFICATION_ID = 1;
+    private static final long HEARTBEAT_INTERVAL_MS = 5_000;
     private static int currentStatus;
     private static boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+    private final BroadcastReceiver screenState = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && session != null) {
-                finish(session, R.string.connection_ended);
+            if (session == null || intent == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                session.setLocked(true);
+            } else if (Intent.ACTION_USER_PRESENT.equals(action)
+                    || (Intent.ACTION_SCREEN_ON.equals(action) && canShare(context))) {
+                session.setLocked(false);
             }
         }
     };
@@ -77,11 +86,14 @@ public final class CastService extends Service {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(
                 CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW));
-        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(screenState, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(screenOff, filter);
+            registerReceiver(screenState, filter);
         }
     }
 
@@ -113,8 +125,10 @@ public final class CastService extends Service {
             if (projection == null) {
                 throw new IllegalStateException("Invalid projection consent");
             }
-            Object controlGrant = intent.getBooleanExtra(CONTROLS, false) ? ControlService.grant() : null;
-            Session next = new Session(pairing, projection, controlGrant);
+            boolean controlsRequested = intent.getBooleanExtra(CONTROLS, false);
+            Object controlGrant = controlsRequested ? ControlService.grant() : null;
+            Session next = new Session(pairing, projection, controlsRequested, controlGrant,
+                    DeviceIdentity.deviceId(this), DeviceIdentity.deviceName());
             session = next;
             running = true;
             currentStatus = R.string.connecting;
@@ -158,7 +172,7 @@ public final class CastService extends Service {
     }
 
     @Override public void onDestroy() {
-        unregisterReceiver(screenOff);
+        unregisterReceiver(screenState);
         if (session != null) {
             session.close();
             session = null;
@@ -171,20 +185,30 @@ public final class CastService extends Service {
     private final class Session {
         private final Pairing pairing;
         private final MediaProjection projection;
+        private final boolean controlsRequested;
         private final Object grant;
+        private final String deviceId;
+        private final String deviceName;
         private final HandlerThread captureThread;
         private final Handler captureHandler;
         private final FrameSource frames;
         private final Socket transport = new Socket();
         private final AtomicBoolean alive = new AtomicBoolean(true);
         private final AtomicBoolean pendingInput = new AtomicBoolean();
+        private final AtomicBoolean pausedForLock = new AtomicBoolean(false);
+        private final AtomicBoolean statusDirty = new AtomicBoolean(true);
+        private final AtomicLong frameSeq = new AtomicLong(0);
         private final ArrayBlockingQueue<FrameSource.Frame> queue = new ArrayBlockingQueue<>(1);
         private volatile FrameSource.Frame presented;
 
-        Session(Pairing pairing, MediaProjection projection, Object grant) {
+        Session(Pairing pairing, MediaProjection projection, boolean controlsRequested,
+                Object grant, String deviceId, String deviceName) {
             this.pairing = pairing;
             this.projection = projection;
+            this.controlsRequested = controlsRequested;
             this.grant = grant;
+            this.deviceId = deviceId;
+            this.deviceName = deviceName;
             captureThread = new HandlerThread("amirror screen projection");
             captureThread.start();
             captureHandler = new Handler(captureThread.getLooper());
@@ -192,13 +216,55 @@ public final class CastService extends Service {
                     this::offer, () -> main.post(() -> finish(this, R.string.connection_ended)));
         }
 
+        void setLocked(boolean locked) {
+            if (pausedForLock.getAndSet(locked) != locked) {
+                if (locked) {
+                    presented = null;
+                    queue.clear();
+                }
+                statusDirty.set(true);
+            }
+        }
+
         private void offer(FrameSource.Frame frame) {
             queue.poll();
-            if (frame != null && alive.get()) {
+            if (frame != null && alive.get() && !pausedForLock.get()) {
                 queue.offer(frame);
             } else {
                 presented = null;
             }
+        }
+
+        private boolean controlsActiveNow() {
+            return !pausedForLock.get() && grant != null && ControlService.isAvailable();
+        }
+
+        private String blockedReasonNow() {
+            if (pausedForLock.get() || !canShare(CastService.this)) {
+                return "locked";
+            }
+            if (!controlsRequested) {
+                return "view_only";
+            }
+            if (grant == null || !ControlService.isAvailable()) {
+                return "accessibility_disabled";
+            }
+            return "";
+        }
+
+        private void sendStatus(DataOutputStream out) throws IOException {
+            StatusPacket status = new StatusPacket(
+                    controlsActiveNow(),
+                    blockedReasonNow(),
+                    deviceId,
+                    deviceName,
+                    frameSeq.get(),
+                    pausedForLock.get() || !canShare(CastService.this));
+            byte[] encoded = status.encode();
+            out.writeInt(encoded.length);
+            out.write(encoded);
+            out.flush();
+            statusDirty.set(false);
         }
 
         void run() {
@@ -229,11 +295,13 @@ public final class CastService extends Service {
                     socket.setSoTimeout(0);
                     main.post(() -> {
                         if (session == this) {
-                            currentStatus = grant == null ? R.string.connected_view : R.string.connected_control;
+                            currentStatus = controlsActiveNow() ? R.string.connected_control : R.string.connected_view;
                             getSystemService(NotificationManager.class).notify(
                                     NOTIFICATION_ID, notification(currentStatus));
                         }
                     });
+                    // Announce device identity and exact control capabilities before streaming frames.
+                    sendStatus(out);
                     captureHandler.post(() -> {
                         if (alive.get()) {
                             frames.start();
@@ -252,17 +320,26 @@ public final class CastService extends Service {
         }
 
         private void shareFrames(DataOutputStream out) throws IOException, InterruptedException {
+            boolean lastControls = controlsActiveNow();
+            boolean lastLocked = pausedForLock.get();
+            long lastHeartbeat = System.currentTimeMillis();
             while (alive.get()) {
-                FrameSource.Frame frame = queue.poll(2, TimeUnit.SECONDS);
-                if (!canShare(CastService.this)) {
-                    return;
+                FrameSource.Frame frame = queue.poll(500, TimeUnit.MILLISECONDS);
+                boolean locked = pausedForLock.get() || !canShare(CastService.this);
+                boolean controls = controlsActiveNow();
+                long now = System.currentTimeMillis();
+                if (locked != lastLocked || controls != lastControls
+                        || statusDirty.get() || (now - lastHeartbeat) >= HEARTBEAT_INTERVAL_MS) {
+                    lastLocked = locked;
+                    lastControls = controls;
+                    lastHeartbeat = now;
+                    sendStatus(out);
                 }
-                if (frame == null) {
-                    frame = presented;
-                }
-                if (frame == null || !frames.current(frame, false)) {
+                if (locked || frame == null || !frames.current(frame, false)) {
+                    // Never resend stale JPEG frames as fake keepalives.
                     continue;
                 }
+                frameSeq.incrementAndGet();
                 out.writeInt(frame.jpeg.length);
                 out.write(frame.jpeg);
                 out.flush();
@@ -287,7 +364,7 @@ public final class CastService extends Service {
                         main.post(() -> {
                             try {
                                 FrameSource.Frame frame = presented;
-                                if (session == this && frame != null && alive.get()
+                                if (session == this && frame != null && alive.get() && !pausedForLock.get()
                                         && frames.current(frame, true) && canShare(CastService.this)) {
                                     ControlService.submit(grant, frame, action, x0, y0, x1, y1);
                                 }

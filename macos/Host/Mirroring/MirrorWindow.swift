@@ -18,6 +18,11 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var frameOverride: Bool?
     private var resetPointer: (() -> Void)?
     private var closeInput: (() -> Void)?
+    private var helperModel: String = ""
+    private var helperControlsActive = true
+    private var helperSwitchToADB: (() -> Void)?
+    private var helperSend: ((CastGesture, CastPoint, CastPoint) -> Void)?
+    private var helperFeedback: ViewerFeedback?
     var onClose: (() -> Void)?
 
     init(title: String, screen: NSScreen?) {
@@ -40,6 +45,8 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     var viewport: NSRect? { display.viewport }
     var retainedImage: CGImage? { display.image }
     var activeTransition: MirrorTransition? { display.transition }
+    var statusBadgeTitle: String? { display.statusBadge?.title }
+    var isHelperViewOnly: Bool { lastBackend == .helper && !helperControlsActive }
 
     func show() {
         if isMiniaturized { deminiaturize(nil) }
@@ -77,21 +84,84 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     }
 
     func installHelper(model: String, switchToADB: (() -> Void)?,
+                       controlsActive: Bool = true, blockedReason: String = "",
                        send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
         clearBackend(transition: display.transition, preserveFrame: true)
         preserveNextFrame = !initialDisplay
         preferredVideoWidth = nil
         lastBackend = .helper
-        display.gesture = send
-        display.onEscape = { send(.back, .zero, .zero) }
-        display.setAccessibilityHelp("Click or drag after enabling controls in amirror Helper.")
+        helperModel = model
+        helperSwitchToADB = switchToADB
+        helperSend = send
+        helperControlsActive = controlsActive
+        applyHelperCapabilities(controlsActive: controlsActive, blockedReason: blockedReason)
+    }
+
+    func updateHelperCapabilities(controlsActive: Bool, blockedReason: String) {
+        guard lastBackend == .helper else { return }
+        if helperControlsActive == controlsActive {
+            updateHelperBadge(controlsActive: controlsActive, blockedReason: blockedReason)
+            return
+        }
+        helperControlsActive = controlsActive
+        applyHelperCapabilities(controlsActive: controlsActive, blockedReason: blockedReason)
+    }
+
+    func showHelperLocked(onCancel: @escaping () -> Void) {
+        guard lastBackend == .helper else { return }
+        display.transition = .phoneLocked(onCancel: onCancel)
+        title = "\(mirrorTitle) · Phone locked"
+    }
+
+    private func applyHelperCapabilities(controlsActive: Bool, blockedReason: String) {
+        guard let send = helperSend else { return }
+        if controlsActive {
+            display.gesture = send
+            display.onEscape = { send(.back, .zero, .zero) }
+            display.setAccessibilityHelp("Click or drag to control the phone.")
+        } else {
+            display.gesture = nil
+            display.onEscape = nil
+            display.setAccessibilityHelp("View-only mode. Enable amirror remote controls in Android Accessibility settings.")
+        }
         let navigation: [PhoneControl: CastGesture] = [.back: .back, .home: .home, .recents: .overview]
+        let supported: Set<PhoneControl> = controlsActive ? Set(navigation.keys) : []
+        let feedback = helperFeedback ?? ViewerFeedback(window: self)
+        helperFeedback = feedback
+        if let existing = chrome {
+            frameOverride = existing.frameIsVisible
+            existing.uninstall()
+            toolbar = nil
+            chrome = nil
+        }
         let controller = ViewerController(
-            window: self, model: model, frameStyle: DeviceFrameStyle.plain.rawValue, feedback: ViewerFeedback(window: self),
-            supportedControls: Set(navigation.keys), sendControl: { control in
+            window: self, model: helperModel, frameStyle: DeviceFrameStyle.plain.rawValue, feedback: feedback,
+            supportedControls: supported, sendControl: { control in
                 if let gesture = navigation[control] { send(gesture, .zero, .zero) }
-            }, frameOverride: frameOverride, switchToADB: switchToADB)
+            }, frameOverride: frameOverride, switchToADB: helperSwitchToADB)
         setChrome(controller)
+        updateHelperBadge(controlsActive: controlsActive, blockedReason: blockedReason)
+    }
+
+    private func updateHelperBadge(controlsActive: Bool, blockedReason: String) {
+        if controlsActive {
+            display.statusBadge = nil
+        } else {
+            let guidance: String = switch blockedReason {
+            case "view_only":
+                "Turn on “Allow controls for this session” in amirror Helper on your phone to enable taps and navigation."
+            default:
+                "On Android 13+, open App Info for amirror Helper → tap ⋮ → Allow restricted settings, then enable amirror remote controls in Accessibility settings."
+            }
+            display.statusBadge = MirrorStatusBadge(
+                title: "View Only",
+                symbol: "eye",
+                actionTitle: "Enable Controls",
+                onAction: { [weak self] in
+                    self?.helperFeedback?.present("Enable Remote Controls on Android", detail: guidance)
+                }
+            )
+        }
     }
 
     private func setChrome(_ controller: ViewerController) {

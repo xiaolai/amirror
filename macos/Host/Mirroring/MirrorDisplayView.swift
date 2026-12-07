@@ -152,10 +152,58 @@ private struct MirrorTransitionHUD: View {
     }
 }
 
+struct MirrorStatusBadge {
+    let title: String
+    let symbol: String
+    let actionTitle: String?
+    let onAction: (() -> Void)?
+
+    init(title: String, symbol: String, actionTitle: String? = nil, onAction: (() -> Void)? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.actionTitle = actionTitle
+        self.onAction = onAction
+    }
+}
+
+private struct MirrorStatusBadgeSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: MirrorMetrics.badgeCornerRadius, style: .continuous)
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+private struct MirrorStatusBadgeView: View {
+    let badge: MirrorStatusBadge?
+
+    var body: some View {
+        if let badge {
+            HStack(spacing: MirrorMetrics.badgeSpacing) {
+                Label(badge.title, systemImage: badge.symbol)
+                    .font(.caption.weight(.medium))
+                if let actionTitle = badge.actionTitle, let onAction = badge.onAction {
+                    Button(actionTitle, action: onAction)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, MirrorMetrics.badgePaddingHorizontal)
+            .padding(.vertical, MirrorMetrics.badgePaddingVertical)
+            .modifier(MirrorStatusBadgeSurface())
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
 final class MirrorDisplayView: NSView {
     private let videoView = MirrorVideoLayerView(frame: .zero)
     private let backdropView = NSVisualEffectView(frame: .zero)
     private let hudHost = NSHostingView(rootView: MirrorTransitionHUD(transition: nil))
+    private let badgeHost = NSHostingView(rootView: MirrorStatusBadgeView(badge: nil))
     private var start: (gesture: CastPoint, view: CGPoint)?
     var gesture: ((CastGesture, CastPoint, CastPoint) -> Void)?
     var mouse: ((NSEvent, CGPoint?) -> Void)?
@@ -184,6 +232,14 @@ final class MirrorDisplayView: NSView {
             backdropView.isHidden = !active
             hudHost.rootView = MirrorTransitionHUD(transition: transition)
             hudHost.isHidden = !active
+            badgeHost.isHidden = active || statusBadge == nil
+        }
+    }
+
+    var statusBadge: MirrorStatusBadge? {
+        didSet {
+            badgeHost.rootView = MirrorStatusBadgeView(badge: statusBadge)
+            badgeHost.isHidden = transition != nil || statusBadge == nil
         }
     }
 
@@ -216,6 +272,13 @@ final class MirrorDisplayView: NSView {
         hudHost.layer?.backgroundColor = NSColor.clear.cgColor
         hudHost.isHidden = true
         addSubview(hudHost)
+
+        badgeHost.translatesAutoresizingMaskIntoConstraints = false
+        badgeHost.wantsLayer = true
+        badgeHost.layer?.backgroundColor = NSColor.clear.cgColor
+        badgeHost.isHidden = true
+        addSubview(badgeHost)
+
         NSLayoutConstraint.activate([
             hudHost.centerXAnchor.constraint(equalTo: centerXAnchor),
             hudHost.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -223,6 +286,9 @@ final class MirrorDisplayView: NSView {
             hudHost.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -MirrorMetrics.hudOuterMargin),
             hudHost.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: MirrorMetrics.hudOuterMargin),
             hudHost.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -MirrorMetrics.hudOuterMargin),
+            badgeHost.topAnchor.constraint(equalTo: topAnchor, constant: MirrorMetrics.badgeInset),
+            badgeHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MirrorMetrics.badgeInset),
+            badgeHost.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: MirrorMetrics.badgeInset),
         ])
 
         setAccessibilityElement(true)
@@ -241,6 +307,7 @@ final class MirrorDisplayView: NSView {
         mouse = nil
         drop = nil
         onEscape = nil
+        statusBadge = nil
         if !preserveFrame {
             image = nil
             transition = nil

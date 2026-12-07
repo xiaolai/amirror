@@ -24,9 +24,16 @@ final class ViewerKeyboardInput: NSObject {
             case .android: "Android Keys"
             }
         }
+
+        var badgeTitle: String {
+            switch self {
+            case .mac: "Mac IME"
+            case .android: "Direct Keys"
+            }
+        }
     }
 
-    static let modeHelp = "Mac Input uses the phone clipboard to paste. Use Android Keys in fields that reject paste."
+    static let modeHelp = "Mac Input injects ASCII directly and preserves your clipboard for CJK/IME text. Use Android Keys for games or fields that reject IME."
     static let controlsHelp = ViewerController.controlsHelp
 
     enum EventRoute {
@@ -47,7 +54,12 @@ final class ViewerKeyboardInput: NSObject {
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private(set) var mode = Mode.mac
     private(set) var inputStatus: String? = "Waiting for Android Display…"
-    var supportsMacInput: Bool { delivery != nil }
+    var supportsMacInput: Bool { delivery != nil || sendDirectASCII != nil }
+    var currentAnchor: NSPoint? { editor.anchor }
+    var sendDirectASCII: ((String) -> Bool)? {
+        didSet { editor.sendDirectASCII = sendDirectASCII }
+    }
+    var modeChanged: ((Mode) -> Void)?
     var makeControlsMenu: (() -> NSMenu)?
     private let feedback: ViewerFeedback
     private var binding: Task<Void, Never>?
@@ -124,8 +136,14 @@ final class ViewerKeyboardInput: NSObject {
         editor.send = { [weak self] in self?.enqueue($0) }
         window.contentView?.addSubview(editor, positioned: .above, relativeTo: nil)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(becameKey),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(resignedKey),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        if let content = window.contentView, content.bounds.width > 0, content.bounds.height > 0 {
+            editor.anchor = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
+            editor.resizePreedit()
+        }
         switch session {
         case .fullDevice:
             bindTarget(target)
@@ -197,12 +215,24 @@ final class ViewerKeyboardInput: NSObject {
         mode = selection
         updatePicker()
         if remember { preferences.set(mode.rawValue, forKey: session.preference) }
+        modeChanged?(mode)
         if mode == .android {
             discardComposition()
             restoreResponder()
         } else {
             focusEditorIfReady(initiatedByUser: true)
         }
+    }
+
+    @objc private func becameKey() {
+        ensureDefaultAnchor()
+        focusEditorIfReady()
+    }
+
+    func ensureDefaultAnchor() {
+        guard editor.anchor == nil, let content = window?.contentView else { return }
+        editor.anchor = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
+        editor.resizePreedit()
     }
 
     @objc private func resignedKey() {
@@ -226,9 +256,10 @@ final class ViewerKeyboardInput: NSObject {
             if initiatedByUser { focusAfterControls = true }
             return
         }
+        ensureDefaultAnchor()
         guard mode == .mac, supportsMacInput, let window, window.isKeyWindow, window.attachedSheet == nil,
               initiatedByUser || !(window.firstResponder is NSControl),
-              session == .standalone || editor.anchor != nil, window.firstResponder !== editor else { return }
+              window.firstResponder !== editor else { return }
         previousResponder = window.firstResponder
         window.makeFirstResponder(editor)
     }
@@ -279,7 +310,7 @@ final class ViewerKeyboardInput: NSObject {
             status.isEnabled = false
             menu.addItem(status)
         }
-        let help = NSMenuItem(title: "Mac Input pastes through the phone clipboard", action: nil, keyEquivalent: "")
+        let help = NSMenuItem(title: "ASCII types directly; CJK preserves clipboard", action: nil, keyEquivalent: "")
         help.isEnabled = false
         menu.addItem(help)
         menu.addItem(.separator())
@@ -387,7 +418,7 @@ final class ViewerKeyboardInput: NSObject {
             return .consumed
         }
         if leftOption || !modifiers.intersection([.command, .control]).isEmpty ||
-            (session == .fullDevice && editor.anchor == nil) || isSDLKey(key, modifiers: modifiers) {
+            isSDLKey(key, modifiers: modifiers) {
             discardComposition()
             restoreResponder()
             return leftOption ? .sdlShortcut : .sdl

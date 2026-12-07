@@ -120,6 +120,27 @@ sub write_message {
     }
 }
 
+sub read_clipboard {
+    local $SIG{ALRM} = sub { die "Android did not return the clipboard.\n" };
+    alarm 8;
+    write_message(pack('CC', 8, 0));
+    die "Unexpected clipboard reply from Android.\n" unless read_exact(1) eq "\0";
+    my $size = unpack('N', read_exact(4));
+    my $data = $size > 0 ? read_exact($size) : '';
+    alarm 0;
+    return $data;
+}
+
+sub send_inject_text {
+    my ($value) = @_;
+    validate_text($value);
+    local $SIG{ALRM} = sub { die "Android did not accept direct text input.\n" };
+    alarm 10;
+    # scrcpy SC_CONTROL_MSG_TYPE_INJECT_TEXT (type 1): injects printable ASCII without touching clipboard.
+    write_message(pack('CN', 1, length($value)) . $value);
+    alarm 0;
+}
+
 sub send_clipboard {
     my ($value, $sequence) = @_;
     validate_text($value);
@@ -208,7 +229,18 @@ my $ok = eval {
         my $sequence = 1;
         while (defined $frame) {
             my ($kind, $value) = unpack('a a*', $frame);
-            if ($kind eq 'T') {
+            if ($kind eq 'A') {
+                send_inject_text($value);
+            } elsif ($kind eq 'P') {
+                with_clipboard_lock(sub {
+                    my $previous = eval { read_clipboard() };
+                    send_clipboard($value, $sequence++);
+                    send_display_key(279);
+                    if (defined $previous && length($previous) && $previous ne $value) {
+                        eval { send_clipboard($previous, $sequence++) };
+                    }
+                });
+            } elsif ($kind eq 'T') {
                 with_clipboard_lock(sub {
                     send_clipboard($value, $sequence++);
                     send_display_key(279);

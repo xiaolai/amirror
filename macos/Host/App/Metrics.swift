@@ -26,4 +26,15 @@ enum MirrorMetrics {
     static let hudButtonSpacing: CGFloat = 8
     static let hudMaxWidth: CGFloat = 260
     static let hudOuterMargin: CGFloat = 14
+    static let badgePaddingHorizontal: CGFloat = 10
+    static let badgePaddingVertical: CGFloat = 6
+    static let badgeSpacing: CGFloat = 6
+    static let badgeInset: CGFloat = 10
+    static let badgeCornerRadius: CGFloat = 14
+    static let menuBarWidth: CGFloat = 330
+    static let menuBarPadding: CGFloat = 14
+    static let menuBarSpacing: CGFloat = 10
+    static let menuBarRowSpacing: CGFloat = 8
+    static let menuBarRowRadius: CGFloat = 8
+    static let menuBarRowPadding: CGFloat = 8
 }

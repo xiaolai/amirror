@@ -141,9 +141,49 @@ final class MirrorTextDelivery {
     }
 }
 
+enum MirrorTextRouting {
+    static let maximumDirectASCIIBytes = 300
+
+    static func isDirectASCII(_ text: String) -> Bool {
+        guard !text.isEmpty, text.utf8.count <= maximumDirectASCIIBytes else { return false }
+        return text.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) }
+    }
+
+    static func encodeIMEFrame(for text: String, allowDirectASCII: Bool = true) -> Data {
+        let prefix = (allowDirectASCII && isDirectASCII(text)) ? "A" : "P"
+        var message = Data(prefix.utf8)
+        message.append(contentsOf: text.utf8)
+        return message
+    }
+}
+
+@MainActor
+final class MirrorClipboardGuard {
+    static let shared = MirrorClipboardGuard()
+    private var restoreTask: Task<Void, Never>?
+
+    func protectDuringPaste(transientText: String, pasteboard: NSPasteboard = .general) {
+        let previous = pasteboard.string(forType: .string)
+        guard let previous, previous != transientText else { return }
+        restoreTask?.cancel()
+        restoreTask = Task { @MainActor in
+            for delay in [Duration.milliseconds(500), Duration.milliseconds(1100)] {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard !Task.isCancelled else { return }
+                if pasteboard.string(forType: .string) == transientText {
+                    pasteboard.clearContents()
+                    pasteboard.setString(previous, forType: .string)
+                    return
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 class MirrorTextView: NSTextView {
     var send: ((Data) -> Void)?
+    var sendDirectASCII: ((String) -> Bool)?
     var dismiss: (() -> Void)?
     private var updatingMarkedText = false
 
@@ -159,9 +199,13 @@ class MirrorTextView: NSTextView {
         guard !updatingMarkedText, !text.isEmpty else { return }
         // The editor holds only marked text. A finalized string goes to the Android editor.
         string = ""
-        var message = Data("T".utf8)
-        message.append(contentsOf: text.utf8)
-        send?(message)
+        if MirrorTextRouting.isDirectASCII(text), sendDirectASCII?(text) == true {
+            return
+        }
+        if !MirrorTextRouting.isDirectASCII(text) {
+            MirrorClipboardGuard.shared.protectDuringPaste(transientText: text)
+        }
+        send?(MirrorTextRouting.encodeIMEFrame(for: text))
     }
 
     override func paste(_ sender: Any?) {
