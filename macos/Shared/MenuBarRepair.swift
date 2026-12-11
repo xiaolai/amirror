@@ -50,9 +50,12 @@ enum MenuBarRepair {
     }
 
     private static func removeFormatMenu(from main: NSMenu) {
-        for item in main.items where item.title == "Format" {
+        var removed = false
+        for item in main.items where item.title == "Format" || item.submenu?.title == "Format" {
             main.removeItem(item)
+            removed = true
         }
+        if removed { main.update() }
     }
 
     private static func ensureView(in main: NSMenu, mirror: MenuMirrorSnapshot?) {

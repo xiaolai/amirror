@@ -82,6 +82,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuBarActions.shared.perform = { [weak self] id in
             self?.performRepairedMenuCommand(id)
         }
+        NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let main = NSApp.mainMenu else { return }
+                MenuBarRepair.apply(to: main, mirror: self.sessions.menuMirrorSnapshot())
+            }
+        }
 
         // Event-driven `adb track-devices` for instant USB hotplug and near-zero idle CPU.
         let tracker = ADBDeviceTracker { [weak self] in
@@ -191,6 +201,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidUpdate(_ notification: Notification) {
+        if let main = NSApp.mainMenu {
+            MenuBarRepair.apply(to: main, mirror: sessions.menuMirrorSnapshot())
+        }
         updateDockVisibility()
     }
 

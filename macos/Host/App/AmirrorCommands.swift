@@ -33,9 +33,6 @@ struct AmirrorCommands: Commands {
             commandButton(.pasteMacText)
             commandButton(.copyMacImage)
         }
-        // Empty replacement leaves the Format menu title in the menu bar.
-        // MenuBarRepair removes that title from NSApp.mainMenu.
-        CommandGroup(replacing: .textFormatting) { EmptyView() }
 
         // `.windowSize` is the Window menu. Sidebar commands live in the View menu.
         CommandGroup(replacing: .sidebar) {
