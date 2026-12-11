@@ -450,6 +450,16 @@ public final class ClipboardAgent {
     }
 
     private ClipData getPrimaryClip() {
+        // Android 17 has no `cmd clipboard` shell command. ClipboardManager on a
+        // shell context can pass DEVICE_ID_INVALID and skip the keyguard check,
+        // so API 37 reads go through IClipboard with device id 0 first.
+        if (Build.VERSION.SDK_INT >= 37 && iClipboard != null) {
+            try {
+                return (ClipData) invokeClipboard(ClipboardBinderPlan.Operation.GET, "getPrimaryClip", null, null);
+            } catch (Throwable ignored) {
+                // Fall through to ClipboardManager when the binder call itself fails.
+            }
+        }
         if (shellClipboard != null) {
             try {
                 return shellClipboard.getPrimaryClip();
@@ -457,7 +467,7 @@ public final class ClipboardAgent {
                 // Fall back to direct IClipboard binder when shell context cannot read.
             }
         }
-        if (iClipboard == null) {
+        if (Build.VERSION.SDK_INT >= 37 || iClipboard == null) {
             return null;
         }
         try {
@@ -468,6 +478,14 @@ public final class ClipboardAgent {
     }
 
     private boolean invokeSetPrimaryClip(ClipData clip) {
+        if (Build.VERSION.SDK_INT >= 37 && iClipboard != null) {
+            try {
+                invokeClipboard(ClipboardBinderPlan.Operation.SET, "setPrimaryClip", null, clip);
+                return true;
+            } catch (Throwable ignored) {
+                // ClipboardManager is the fallback when the binder write fails.
+            }
+        }
         if (shellClipboard != null) {
             try {
                 shellClipboard.setPrimaryClip(clip);
@@ -518,8 +536,10 @@ public final class ClipboardAgent {
                         args[i] = null;
                         break;
                     case "user":
-                    case "device":
                         args[i] = 0;
+                        break;
+                    case "device":
+                        args[i] = ClipboardBinderPlan.DEFAULT_DEVICE_ID;
                         break;
                     default:
                         throw new IllegalArgumentException(roles[i]);

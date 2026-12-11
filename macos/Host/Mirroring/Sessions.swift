@@ -434,7 +434,8 @@ final class MirrorSessions {
         window.installHelper(model: device.frameModel.isEmpty ? device.name : device.frameModel,
                              switchToADB: { [weak self] in
             self?.beginADBHandoff(device, movie: nil)
-        }, controlsActive: controlsActive, blockedReason: blockedReason, send: send)
+        }, controlsActive: controlsActive, blockedReason: blockedReason,
+           rememberedZoom: MirrorProfile.read(id).windowZoom, send: send)
         helperStops[id] = stop
         active.insert(id)
         if let child = processes[id] {
@@ -794,10 +795,13 @@ final class MirrorSessions {
     }
 
     func resizeFocusedMirror(_ mode: MenuResize) {
-        switch mode {
-        case .actualSize: focusedWindow?.resizeVideo(.pixelPerfect)
-        case .fit: focusedWindow?.resizeVideo(.fit)
-        }
+        guard let id = focusedMirrorID, let window = focusedWindow else { return }
+        guard window.applyZoom(mode) else { return }
+        var profile = MirrorProfile.read(id)
+        let next = window.persistedZoomFactor
+        guard profile.windowZoom != next else { return }
+        profile.windowZoom = next
+        profile.save(id)
     }
 
     func toggleFocusedPin() {

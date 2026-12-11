@@ -86,6 +86,23 @@ grep -q 'replacing: .saveItem' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .importExport' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .printItem' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .textFormatting' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .sidebar' macos/Host/App/AmirrorCommands.swift
+grep -q 'MenuBarRepair.apply' macos/Host/App/App.swift
+
+echo "==> 21b. Live menu bar: no empty top-level menu and no Format menu"
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Shared/MenuCommands.swift \
+  macos/Shared/MenuBarRepair.swift \
+  tests/macos/MenuBarSmoke.swift \
+  -o "$stage/MenuBarSmoke"
+"$stage/MenuBarSmoke"
+
+echo "==> 21c. Mirror window zoom steps, clamping, and aspect ratio"
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Shared/MirrorWindowZoom.swift \
+  tests/macos/MirrorZoomSmoke.swift \
+  -o "$stage/MirrorZoomSmoke"
+"$stage/MirrorZoomSmoke"
 grep -q 'UpdateMenu(updates: updates)' macos/Host/App/AmirrorCommands.swift
 grep -q 'checkManually' macos/Host/Updates/Updates.swift
 grep -q 'reconnectFocusedMirror' macos/Host/Mirroring/Sessions.swift

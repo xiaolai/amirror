@@ -79,6 +79,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updates.start()
         sessions.beginMenuFocusTracking()
+        MenuBarActions.shared.perform = { [weak self] id in
+            self?.performRepairedMenuCommand(id)
+        }
 
         // Event-driven `adb track-devices` for instant USB hotplug and near-zero idle CPU.
         let tracker = ADBDeviceTracker { [weak self] in
@@ -182,8 +185,40 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = shutdown()
     }
 
+    func applicationWillUpdate(_ notification: Notification) {
+        guard let main = NSApp.mainMenu else { return }
+        MenuBarRepair.apply(to: main, mirror: sessions.menuMirrorSnapshot())
+    }
+
     func applicationDidUpdate(_ notification: Notification) {
         updateDockVisibility()
+    }
+
+    /// Menu items MenuBarRepair inserts when SwiftUI omitted them. SwiftUI's own
+    /// items keep their actions; this covers the ones the repair had to add.
+    private func performRepairedMenuCommand(_ id: MenuCommandID) {
+        guard let route = MenuCommandCatalog.route(id, mirror: sessions.menuMirrorSnapshot()) else { return }
+        switch route {
+        case .system, .openDevices, .openHelp, .checkForUpdates, .quit:
+            break
+        case .reconnect:
+            sessions.reconnectFocusedMirror()
+        case .disconnect:
+            sessions.disconnectFocusedMirror()
+        case .clipboard(let action):
+            sessions.sendFocusedClipboard(action)
+        case .control(let raw):
+            guard let control = PhoneControl(rawValue: raw) else { return }
+            _ = sessions.sendFocusedControl(control)
+        case .screenPower(let on):
+            _ = sessions.setFocusedScreenPower(on)
+        case .screenshot:
+            sessions.captureFocusedMirror()
+        case .resize(let mode):
+            sessions.resizeFocusedMirror(mode)
+        case .togglePin:
+            sessions.toggleFocusedPin()
+        }
     }
 
     @objc private func windowWillClose() {

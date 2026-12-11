@@ -78,6 +78,8 @@ struct MirrorProfile: Codable, Equatable {
     }
     private var frameStyle: DeviceFrameStyle?
     private var keepScreenAwake: Bool?
+    /// Last View-menu zoom as a fraction of the phone's native resolution. Nil means fit the screen.
+    var windowZoom: Double?
 
     init() {}
 
@@ -92,6 +94,7 @@ struct MirrorProfile: Codable, Equatable {
         syncClipboard = try container.decodeIfPresent(Bool.self, forKey: .syncClipboard)
         frameStyle = try container.decodeIfPresent(DeviceFrameStyle.self, forKey: .frameStyle)
         keepScreenAwake = try container.decodeIfPresent(Bool.self, forKey: .keepScreenAwake)
+        windowZoom = try container.decodeIfPresent(Double.self, forKey: .windowZoom)
     }
 
     var keepsPhoneScreenAwake: Bool {

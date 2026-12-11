@@ -402,6 +402,16 @@ final class ViewerKeyboardInput: NSObject {
             capturedKeys[event.keyCode] = .consumed
             return .appKit
         }
+        if MenuCommandCatalog.shouldYieldToMenu(
+            key: key,
+            command: modifiers.contains(.command),
+            shift: modifiers.contains(.shift),
+            option: modifiers.contains(.option),
+            control: modifiers.contains(.control)
+        ) {
+            capturedKeys[event.keyCode] = .appKit
+            return .appKit
+        }
         if nativeControl {
             if modifiers.isEmpty, let scalar = key?.unicodeScalars.first?.value, Int(scalar) == Self.escapeCharacter {
                 // Return focus from toolbar controls to the mirror instead of dismissing the window.

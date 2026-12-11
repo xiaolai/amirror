@@ -63,6 +63,12 @@ final class ClipboardAgentSmoke {
                 new String[] {"String", "String", "int"}) == 3);
         expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET,
                 new String[] {"String", "String", "int", "int"}) == 4);
+        // Android 17 (API 37) keeps that four-argument binder shape. `cmd clipboard` is absent.
+        expect(ClipboardBinderPlan.DEFAULT_DEVICE_ID == 0);
+        expect(Arrays.equals(
+                ClipboardBinderPlan.argumentRoles(ClipboardBinderPlan.Operation.GET,
+                        new String[] {"String", "String", "int", "int"}),
+                new String[] {"package", "attribution", "user", "device"}));
         expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.SET,
                 new String[] {"ClipData", "String", "String", "int", "int"}) == 4);
         expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.SET, new String[] {"String"}) == 0);

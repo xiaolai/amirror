@@ -14,6 +14,9 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var lastBackend: Backend?
     private var preserveNextFrame = false
     private var preferredVideoWidth: CGFloat?
+    private var rememberedZoom: Double?
+    private(set) var persistedZoomFactor: Double?
+    private var reapplyZoom = false
     private var resetPointer: (() -> Void)?
     private var closeInput: (() -> Void)?
     private var helperModel: String = ""
@@ -63,6 +66,9 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         else { switchingPanel = false }
         preserveNextFrame = !initialDisplay && !switchingPanel
         preferredVideoWidth = initialDisplay || switchingPanel ? preferredWidth : nil
+        if initialDisplay, let zoom = profile.windowZoom, zoom > 0 {
+            rememberedZoom = zoom
+        }
         lastBackend = .adb(displayID)
         display.mouse = input.mouse
         display.drop = input.drop
@@ -82,10 +88,14 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
 
     func installHelper(model: String, switchToADB: (() -> Void)?,
                        controlsActive: Bool = true, blockedReason: String = "",
+                       rememberedZoom: Double? = nil,
                        send: @escaping (CastGesture, CastPoint, CastPoint) -> Void) {
         clearBackend(transition: display.transition, preserveFrame: true)
         preserveNextFrame = !initialDisplay
         preferredVideoWidth = nil
+        if initialDisplay, let rememberedZoom, rememberedZoom > 0 {
+            self.rememberedZoom = rememberedZoom
+        }
         lastBackend = .helper
         helperModel = model
         helperSwitchToADB = switchToADB
@@ -226,6 +236,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         if preserveNextFrame {
             preserveNextFrame = false
             needsAspectUpdate = false
+            rememberedZoom = nil
             videoSize = size
             contentAspectRatio = size
             return
@@ -234,6 +245,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             self.videoSize = size
             return
         }
+        reapplyZoom = persistedZoomFactor != nil && videoSize != nil
         needsAspectUpdate = true
         adaptToScreen()
     }
@@ -278,15 +290,60 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     }
 
     func resizeVideo(_ action: HostedADBInput.WindowAction) {
-        guard let size = videoSize, !styleMask.contains(.fullScreen) else { return }
-        let pixelWidth = size.width / backingScaleFactor
-        preferredVideoWidth = action == .pixelPerfect ? pixelWidth : viewport?.width
-        needsAspectUpdate = true
-        adaptToScreen()
+        switch action {
+        case .fit: _ = applyZoom(.fit)
+        case .pixelPerfect: _ = applyZoom(.actualSize)
+        }
+    }
+
+    @discardableResult
+    func applyZoom(_ mode: MenuResize) -> Bool {
+        let action: MirrorWindowZoom.Action
+        switch mode {
+        case .zoomIn: action = .zoomIn
+        case .zoomOut: action = .zoomOut
+        case .actualSize: action = .actualSize
+        case .fit: action = .fit
+        }
+        return apply(action)
+    }
+
+    private func apply(_ action: MirrorWindowZoom.Action) -> Bool {
+        guard let native = videoSize ?? display.image.map({ CGSize(width: $0.width, height: $0.height) }),
+              native.width > 1, native.height > 1, !styleMask.contains(.fullScreen) else { return false }
+        let content = display.bounds.size
+        let chrome = CGSize(width: max(0, frame.width - content.width), height: max(0, frame.height - content.height))
+        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        guard let plan = MirrorWindowZoom.plan(
+            nativePixels: native, backingScale: backingScaleFactor, chrome: chrome,
+            frame: frame, visible: visible, currentContent: content, action: action
+        ) else { return false }
+        videoSize = native
+        contentAspectRatio = native
+        persistedZoomFactor = plan.rememberedFactor.map(Double.init)
+        rememberedZoom = nil
+        preferredVideoWidth = nil
+        needsAspectUpdate = false
+        initialDisplay = false
+        reapplyZoom = false
+        if plan.frame != frame { setFrame(plan.frame, display: true) }
+        return true
     }
 
     private func adaptToScreen() {
         guard needsAspectUpdate, !styleMask.contains(.fullScreen), !inLiveResize, let image = display.image else { return }
+        if initialDisplay, let zoom = rememberedZoom, zoom > 0 {
+            needsAspectUpdate = false
+            videoSize = CGSize(width: image.width, height: image.height)
+            _ = apply(.factor(CGFloat(zoom)))
+            return
+        }
+        if reapplyZoom, let factor = persistedZoomFactor, factor > 0 {
+            needsAspectUpdate = false
+            videoSize = CGSize(width: image.width, height: image.height)
+            _ = apply(.factor(CGFloat(factor)))
+            return
+        }
         needsAspectUpdate = false
         let size = CGSize(width: image.width, height: image.height)
         let previous = videoSize

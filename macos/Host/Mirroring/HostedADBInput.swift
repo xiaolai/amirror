@@ -165,14 +165,22 @@ final class HostedADBInput: NSObject {
     private func yieldMenuKey(_ event: NSEvent) -> NSEvent? {
         if event.type == .keyUp, menuYielded.remove(event.keyCode) != nil { return event }
         let flags = event.modifierFlags
+        let key = event.charactersIgnoringModifiers?.lowercased()
         guard event.type == .keyDown, MenuCommandCatalog.shouldYieldToMenu(
-            key: event.charactersIgnoringModifiers,
+            key: key,
             command: flags.contains(.command),
             shift: flags.contains(.shift),
             option: flags.contains(.option),
             control: flags.contains(.control)
         ) else { return nil }
         if !event.isARepeat { menuYielded.insert(event.keyCode) }
+        // The View menu's Zoom In item is ⌘+. Cmd+= is the same key without Shift.
+        if MenuBarRepair.performUnshiftedZoomIn(
+            key: key, command: flags.contains(.command), shift: flags.contains(.shift),
+            option: flags.contains(.option), control: flags.contains(.control)
+        ) {
+            return nil
+        }
         return event
     }
 

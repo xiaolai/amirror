@@ -17,6 +17,9 @@ struct MenuCommandSmoke {
         precondition(spec(.closeWindow).shortcut == MenuShortcut(key: "w", modifiers: [.command]))
         precondition(spec(.closeWindow).source == .system)
         precondition(spec(.screenshot).shortcut == MenuShortcut(key: "s", modifiers: [.command, .shift]))
+        precondition(spec(.zoomIn).shortcut == MenuShortcut(key: "=", modifiers: [.command]))
+        precondition(spec(.zoomOut).shortcut == MenuShortcut(key: "-", modifiers: [.command]))
+        precondition(spec(.zoomIn).menu == MenuCommandCatalog.viewMenu)
         precondition(spec(.actualSize).shortcut == MenuShortcut(key: "0", modifiers: [.command]))
         precondition(spec(.quit).shortcut == MenuShortcut(key: "q", modifiers: [.command]))
         precondition(spec(.settings).shortcut == MenuShortcut(key: ",", modifiers: [.command]))
@@ -58,13 +61,15 @@ struct MenuCommandSmoke {
             canSendImage: true
         )
         for id in [MenuCommandID.back, .home, .appSwitcher, .allApps, .volumeUp, .volumeDown, .power, .rotate,
-                   .screenOff, .screenOn, .screenshot, .actualSize, .fitWindow, .alwaysOnTop,
+                   .screenOff, .screenOn, .screenshot, .zoomIn, .zoomOut, .actualSize, .fitWindow, .alwaysOnTop,
                    .reconnectDevice, .disconnectDevice, .copyMacText, .pasteMacText, .copyMacImage] {
             precondition(MenuCommandCatalog.isEnabled(id, mirror: focused), "\(id) should be enabled for a full mirror")
         }
         precondition(MenuCommandCatalog.route(.home, mirror: focused) == .control("home"))
         precondition(MenuCommandCatalog.route(.appSwitcher, mirror: focused) == .control("recents"))
         precondition(MenuCommandCatalog.route(.screenshot, mirror: focused) == .screenshot)
+        precondition(MenuCommandCatalog.route(.zoomIn, mirror: focused) == .resize(.zoomIn))
+        precondition(MenuCommandCatalog.route(.zoomOut, mirror: focused) == .resize(.zoomOut))
         precondition(MenuCommandCatalog.route(.actualSize, mirror: focused) == .resize(.actualSize))
         precondition(MenuCommandCatalog.route(.fitWindow, mirror: focused) == .resize(.fit))
         precondition(MenuCommandCatalog.route(.alwaysOnTop, mirror: focused) == .togglePin)
@@ -90,6 +95,8 @@ struct MenuCommandSmoke {
         precondition(MenuCommandCatalog.route(.screenshot, mirror: focused) == nil)
         precondition(!MenuCommandCatalog.isEnabled(.screenOff, mirror: focused))
         precondition(!MenuCommandCatalog.isEnabled(.actualSize, mirror: focused))
+        precondition(!MenuCommandCatalog.isEnabled(.zoomIn, mirror: focused))
+        precondition(!MenuCommandCatalog.isEnabled(.zoomOut, mirror: focused))
         precondition(!MenuCommandCatalog.isEnabled(.reconnectDevice, mirror: focused))
         precondition(!MenuCommandCatalog.isEnabled(.copyMacText, mirror: focused))
         precondition(MenuCommandCatalog.isEnabled(.disconnectDevice, mirror: focused))
@@ -112,6 +119,12 @@ struct MenuCommandSmoke {
         precondition(!MenuCommandCatalog.shouldYieldToMenu(key: "w", command: true, shift: false, option: true, control: false))
         precondition(MenuCommandCatalog.shouldYieldToMenu(key: "s", command: true, shift: true, option: false, control: false))
         precondition(!MenuCommandCatalog.shouldYieldToMenu(key: "s", command: true, shift: false, option: false, control: false))
+        precondition(MenuCommandCatalog.shouldYieldToMenu(key: "=", command: true, shift: false, option: false, control: false))
+        precondition(MenuCommandCatalog.shouldYieldToMenu(key: "=", command: true, shift: true, option: false, control: false))
+        precondition(MenuCommandCatalog.shouldYieldToMenu(key: "+", command: true, shift: false, option: false, control: false))
+        precondition(MenuCommandCatalog.shouldYieldToMenu(key: "-", command: true, shift: false, option: false, control: false))
+        precondition(!MenuCommandCatalog.shouldYieldToMenu(key: "-", command: true, shift: true, option: false, control: false))
+        precondition(!MenuCommandCatalog.shouldYieldToMenu(key: "=", command: true, shift: false, option: true, control: false))
         precondition(MenuCommandCatalog.shouldYieldToMenu(key: "0", command: true, shift: false, option: false, control: false))
         precondition(MenuCommandCatalog.shouldYieldToMenu(key: "q", command: true, shift: false, option: false, control: false))
         precondition(MenuCommandCatalog.shouldYieldToMenu(key: ",", command: true, shift: false, option: false, control: false))

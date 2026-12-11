@@ -1,11 +1,20 @@
 package app.amirror.clipboard;
 
 /**
- * Picks an {@code IClipboard} overload. Android 10 through 16 changed the
+ * Picks an {@code IClipboard} overload. Android 10 through 17 changed the
  * package, attribution, user and device arguments; the first matching method
  * in reflection order is often the wrong one.
+ *
+ * <p>Android 17 (API 37) still uses {@code getPrimaryClip(String, String, int, int)}
+ * and {@code setPrimaryClip(ClipData, String, String, int, int)}. There is no
+ * {@code cmd clipboard} shell tool on that release ({@code No shell command
+ * implementation.}). The device argument stays {@link #DEFAULT_DEVICE_ID}.
+ * {@code -1} ({@code DEVICE_ID_INVALID}) makes the keyguard check report
+ * unlocked and would read the clipboard while the phone is locked.
  */
 public final class ClipboardBinderPlan {
+    /** {@code Context.DEVICE_ID_DEFAULT}. Do not pass {@code DEVICE_ID_INVALID}. */
+    public static final int DEFAULT_DEVICE_ID = 0;
     public enum Operation {
         GET, SET, LISTEN
     }

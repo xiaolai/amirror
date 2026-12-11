@@ -31,6 +31,8 @@ enum MenuCommandID: String, CaseIterable, Sendable {
     case screenOn
     case rotate
     case screenshot
+    case zoomIn
+    case zoomOut
     case actualSize
     case fitWindow
     case alwaysOnTop
@@ -68,6 +70,8 @@ struct MenuCommandSpec: Equatable, Identifiable, Sendable {
 }
 
 enum MenuResize: String, Equatable, Sendable {
+    case zoomIn
+    case zoomOut
     case actualSize
     case fit
 }
@@ -137,6 +141,8 @@ enum MenuCommandCatalog {
         spec(.pasteMacText, editMenu, "Paste Mac Text on Phone", nil, .custom),
         spec(.copyMacImage, editMenu, "Copy Mac Image to Phone", nil, .custom),
 
+        spec(.zoomIn, viewMenu, "Zoom In", MenuShortcut(key: "=", modifiers: [.command]), .custom),
+        spec(.zoomOut, viewMenu, "Zoom Out", MenuShortcut(key: "-", modifiers: [.command]), .custom),
         spec(.actualSize, viewMenu, "Actual Size", MenuShortcut(key: "0", modifiers: [.command]), .custom),
         spec(.fitWindow, viewMenu, "Fit Window", nil, .custom),
         spec(.alwaysOnTop, viewMenu, "Always on Top", nil, .custom),
@@ -262,6 +268,8 @@ enum MenuCommandCatalog {
         guard command, !option, !control, let key else { return false }
         let normalized = key.lowercased()
         guard normalized.count == 1 else { return false }
+        // Cmd+= reports "=", Cmd++ reports "=" with shift (or "+"). Both stay on the Mac.
+        if normalized == "=" || normalized == "+" { return true }
         let modifiers: Set<MenuShortcut.Modifier> = shift ? [.command, .shift] : [.command]
         let shortcut = MenuShortcut(key: normalized, modifiers: modifiers)
         return commands.contains { spec in
@@ -293,7 +301,7 @@ enum MenuCommandCatalog {
             return mirror?.canScreenshot == true
         case .screenOff, .screenOn:
             return mirror?.canSetScreenPower == true
-        case .actualSize, .fitWindow:
+        case .zoomIn, .zoomOut, .actualSize, .fitWindow:
             return mirror?.canResize == true
         case .alwaysOnTop:
             return mirror?.canPin == true
@@ -336,6 +344,10 @@ enum MenuCommandCatalog {
             return .screenPower(true)
         case .screenshot:
             return .screenshot
+        case .zoomIn:
+            return .resize(.zoomIn)
+        case .zoomOut:
+            return .resize(.zoomOut)
         case .actualSize:
             return .resize(.actualSize)
         case .fitWindow:

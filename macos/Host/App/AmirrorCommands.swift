@@ -33,9 +33,14 @@ struct AmirrorCommands: Commands {
             commandButton(.pasteMacText)
             commandButton(.copyMacImage)
         }
+        // Empty replacement leaves the Format menu title in the menu bar.
+        // MenuBarRepair removes that title from NSApp.mainMenu.
         CommandGroup(replacing: .textFormatting) { EmptyView() }
 
-        CommandGroup(after: .windowSize) {
+        // `.windowSize` is the Window menu. Sidebar commands live in the View menu.
+        CommandGroup(replacing: .sidebar) {
+            commandButton(.zoomIn)
+            commandButton(.zoomOut)
             commandButton(.actualSize)
             commandButton(.fitWindow)
             Toggle(MenuCommandCatalog.title(.alwaysOnTop), isOn: Binding(
@@ -111,7 +116,11 @@ struct AmirrorCommands: Commands {
 private extension View {
     @ViewBuilder
     func menuCommandShortcut(_ id: MenuCommandID) -> some View {
-        if let shortcut = MenuCommandCatalog.shortcut(id), let character = shortcut.key.first {
+        if id == .zoomIn {
+            // "+" is what the menu shows as ⌘+. Cmd+= is the same key without Shift and is
+            // handled by MenuBarRepair because this shortcut does not match it.
+            self.keyboardShortcut(KeyEquivalent("+"), modifiers: .command)
+        } else if let shortcut = MenuCommandCatalog.shortcut(id), let character = shortcut.key.first {
             self.keyboardShortcut(KeyEquivalent(character), modifiers: eventModifiers(shortcut))
         } else {
             self
