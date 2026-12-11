@@ -1,19 +1,24 @@
 package app.amirror.clipboard;
 
+import android.content.AttributionSource;
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.os.RemoteException;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -22,9 +27,13 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -40,8 +49,11 @@ public final class ClipboardAgent {
     private volatile DataOutputStream activeOut;
     private volatile String lastAppliedHash = "";
     private volatile long lastAppliedTimeMs;
+    private volatile String lastForwardedHash = "";
     private Object iClipboard;
+    private ClipboardManager shellClipboard;
     private Context systemContext;
+    private Handler mainHandler;
 
     private ClipboardAgent(String socketName, boolean allowImages) {
         this.socketName = socketName;
@@ -60,15 +72,41 @@ public final class ClipboardAgent {
     }
 
     private void start() {
+        systemContext = obtainSystemContext();
+        shellClipboard = openShellClipboard(systemContext);
         try {
             iClipboard = obtainIClipboard();
-            systemContext = obtainSystemContext();
-            registerPrimaryClipListener();
         } catch (Throwable t) {
-            System.err.println("ClipboardAgent init failed: " + t.getMessage());
-            System.exit(1);
-            return;
+            if (shellClipboard == null) {
+                System.err.println("ClipboardAgent init failed: " + t.getMessage());
+                System.exit(1);
+                return;
+            }
         }
+        // Remember the clip already on the phone so connecting does not clobber the Mac.
+        // Later changes, including ones the listener misses, are forwarded by the poll.
+        rememberCurrentClip();
+        boolean listening = false;
+        if (shellClipboard != null) {
+            try {
+                shellClipboard.addPrimaryClipChangedListener(this::onPrimaryClipChanged);
+                listening = true;
+            } catch (Throwable ignored) {
+                // Fall back to direct IClipboard listener registration below.
+            }
+        }
+        if (!listening && iClipboard != null) {
+            try {
+                registerPrimaryClipListener();
+                listening = true;
+            } catch (Throwable t) {
+                // Android 10+ rejects some listener signatures. Polling still reads as shell.
+                System.err.println("Clipboard listener unavailable, polling instead: " + t.getMessage());
+            }
+        }
+
+        mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.postDelayed(this::pollClipboard, 750);
 
         Thread serverThread = new Thread(this::serveLoop, "amirror-clipboard-server");
         serverThread.setDaemon(true);
@@ -76,23 +114,72 @@ public final class ClipboardAgent {
         Looper.loop();
     }
 
+    private void pollClipboard() {
+        if (!running.get()) {
+            return;
+        }
+        try {
+            publishClip(getPrimaryClip(), false);
+        } catch (Throwable ignored) {
+            // A transient binder failure must not stop the bridge.
+        }
+        if (running.get() && mainHandler != null) {
+            mainHandler.postDelayed(this::pollClipboard, 750);
+        }
+    }
+
+    private void rememberCurrentClip() {
+        try {
+            ClipData clip = getPrimaryClip();
+            String text = textOf(clip);
+            if (text != null) {
+                lastForwardedHash = ClipboardPrivacyFilter.sha256Hex(text.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {
+            // The next poll or listener event establishes the baseline.
+        }
+    }
+
     private void serveLoop() {
-        try (LocalServerSocket server = new LocalServerSocket(socketName)) {
-            try (LocalSocket client = server.accept()) {
-                DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
-                DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
-                activeOut = out;
-                while (running.get()) {
-                    ClipboardWireCodec.Frame frame = ClipboardWireCodec.read(in);
-                    handleIncomingFrame(frame, out);
+        // One dropped Mac connection must not kill the process. The host
+        // reconnects to this same local socket; exiting here used to leave
+        // the Mac holding a dead bridge until the device list changed.
+        LocalServerSocket server = null;
+        try {
+            server = new LocalServerSocket(socketName);
+            while (running.get()) {
+                try (LocalSocket client = server.accept()) {
+                    DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
+                    DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
+                    activeOut = out;
+                    while (running.get()) {
+                        ClipboardWireCodec.Frame frame = ClipboardWireCodec.read(in);
+                        handleIncomingFrame(frame, out);
+                    }
+                } catch (IOException ignored) {
+                    activeOut = null;
+                    if (!running.get()) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException interrupted) {
+                        break;
+                    }
                 }
             }
         } catch (IOException ignored) {
-            // Host disconnected or closed tunnel; exit cleanly.
+            // The abstract socket name is already taken, or the host stopped us.
         } finally {
             running.set(false);
             activeOut = null;
-            System.exit(0);
+            if (server != null) {
+                try {
+                    server.close();
+                } catch (IOException ignored) {
+                    // Closing a failed server socket is best-effort.
+                }
+            }
         }
     }
 
@@ -126,15 +213,14 @@ public final class ClipboardAgent {
     }
 
     private void onPrimaryClipChanged() {
-        DataOutputStream out = activeOut;
-        if (out == null || !running.get()) {
+        publishClip(getPrimaryClip(), true);
+    }
+
+    private void publishClip(ClipData clip, boolean includeImages) {
+        if (activeOut == null || !running.get() || clip == null || clip.getItemCount() == 0) {
             return;
         }
         try {
-            ClipData clip = getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                return;
-            }
             ClipDescription desc = clip.getDescription();
             if (desc == null) {
                 return;
@@ -154,12 +240,19 @@ public final class ClipboardAgent {
                     return;
                 }
                 String hash = ClipboardPrivacyFilter.sha256Hex(utf8);
-                if (isSelfEcho(hash)) {
+                if (isSelfEcho(hash) || hash.equals(lastForwardedHash)) {
                     return;
                 }
                 synchronized (writeLock) {
-                    ClipboardWireCodec.write(out, ClipboardWireCodec.TYPE_TEXT, utf8);
+                    if (hash.equals(lastForwardedHash) || activeOut == null) {
+                        return;
+                    }
+                    ClipboardWireCodec.write(activeOut, ClipboardWireCodec.TYPE_TEXT, utf8);
+                    lastForwardedHash = hash;
                 }
+                return;
+            }
+            if (!includeImages) {
                 return;
             }
 
@@ -178,11 +271,15 @@ public final class ClipboardAgent {
                     return;
                 }
                 String hash = ClipboardPrivacyFilter.sha256Hex(imageBytes);
-                if (isSelfEcho(hash)) {
+                if (isSelfEcho(hash) || hash.equals(lastForwardedHash)) {
                     return;
                 }
                 synchronized (writeLock) {
-                    ClipboardWireCodec.writeImage(out, imageBytes);
+                    if (hash.equals(lastForwardedHash) || activeOut == null) {
+                        return;
+                    }
+                    ClipboardWireCodec.writeImage(activeOut, imageBytes);
+                    lastForwardedHash = hash;
                 }
             }
         } catch (Throwable ignored) {
@@ -230,11 +327,25 @@ public final class ClipboardAgent {
         }
     }
 
+    private static String textOf(ClipData clip) {
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence text = clip.getItemAt(0).getText();
+        if (text == null || text.length() == 0) {
+            return null;
+        }
+        return text.toString();
+    }
+
     private boolean setPrimaryText(String text) {
         try {
             byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-            lastAppliedHash = ClipboardPrivacyFilter.sha256Hex(utf8);
+            String hash = ClipboardPrivacyFilter.sha256Hex(utf8);
+            lastAppliedHash = hash;
             lastAppliedTimeMs = System.currentTimeMillis();
+            // This clip came from the Mac. Do not stream it straight back.
+            lastForwardedHash = hash;
             ClipData clip = ClipData.newPlainText("amirror", text);
             return invokeSetPrimaryClip(clip);
         } catch (Throwable ignored) {
@@ -276,6 +387,25 @@ public final class ClipboardAgent {
         }
     }
 
+    private ClipboardManager openShellClipboard(Context base) {
+        if (base == null) {
+            return null;
+        }
+        try {
+            // AttributionSource exists only on Android 12+. Loading that subclass on older
+            // devices would fail verification, so it is touched only when the API is present.
+            Context shell = Build.VERSION.SDK_INT >= 31
+                    ? new ShellAttributionContext(base) : new ShellPackageContext(base);
+            Object service = shell.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (service instanceof ClipboardManager) {
+                return (ClipboardManager) service;
+            }
+        } catch (Throwable ignored) {
+            // Fall back to the IClipboard binder below.
+        }
+        return null;
+    }
+
     private void registerPrimaryClipListener() throws Exception {
         final String descriptor = "android.content.IOnPrimaryClipChangedListener";
         Class<?> listenerInterface = Class.forName(descriptor);
@@ -291,6 +421,9 @@ public final class ClipboardAgent {
                 if (code == FIRST_CALL_TRANSACTION) {
                     data.enforceInterface(descriptor);
                     onPrimaryClipChanged();
+                    if (reply != null && (flags & FLAG_ONEWAY) == 0) {
+                        reply.writeNoException();
+                    }
                     return true;
                 }
                 return super.onTransact(code, data, reply, flags);
@@ -313,77 +446,150 @@ public final class ClipboardAgent {
         if (proxy instanceof IInterface) {
             listenerBinder.attachInterface((IInterface) proxy, descriptor);
         }
-        for (Method m : iClipboard.getClass().getMethods()) {
-            if (!"addPrimaryClipChangedListener".equals(m.getName())) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
-            try {
-                if (params.length == 2) {
-                    m.invoke(iClipboard, proxy, SHELL_PACKAGE);
-                    return;
-                } else if (params.length == 3 && params[2] == int.class) {
-                    m.invoke(iClipboard, proxy, SHELL_PACKAGE, 0);
-                    return;
-                } else if (params.length == 4 && params[2] == String.class) {
-                    m.invoke(iClipboard, proxy, SHELL_PACKAGE, null, 0);
-                    return;
-                } else if (params.length == 5 && params[2] == String.class) {
-                    m.invoke(iClipboard, proxy, SHELL_PACKAGE, null, 0, 0);
-                    return;
-                }
-            } catch (Throwable ignored) {
-                // Try next overloaded signature across Android 10-16.
-            }
-        }
-        throw new IllegalStateException("Could not register IOnPrimaryClipChangedListener on API " + Build.VERSION.SDK_INT);
+        invokeClipboard(ClipboardBinderPlan.Operation.LISTEN, "addPrimaryClipChangedListener", proxy, null);
     }
 
     private ClipData getPrimaryClip() {
-        for (Method m : iClipboard.getClass().getMethods()) {
-            if (!"getPrimaryClip".equals(m.getName())) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
+        if (shellClipboard != null) {
             try {
-                if (params.length == 1) {
-                    return (ClipData) m.invoke(iClipboard, SHELL_PACKAGE);
-                } else if (params.length == 2 && params[1] == int.class) {
-                    return (ClipData) m.invoke(iClipboard, SHELL_PACKAGE, 0);
-                } else if (params.length == 3 && params[1] == String.class) {
-                    return (ClipData) m.invoke(iClipboard, SHELL_PACKAGE, null, 0);
-                } else if (params.length == 4 && params[1] == String.class) {
-                    return (ClipData) m.invoke(iClipboard, SHELL_PACKAGE, null, 0, 0);
-                }
+                return shellClipboard.getPrimaryClip();
             } catch (Throwable ignored) {
+                // Fall back to direct IClipboard binder when shell context cannot read.
             }
         }
-        return null;
+        if (iClipboard == null) {
+            return null;
+        }
+        try {
+            return (ClipData) invokeClipboard(ClipboardBinderPlan.Operation.GET, "getPrimaryClip", null, null);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private boolean invokeSetPrimaryClip(ClipData clip) {
-        for (Method m : iClipboard.getClass().getMethods()) {
-            if (!"setPrimaryClip".equals(m.getName())) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
+        if (shellClipboard != null) {
             try {
-                if (params.length == 2) {
-                    m.invoke(iClipboard, clip, SHELL_PACKAGE);
-                    return true;
-                } else if (params.length == 3 && params[2] == int.class) {
-                    m.invoke(iClipboard, clip, SHELL_PACKAGE, 0);
-                    return true;
-                } else if (params.length == 4 && params[2] == String.class) {
-                    m.invoke(iClipboard, clip, SHELL_PACKAGE, null, 0);
-                    return true;
-                } else if (params.length == 5 && params[2] == String.class) {
-                    m.invoke(iClipboard, clip, SHELL_PACKAGE, null, 0, 0);
-                    return true;
-                }
+                shellClipboard.setPrimaryClip(clip);
+                return true;
             } catch (Throwable ignored) {
+                // Fall back to direct IClipboard binder when shell context cannot write.
             }
         }
-        return false;
+        if (iClipboard == null) {
+            return false;
+        }
+        try {
+            invokeClipboard(ClipboardBinderPlan.Operation.SET, "setPrimaryClip", null, clip);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private Object invokeClipboard(ClipboardBinderPlan.Operation operation, String name,
+                                   Object listener, ClipData clip) throws Exception {
+        List<Method> methods = new ArrayList<>();
+        for (Method method : iClipboard.getClass().getMethods()) {
+            if (name.equals(method.getName()) && ClipboardBinderPlan.score(operation, typeNames(method)) > 0) {
+                methods.add(method);
+            }
+        }
+        methods.sort(Comparator.comparingInt((Method method) -> ClipboardBinderPlan.score(operation, typeNames(method))).reversed());
+        Throwable last = null;
+        for (Method method : methods) {
+            String[] roles = ClipboardBinderPlan.argumentRoles(operation, typeNames(method));
+            if (roles.length != method.getParameterCount()) {
+                continue;
+            }
+            Object[] args = new Object[roles.length];
+            for (int i = 0; i < roles.length; i++) {
+                switch (roles[i]) {
+                    case "clip":
+                        args[i] = clip;
+                        break;
+                    case "listener":
+                        args[i] = listener;
+                        break;
+                    case "package":
+                        args[i] = SHELL_PACKAGE;
+                        break;
+                    case "attribution":
+                        args[i] = null;
+                        break;
+                    case "user":
+                    case "device":
+                        args[i] = 0;
+                        break;
+                    default:
+                        throw new IllegalArgumentException(roles[i]);
+                }
+            }
+            try {
+                return method.invoke(iClipboard, args);
+            } catch (Throwable error) {
+                last = error;
+            }
+        }
+        if (last instanceof Exception) {
+            throw (Exception) last;
+        }
+        throw new IllegalStateException("No usable " + name + " overload");
+    }
+
+    private static String[] typeNames(Method method) {
+        Class<?>[] params = method.getParameterTypes();
+        String[] names = new String[params.length];
+        for (int i = 0; i < params.length; i++) {
+            Class<?> type = params[i];
+            if (type == int.class) {
+                names[i] = "int";
+            } else if (type == String.class) {
+                names[i] = "String";
+            } else if (ClipData.class.isAssignableFrom(type)) {
+                names[i] = "ClipData";
+            } else if (type.isInterface()) {
+                names[i] = "IOnPrimaryClipChangedListener";
+            } else {
+                names[i] = type.getSimpleName();
+            }
+        }
+        return names;
+    }
+
+    /** Package name shell sees, without Android 12 attribution types. */
+    private static class ShellPackageContext extends ContextWrapper {
+        ShellPackageContext(Context base) {
+            super(base);
+        }
+
+        @Override public String getPackageName() { return SHELL_PACKAGE; }
+        @Override public String getOpPackageName() { return SHELL_PACKAGE; }
+        @Override public Context getApplicationContext() { return this; }
+
+        @Override public Object getSystemService(String name) {
+            Object service = super.getSystemService(name);
+            if (service != null && Context.CLIPBOARD_SERVICE.equals(name)) {
+                try {
+                    Field field = service.getClass().getDeclaredField("mContext");
+                    field.setAccessible(true);
+                    field.set(service, this);
+                } catch (Throwable ignored) {
+                    // The service still uses the system context's package name.
+                }
+            }
+            return service;
+        }
+    }
+
+    /** Loaded only on API 31+ so older devices never resolve AttributionSource. */
+    private static final class ShellAttributionContext extends ShellPackageContext {
+        ShellAttributionContext(Context base) {
+            super(base);
+        }
+
+        @Override public AttributionSource getAttributionSource() {
+            return new AttributionSource.Builder(Process.SHELL_UID).setPackageName(SHELL_PACKAGE).build();
+        }
     }
 }

@@ -459,7 +459,7 @@ struct AmirrorApp: App {
 
         let hasFeedback = !delegate.sessions.issues.isEmpty || delegate.catalog.clipboardIssue != nil
         MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
-                     systemImage: hasFeedback ? "exclamationmark.circle" : "rectangle.on.rectangle") {
+                     systemImage: "rectangle.on.rectangle") {
             let clipboard = UniversalClipboardHub.shared
             let clipboardSummary: String? = clipboard.activeDeviceCount > 0
                 ? (clipboard.lastSyncSummary ?? "Universal Clipboard · \(clipboard.activeDeviceCount) active")

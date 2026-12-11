@@ -56,6 +56,28 @@ final class ClipboardAgentSmoke {
         }
         expect(rejected);
 
+        // 4. IClipboard overload picker. Newest signature wins; unknown shapes score zero.
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET, new String[] {"String"}) == 1);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET, new String[] {"String", "int"}) == 2);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET,
+                new String[] {"String", "String", "int"}) == 3);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET,
+                new String[] {"String", "String", "int", "int"}) == 4);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.SET,
+                new String[] {"ClipData", "String", "String", "int", "int"}) == 4);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.SET, new String[] {"String"}) == 0);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.LISTEN,
+                new String[] {"IOnPrimaryClipChangedListener", "String", "int"}) == 2);
+        expect(ClipboardBinderPlan.score(ClipboardBinderPlan.Operation.GET, new String[] {"int", "String"}) == 0);
+        expect(Arrays.equals(
+                ClipboardBinderPlan.argumentRoles(ClipboardBinderPlan.Operation.GET, new String[] {"String", "int"}),
+                new String[] {"package", "user"}));
+        expect(Arrays.equals(
+                ClipboardBinderPlan.argumentRoles(ClipboardBinderPlan.Operation.SET,
+                        new String[] {"ClipData", "String", "String", "int", "int"}),
+                new String[] {"clip", "package", "attribution", "user", "device"}));
+        expect(ClipboardBinderPlan.argumentRoles(ClipboardBinderPlan.Operation.GET, new String[] {"int"}).length == 0);
+
         System.out.println("ClipboardAgent EXTRA_IS_SENSITIVE filter and binary wire codec round-trip passed.");
     }
 

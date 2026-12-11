@@ -40,6 +40,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/HostedADBInput.swift \
   macos/Host/Mirroring/HostedADBTransport.swift \
+  macos/Host/Mirroring/MirrorCursor.swift \
   macos/Host/Mirroring/MirrorDisplayView.swift \
   macos/Host/Mirroring/MirrorProfile.swift \
   macos/Host/Mirroring/MirrorTools.swift \

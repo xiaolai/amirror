@@ -3,6 +3,34 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
+enum ADBForwardListing {
+    /// `adb forward tcp:0` prints the chosen port. Warnings on nearby lines are not the port.
+    static func tcpPort(from output: String) -> UInt16? {
+        for line in output.split(whereSeparator: \.isNewline).reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let port = UInt16(trimmed), port > 0 { return port }
+        }
+        return nil
+    }
+}
+
+enum PasteboardChangeGate {
+    /// Reading a promised pasteboard item can bump `changeCount` without replacing the payload.
+    static func shouldPublish(capturedChangeCount: Int, latestChangeCount: Int, payloadStillMatches: Bool) -> Bool {
+        latestChangeCount == capturedChangeCount || payloadStillMatches
+    }
+}
+
+enum ClipboardReconnectPolicy {
+    /// Fast retries, then a slow poll so a phone that shows up later still syncs.
+    static func delayMs(afterFailure failures: Int) -> Int {
+        if failures <= 6 {
+            return 300 * max(failures, 1)
+        }
+        return 15_000
+    }
+}
+
 enum ClipboardPrivacyPolicy {
     static let originMarkerType = NSPasteboard.PasteboardType("app.amirror.clipboard.origin")
     static let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")

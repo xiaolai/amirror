@@ -54,7 +54,16 @@ android/build-helpers.sh "$stage/resources" "$stage/amirror-helper.apk"
 [[ -s "$stage/resources/notification-companion.apk" ]]
 ls -lh "$stage/amirror-helper.apk"
 
-echo "==> 19. macOS Phase 3 Smoke (VideoToolbox H.264 AMV\\x01 roundtrip + videoCodec compatibility)"
+echo "==> 19. macOS MirrorCursorSmoke (arrow over non-input areas, I-beam only while composing) + TrayIcon check"
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Mirroring/MirrorCursor.swift \
+  tests/macos/MirrorCursorSmoke.swift \
+  -o "$stage/MirrorCursorSmoke"
+"$stage/MirrorCursorSmoke"
+grep -q 'systemImage: "rectangle.on.rectangle"' macos/Host/App/App.swift
+! grep -A 3 'MenuBarExtra(' macos/Host/App/App.swift | grep -q 'exclamationmark.circle'
+
+echo "==> 20. macOS Phase 3 Smoke (VideoToolbox H.264 AMV\\x01 roundtrip + videoCodec compatibility)"
 xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastAddress.swift \
   macos/Host/Cast/CastIdentity.swift \

@@ -262,6 +262,12 @@ final class ViewerKeyboardInput: NSObject {
               window.firstResponder !== editor else { return }
         previousResponder = window.firstResponder
         window.makeFirstResponder(editor)
+        // NSTextView.becomeFirstResponder forces the I-beam. The mirror is not a text field
+        // until marked text is actually on screen.
+        if !editor.hasMarkedText() {
+            MirrorCursorPolicy.cursor(showingMarkedText: false).set()
+            if let content = window.contentView { window.invalidateCursorRects(for: content) }
+        }
     }
 
     @objc func focusAndroidDisplay() {
@@ -464,6 +470,25 @@ private final class InlineMirrorTextView: MirrorTextView {
     // The preedit overlay is transparent to clicks. SDL still receives every mouse event.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted, !hasMarkedText() {
+            MirrorCursorPolicy.cursor(showingMarkedText: false).set()
+        }
+        return accepted
+    }
+
+    override func resetCursorRects() {
+        discardCursorRects()
+        guard hasMarkedText(), !bounds.isEmpty else { return }
+        addCursorRect(bounds, cursor: MirrorCursorPolicy.cursor(showingMarkedText: true))
+    }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        guard MirrorCursorPolicy.drawsInsertionPoint(showingMarkedText: hasMarkedText()) else { return }
+        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         resizePreedit()
@@ -494,6 +519,10 @@ private final class InlineMirrorTextView: MirrorTextView {
                        y: max(parent.bounds.minY, min(point.y - size.height, parent.bounds.maxY - size.height)),
                        width: size.width, height: size.height)
         inputContext?.invalidateCharacterCoordinates()
+        if !hasMarkedText() {
+            MirrorCursorPolicy.cursor(showingMarkedText: false).set()
+        }
+        window?.invalidateCursorRects(for: self)
     }
 
     override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {

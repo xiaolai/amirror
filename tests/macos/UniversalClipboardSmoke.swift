@@ -98,6 +98,29 @@ struct UniversalClipboardSmoke {
         precondition(outgoingHelper[0] == 6)
         precondition(outgoingHelper.dropFirst(5) == Data("To Helper".utf8))
 
+        // 5. adb forward stdout can carry warnings. Only a real port line counts.
+        precondition(ADBForwardListing.tcpPort(from: "12345\n") == 12345)
+        precondition(ADBForwardListing.tcpPort(from: "adb: warning: one device\n27183\n") == 27183)
+        precondition(ADBForwardListing.tcpPort(from: "27183\nadb: warning: use a newer adb\n") == 27183)
+        precondition(ADBForwardListing.tcpPort(from: "not a port\n") == nil)
+        precondition(ADBForwardListing.tcpPort(from: "0\n") == nil)
+        precondition(ADBForwardListing.tcpPort(from: "65536\n") == nil)
+
+        // 6. A promised pasteboard item may bump changeCount without replacing the clip.
+        // A real replacement is withheld so the next poll observes it.
+        precondition(PasteboardChangeGate.shouldPublish(
+            capturedChangeCount: 4, latestChangeCount: 4, payloadStillMatches: true))
+        precondition(PasteboardChangeGate.shouldPublish(
+            capturedChangeCount: 4, latestChangeCount: 5, payloadStillMatches: true))
+        precondition(!PasteboardChangeGate.shouldPublish(
+            capturedChangeCount: 4, latestChangeCount: 5, payloadStillMatches: false))
+
+        // 7. A dead bridge retries quickly, then keeps polling so a later USB attach still syncs.
+        precondition(ClipboardReconnectPolicy.delayMs(afterFailure: 1) == 300)
+        precondition(ClipboardReconnectPolicy.delayMs(afterFailure: 6) == 1_800)
+        precondition(ClipboardReconnectPolicy.delayMs(afterFailure: 7) == 15_000)
+        precondition(ClipboardReconnectPolicy.delayMs(afterFailure: 40) == 15_000)
+
         print("UniversalClipboard privacy gates, echo-loop arbitrator, Pinyin suppression, MirrorProfile migration, and wire codecs passed.")
     }
 }

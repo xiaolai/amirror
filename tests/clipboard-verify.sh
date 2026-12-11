@@ -33,6 +33,7 @@ mkdir -p "$stage/clip-classes" "$stage/helper-clip-classes"
 javac --release 11 -d "$stage/clip-classes" \
   android/clipboard-agent/src/app/amirror/clipboard/ClipboardWireCodec.java \
   android/clipboard-agent/src/app/amirror/clipboard/ClipboardPrivacyFilter.java \
+  android/clipboard-agent/src/app/amirror/clipboard/ClipboardBinderPlan.java \
   tests/android/clipboard/ClipboardAgentSmoke.java
 java -cp "$stage/clip-classes" app.amirror.clipboard.ClipboardAgentSmoke
 

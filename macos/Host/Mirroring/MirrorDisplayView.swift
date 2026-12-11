@@ -428,10 +428,23 @@ final class MirrorDisplayView: NSView {
         }
     }
 
+    override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: MirrorCursorPolicy.cursor(showingMarkedText: false))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        MirrorCursorPolicy.cursor(showingMarkedText: false).set()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        MirrorCursorPolicy.cursor(showingMarkedText: false).set()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: MirrorCursorPolicy.trackingOptions,
                                        owner: self, userInfo: nil))
     }
 

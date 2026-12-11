@@ -12,6 +12,24 @@ private final class ADBClipboardSession: @unchecked Sendable {
         case cancelled
     }
 
+    /// Resumes a continuation at most once, off the session queue.
+    /// Resuming inline on that queue deadlocks supervise if it then blocks in `adb`.
+    private final class OnceResume<T>: @unchecked Sendable {
+        private var continuation: CheckedContinuation<T, Never>?
+        init(_ continuation: CheckedContinuation<T, Never>) {
+            self.continuation = continuation
+        }
+        func resume(_ value: T) {
+            let continuation = self.continuation
+            self.continuation = nil
+            guard let continuation else { return }
+            nonisolated(unsafe) let sendValue = value
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: sendValue)
+            }
+        }
+    }
+
     let device: MirrorDevice
     let mode: ClipboardSyncMode
     private let onText: @MainActor (String) -> Void
@@ -25,6 +43,9 @@ private final class ADBClipboardSession: @unchecked Sendable {
     private var stopped = false
     private var ready = false
     private var ackContinuations: [CheckedContinuation<SendOutcome, Never>] = []
+    private var readyTickets: [OnceResume<Bool>] = []
+    private var connectTicket: OnceResume<Bool>?
+    private var disconnectTicket: OnceResume<Bool>?
 
     init(device: MirrorDevice, mode: ClipboardSyncMode,
          onText: @escaping @MainActor (String) -> Void,
@@ -37,7 +58,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
 
     func start() {
         Task.detached(priority: .utility) { [weak self] in
-            await self?.bootstrap()
+            await self?.supervise()
         }
     }
 
@@ -46,19 +67,22 @@ private final class ADBClipboardSession: @unchecked Sendable {
             guard let self, !self.stopped else { return }
             self.stopped = true
             self.ready = false
-            let pending = self.ackContinuations
-            self.ackContinuations.removeAll()
-            for cont in pending { cont.resume(returning: .cancelled) }
+            self.failPendingAcks(.cancelled)
+            self.drainReady(false)
+            self.finishConnect(false)
+            let disconnect = self.disconnectTicket
+            self.disconnectTicket = nil
+            disconnect?.resume(false)
+            self.connection?.stateUpdateHandler = nil
             self.connection?.cancel()
             self.connection = nil
-            if let process = self.process, process.isRunning {
-                process.terminate()
-            }
-            self.process = nil
+            let process = self.process
             let port = self.forwardedPort
             let jar = self.remoteJar
+            self.process = nil
             self.forwardedPort = nil
             self.remoteJar = nil
+            if let process, process.isRunning { process.terminate() }
             let device = self.device
             if port != nil || jar != nil {
                 Task.detached(priority: .utility) {
@@ -71,12 +95,238 @@ private final class ADBClipboardSession: @unchecked Sendable {
 
     func sendText(_ text: String) async -> SendOutcome {
         guard let packet = ADBClipboardWire.encode(.text, payload: Data(text.utf8)) else { return .failed }
+        guard await waitUntilReady() else { return await isStopped() ? .cancelled : .failed }
         return await sendFrameAwaitingAck(packet)
     }
 
     func sendURI(_ uri: String) async -> SendOutcome {
         guard let packet = ADBClipboardWire.encode(.uriClip, payload: Data(uri.utf8)) else { return .failed }
+        guard await waitUntilReady() else { return await isStopped() ? .cancelled : .failed }
         return await sendFrameAwaitingAck(packet)
+    }
+
+    /// Keeps the agent alive across dropped sockets. A failed `adb forward` or an
+    /// early TCP connect used to mark the session stopped forever, so both directions died.
+    private func supervise() async {
+        var failures = 0
+        while !(await isStopped()) {
+            let connected: Bool
+            if let port = await currentPort(), await agentIsRunning() {
+                connected = await connectUntilReady(port: port)
+            } else {
+                await cleanupTransport()
+                if await isStopped() { return }
+                connected = await launchOnce()
+            }
+            if await isStopped() { return }
+            if connected {
+                failures = 0
+                await waitForDisconnect()
+                continue
+            }
+            failures += 1
+            await cleanupTransport()
+            if await isStopped() { return }
+            let delay = ClipboardReconnectPolicy.delayMs(afterFailure: failures)
+            try? await Task.sleep(for: .milliseconds(delay))
+        }
+    }
+
+    private func launchOnce() async -> Bool {
+        guard let agentJar = Bundle.main.url(forResource: "amirror-clipboard-agent", withExtension: "jar") else {
+            return false
+        }
+        let remotePath = "/data/local/tmp/amirror-clip-\(socketID).jar"
+        let socketName = "amirror_clip_\(socketID)"
+        do {
+            let push = try Self.runADB(["push", agentJar.path, remotePath], device: device)
+            guard push.status == 0 else { return false }
+            let forward = try Self.runADB(["forward", "tcp:0", "localabstract:\(socketName)"], device: device)
+            guard forward.status == 0, let port = ADBForwardListing.tcpPort(from: forward.output) else {
+                _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
+                return false
+            }
+            if await isStopped() {
+                _ = try? Self.runADB(["forward", "--remove", "tcp:\(port)"], device: device)
+                _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
+                return false
+            }
+            let agent = Process()
+            agent.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
+            let imageArg = mode.syncsImages ? " images" : ""
+            // Remove the jar when this process exits, not when the Mac socket drops.
+            let cmd = "trap 'rm -f \(remotePath)' EXIT; CLASSPATH=\(remotePath) app_process / app.amirror.clipboard.ClipboardAgent \(socketName)\(imageArg)"
+            agent.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", cmd]
+            agent.environment = DeviceDiscovery.localADBEnvironment
+            agent.standardInput = FileHandle.nullDevice
+            agent.standardOutput = FileHandle.nullDevice
+            agent.standardError = FileHandle.nullDevice
+            try agent.run()
+            let stored = await storeTransport(agent: agent, port: port, jar: remotePath)
+            if !stored {
+                if agent.isRunning { agent.terminate() }
+                _ = try? Self.runADB(["forward", "--remove", "tcp:\(port)"], device: device)
+                _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            return await connectUntilReady(port: port)
+        } catch {
+            return false
+        }
+    }
+
+    private func connectUntilReady(port: UInt16) async -> Bool {
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if await isStopped() { return false }
+            if await attemptConnect(port: port) { return true }
+            if await isStopped() { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
+
+    private func attemptConnect(port: UInt16) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume(continuation)
+            queue.async { [weak self] in
+                guard let self, !self.stopped else {
+                    ticket.resume(false)
+                    return
+                }
+                self.connectTicket = ticket
+                self.openConnection(port: port)
+                self.queue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    guard let self, !self.ready, self.connectTicket != nil else { return }
+                    self.connection?.stateUpdateHandler = nil
+                    self.connection?.cancel()
+                    self.connection = nil
+                    self.finishConnect(false)
+                }
+            }
+        }
+    }
+
+    private func openConnection(port: UInt16) {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            finishConnect(false)
+            return
+        }
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: params)
+        connection = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self, self.connection === conn else { return }
+            switch state {
+            case .ready:
+                self.ready = true
+                conn.stateUpdateHandler = { [weak self] next in
+                    guard let self, self.connection === conn else { return }
+                    switch next {
+                    case .failed, .cancelled:
+                        self.noteDisconnected()
+                    default:
+                        break
+                    }
+                }
+                self.readHeader(from: conn)
+                if self.ready {
+                    self.drainReady(true)
+                    self.finishConnect(true)
+                } else {
+                    self.finishConnect(false)
+                }
+            case .failed, .cancelled:
+                self.ready = false
+                self.connection = nil
+                self.finishConnect(false)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    private func waitForDisconnect() async {
+        let _: Bool = await withCheckedContinuation { continuation in
+            let ticket = OnceResume<Bool>(continuation)
+            queue.async { [weak self] in
+                guard let self, !self.stopped, self.ready else {
+                    ticket.resume(false)
+                    return
+                }
+                self.disconnectTicket = ticket
+            }
+        }
+    }
+
+    private func waitUntilReady() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume(continuation)
+            queue.async { [weak self] in
+                guard let self else {
+                    ticket.resume(false)
+                    return
+                }
+                if self.stopped {
+                    ticket.resume(false)
+                    return
+                }
+                if self.ready {
+                    ticket.resume(true)
+                    return
+                }
+                self.readyTickets.append(ticket)
+                self.queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    guard let self else { return }
+                    if let index = self.readyTickets.firstIndex(where: { $0 === ticket }) {
+                        self.readyTickets.remove(at: index)
+                        ticket.resume(false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func noteDisconnected() {
+        guard !stopped else { return }
+        ready = false
+        failPendingAcks(.failed)
+        let conn = connection
+        connection = nil
+        conn?.stateUpdateHandler = nil
+        conn?.cancel()
+        let waiter = disconnectTicket
+        disconnectTicket = nil
+        waiter?.resume(false)
+    }
+
+    private func finishConnect(_ value: Bool) {
+        let ticket = connectTicket
+        connectTicket = nil
+        ticket?.resume(value)
+    }
+
+    private func drainReady(_ value: Bool) {
+        let tickets = readyTickets
+        readyTickets.removeAll()
+        for ticket in tickets { ticket.resume(value) }
+    }
+
+    private func failPendingAcks(_ outcome: SendOutcome) {
+        let pending = ackContinuations
+        ackContinuations.removeAll()
+        guard !pending.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for continuation in pending {
+                continuation.resume(returning: outcome)
+            }
+        }
     }
 
     private func sendFrameAwaitingAck(_ frame: Data) async -> SendOutcome {
@@ -97,103 +347,44 @@ private final class ADBClipboardSession: @unchecked Sendable {
                 self.ackContinuations.append(continuation)
                 connection.send(content: frame, completion: .contentProcessed { [weak self] error in
                     guard let self, error != nil else { return }
-                    if !self.ackContinuations.isEmpty {
-                        self.ackContinuations.removeFirst().resume(returning: self.stopped ? .cancelled : .failed)
+                    self.queue.async {
+                        guard !self.ackContinuations.isEmpty else { return }
+                        let pending = self.ackContinuations.removeFirst()
+                        let outcome: SendOutcome = self.stopped ? .cancelled : .failed
+                        DispatchQueue.global(qos: .utility).async {
+                            pending.resume(returning: outcome)
+                        }
                     }
                 })
             }
         }
     }
 
-    private func bootstrap() async {
-        guard let agentJar = Bundle.main.url(forResource: "amirror-clipboard-agent", withExtension: "jar") else {
-            return
-        }
-        let remotePath = "/data/local/tmp/amirror-clip-\(socketID).jar"
-        let socketName = "amirror_clip_\(socketID)"
-        do {
-            let push = try Self.runADB(["push", agentJar.path, remotePath], device: device)
-            guard push.status == 0 else { return }
-            let forward = try Self.runADB(["forward", "tcp:0", "localabstract:\(socketName)"], device: device)
-            guard forward.status == 0,
-                  let port = UInt16(forward.output.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  port > 0 else {
-                _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
-                return
-            }
-
-            let agent = Process()
-            agent.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
-            let imageArg = mode.syncsImages ? " images" : ""
-            let cmd = "CLASSPATH=\(remotePath) app_process / app.amirror.clipboard.ClipboardAgent \(socketName)\(imageArg); rm -f \(remotePath)"
-            agent.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", cmd]
-            agent.environment = DeviceDiscovery.localADBEnvironment
-            agent.standardInput = FileHandle.nullDevice
-            agent.standardOutput = FileHandle.nullDevice
-            agent.standardError = FileHandle.nullDevice
-            try agent.run()
-
-            queue.async { [weak self] in
-                guard let self, !self.stopped else {
-                    agent.terminate()
-                    return
-                }
-                self.process = agent
-                self.forwardedPort = port
-                self.remoteJar = remotePath
-            }
-
-            // Allow LocalServerSocket to bind cleanly before opening the forwarded loopback connection.
-            try await Task.sleep(for: .milliseconds(250))
-            connectSocket(port: port)
-        } catch {
-            stop()
-        }
-    }
-
-    private func connectSocket(port: UInt16) {
-        queue.async { [weak self] in
-            guard let self, !self.stopped else { return }
-            let tcp = NWProtocolTCP.Options()
-            tcp.noDelay = true
-            let params = NWParameters(tls: nil, tcp: tcp)
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-            let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: params)
-            self.connection = conn
-            conn.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    self.ready = true
-                    self.readHeader(from: conn)
-                case .failed, .cancelled:
-                    self.stop()
-                default:
-                    break
-                }
-            }
-            conn.start(queue: self.queue)
-        }
-    }
-
     private func readHeader(from conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 5, maximumLength: 5) { [weak self] data, _, complete, error in
-            guard let self, !self.stopped, !complete, error == nil, let header = data, header.count == 5 else {
-                self?.stop()
+            guard let self else { return }
+            // A full header is still a frame when the peer closes after it.
+            guard !self.stopped, self.connection === conn, error == nil,
+                  let header = data, header.count == 5 else {
+                self.noteDisconnected()
                 return
             }
             guard let type = ADBClipboardWire.FrameType(rawValue: header[0]) else {
-                self.stop()
+                self.noteDisconnected()
                 return
             }
             let length = header.dropFirst().reduce(0) { ($0 << 8) | Int($1) }
             guard ADBClipboardWire.isValidLength(type, count: length) else {
-                self.stop()
+                self.noteDisconnected()
                 return
             }
             if length == 0 {
                 self.handleFrame(ADBClipboardWire.Frame(type: type, payload: Data()))
-                self.readHeader(from: conn)
+                if complete || self.stopped {
+                    self.noteDisconnected()
+                } else {
+                    self.readHeader(from: conn)
+                }
                 return
             }
             self.readPayload(from: conn, header: header, length: length)
@@ -202,22 +393,30 @@ private final class ADBClipboardSession: @unchecked Sendable {
 
     private func readPayload(from conn: NWConnection, header: Data, length: Int) {
         conn.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, complete, error in
-            guard let self, !self.stopped, !complete, error == nil, let payload = data, payload.count == length,
+            guard let self else { return }
+            guard !self.stopped, self.connection === conn, error == nil,
+                  let payload = data, payload.count == length,
                   let frame = ADBClipboardWire.decode(header: header, payload: payload) else {
-                self?.stop()
+                self.noteDisconnected()
                 return
             }
             self.handleFrame(frame)
-            self.readHeader(from: conn)
+            if complete {
+                self.noteDisconnected()
+            } else {
+                self.readHeader(from: conn)
+            }
         }
     }
 
     private func handleFrame(_ frame: ADBClipboardWire.Frame) {
         switch frame.type {
         case .ack:
-            if !ackContinuations.isEmpty {
-                let ok = frame.payload.first == 1
-                ackContinuations.removeFirst().resume(returning: ok ? .delivered : .failed)
+            guard !ackContinuations.isEmpty else { return }
+            let ok = frame.payload.first == 1
+            let continuation = ackContinuations.removeFirst()
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: ok ? .delivered : .failed)
             }
         case .text:
             if let text = String(data: frame.payload, encoding: .utf8), !text.isEmpty {
@@ -231,19 +430,95 @@ private final class ADBClipboardSession: @unchecked Sendable {
         }
     }
 
+    private func storeTransport(agent: Process, port: UInt16, jar: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume(continuation)
+            queue.async { [weak self] in
+                guard let self, !self.stopped else {
+                    ticket.resume(false)
+                    return
+                }
+                self.process = agent
+                self.forwardedPort = port
+                self.remoteJar = jar
+                ticket.resume(true)
+            }
+        }
+    }
+
+    private func cleanupTransport() async {
+        let snapshot: (Process?, UInt16?, String?) = await withCheckedContinuation { continuation in
+            let ticket = OnceResume<(Process?, UInt16?, String?)>(continuation)
+            queue.async { [weak self] in
+                guard let self else {
+                    ticket.resume((nil, nil, nil))
+                    return
+                }
+                self.ready = false
+                self.connection?.stateUpdateHandler = nil
+                self.connection?.cancel()
+                self.connection = nil
+                let process = self.process
+                let port = self.forwardedPort
+                let jar = self.remoteJar
+                self.process = nil
+                self.forwardedPort = nil
+                self.remoteJar = nil
+                ticket.resume((process, port, jar))
+            }
+        }
+        if let process = snapshot.0, process.isRunning {
+            process.terminate()
+        }
+        if let port = snapshot.1 {
+            _ = try? Self.runADB(["forward", "--remove", "tcp:\(port)"], device: device)
+        }
+        if let jar = snapshot.2 {
+            _ = try? Self.runADB(["shell", "rm", "-f", jar], device: device)
+        }
+    }
+
+    private func currentPort() async -> UInt16? {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume<UInt16?>(continuation)
+            queue.async { [weak self] in
+                ticket.resume(self?.forwardedPort)
+            }
+        }
+    }
+
+    private func agentIsRunning() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume(continuation)
+            queue.async { [weak self] in
+                ticket.resume(self?.process?.isRunning ?? false)
+            }
+        }
+    }
+
+    private func isStopped() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let ticket = OnceResume(continuation)
+            queue.async { [weak self] in
+                ticket.resume(self?.stopped ?? true)
+            }
+        }
+    }
+
     private static func runADB(_ arguments: [String], device: MirrorDevice) throws -> (status: Int32, output: String) {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
         child.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial] + arguments
         child.environment = DeviceDiscovery.localADBEnvironment
-        let out = Pipe()
+        let stdout = Pipe()
         child.standardInput = FileHandle.nullDevice
-        child.standardOutput = out
-        child.standardError = out
+        child.standardOutput = stdout
+        // Warnings stay off stdout. `adb forward` prints only the chosen port there.
+        child.standardError = FileHandle.nullDevice
         try child.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
         child.waitUntilExit()
-        return (child.terminationStatus, String(decoding: data, as: UTF8.self))
+        return (child.terminationStatus, String(decoding: outData, as: UTF8.self))
     }
 }
 
@@ -408,25 +683,44 @@ final class UniversalClipboardHub {
         let pasteboard = NSPasteboard.general
         let beforeCount = pasteboard.changeCount
         guard beforeCount != lastChangeCount else { return }
-        lastChangeCount = beforeCount
-        guard activeDeviceCount > 0 else { return }
+        // No phone is listening. Remember the count so a later device does not
+        // replay whatever was copied while the hub was idle.
+        guard activeDeviceCount > 0 else {
+            lastChangeCount = beforeCount
+            return
+        }
 
         // Inspect pasteboard types BEFORE reading any bytes (hard privacy gate).
         let rawTypes = (pasteboard.types ?? []).map(\.rawValue)
-        let sourceApp = pasteboard.string(forType: ClipboardPrivacyPolicy.sourceType)
+        let sourceApp: String?
+        if rawTypes.contains(ClipboardPrivacyPolicy.sourceType.rawValue) {
+            sourceApp = pasteboard.string(forType: ClipboardPrivacyPolicy.sourceType)
+        } else {
+            sourceApp = nil
+        }
         guard !ClipboardPrivacyPolicy.shouldIgnorePasteboard(
             types: rawTypes,
             sourceApp: sourceApp,
             isScreenLocked: ClipboardPrivacyPolicy.isMacScreenLocked()
         ) else {
+            if pasteboard.changeCount == beforeCount {
+                lastChangeCount = beforeCount
+            }
             return
         }
 
         let allTargets = activeSyncTargets()
         if let text = pasteboard.string(forType: .string), !text.isEmpty,
            text.utf8.count <= ADBClipboardWire.maxTextBytes {
-            // Re-check changeCount after payload capture to prevent TOCTOU clipboard swap races.
-            guard pasteboard.changeCount == beforeCount else { return }
+            // A promised item can bump changeCount while the string stays the same.
+            // A real replacement must be read on the next poll, so leave lastChangeCount alone.
+            let stillMatches = pasteboard.string(forType: .string) == text
+            guard PasteboardChangeGate.shouldPublish(
+                capturedChangeCount: beforeCount,
+                latestChangeCount: pasteboard.changeCount,
+                payloadStillMatches: stillMatches
+            ) else { return }
+            lastChangeCount = pasteboard.changeCount
             let sha = ClipboardArbitrator.sha256Hex(text)
             let targets = arbitrator.targetDevicesForMacClip(sha256: sha, allDevices: allTargets, isImage: false)
             guard !targets.isEmpty else { return }
@@ -439,7 +733,13 @@ final class UniversalClipboardHub {
 
         let supportsImages = allTargets.contains { $0.mode.syncsImages }
         if supportsImages, let rawImage = try? ImageClipboard.readImage(pasteboard) {
-            guard pasteboard.changeCount == beforeCount else { return }
+            let stillMatches = (try? ImageClipboard.readImage(pasteboard)) == rawImage
+            guard PasteboardChangeGate.shouldPublish(
+                capturedChangeCount: beforeCount,
+                latestChangeCount: pasteboard.changeCount,
+                payloadStillMatches: stillMatches
+            ) else { return }
+            lastChangeCount = pasteboard.changeCount
             outgoingImageTask?.cancel()
             outgoingImageTask = Task.detached(priority: .utility) { [weak self] in
                 guard !Task.isCancelled, let png = try? ImageClipboard.normalize(rawImage) else { return }
@@ -456,6 +756,11 @@ final class UniversalClipboardHub {
                     }
                 }
             }
+            return
+        }
+
+        if pasteboard.changeCount == beforeCount {
+            lastChangeCount = beforeCount
         }
     }
 
