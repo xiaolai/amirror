@@ -103,6 +103,8 @@ struct MenuMirrorSnapshot: Equatable, Sendable {
     var canScreenshot = false
     var canSetScreenPower = false
     var canResize = false
+    var canZoomIn: Bool? = nil
+    var canZoomOut: Bool? = nil
     var canPin = false
     var pinned = false
     var canReconnect = false
@@ -301,7 +303,11 @@ enum MenuCommandCatalog {
             return mirror?.canScreenshot == true
         case .screenOff, .screenOn:
             return mirror?.canSetScreenPower == true
-        case .zoomIn, .zoomOut, .actualSize, .fitWindow:
+        case .zoomIn:
+            return (mirror?.canResize == true) && (mirror?.canZoomIn ?? true)
+        case .zoomOut:
+            return (mirror?.canResize == true) && (mirror?.canZoomOut ?? true)
+        case .actualSize, .fitWindow:
             return mirror?.canResize == true
         case .alwaysOnTop:
             return mirror?.canPin == true

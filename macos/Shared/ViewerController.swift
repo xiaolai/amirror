@@ -41,11 +41,21 @@ protocol ViewerTextPanel: AnyObject {
 }
 
 @MainActor
-final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation, NSMenuDelegate {
+final class ViewerController: NSObject, NSToolbarDelegate, NSToolbarItemValidation, NSMenuItemValidation, NSMenuDelegate {
     enum ClipboardAction: Sendable {
         case copyMacText
         case pasteMacText
         case copyMacImage
+    }
+
+    struct ZoomControls {
+        let zoomIn: () -> Void
+        let zoomOut: () -> Void
+        let actualSize: () -> Void
+        let fitWindow: () -> Void
+        let canZoomIn: () -> Bool
+        let canZoomOut: () -> Bool
+        let canReset: () -> Bool
     }
 
     struct Keyboard {
@@ -93,10 +103,14 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     private let switchToADB: (() -> Void)?
     private let onScreenshot: (() -> Void)?
     private let onClipboard: ((ClipboardAction) -> Void)?
+    private let zoom: ZoomControls?
     private var fullScreen = false
     private var macTextPanel: (any ViewerTextPanel)?
     private var unpinnedLevel: NSWindow.Level?
     private static let controlsItem = NSToolbarItem.Identifier("mirror.controls")
+    private static let zoomGroupItem = NSToolbarItem.Identifier("mirror.zoomGroup")
+    private static let zoomOutItem = NSToolbarItem.Identifier("mirror.zoomOut")
+    private static let zoomInItem = NSToolbarItem.Identifier("mirror.zoomIn")
     private static let keyboardItem = NSToolbarItem.Identifier("mirror.keyboard")
     private static let clipboardItem = NSToolbarItem.Identifier("mirror.clipboard")
     private static let screenshotItem = NSToolbarItem.Identifier("mirror.screenshot")
@@ -121,7 +135,8 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
          setScreenPower: ((Bool) -> Bool)? = nil, keyboard: Keyboard? = nil, foldScale: FoldScale? = nil,
          switchToADB: (() -> Void)? = nil,
          onScreenshot: (() -> Void)? = nil,
-         onClipboard: ((ClipboardAction) -> Void)? = nil) {
+         onClipboard: ((ClipboardAction) -> Void)? = nil,
+         zoom: ZoomControls? = nil) {
         self.window = window
         self.feedback = feedback
         self.supportedControls = supportedControls
@@ -133,6 +148,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         self.switchToADB = switchToADB
         self.onScreenshot = onScreenshot
         self.onClipboard = onClipboard
+        self.zoom = zoom
         self.fullScreen = window.styleMask.contains(.fullScreen)
         if window.level == .floating { self.unpinnedLevel = .normal }
         super.init()
@@ -175,6 +191,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     var canCaptureScreenshot: Bool { onScreenshot != nil }
     var canSetScreenPower: Bool { setScreenPower != nil }
     var keepsOnTop: Bool { unpinnedLevel != nil }
+    var hasFoldScale: Bool { foldScale != nil }
 
     func performShortcutControl(_ control: PhoneControl) -> Bool {
         guard supportedControls.contains(control) else { return false }
@@ -223,6 +240,16 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         UserDefaults.standard.set(Double(scale), forKey: key)
     }
 
+    func saveCurrentFoldScale() {
+        guard !fullScreen, let foldScale, let size = window?.contentView?.bounds.size else { return }
+        let panel = (size.width > size.height) == (foldScale.panelInches.width > foldScale.panelInches.height)
+            ? foldScale.panelInches
+            : CGSize(width: foldScale.panelInches.height, height: foldScale.panelInches.width)
+        let scale = min(size.width / panel.width, size.height / panel.height)
+        guard scale.isFinite, scale > 0 else { return }
+        UserDefaults.standard.set(Double(scale), forKey: foldScale.key)
+    }
+
     func uninstall() {
         macTextPanel?.endViewerSession()
         macTextPanel = nil
@@ -254,7 +281,9 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        var items = [Self.controlsItem] + navigationItems.map(\.identifier)
+        var items = [Self.controlsItem]
+        if zoom != nil { items.append(Self.zoomGroupItem) }
+        items.append(contentsOf: navigationItems.map(\.identifier))
         if onClipboard != nil { items.append(Self.clipboardItem) }
         if onScreenshot != nil { items.append(Self.screenshotItem) }
         if keyboard != nil { items.append(Self.keyboardItem) }
@@ -271,8 +300,27 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if id == Self.controlsItem {
             let item = toolbarMenu(id, menu: controlsMenu, symbol: "ellipsis.circle", help: Self.controlsHelp)
-            item.visibilityPriority = .high
+            item.visibilityPriority = .standard
             return item
+        }
+        if id == Self.zoomGroupItem, let zoom {
+            let outItem = toolbarButton(Self.zoomOutItem, label: "Shrink Window",
+                                        symbol: "minus.magnifyingglass", action: #selector(performZoomOut))
+            outItem.toolTip = "Shrink Window (⌘-)"
+            outItem.isEnabled = zoom.canZoomOut()
+
+            let inItem = toolbarButton(Self.zoomInItem, label: "Enlarge Window",
+                                       symbol: "plus.magnifyingglass", action: #selector(performZoomIn))
+            inItem.toolTip = "Enlarge Window (⌘+)"
+            inItem.isEnabled = zoom.canZoomIn()
+
+            let group = NSToolbarItemGroup(itemIdentifier: id)
+            group.label = "Zoom"
+            group.controlRepresentation = .automatic
+            group.selectionMode = .momentary
+            group.subitems = [outItem, inItem]
+            group.visibilityPriority = .high
+            return group
         }
         if id == Self.clipboardItem, onClipboard != nil {
             let item = toolbarMenu(id, menu: clipboardMenu, symbol: "doc.on.clipboard", help: "Clipboard actions")
@@ -305,7 +353,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         }
         guard let action = navigationItems.first(where: { $0.identifier == id }) else { return nil }
         let item = toolbarButton(id, label: action.label, symbol: action.symbol, action: #selector(performNavigation(_:)))
-        item.visibilityPriority = action == .rotate ? .standard : .high
+        item.visibilityPriority = .standard
         item.menuFormRepresentation = navigationMenuItem(action)
         return item
     }
@@ -366,6 +414,19 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
             menu.addItem(screen)
         }
         menu.addItem(menuAction("Keep on Top", action: #selector(togglePin)))
+        if zoom != nil {
+            menu.addItem(.separator())
+            let zoomIn = menuAction("Enlarge Window", action: #selector(performZoomIn))
+            zoomIn.keyEquivalent = "+"
+            menu.addItem(zoomIn)
+            let zoomOut = menuAction("Shrink Window", action: #selector(performZoomOut))
+            zoomOut.keyEquivalent = "-"
+            menu.addItem(zoomOut)
+            let actualSize = menuAction("Actual Size", action: #selector(performActualSize))
+            actualSize.keyEquivalent = "0"
+            menu.addItem(actualSize)
+            menu.addItem(menuAction("Fit Window", action: #selector(performFitWindow)))
+        }
         menu.addItem(.separator())
         if keyboard != nil {
             let keyboardMenu = NSMenu(title: "Keyboard")
@@ -425,8 +486,34 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         return item
     }
 
+    func refreshZoomControls() {
+        guard let toolbar = window?.toolbar else { return }
+        let flat = toolbar.items.flatMap { ($0 as? NSToolbarItemGroup)?.subitems ?? [$0] }
+        for item in flat {
+            if item.itemIdentifier == Self.zoomOutItem {
+                item.isEnabled = zoom?.canZoomOut() ?? false
+            } else if item.itemIdentifier == Self.zoomInItem {
+                item.isEnabled = zoom?.canZoomIn() ?? false
+            }
+        }
+        toolbar.validateVisibleItems()
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.itemIdentifier {
+        case Self.zoomOutItem: zoom?.canZoomOut() ?? false
+        case Self.zoomInItem: zoom?.canZoomIn() ?? false
+        default: true
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(togglePin) { item.state = unpinnedLevel == nil ? .off : .on }
+        if item.action == #selector(performZoomIn) { return zoom?.canZoomIn() ?? false }
+        if item.action == #selector(performZoomOut) { return zoom?.canZoomOut() ?? false }
+        if item.action == #selector(performActualSize) || item.action == #selector(performFitWindow) {
+            return zoom?.canReset() ?? false
+        }
         return true
     }
 
@@ -436,6 +523,10 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         return menu
     }
 
+    @objc private func performZoomIn() { zoom?.zoomIn() }
+    @objc private func performZoomOut() { zoom?.zoomOut() }
+    @objc private func performActualSize() { zoom?.actualSize() }
+    @objc private func performFitWindow() { zoom?.fitWindow() }
     @objc private func useADB() { switchToADB?() }
     @objc private func closeMirror() { window?.performClose(nil) }
     @objc private func takeScreenshot() { onScreenshot?() }

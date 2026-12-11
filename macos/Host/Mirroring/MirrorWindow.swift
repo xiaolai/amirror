@@ -26,6 +26,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var helperFeedback: ViewerFeedback?
     var onClose: (() -> Void)?
     var onChromeChanged: (() -> Void)?
+    var onZoomChanged: ((Double?) -> Void)?
 
     init(title: String, screen: NSScreen?) {
         mirrorTitle = title
@@ -81,7 +82,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             supportedControls: Set(PhoneControl.allCases), sendControl: controls.send,
             readPosture: controls.posture, setScreenPower: input.setScreenPower,
             keyboard: input.keyboard, foldScale: foldScale,
-            onScreenshot: onScreenshot, onClipboard: onClipboard)
+            onScreenshot: onScreenshot, onClipboard: onClipboard, zoom: zoomControls)
         input.makeControlsMenu = { [weak controller] in controller?.makeControlsMenu() ?? NSMenu() }
         setChrome(controller)
     }
@@ -144,7 +145,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             window: self, feedback: feedback,
             supportedControls: supported, sendControl: { control in
                 if let gesture = navigation[control] { send(gesture, .zero, .zero) }
-            }, switchToADB: helperSwitchToADB)
+            }, switchToADB: helperSwitchToADB, zoom: zoomControls)
         setChrome(controller)
         updateHelperBadge(controlsActive: controlsActive, blockedReason: blockedReason)
     }
@@ -173,7 +174,23 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     var menuControls: Set<PhoneControl> { chrome?.menuControls ?? [] }
     var canCaptureScreenshot: Bool { chrome?.canCaptureScreenshot ?? false }
     var canSetScreenPower: Bool { chrome?.canSetScreenPower ?? false }
-    var canResizeVideo: Bool { videoSize != nil && !styleMask.contains(.fullScreen) }
+    var canResizeVideo: Bool { videoSize != nil && !styleMask.contains(.fullScreen) && preferredVideoWidth == nil }
+    var canZoomIn: Bool {
+        guard canResizeVideo, let metrics = currentZoomMetrics() else { return false }
+        return MirrorWindowZoom.canZoomIn(
+            nativePixels: metrics.native, backingScale: backingScaleFactor,
+            chrome: metrics.chrome, visible: metrics.visible, currentContent: metrics.content,
+            minimumContentWidth: metrics.minContentWidth
+        )
+    }
+    var canZoomOut: Bool {
+        guard canResizeVideo, let metrics = currentZoomMetrics() else { return false }
+        return MirrorWindowZoom.canZoomOut(
+            nativePixels: metrics.native, backingScale: backingScaleFactor,
+            chrome: metrics.chrome, visible: metrics.visible, currentContent: metrics.content,
+            minimumContentWidth: metrics.minContentWidth
+        )
+    }
     var hasChrome: Bool { chrome != nil }
     var keepsOnTop: Bool { chrome?.keepsOnTop ?? false }
 
@@ -237,8 +254,13 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             preserveNextFrame = false
             needsAspectUpdate = false
             rememberedZoom = nil
+            let hadVideo = videoSize != nil
             videoSize = size
             contentAspectRatio = size
+            if !hadVideo {
+                chrome?.refreshZoomControls()
+                onChromeChanged?()
+            }
             return
         }
         if let videoSize, videoSize.width * size.height == size.width * videoSize.height, preferredVideoWidth == nil {
@@ -248,15 +270,38 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         reapplyZoom = persistedZoomFactor != nil && videoSize != nil
         needsAspectUpdate = true
         adaptToScreen()
+        chrome?.refreshZoomControls()
+        onChromeChanged?()
     }
 
-    func windowDidEndLiveResize(_ notification: Notification) { adaptToScreen() }
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard !styleMask.contains(.fullScreen), let metrics = currentZoomMetrics() else {
+            return frameSize
+        }
+        return MirrorWindowZoom.constrainFrameSize(
+            frameSize, nativePixels: metrics.native, chrome: metrics.chrome, visible: metrics.visible,
+            minimumContentWidth: metrics.minContentWidth
+        )
+    }
 
-    func windowWillEnterFullScreen(_ notification: Notification) { display.roundedCorners = false }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        adaptToScreen()
+        recordCurrentZoomAfterResize()
+        chrome?.refreshZoomControls()
+        onChromeChanged?()
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        display.roundedCorners = false
+        chrome?.refreshZoomControls()
+        onChromeChanged?()
+    }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         display.roundedCorners = true
         adaptToScreen()
+        chrome?.refreshZoomControls()
+        onChromeChanged?()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -275,6 +320,19 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         }
         if modifiers == .command, key == "w" {
             if !event.isARepeat { performClose(nil) }
+            return true
+        }
+        if attachedSheet == nil,
+           let zoomAction = MirrorWindowZoom.shortcutAction(
+               key: key,
+               command: modifiers.contains(.command),
+               shift: modifiers.contains(.shift),
+               option: modifiers.contains(.option),
+               control: modifiers.contains(.control)
+           ) {
+            if zoomAction != .actualSize || !event.isARepeat {
+                _ = apply(zoomAction)
+            }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -300,45 +358,112 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     func applyZoom(_ mode: MenuResize) -> Bool {
         let action: MirrorWindowZoom.Action
         switch mode {
-        case .zoomIn: action = .zoomIn
-        case .zoomOut: action = .zoomOut
+        case .zoomIn:
+            guard canZoomIn else { return false }
+            action = .zoomIn
+        case .zoomOut:
+            guard canZoomOut else { return false }
+            action = .zoomOut
         case .actualSize: action = .actualSize
         case .fit: action = .fit
         }
         return apply(action)
     }
 
-    private func apply(_ action: MirrorWindowZoom.Action) -> Bool {
+    private var zoomControls: ViewerController.ZoomControls {
+        ViewerController.ZoomControls(
+            zoomIn: { [weak self] in _ = self?.applyZoom(.zoomIn) },
+            zoomOut: { [weak self] in _ = self?.applyZoom(.zoomOut) },
+            actualSize: { [weak self] in _ = self?.applyZoom(.actualSize) },
+            fitWindow: { [weak self] in _ = self?.applyZoom(.fit) },
+            canZoomIn: { [weak self] in self?.canZoomIn ?? false },
+            canZoomOut: { [weak self] in self?.canZoomOut ?? false },
+            canReset: { [weak self] in self?.canResizeVideo ?? false }
+        )
+    }
+
+    private func currentZoomMetrics() -> (native: CGSize, chrome: CGSize, visible: CGRect,
+                                          content: CGSize, minContentWidth: CGFloat)? {
         guard let native = videoSize ?? display.image.map({ CGSize(width: $0.width, height: $0.height) }),
-              native.width > 1, native.height > 1, !styleMask.contains(.fullScreen) else { return false }
-        let content = display.bounds.size
-        let chrome = CGSize(width: max(0, frame.width - content.width), height: max(0, frame.height - content.height))
+              native.width > 1, native.height > 1 else { return nil }
+        let bounds = display.bounds.size
+        let chrome = CGSize(width: max(0, frame.width - bounds.width), height: max(0, frame.height - bounds.height))
+        let content: CGSize
+        if bounds.width > 1, bounds.height > 1 {
+            let fitScale = min(bounds.width / native.width, bounds.height / native.height)
+            content = CGSize(width: (native.width * fitScale).rounded(), height: (native.height * fitScale).rounded())
+        } else {
+            content = bounds
+        }
         let visible = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let minContentWidth = max(0, minSize.width - chrome.width)
+        return (native, chrome, visible, content, minContentWidth)
+    }
+
+    private func recordCurrentZoomAfterResize() {
+        guard !styleMask.contains(.fullScreen), let metrics = currentZoomMetrics() else { return }
+        if chrome?.hasFoldScale == true {
+            if persistedZoomFactor != nil {
+                persistedZoomFactor = nil
+                onZoomChanged?(nil)
+            }
+            return
+        }
+        let scale = backingScaleFactor > 0 ? backingScaleFactor : 1
+        let nativeWidthPoints = metrics.native.width / scale
+        guard nativeWidthPoints > 1 else { return }
+        let factor = Double(metrics.content.width / nativeWidthPoints)
+        guard factor.isFinite, factor > 0 else { return }
+        persistedZoomFactor = factor
+        onZoomChanged?(factor)
+    }
+
+    private func apply(_ action: MirrorWindowZoom.Action) -> Bool {
+        guard !styleMask.contains(.fullScreen), preferredVideoWidth == nil, let metrics = currentZoomMetrics() else { return false }
+        switch action {
+        case .zoomIn where !canZoomIn: return false
+        case .zoomOut where !canZoomOut: return false
+        default: break
+        }
         guard let plan = MirrorWindowZoom.plan(
-            nativePixels: native, backingScale: backingScaleFactor, chrome: chrome,
-            frame: frame, visible: visible, currentContent: content, action: action
+            nativePixels: metrics.native, backingScale: backingScaleFactor, chrome: metrics.chrome,
+            frame: frame, visible: metrics.visible, currentContent: metrics.content, action: action,
+            minimumContentWidth: metrics.minContentWidth
         ) else { return false }
-        videoSize = native
-        contentAspectRatio = native
+        videoSize = metrics.native
+        contentAspectRatio = metrics.native
         persistedZoomFactor = plan.rememberedFactor.map(Double.init)
         rememberedZoom = nil
         preferredVideoWidth = nil
         needsAspectUpdate = false
         initialDisplay = false
         reapplyZoom = false
-        if plan.frame != frame { setFrame(plan.frame, display: true) }
+        if plan.frame != frame {
+            setFrame(plan.frame, display: true)
+            displayIfNeeded()
+        }
+        if chrome?.hasFoldScale == true {
+            persistedZoomFactor = nil
+            chrome?.saveCurrentFoldScale()
+            onZoomChanged?(nil)
+        } else {
+            onZoomChanged?(persistedZoomFactor)
+        }
+        chrome?.refreshZoomControls()
+        layoutIfNeeded()
+        onChromeChanged?()
         return true
     }
 
     private func adaptToScreen() {
         guard needsAspectUpdate, !styleMask.contains(.fullScreen), !inLiveResize, let image = display.image else { return }
-        if initialDisplay, let zoom = rememberedZoom, zoom > 0 {
+        if preferredVideoWidth == nil, initialDisplay, let zoom = rememberedZoom, zoom > 0 {
             needsAspectUpdate = false
             videoSize = CGSize(width: image.width, height: image.height)
             _ = apply(.factor(CGFloat(zoom)))
             return
         }
-        if reapplyZoom, let factor = persistedZoomFactor, factor > 0 {
+        if preferredVideoWidth == nil, reapplyZoom, let factor = persistedZoomFactor, factor > 0 {
             needsAspectUpdate = false
             videoSize = CGSize(width: image.width, height: image.height)
             _ = apply(.factor(CGFloat(factor)))

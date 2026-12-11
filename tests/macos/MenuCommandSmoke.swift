@@ -106,6 +106,18 @@ struct MenuCommandSmoke {
         precondition(!MenuCommandCatalog.isEnabled(.alwaysOnTop, mirror: focused))
         precondition(MenuCommandCatalog.route(.alwaysOnTop, mirror: focused) == nil)
 
+        focused.canResize = true
+        focused.canZoomIn = false
+        focused.canZoomOut = true
+        precondition(!MenuCommandCatalog.isEnabled(.zoomIn, mirror: focused))
+        precondition(MenuCommandCatalog.isEnabled(.zoomOut, mirror: focused))
+        precondition(MenuCommandCatalog.isEnabled(.actualSize, mirror: focused))
+        precondition(MenuCommandCatalog.isEnabled(.fitWindow, mirror: focused))
+        focused.canZoomIn = true
+        focused.canZoomOut = false
+        precondition(MenuCommandCatalog.isEnabled(.zoomIn, mirror: focused))
+        precondition(!MenuCommandCatalog.isEnabled(.zoomOut, mirror: focused))
+
         precondition(MenuCommandCatalog.canReconnect(reconnecting: true, online: false, adbMirror: false, preparingOrRecording: false))
         precondition(MenuCommandCatalog.canReconnect(reconnecting: false, online: true, adbMirror: true, preparingOrRecording: false))
         precondition(!MenuCommandCatalog.canReconnect(reconnecting: false, online: true, adbMirror: false, preparingOrRecording: false))

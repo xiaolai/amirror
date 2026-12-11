@@ -174,13 +174,6 @@ final class HostedADBInput: NSObject {
             control: flags.contains(.control)
         ) else { return nil }
         if !event.isARepeat { menuYielded.insert(event.keyCode) }
-        // The View menu's Zoom In item is ⌘+. Cmd+= is the same key without Shift.
-        if MenuBarRepair.performUnshiftedZoomIn(
-            key: key, command: flags.contains(.command), shift: flags.contains(.shift),
-            option: flags.contains(.option), control: flags.contains(.control)
-        ) {
-            return nil
-        }
         return event
     }
 

@@ -356,6 +356,12 @@ final class MirrorSessions {
             self?.stop(device.id)
         }
         window.onChromeChanged = { [weak self] in self?.touchMenu() }
+        window.onZoomChanged = { factor in
+            var profile = MirrorProfile.read(device.id)
+            guard profile.windowZoom != factor else { return }
+            profile.windowZoom = factor
+            profile.save(device.id)
+        }
         windows[device.id] = window
         return (window, true)
     }
@@ -740,6 +746,8 @@ final class MirrorSessions {
                 canScreenshot: window.canCaptureScreenshot,
                 canSetScreenPower: window.canSetScreenPower,
                 canResize: window.canResizeVideo,
+                canZoomIn: window.canZoomIn,
+                canZoomOut: window.canZoomOut,
                 canPin: window.hasChrome,
                 pinned: window.keepsOnTop,
                 canReconnect: focusedCanReconnect(id),
@@ -754,6 +762,8 @@ final class MirrorSessions {
             canScreenshot: window.canCaptureScreenshot,
             canSetScreenPower: window.canSetScreenPower,
             canResize: window.canResizeVideo,
+            canZoomIn: window.canZoomIn,
+            canZoomOut: window.canZoomOut,
             canPin: window.hasChrome,
             pinned: window.keepsOnTop,
             canReconnect: false,

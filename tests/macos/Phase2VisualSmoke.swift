@@ -131,12 +131,29 @@ struct Phase2VisualSmoke {
         mirror.update(sampleFrame())
         mirror.show()
         try await Task.sleep(for: .milliseconds(500))
-        let ids = Set(mirror.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [])
+        let items = mirror.toolbar?.items ?? []
+        let ids = Set(items.map(\.itemIdentifier.rawValue))
         for required in ["mirror.controls", "mirror.back", "mirror.home", "mirror.recents",
+                         "mirror.zoomGroup",
                          "mirror.rotate", "mirror.clipboard", "mirror.screenshot"] {
             guard ids.contains(required) else {
                 throw Failure("Missing expected native toolbar item: \(required)")
             }
+        }
+        guard let zoomGroup = items.first(where: { $0.itemIdentifier.rawValue == "mirror.zoomGroup" }) as? NSToolbarItemGroup,
+              zoomGroup.subitems.map(\.itemIdentifier.rawValue) == ["mirror.zoomOut", "mirror.zoomIn"],
+              let zoomOutAction = zoomGroup.subitems[0].action,
+              let zoomInAction = zoomGroup.subitems[1].action else {
+            throw Failure("Missing atomic mirror.zoomGroup segmented zoom controls.")
+        }
+        let initialMirrorSize = mirror.frame.size
+        guard NSApp.sendAction(zoomOutAction, to: zoomGroup.subitems[0].target, from: zoomGroup.subitems[0]),
+              mirror.frame.size.height < initialMirrorSize.height - 10 else {
+            throw Failure("Zoom Out segment failed to shrink MirrorWindow.")
+        }
+        guard NSApp.sendAction(zoomInAction, to: zoomGroup.subitems[1].target, from: zoomGroup.subitems[1]),
+              mirror.frame.size.height >= initialMirrorSize.height - 1.5 else {
+            throw Failure("Zoom In segment failed to restore MirrorWindow.")
         }
         guard mirror.childWindows?.isEmpty ?? true else {
             throw Failure("Legacy ChassisPanel child window must not exist.")
