@@ -91,6 +91,7 @@ enum MenuBarRepair {
     private static func ensure(_ ids: [MenuCommandID], menu name: String, in main: NSMenu,
                                mirror: MenuMirrorSnapshot?) {
         let menu = submenu(name, in: main)
+        var keepers: [NSMenuItem] = []
         for id in ids {
             let title = MenuCommandCatalog.title(id)
             let matches = menu.items.filter { $0.title == title }
@@ -107,6 +108,17 @@ enum MenuBarRepair {
                 }
             }
             configure(keeper, id: id, mirror: mirror)
+            keepers.append(keeper)
+        }
+        if name == MenuCommandCatalog.viewMenu {
+            let expected = ids.map(MenuCommandCatalog.title)
+            let current = menu.items.map(\.title).filter { expected.contains($0) }
+            if current != expected {
+                for item in keepers { menu.removeItem(item) }
+                for (index, item) in keepers.enumerated() {
+                    menu.insertItem(item, at: min(index, menu.items.count))
+                }
+            }
         }
     }
 
