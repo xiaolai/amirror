@@ -44,6 +44,7 @@ protocol ViewerTextPanel: AnyObject {
 final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation, NSMenuDelegate {
     enum ClipboardAction: Sendable {
         case copyMacText
+        case pasteMacText
         case copyMacImage
     }
 
@@ -109,6 +110,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
     private var polling: Task<Void, Never>?
     private var posture = PhonePosture.unknown
     private var resizePanelInches: CGSize?
+    var onChromeChanged: (() -> Void)?
     private var navigationItems: [NavigationItem] {
         NavigationItem.allCases.filter { supportedControls.contains($0.action) }
     }
@@ -169,10 +171,31 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         }
     }
 
+    var menuControls: Set<PhoneControl> { supportedControls }
+    var canCaptureScreenshot: Bool { onScreenshot != nil }
+    var canSetScreenPower: Bool { setScreenPower != nil }
+    var keepsOnTop: Bool { unpinnedLevel != nil }
+
     func performShortcutControl(_ control: PhoneControl) -> Bool {
         guard supportedControls.contains(control) else { return false }
         send(control)
         return true
+    }
+
+    func performMenuScreenshot() -> Bool {
+        guard let onScreenshot else { return false }
+        onScreenshot()
+        return true
+    }
+
+    func performMenuScreenPower(_ on: Bool) -> Bool {
+        guard setScreenPower != nil else { return false }
+        setPhoneScreenPower(on)
+        return true
+    }
+
+    func performMenuTogglePin() {
+        togglePin()
     }
 
     @objc private func syncPanelPosition() {
@@ -447,6 +470,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSMenuItemValidation,
         item?.toolTip = label
         item?.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: label)
         item?.menuFormRepresentation?.title = label
+        onChromeChanged?()
     }
 
     @objc private func turnScreenOff() { setPhoneScreenPower(false) }

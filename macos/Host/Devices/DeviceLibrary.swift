@@ -46,7 +46,6 @@ struct DevicePicker: View {
                     Button("Refresh Devices", systemImage: "arrow.clockwise") {
                         Task { await catalog.refresh() }
                     }
-                    .keyboardShortcut("r")
                     .disabled(catalog.isScanning)
                     OpenCastButton()
                     OpenPasswordImportButton()

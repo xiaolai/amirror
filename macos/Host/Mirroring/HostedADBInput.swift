@@ -16,6 +16,7 @@ final class HostedADBInput: NSObject {
     private var pressedKeys: [UInt32: (code: UInt32, modifiers: UInt32)] = [:]
     private var pressedButtons: [UInt32: UInt32] = [:]
     private var lastPoint: CGPoint?
+    private var menuYielded: Set<UInt16> = []
     var makeControlsMenu: (() -> NSMenu)? {
         get { input.makeControlsMenu }
         set { input.makeControlsMenu = newValue }
@@ -60,6 +61,7 @@ final class HostedADBInput: NSObject {
     }
 
     func close() {
+        menuYielded.removeAll()
         resetInput()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
@@ -159,14 +161,23 @@ final class HostedADBInput: NSObject {
         }
     }
 
+    /// Menu shortcuts return to AppKit. Option-W still reaches scrcpy's fit shortcut.
+    private func yieldMenuKey(_ event: NSEvent) -> NSEvent? {
+        if event.type == .keyUp, menuYielded.remove(event.keyCode) != nil { return event }
+        let flags = event.modifierFlags
+        guard event.type == .keyDown, MenuCommandCatalog.shouldYieldToMenu(
+            key: event.charactersIgnoringModifiers,
+            command: flags.contains(.command),
+            shift: flags.contains(.shift),
+            option: flags.contains(.option),
+            control: flags.contains(.control)
+        ) else { return nil }
+        if !event.isARepeat { menuYielded.insert(event.keyCode) }
+        return event
+    }
+
     private func handleKey(_ event: NSEvent) -> NSEvent? {
-        if event.type == .keyDown,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           let key = event.charactersIgnoringModifiers?.lowercased(),
-           key == "w" || key == "q" {
-            // AppKit owns Close Window (⌘W) and Quit (⌘Q). Option-W still runs scrcpy's fit shortcut.
-            return event
-        }
+        if let yielded = yieldMenuKey(event) { return yielded }
         let route = input.route(event)
         let scan = HostedKey.scanCode(event.keyCode)
         let modifiers = HostedKey.modifiers(event.modifierFlags)

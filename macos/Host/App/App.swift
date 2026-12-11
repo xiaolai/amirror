@@ -78,6 +78,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             UniversalClipboardHub.shared.receiveHelperClipboard(packet, from: id, deviceName: name)
         }
         updates.start()
+        sessions.beginMenuFocusTracking()
 
         // Event-driven `adb track-devices` for instant USB hotplug and near-zero idle CPU.
         let tracker = ADBDeviceTracker { [weak self] in
@@ -136,6 +137,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 do {
                     try await PhoneClipboard.send(text, to: device, paste: false)
+                } catch {
+                    sessions.report(error.localizedDescription, for: device)
+                }
+            case .pasteMacText:
+                guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+                    sessions.report("Copy text on your Mac first.", for: device)
+                    return
+                }
+                do {
+                    try await PhoneClipboard.send(text, to: device, paste: true)
                 } catch {
                     sessions.report(error.localizedDescription, for: device)
                 }
@@ -378,6 +389,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shutdown() -> [RecordingSaveFailure] {
+        sessions.endMenuFocusTracking()
         updates.stop()
         reconcileTask?.cancel()
         deviceTracker?.stop()
@@ -403,13 +415,7 @@ struct AmirrorApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .appTermination) {
-                Button("Quit amirror", action: delegate.requestQuit)
-                    .keyboardShortcut("q")
-            }
-            CommandGroup(after: .windowArrangement) {
-                OpenDevicesButton()
-            }
+            AmirrorCommands(sessions: delegate.sessions, updates: delegate.updates, quit: delegate.requestQuit)
         }
 
         WindowGroup("Transfer Files", id: "transfer", for: String.self) { $deviceID in
@@ -453,9 +459,6 @@ struct AmirrorApp: App {
             MirrorHelp()
         }
         .defaultSize(width: MirrorMetrics.windowWidth, height: MirrorMetrics.helpHeight)
-        .commands {
-            CommandGroup(replacing: .help) { HelpButton() }
-        }
 
         let hasFeedback = !delegate.sessions.issues.isEmpty || delegate.catalog.clipboardIssue != nil
         MenuBarExtra(hasFeedback ? "amirror — Device Feedback" : "amirror",
@@ -480,14 +483,4 @@ struct AmirrorApp: App {
     }
 }
 
-private struct OpenDevicesButton: View {
-    @Environment(\.openWindow) private var openWindow
 
-    var body: some View {
-        Button("Show Devices") {
-            NSApp.activate()
-            openWindow(id: "devices")
-        }
-            .keyboardShortcut("1")
-    }
-}

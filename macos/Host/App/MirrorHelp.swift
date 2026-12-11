@@ -1,13 +1,5 @@
 import SwiftUI
 
-struct HelpButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("amirror Help") { openWindow(id: "help") }
-    }
-}
-
 struct MirrorHelp: View {
     @State private var query = ""
 
@@ -44,6 +36,7 @@ struct MirrorHelp: View {
         ]),
         Topic(title: "Use a mirror", entries: [
             .init("Return to the device list", shortcut: "⌘1 in amirror"),
+            .init("Reconnect or disconnect the focused mirror from the File menu. Device commands, screenshots (⇧⌘S), and window size act on the focused mirror and are unavailable when another window is key."),
             .init("Mac Controls and keyboard focus", shortcut: "⇧⌘K in a mirror"),
             .init("Fullscreen", shortcut: "Left ⌘F in a mirror"),
             .init("Android Home", shortcut: "Left ⌘H in a mirror"),

@@ -237,7 +237,6 @@ struct TransferView: View {
             Button("Send Files…", systemImage: "square.and.arrow.up") { chooseUpload() }
                 .disabled(folderTransferDisabled)
             Button("Refresh", systemImage: "arrow.clockwise", action: refresh).disabled(!connected)
-                .keyboardShortcut("r")
         }
         .onChange(of: resolveDevice(), initial: true) { _, target in
             items = []

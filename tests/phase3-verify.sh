@@ -73,4 +73,29 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   -o "$stage/Phase3Smoke"
 "$stage/Phase3Smoke"
 
+echo "==> 21. macOS menu bar structure, focused-session enablement, and shortcut conflicts"
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Shared/MenuCommands.swift \
+  tests/macos/MenuCommandSmoke.swift \
+  -o "$stage/MenuCommandSmoke"
+"$stage/MenuCommandSmoke"
+grep -q 'AmirrorCommands(' macos/Host/App/App.swift
+grep -q 'CommandMenu(MenuCommandCatalog.deviceMenu)' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .newItem' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .saveItem' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .importExport' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .printItem' macos/Host/App/AmirrorCommands.swift
+grep -q 'replacing: .textFormatting' macos/Host/App/AmirrorCommands.swift
+grep -q 'UpdateMenu(updates: updates)' macos/Host/App/AmirrorCommands.swift
+grep -q 'checkManually' macos/Host/Updates/Updates.swift
+grep -q 'reconnectFocusedMirror' macos/Host/Mirroring/Sessions.swift
+grep -q 'shouldYieldToMenu' macos/Host/Mirroring/HostedADBInput.swift
+grep -q 'pasteMacText' macos/Host/App/App.swift
+! grep -q 'replacing: \.pasteboard' macos/Host/App/AmirrorCommands.swift
+! grep -q 'replacing: \.undoRedo' macos/Host/App/AmirrorCommands.swift
+! grep -q 'replacing: \.textEditing' macos/Host/App/AmirrorCommands.swift
+! grep -q 'replacing: \.appInfo' macos/Host/App/AmirrorCommands.swift
+! grep -q 'keyboardShortcut("r")' macos/Host/Devices/DeviceLibrary.swift macos/Host/Files/Files.swift
+! grep -q 'Show Devices' macos/Host/App/App.swift
+
 echo "ALL WAVE 5 PHASE 3 VERIFICATION CHECKS PASSED."

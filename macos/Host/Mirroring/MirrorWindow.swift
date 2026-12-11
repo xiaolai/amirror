@@ -22,6 +22,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var helperSend: ((CastGesture, CastPoint, CastPoint) -> Void)?
     private var helperFeedback: ViewerFeedback?
     var onClose: (() -> Void)?
+    var onChromeChanged: (() -> Void)?
 
     init(title: String, screen: NSScreen?) {
         mirrorTitle = title
@@ -159,13 +160,38 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         }
     }
 
+    var menuControls: Set<PhoneControl> { chrome?.menuControls ?? [] }
+    var canCaptureScreenshot: Bool { chrome?.canCaptureScreenshot ?? false }
+    var canSetScreenPower: Bool { chrome?.canSetScreenPower ?? false }
+    var canResizeVideo: Bool { videoSize != nil && !styleMask.contains(.fullScreen) }
+    var hasChrome: Bool { chrome != nil }
+    var keepsOnTop: Bool { chrome?.keepsOnTop ?? false }
+
+    func sendMenuControl(_ control: PhoneControl) -> Bool {
+        chrome?.performShortcutControl(control) ?? false
+    }
+
+    func sendMenuScreenshot() -> Bool {
+        chrome?.performMenuScreenshot() ?? false
+    }
+
+    func sendMenuScreenPower(_ on: Bool) -> Bool {
+        chrome?.performMenuScreenPower(on) ?? false
+    }
+
+    func toggleMenuPin() {
+        chrome?.performMenuTogglePin()
+    }
+
     private func setChrome(_ controller: ViewerController) {
         let frame = self.frame
+        controller.onChromeChanged = { [weak self] in self?.onChromeChanged?() }
         chrome = controller
         controller.install(adjustInitialSize: false)
         if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
         title = display.transition.map { "\(mirrorTitle) · \($0.title)" } ?? mirrorTitle
         subtitle = ""
+        onChromeChanged?()
     }
 
     func clearBackend(transition: MirrorTransition? = nil, preserveFrame: Bool = true) {
@@ -183,6 +209,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         subtitle = ""
         title = (preserveFrame ? transition : nil).map { "\(mirrorTitle) · \($0.title)" } ?? mirrorTitle
         if self.frame != frame, !styleMask.contains(.fullScreen) { setFrame(frame, display: true) }
+        onChromeChanged?()
     }
 
     func clearBackend(message: String) {
@@ -237,18 +264,6 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         if modifiers == .command, key == "w" {
             if !event.isARepeat { performClose(nil) }
             return true
-        }
-        if modifiers == .command, !event.isARepeat {
-            switch key {
-            case "1":
-                if chrome?.performShortcutControl(.back) == true { return true }
-            case "2":
-                if chrome?.performShortcutControl(.home) == true { return true }
-            case "3":
-                if chrome?.performShortcutControl(.recents) == true { return true }
-            default:
-                break
-            }
         }
         return super.performKeyEquivalent(with: event)
     }

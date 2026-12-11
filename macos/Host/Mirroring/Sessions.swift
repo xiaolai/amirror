@@ -108,6 +108,10 @@ final class MirrorSessions {
             }
     }
     @ObservationIgnored private var windows: [String: MirrorWindow] = [:]
+    @ObservationIgnored private var knownDevices: [String: MirrorDevice] = [:]
+    private(set) var focusedMirrorID: String?
+    private(set) var menuEpoch = 0
+    @ObservationIgnored private var menuFocusObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var transports: [String: HostedADBTransport] = [:]
     private var helperStops: [String: () -> Void] = [:]
     private var adbHandoffs: [String: ADBHandoff] = [:]
@@ -343,6 +347,7 @@ final class MirrorSessions {
     }
 
     private func mirrorWindow(for device: MirrorDevice) -> (MirrorWindow, Bool) {
+        knownDevices[device.id] = device
         if let window = windows[device.id] { return (window, false) }
         let title = device.isEmulator ? "\(device.name) · \(device.serial)" : device.name
         let window = MirrorWindow(title: title, screen: NSScreen.main)
@@ -350,6 +355,7 @@ final class MirrorSessions {
             self?.windows.removeValue(forKey: device.id)
             self?.stop(device.id)
         }
+        window.onChromeChanged = { [weak self] in self?.touchMenu() }
         windows[device.id] = window
         return (window, true)
     }
@@ -560,6 +566,10 @@ final class MirrorSessions {
 
     func updateADBDiscovery(_ devices: [MirrorDevice]) {
         devicesByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, device) in devicesByID ?? [:] where knownDevices[id] != nil {
+            knownDevices[id] = device
+        }
+        touchMenu()
         for (id, handoff) in adbHandoffs {
             let connected = devicesByID?[id]
             guard let connected, connected.online else {
@@ -701,6 +711,133 @@ final class MirrorSessions {
         }
     }
 
+    func beginMenuFocusTracking() {
+        guard menuFocusObservers.isEmpty else { return }
+        let names = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.willCloseNotification]
+        menuFocusObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshMenuFocus()
+                }
+            }
+        }
+        refreshMenuFocus()
+    }
+
+    func endMenuFocusTracking() {
+        for token in menuFocusObservers { NotificationCenter.default.removeObserver(token) }
+        menuFocusObservers.removeAll()
+    }
+
+    func menuMirrorSnapshot() -> MenuMirrorSnapshot? {
+        _ = menuEpoch
+        guard let id = focusedMirrorID, let window = windows[id] else { return nil }
+        let device = deviceForMenu(id)
+        let online = device?.online == true
+        return MenuMirrorSnapshot(
+            controls: Set(window.menuControls.map(\.rawValue)),
+            canScreenshot: window.canCaptureScreenshot,
+            canSetScreenPower: window.canSetScreenPower,
+            canResize: window.canResizeVideo,
+            canPin: window.hasChrome,
+            pinned: window.keepsOnTop,
+            canReconnect: focusedCanReconnect(id),
+            canDisconnect: true,
+            canSendText: online,
+            canSendImage: online
+        )
+    }
+
+    func reconnectFocusedMirror() {
+        guard let id = focusedMirrorID, focusedCanReconnect(id) else { return }
+        if reconnecting.contains(id) {
+            retryReconnect(id)
+            return
+        }
+        guard let device = deviceForMenu(id) else { return }
+        change(device, movie: nil)
+    }
+
+    func disconnectFocusedMirror() {
+        guard let id = focusedMirrorID else { return }
+        stop(id)
+    }
+
+    func sendFocusedClipboard(_ action: MenuClipboardAction) {
+        guard let id = focusedMirrorID, let device = deviceForMenu(id), device.online else { return }
+        let mapped: ViewerController.ClipboardAction
+        switch action {
+        case .copyText: mapped = .copyMacText
+        case .pasteText: mapped = .pasteMacText
+        case .copyImage: mapped = .copyMacImage
+        }
+        onClipboardRequested?(device, mapped)
+    }
+
+    @discardableResult
+    func sendFocusedControl(_ control: PhoneControl) -> Bool {
+        focusedWindow?.sendMenuControl(control) ?? false
+    }
+
+    @discardableResult
+    func setFocusedScreenPower(_ on: Bool) -> Bool {
+        focusedWindow?.sendMenuScreenPower(on) ?? false
+    }
+
+    func captureFocusedMirror() {
+        guard let id = focusedMirrorID, let device = deviceForMenu(id), windows[id]?.canCaptureScreenshot == true else { return }
+        Task { @MainActor in
+            let display = await screenshotDisplay(device)
+            guard focusedMirrorID == id else { return }
+            onScreenshotRequested?(device, display)
+        }
+    }
+
+    func resizeFocusedMirror(_ mode: MenuResize) {
+        switch mode {
+        case .actualSize: focusedWindow?.resizeVideo(.pixelPerfect)
+        case .fit: focusedWindow?.resizeVideo(.fit)
+        }
+    }
+
+    func toggleFocusedPin() {
+        focusedWindow?.toggleMenuPin()
+    }
+
+    private var focusedWindow: MirrorWindow? {
+        guard let id = focusedMirrorID else { return nil }
+        return windows[id]
+    }
+
+    private func deviceForMenu(_ id: String) -> MirrorDevice? {
+        if let live = devicesByID?[id] { return live }
+        if let known = knownDevices[id] { return known }
+        return waitingDevices.first { $0.id == id }
+    }
+
+    private func focusedCanReconnect(_ id: String) -> Bool {
+        MenuCommandCatalog.canReconnect(
+            reconnecting: reconnecting.contains(id),
+            online: deviceForMenu(id)?.online == true,
+            adbMirror: isMirroringADB(id),
+            preparingOrRecording: isPreparingOrRecording(id)
+        )
+    }
+
+    private func refreshMenuFocus() {
+        // Headless session tests have no NSApplication. NSApp is an implicit unwrap.
+        guard let app = NSApp else {
+            touchMenu()
+            return
+        }
+        let key = app.keyWindow
+        let match = windows.first { $0.value === key }?.key
+        if focusedMirrorID != match { focusedMirrorID = match }
+        touchMenu()
+    }
+
+    private func touchMenu() { menuEpoch += 1 }
+
     func stop(_ id: String) {
         helperPairings.removeValue(forKey: id)?.cancel()
         cancelRecovery(id)
@@ -708,12 +845,17 @@ final class MirrorSessions {
         displayChecks.removeValue(forKey: id)?.task.cancel()
         helperStops.removeValue(forKey: id)?()
         closeWindow(id)
+        knownDevices.removeValue(forKey: id)
         if processes[id] == nil { active.remove(id) }
         if let child = processes[id] {
-            if case .close = transitions[id] { return }
+            if case .close = transitions[id] {
+                refreshMenuFocus()
+                return
+            }
             transitions[id] = .close()
             finishBackend(id, child)
         }
+        refreshMenuFocus()
     }
 
     @discardableResult
