@@ -96,10 +96,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSMenu.didAddItemNotification,
             object: nil,
             queue: .main
-        ) { [weak self] note in
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let main = NSApp.mainMenu,
-                      (note.object as? NSMenu) === main else { return }
+                guard let self, let main = NSApp.mainMenu else { return }
                 MenuBarRepair.apply(to: main, mirror: self.sessions.menuMirrorSnapshot())
             }
         }
