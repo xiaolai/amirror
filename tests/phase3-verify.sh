@@ -85,7 +85,8 @@ grep -q 'replacing: .newItem' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .saveItem' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .importExport' macos/Host/App/AmirrorCommands.swift
 grep -q 'replacing: .printItem' macos/Host/App/AmirrorCommands.swift
-grep -q 'replacing: .textFormatting' macos/Host/App/AmirrorCommands.swift
+! grep -q 'replacing: .textFormatting' macos/Host/App/AmirrorCommands.swift
+grep -q 'didBeginTrackingNotification' macos/Host/App/App.swift
 grep -q 'replacing: .sidebar' macos/Host/App/AmirrorCommands.swift
 grep -q 'MenuBarRepair.apply' macos/Host/App/App.swift
 
