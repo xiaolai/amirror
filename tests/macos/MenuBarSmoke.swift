@@ -93,7 +93,15 @@ struct MenuBarSmoke {
             let rogue = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
             rogue.submenu = NSMenu(title: "Format")
             app.mainMenu!.insertItem(rogue, at: min(3, app.mainMenu!.items.count))
+            // Simulate SwiftUI inserting its own View/Edit CommandGroup items after launch fallback.
+            let viewMenu = submenu(app.mainMenu!, "View")
+            viewMenu.addItem(NSMenuItem(title: "Zoom Out", action: nil, keyEquivalent: "-"))
+            let editMenu = submenu(app.mainMenu!, "Edit")
+            editMenu.addItem(NSMenuItem(title: "Copy Mac Text to Phone", action: nil, keyEquivalent: ""))
+            MenuBarRepair.apply(to: app.mainMenu!, mirror: snap)
             check(app.mainMenu!, mirror: snap, label: stateName)
+            precondition(viewMenu.items.filter { $0.title == "Zoom Out" }.count == 1, "\(stateName): duplicate Zoom Out")
+            precondition(editMenu.items.filter { $0.title == "Copy Mac Text to Phone" }.count == 1, "\(stateName): duplicate Copy Mac Text")
         }
         keyboard.close()
     }

@@ -85,10 +85,7 @@ enum MenuBarRepair {
                 }
             }
         }
-        for id in deviceCommands.flatMap({ $0 }) {
-            guard let item = menu.item(withTitle: MenuCommandCatalog.title(id)) else { continue }
-            configure(item, id: id, mirror: mirror)
-        }
+        ensure(deviceCommands.flatMap { $0 }, menu: MenuCommandCatalog.deviceMenu, in: main, mirror: mirror)
     }
 
     private static func ensure(_ ids: [MenuCommandID], menu name: String, in main: NSMenu,
@@ -96,12 +93,20 @@ enum MenuBarRepair {
         let menu = submenu(name, in: main)
         for id in ids {
             let title = MenuCommandCatalog.title(id)
-            let item = menu.item(withTitle: title) ?? {
+            let matches = menu.items.filter { $0.title == title }
+            let keeper: NSMenuItem
+            if matches.isEmpty {
                 let created = makeItem(id, mirror: mirror)
                 menu.addItem(created)
-                return created
-            }()
-            configure(item, id: id, mirror: mirror)
+                keeper = created
+            } else {
+                // Prefer SwiftUI's native item over a launch-time fallback copy when both exist.
+                keeper = matches.first { $0.target !== MenuBarActions.shared } ?? matches[0]
+                for extra in matches where extra !== keeper {
+                    menu.removeItem(extra)
+                }
+            }
+            configure(keeper, id: id, mirror: mirror)
         }
     }
 
