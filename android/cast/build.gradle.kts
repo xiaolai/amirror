@@ -13,8 +13,8 @@ android {
         applicationId = "app.amirror.helper"
         minSdk = 29
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.8.0"
+        versionCode = 29
+        versionName = "1.8.1"
     }
 
     buildTypes {
