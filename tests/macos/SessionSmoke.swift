@@ -197,6 +197,12 @@ struct SessionSmoke {
         let inner = try recordedDisplay(0)
         precondition(inner && FileManager.default.fileExists(atPath: duringFold.path))
         folding.stopAll()
+        let standalone = MirrorWindow(title: "Helper Standalone", screen: nil)
+        standalone.installHelper(model: "Pixel 10a", switchToADB: nil, controlsActive: true, blockedReason: "") { _, _, _ in }
+        let snapshot = folding.menuMirrorSnapshot(standaloneKeyWindow: standalone)
+        precondition(snapshot?.canPin == true && snapshot?.canDisconnect == true)
+        precondition(snapshot?.controls.contains("home") == true)
+        standalone.close()
         print("Auto-follow, screenshot targeting and uninterrupted recording across a posture change passed.")
         print("Display mapping, profile settings, reconnect, close, cancel and recording finalization passed.")
     }

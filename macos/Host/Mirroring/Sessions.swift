@@ -730,11 +730,25 @@ final class MirrorSessions {
         menuFocusObservers.removeAll()
     }
 
-    func menuMirrorSnapshot() -> MenuMirrorSnapshot? {
+    func menuMirrorSnapshot(standaloneKeyWindow: MirrorWindow? = nil) -> MenuMirrorSnapshot? {
         _ = menuEpoch
-        guard let id = focusedMirrorID, let window = windows[id] else { return nil }
-        let device = deviceForMenu(id)
-        let online = device?.online == true
+        if let id = focusedMirrorID, let window = windows[id] {
+            let device = deviceForMenu(id)
+            let online = device?.online == true
+            return MenuMirrorSnapshot(
+                controls: Set(window.menuControls.map(\.rawValue)),
+                canScreenshot: window.canCaptureScreenshot,
+                canSetScreenPower: window.canSetScreenPower,
+                canResize: window.canResizeVideo,
+                canPin: window.hasChrome,
+                pinned: window.keepsOnTop,
+                canReconnect: focusedCanReconnect(id),
+                canDisconnect: true,
+                canSendText: online,
+                canSendImage: online
+            )
+        }
+        guard let window = standaloneKeyWindow ?? activeStandaloneMirrorWindow else { return nil }
         return MenuMirrorSnapshot(
             controls: Set(window.menuControls.map(\.rawValue)),
             canScreenshot: window.canCaptureScreenshot,
@@ -742,10 +756,10 @@ final class MirrorSessions {
             canResize: window.canResizeVideo,
             canPin: window.hasChrome,
             pinned: window.keepsOnTop,
-            canReconnect: focusedCanReconnect(id),
+            canReconnect: false,
             canDisconnect: true,
-            canSendText: online,
-            canSendImage: online
+            canSendText: false,
+            canSendImage: false
         )
     }
 
@@ -760,8 +774,11 @@ final class MirrorSessions {
     }
 
     func disconnectFocusedMirror() {
-        guard let id = focusedMirrorID else { return }
-        stop(id)
+        if let id = focusedMirrorID {
+            stop(id)
+        } else {
+            activeStandaloneMirrorWindow?.performClose(nil)
+        }
     }
 
     func sendFocusedClipboard(_ action: MenuClipboardAction) {
@@ -786,31 +803,42 @@ final class MirrorSessions {
     }
 
     func captureFocusedMirror() {
-        guard let id = focusedMirrorID, let device = deviceForMenu(id), windows[id]?.canCaptureScreenshot == true else { return }
-        Task { @MainActor in
-            let display = await screenshotDisplay(device)
-            guard focusedMirrorID == id else { return }
-            onScreenshotRequested?(device, display)
+        if let id = focusedMirrorID, let device = deviceForMenu(id), windows[id]?.canCaptureScreenshot == true {
+            Task { @MainActor in
+                let display = await screenshotDisplay(device)
+                guard focusedMirrorID == id else { return }
+                onScreenshotRequested?(device, display)
+            }
+            return
         }
+        _ = activeStandaloneMirrorWindow?.sendMenuScreenshot()
     }
 
     func resizeFocusedMirror(_ mode: MenuResize) {
-        guard let id = focusedMirrorID, let window = focusedWindow else { return }
-        guard window.applyZoom(mode) else { return }
-        var profile = MirrorProfile.read(id)
-        let next = window.persistedZoomFactor
-        guard profile.windowZoom != next else { return }
-        profile.windowZoom = next
-        profile.save(id)
+        if let id = focusedMirrorID, let window = windows[id] {
+            guard window.applyZoom(mode) else { return }
+            var profile = MirrorProfile.read(id)
+            let next = window.persistedZoomFactor
+            guard profile.windowZoom != next else { return }
+            profile.windowZoom = next
+            profile.save(id)
+            return
+        }
+        _ = activeStandaloneMirrorWindow?.applyZoom(mode)
     }
 
     func toggleFocusedPin() {
         focusedWindow?.toggleMenuPin()
     }
 
+    private var activeStandaloneMirrorWindow: MirrorWindow? {
+        let app: NSApplication? = NSApp
+        return app?.keyWindow as? MirrorWindow
+    }
+
     private var focusedWindow: MirrorWindow? {
-        guard let id = focusedMirrorID else { return nil }
-        return windows[id]
+        if let id = focusedMirrorID, let tracked = windows[id] { return tracked }
+        return activeStandaloneMirrorWindow
     }
 
     private func deviceForMenu(_ id: String) -> MirrorDevice? {
