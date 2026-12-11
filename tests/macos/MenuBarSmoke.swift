@@ -35,6 +35,67 @@ struct MenuBarSmoke {
         precondition(view.item(withTitle: "Zoom In")?.keyEquivalent == "+", "zoom in shortcut")
         precondition(view.item(withTitle: "Zoom Out")?.keyEquivalent == "-", "zoom out shortcut")
         precondition(view.item(withTitle: "Actual Size")?.keyEquivalent == "0", "actual size shortcut")
+
+        // Verify MirrorTextView / InlineMirrorTextView never enables Format/Font/Ruler panels or rich text.
+        let plain = MirrorTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        plain.configurePlainTextInput()
+        precondition(!plain.isRichText)
+        precondition(!plain.usesFontPanel)
+        precondition(!plain.usesRuler)
+        precondition(!plain.importsGraphics)
+        precondition(!plain.allowsDocumentBackgroundColorChange)
+        let fontItem = NSMenuItem(title: "Show Fonts", action: #selector(NSFontManager.orderFrontFontPanel(_:)), keyEquivalent: "")
+        let rulerItem = NSMenuItem(title: "Show Ruler", action: #selector(NSText.toggleRuler(_:)), keyEquivalent: "")
+        let alignItem = NSMenuItem(title: "Align Left", action: #selector(NSText.alignLeft(_:)), keyEquivalent: "")
+        precondition(!plain.validateUserInterfaceItem(fontItem))
+        precondition(!plain.validateUserInterfaceItem(rulerItem))
+        precondition(!plain.validateUserInterfaceItem(alignItem))
+
+        // Simulate AppKit/SwiftUI re-inserting Format across 6 lifecycle states including IME composition.
+        let testWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let keyboard = ViewerKeyboardInput(window: testWindow, session: .fullDevice,
+                                           feedback: ViewerFeedback(window: testWindow), target: nil)
+        let editor = testWindow.contentView?.subviews.compactMap({ $0 as? MirrorTextView }).first
+        precondition(editor != nil, "InlineMirrorTextView missing")
+        precondition(editor?.usesFontPanel == false && editor?.usesRuler == false)
+        editor?.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                              replacementRange: NSRange(location: NSNotFound, length: 0))
+        precondition(editor?.hasMarkedText() == true, "IME marked text active")
+
+        var currentSnapshot: MenuMirrorSnapshot? = nil
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSMenu.didAddItemNotification,
+            object: app.mainMenu!,
+            queue: nil
+        ) { _ in
+            MainActor.assumeIsolated {
+                MenuBarRepair.apply(to: app.mainMenu!, mirror: currentSnapshot)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let focusedAll = MenuMirrorSnapshot(
+            controls: ["back", "home", "recents", "allApps", "rotate", "volumeUp", "volumeDown", "power"],
+            canScreenshot: true, canSetScreenPower: true, canResize: true, canPin: true, pinned: false,
+            canReconnect: true, canDisconnect: true, canSendText: true, canSendImage: true
+        )
+        let states: [(String, MenuMirrorSnapshot?)] = [
+            ("launch", nil),
+            ("devices", nil),
+            ("mirror-idle", focusedAll),
+            ("mirror-composing-ime", focusedAll),
+            ("switch-away-back", focusedAll),
+            ("settings", nil),
+        ]
+        for (stateName, snap) in states {
+            currentSnapshot = snap
+            let rogue = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+            rogue.submenu = NSMenu(title: "Format")
+            app.mainMenu!.insertItem(rogue, at: min(3, app.mainMenu!.items.count))
+            check(app.mainMenu!, mirror: snap, label: stateName)
+        }
+        keyboard.close()
     }
 
     @MainActor

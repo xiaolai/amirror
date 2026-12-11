@@ -126,12 +126,7 @@ final class ViewerKeyboardInput: NSObject {
             window.addTitlebarAccessoryViewController(accessory)
         }
 
-        editor.isRichText = false
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.font = .systemFont(ofSize: NSFont.systemFontSize)
+        editor.configurePlainTextInput()
         editor.setAccessibilityLabel("Android text input")
         editor.send = { [weak self] in self?.enqueue($0) }
         window.contentView?.addSubview(editor, positioned: .above, relativeTo: nil)

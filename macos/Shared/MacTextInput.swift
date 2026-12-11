@@ -35,12 +35,7 @@ final class MacTextInputPanel: NSPanel, NSWindowDelegate, ViewerTextPanel {
         editor.autoresizingMask = [.width, .height]
         editor.isVerticallyResizable = true
         editor.textContainer?.widthTracksTextView = true
-        editor.isRichText = false
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.font = .systemFont(ofSize: NSFont.systemFontSize)
+        editor.configurePlainTextInput()
         editor.setAccessibilityLabel("Text to type on Android")
         editor.dismiss = { [weak self] in self?.close() }
         contentView = scroll
@@ -192,6 +187,47 @@ class MirrorTextView: NSTextView {
     var sendDirectASCII: ((String) -> Bool)?
     var dismiss: (() -> Void)?
     private var updatingMarkedText = false
+
+    private static let blockedFormattingSelectors: Set<Selector> = [
+        #selector(NSFontManager.orderFrontFontPanel(_:)),
+        #selector(NSFontManager.addFontTrait(_:)),
+        #selector(NSFontManager.modifyFont(_:)),
+        #selector(NSText.toggleRuler(_:)),
+        #selector(NSText.copyFont(_:)),
+        #selector(NSText.pasteFont(_:)),
+        #selector(NSText.copyRuler(_:)),
+        #selector(NSText.pasteRuler(_:)),
+        #selector(NSText.alignLeft(_:)),
+        #selector(NSText.alignCenter(_:)),
+        #selector(NSText.alignRight(_:)),
+        #selector(NSTextView.alignJustified(_:)),
+        #selector(NSText.subscript(_:)),
+        #selector(NSText.superscript(_:)),
+        #selector(NSText.underline(_:)),
+        #selector(NSText.unscript(_:)),
+        #selector(NSApplication.orderFrontColorPanel(_:)),
+        #selector(NSText.showGuessPanel(_:)),
+    ]
+
+    func configurePlainTextInput() {
+        isRichText = false
+        usesFontPanel = false
+        usesRuler = false
+        importsGraphics = false
+        allowsDocumentBackgroundColorChange = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        font = .systemFont(ofSize: NSFont.systemFontSize)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let action = item.action, Self.blockedFormattingSelectors.contains(action) {
+            return false
+        }
+        return super.validateUserInterfaceItem(item)
+    }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         updatingMarkedText = true

@@ -90,13 +90,22 @@ grep -q 'didBeginTrackingNotification' macos/Host/App/App.swift
 grep -q 'replacing: .sidebar' macos/Host/App/AmirrorCommands.swift
 grep -q 'MenuBarRepair.apply' macos/Host/App/App.swift
 
-echo "==> 21b. Live menu bar: no empty top-level menu and no Format menu"
+echo "==> 21b. Live menu bar: no empty top-level menu and no Format menu (6-state + NSTextView lockdown)"
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Shared/AndroidControls.swift \
+  macos/Shared/ChromeMetrics.swift \
+  macos/Shared/MacTextInput.swift \
+  macos/Shared/ViewerFeedback.swift \
+  macos/Shared/ViewerController.swift \
+  macos/Host/Mirroring/MirrorCursor.swift \
+  macos/Shared/ViewerKeyboardInput.swift \
   macos/Shared/MenuCommands.swift \
   macos/Shared/MenuBarRepair.swift \
   tests/macos/MenuBarSmoke.swift \
   -o "$stage/MenuBarSmoke"
 "$stage/MenuBarSmoke"
+grep -q 'didAddItemNotification' macos/Host/App/App.swift
+grep -q 'usesFontPanel = false' macos/Shared/MacTextInput.swift
 
 echo "==> 21c. Mirror window zoom steps, clamping, and aspect ratio"
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \

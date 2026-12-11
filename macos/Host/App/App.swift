@@ -92,6 +92,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 MenuBarRepair.apply(to: main, mirror: self.sessions.menuMirrorSnapshot())
             }
         }
+        NotificationCenter.default.addObserver(
+            forName: NSMenu.didAddItemNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let main = NSApp.mainMenu,
+                      (note.object as? NSMenu) === main else { return }
+                MenuBarRepair.apply(to: main, mirror: self.sessions.menuMirrorSnapshot())
+            }
+        }
 
         // Event-driven `adb track-devices` for instant USB hotplug and near-zero idle CPU.
         let tracker = ADBDeviceTracker { [weak self] in
