@@ -71,6 +71,12 @@ struct MirrorIssue: Identifiable {
     let recoveryFile: URL?
 }
 
+struct ClipboardNotice: Identifiable, Equatable {
+    let id = UUID()
+    let deviceName: String
+    let message: String
+}
+
 @MainActor @Observable
 final class MirrorSessions {
     private static let recordingLog = Logger(subsystem: "local.adbmirror.mac", category: "Recording")
@@ -79,12 +85,35 @@ final class MirrorSessions {
     private(set) var waitingDevices: [MirrorDevice] = []
     var reconnecting: Set<String> { Set(waitingDevices.map(\.id)) }
     private(set) var issues: [MirrorIssue] = []
+    private(set) var clipboardNotice: ClipboardNotice?
+    @ObservationIgnored private var clipboardNoticeTask: Task<Void, Never>?
 
     func report(_ message: String, for device: MirrorDevice, recoveryFile: URL? = nil) {
         // Keep recovery files available even if a subsequent connection error arrives.
         issues.removeAll { $0.device.id == device.id && $0.recoveryFile == nil }
         issues.append(MirrorIssue(device: device, message: message, recoveryFile: recoveryFile))
         AccessibilityNotification.Announcement("\(device.name): \(message)").post()
+    }
+
+    func notifyClipboard(_ message: String, for device: MirrorDevice) {
+        clipboardNoticeTask?.cancel()
+        let notice = ClipboardNotice(deviceName: device.name, message: message)
+        clipboardNotice = notice
+        AccessibilityNotification.Announcement("\(device.name): \(message)").post()
+        if let window = windows[device.id], window.isVisible {
+            window.presentFeedback(message)
+        }
+        clipboardNoticeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard !Task.isCancelled, self?.clipboardNotice?.id == notice.id else { return }
+            self?.clipboardNotice = nil
+        }
+    }
+
+    func dismissClipboardNotice() {
+        clipboardNoticeTask?.cancel()
+        clipboardNoticeTask = nil
+        clipboardNotice = nil
     }
 
     func dismissIssue(_ id: UUID) {

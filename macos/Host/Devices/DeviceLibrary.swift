@@ -26,6 +26,29 @@ struct DevicePicker: View {
         }
         .frame(minWidth: DeviceLibraryMetrics.minimumWidth, maxWidth: .infinity,
                minHeight: DeviceLibraryMetrics.minimumHeight, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let notice = sessions.clipboardNotice {
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Image(systemName: "doc.on.clipboard")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(notice.message)
+                        .font(.callout)
+                        .lineLimit(2)
+                    Button("Dismiss") { sessions.dismissClipboardNotice() }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, AppleDesignTokens.space12)
+                .padding(.vertical, AppleDesignTokens.space8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.separator.opacity(0.5)))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                .padding(.bottom, AppleDesignTokens.space12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: sessions.clipboardNotice)
         .sheet(isPresented: $connecting) {
             ConnectView(catalog: catalog, sessions: sessions) { Task { await catalog.refresh() } }
         }

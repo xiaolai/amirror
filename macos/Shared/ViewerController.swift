@@ -46,6 +46,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSToolbarItemValidati
         case copyMacText
         case pasteMacText
         case copyMacImage
+        case getPhoneClipboard
     }
 
     struct ZoomControls {
@@ -445,6 +446,8 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSToolbarItemValidati
     private func populateClipboardMenu(_ menu: NSMenu) {
         menu.addItem(menuAction("Copy Mac Text to Phone", action: #selector(copyMacText)))
         menu.addItem(menuAction("Copy Mac Image to Phone", action: #selector(copyMacImage)))
+        menu.addItem(.separator())
+        menu.addItem(menuAction("Get Clipboard Content", action: #selector(getPhoneClipboard)))
     }
 
     private func populateKeyboardMenu(_ menu: NSMenu) {
@@ -532,6 +535,7 @@ final class ViewerController: NSObject, NSToolbarDelegate, NSToolbarItemValidati
     @objc private func takeScreenshot() { onScreenshot?() }
     @objc private func copyMacText() { onClipboard?(.copyMacText) }
     @objc private func copyMacImage() { onClipboard?(.copyMacImage) }
+    @objc private func getPhoneClipboard() { onClipboard?(.getPhoneClipboard) }
 
     @objc private func showMacTextInput() {
         guard let window, let keyboard else { return }

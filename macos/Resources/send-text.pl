@@ -12,9 +12,10 @@ use Encode qw(decode FB_CROAK LEAVE_SRC);
 # Pass user text only through stdin and the scrcpy control socket.
 my ($adb, $serial, $server_port, $paste, $display) = @ARGV;
 my $stream = defined($paste) && $paste eq 'ime';
+my $get = defined($paste) && $paste eq 'get';
 die "Select an authorized Android device.\n" unless @ARGV == ($stream ? 5 : 4) && length($serial);
 die "Android Debug Bridge was not found.\n" unless $adb =~ m{^/} && -x $adb;
-die "Unknown clipboard action.\n" unless $stream || $paste eq 'paste' || $paste eq 'copy';
+die "Unknown clipboard action.\n" unless $stream || $get || $paste eq 'paste' || $paste eq 'copy';
 die "Invalid Android display.\n"
     if $stream && ($display !~ /\A[0-9]{1,10}\z/ || $display > 2147483647);
 my @target;
@@ -28,7 +29,7 @@ binmode STDIN;
 binmode STDOUT;
 $| = 1;
 my $max_text = 262130;
-my $text = $stream ? undef : (do { local $/; <STDIN> } // '');
+my $text = ($stream || $get) ? undef : (do { local $/; <STDIN> } // '');
 
 sub validate_text {
     my ($value) = @_;
@@ -37,7 +38,7 @@ sub validate_text {
     eval { decode('UTF-8', $value, FB_CROAK | LEAVE_SRC); 1 } or die "Text is not valid UTF-8.\n";
 }
 
-validate_text($text) unless $stream;
+validate_text($text) unless $stream || $get;
 
 sub read_frame_bytes {
     my ($size, $allow_eof) = @_;
@@ -132,6 +133,7 @@ sub read_clipboard {
     write_message(pack('CC', 8, 0));
     die "Unexpected clipboard reply from Android.\n" unless read_exact(1) eq "\0";
     my $size = unpack('N', read_exact(4));
+    die "Android clipboard exceeds the 262130-byte limit.\n" if $size > $max_text;
     my $data = $size > 0 ? read_exact($size) : '';
     alarm 0;
     return $data;
@@ -260,6 +262,15 @@ my $ok = eval {
             print STDOUT "OK\n" or die "The viewer closed the text stream.\n";
             $frame = read_frame();
         }
+    } elsif ($get) {
+        with_clipboard_lock(sub {
+            my $value = read_clipboard();
+            if (length($value)) {
+                eval { decode('UTF-8', $value, FB_CROAK | LEAVE_SRC); 1 }
+                    or die "Android clipboard text is not valid UTF-8.\n";
+            }
+            print STDOUT $value or die "Could not return the Android clipboard.\n";
+        });
     } else {
         with_clipboard_lock(sub {
             send_clipboard($text, 1);

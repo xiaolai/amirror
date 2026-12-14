@@ -24,6 +24,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var helperSwitchToADB: (() -> Void)?
     private var helperSend: ((CastGesture, CastPoint, CastPoint) -> Void)?
     private var helperFeedback: ViewerFeedback?
+    private var activeFeedback: ViewerFeedback?
     var onClose: (() -> Void)?
     var onChromeChanged: (() -> Void)?
     var onZoomChanged: ((Double?) -> Void)?
@@ -57,6 +58,10 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         makeKeyAndOrderFront(nil)
     }
 
+    func presentFeedback(_ title: String, detail: String = "") {
+        activeFeedback?.present(title, detail: detail)
+    }
+
     func installADB(device: MirrorDevice, displayID: Int, profile: MirrorProfile, controls: AndroidControls,
                     input: HostedADBInput, feedback: ViewerFeedback, foldScale: ViewerController.FoldScale?,
                     preferredWidth: CGFloat?,
@@ -77,6 +82,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         display.setAccessibilityHelp("Click or drag to control the phone.")
         resetPointer = input.resetPointer
         closeInput = input.close
+        activeFeedback = feedback
         let controller = ViewerController(
             window: self, feedback: feedback,
             supportedControls: Set(PhoneControl.allCases), sendControl: controls.send,
@@ -136,6 +142,7 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
         let supported: Set<PhoneControl> = controlsActive ? Set(navigation.keys) : []
         let feedback = helperFeedback ?? ViewerFeedback(window: self)
         helperFeedback = feedback
+        activeFeedback = feedback
         if let existing = chrome {
             existing.uninstall()
             toolbar = nil

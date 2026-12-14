@@ -812,6 +812,13 @@ final class UniversalClipboardHub {
         }
     }
 
+    func adoptPulledAndroidText(_ text: String, from device: MirrorDevice) {
+        let sha = ClipboardArbitrator.sha256Hex(text)
+        arbitrator.recordIncomingFromAndroid(sha256: sha, deviceID: device.id)
+        writeStampedTextToMacPasteboard(text, originDeviceID: device.id)
+        lastSyncSummary = "Copied clipboard · \(device.name)"
+    }
+
     private func writeStampedTextToMacPasteboard(_ text: String, originDeviceID: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

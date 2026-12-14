@@ -24,6 +24,32 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   -o "$stage/UniversalClipboardSmoke"
 "$stage/UniversalClipboardSmoke"
 
+echo "==> 12b. macOS PhoneClipboardSmoke & GetClipboardSmoke (headless)"
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Shared/AndroidControls.swift \
+  macos/Shared/ChromeMetrics.swift \
+  macos/Shared/MenuCommands.swift \
+  macos/Shared/ViewerFeedback.swift \
+  macos/Shared/ViewerController.swift \
+  macos/Shared/MacTextInput.swift \
+  macos/Host/Mirroring/MirrorCursor.swift \
+  macos/Shared/ViewerKeyboardInput.swift \
+  macos/Host/Mirroring/MirrorTools.swift \
+  macos/Host/Devices/Devices.swift \
+  macos/Host/Mirroring/MirrorProfile.swift \
+  macos/Host/Cast/CastAddress.swift \
+  macos/Host/Cast/CastIdentity.swift \
+  macos/Host/Cast/CastListener.swift \
+  macos/Host/Cast/CastVideoDecoder.swift \
+  macos/Host/Clipboard/ClipboardPrivacyPolicy.swift \
+  macos/Host/Clipboard/ImageClipboard.swift \
+  macos/Host/Clipboard/UniversalClipboardHub.swift \
+  macos/Host/Clipboard/PhoneClipboard.swift \
+  tests/macos/PhoneClipboardSmoke.swift \
+  -o "$stage/PhoneClipboardSmoke"
+"$stage/PhoneClipboardSmoke"
+python3 tests/macos/GetClipboardSmoke.py
+
 echo "==> 13. Android ClipboardAgentSmoke & HelperClipboardSmoke (headless JVM)"
 if [[ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
   export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home

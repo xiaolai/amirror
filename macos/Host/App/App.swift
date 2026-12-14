@@ -185,6 +185,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 } catch {
                     sessions.report(error.localizedDescription, for: device)
                 }
+            case .getPhoneClipboard:
+                do {
+                    let feedback = try await PhoneClipboard.copyToMacPasteboard(from: device)
+                    sessions.notifyClipboard(feedback, for: device)
+                } catch {
+                    sessions.report("Couldn’t get clipboard content. \(error.localizedDescription)", for: device)
+                }
             }
         }
     }

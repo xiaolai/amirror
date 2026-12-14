@@ -12,6 +12,7 @@ struct DeviceActions: View {
     @State private var showingSettings = false
     @State private var takingScreenshot = false
     @State private var choosingRecordingDestination = false
+    @State private var fetchingClipboard = false
 
     var body: some View {
         Menu {
@@ -33,6 +34,8 @@ struct DeviceActions: View {
                 AppLauncherMenu(device: device, sessions: sessions)
                 Button("Copy Mac Image…", systemImage: "photo") { showingImage = true }
                 Button("Android Notifications…", systemImage: "bell") { openWindow(id: "notifications", value: device.id) }
+                Button("Get Clipboard Content", systemImage: "doc.on.clipboard") { getClipboardContent() }
+                    .disabled(fetchingClipboard)
                 Toggle("Use ⌃⌥⌘V to Copy Mac Text to This Device", isOn: Binding(
                     get: { ClipboardShortcut.shared.deviceID == device.id },
                     set: { ClipboardShortcut.shared.choose($0 ? device.id : nil) }))
@@ -92,6 +95,19 @@ struct DeviceActions: View {
             let display = await sessions.screenshotDisplay(device)
             do { try await MirrorCapture.screenshot(device, display: display, to: url) }
             catch { sessions.report("Couldn’t save screenshot. \(error.localizedDescription)", for: device) }
+        }
+    }
+
+    private func getClipboardContent() {
+        fetchingClipboard = true
+        Task {
+            defer { fetchingClipboard = false }
+            do {
+                let feedback = try await PhoneClipboard.copyToMacPasteboard(from: device)
+                sessions.notifyClipboard(feedback, for: device)
+            } catch {
+                sessions.report("Couldn’t get clipboard content. \(error.localizedDescription)", for: device)
+            }
         }
     }
 }
