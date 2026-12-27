@@ -5,3 +5,4 @@
 android/cast/build/
 android/cast/.gradle/
 android/cast/local.properties
+.legion/
