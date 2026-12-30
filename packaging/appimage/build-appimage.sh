@@ -4,10 +4,27 @@ set -euo pipefail
 # Stages zero-toolkit `amirror`, `libamirror_core.so`, and whichever shell binaries are built.
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-STAGE_DIR="${1:-${REPO_ROOT}/build/AppDir}"
 OUT_APPIMAGE="${2:-${REPO_ROOT}/build/amirror-x86_64.AppImage}"
+CLEAN_TMP_DIR=""
+cleanup() {
+  if [[ -n "${CLEAN_TMP_DIR}" && -d "${CLEAN_TMP_DIR}" ]]; then
+    rm -rf -- "${CLEAN_TMP_DIR}"
+  fi
+}
+trap cleanup EXIT
 
-rm -rf "${STAGE_DIR}"
+if [[ -n "${1:-}" ]]; then
+  STAGE_DIR="$1"
+  if [[ -e "${STAGE_DIR}" ]]; then
+    echo "Refusing to overwrite existing staging path '${STAGE_DIR}' — pass a non-existent directory or omit arg to use mktemp." >&2
+    exit 1
+  fi
+  mkdir -p "${STAGE_DIR}"
+else
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/amirror-appdir.XXXXXX")"
+  CLEAN_TMP_DIR="${STAGE_DIR}"
+fi
+
 mkdir -p \
   "${STAGE_DIR}/usr/bin" \
   "${STAGE_DIR}/usr/lib" \

@@ -12,11 +12,27 @@ namespace amirror::kde {
 namespace {
 
 struct StreamContext {
-    uint64_t sessionId = 0;
+    std::atomic<uint64_t> sessionId{0};
+    std::atomic<bool>* armed = nullptr;
     pw_stream* stream = nullptr;
 };
 
 StreamContext g_streamCtx;
+
+void onStateChanged(
+    void* userdata,
+    enum pw_stream_state,
+    enum pw_stream_state state,
+    const char*
+) {
+    auto* ctx = static_cast<StreamContext*>(userdata);
+    if (!ctx || !ctx->armed) {
+        return;
+    }
+    if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
+        ctx->armed->store(false, std::memory_order_release);
+    }
+}
 
 void onProcess(void* userdata) {
     auto* ctx = static_cast<StreamContext*>(userdata);
@@ -44,7 +60,8 @@ void onProcess(void* userdata) {
         nFrames = static_cast<uint32_t>(b->requested);
     }
     if (nFrames > 0) {
-        (void)amirror_audio_read(ctx->sessionId, dst, nFrames);
+        const uint64_t sid = ctx->sessionId.load(std::memory_order_acquire);
+        (void)amirror_audio_read(sid, dst, nFrames);
     }
     buf->datas[0].chunk->offset = 0;
     buf->datas[0].chunk->stride = static_cast<int32_t>(kStride);
@@ -55,7 +72,7 @@ void onProcess(void* userdata) {
 constexpr pw_stream_events kStreamEvents = {
     PW_VERSION_STREAM_EVENTS,
     nullptr,  // destroy
-    nullptr,  // state_changed
+    onStateChanged,
     nullptr,  // control_info
     nullptr,  // io_changed
     nullptr,  // param_changed
@@ -74,16 +91,38 @@ bool PipeWireAudioHook::available() {
     return true;
 }
 
+void PipeWireAudioHook::teardownLocked() {
+    armed_.store(false, std::memory_order_release);
+    auto* loop = static_cast<pw_thread_loop*>(loop_);
+    auto* stream = static_cast<pw_stream*>(stream_);
+    if (loop) {
+        pw_thread_loop_stop(loop);
+    }
+    if (stream) {
+        pw_stream_destroy(stream);
+    }
+    if (loop) {
+        pw_thread_loop_destroy(loop);
+    }
+    g_streamCtx.stream = nullptr;
+    g_streamCtx.armed = nullptr;
+    loop_ = nullptr;
+    stream_ = nullptr;
+}
+
 int32_t PipeWireAudioHook::start(uint64_t sessionId) {
-    if (running_) {
-        sessionId_ = sessionId;
-        g_streamCtx.sessionId = sessionId;
+    std::lock_guard<std::mutex> guard(lock_);
+    sessionId_.store(sessionId, std::memory_order_release);
+    g_streamCtx.sessionId.store(sessionId, std::memory_order_release);
+
+    if (loop_ && armed_.load(std::memory_order_acquire)) {
         return 0;
     }
-    pw_init(nullptr, nullptr);
-    sessionId_ = sessionId;
-    g_streamCtx.sessionId = sessionId;
+    if (loop_ || stream_) {
+        teardownLocked();
+    }
 
+    pw_init(nullptr, nullptr);
     auto* loop = pw_thread_loop_new("amirror-qt-audio", nullptr);
     if (!loop) {
         return -1;
@@ -97,6 +136,7 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
         nullptr
     );
 
+    g_streamCtx.armed = &armed_;
     auto* stream = pw_stream_new_simple(
         pw_thread_loop_get_loop(loop),
         "amirror-qt-device-audio",
@@ -106,8 +146,11 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
     );
     if (!stream) {
         pw_thread_loop_destroy(loop);
+        g_streamCtx.armed = nullptr;
         return -2;
     }
+    loop_ = loop;
+    stream_ = stream;
     g_streamCtx.stream = stream;
 
     uint8_t buffer[1024];
@@ -120,6 +163,7 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
         spa_format_audio_raw_build(&pod, SPA_PARAM_EnumFormat, &info)
     };
 
+    armed_.store(true, std::memory_order_release);
     const int rc = pw_stream_connect(
         stream,
         PW_DIRECTION_OUTPUT,
@@ -131,44 +175,21 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
         1
     );
     if (rc < 0) {
-        pw_stream_destroy(stream);
-        pw_thread_loop_destroy(loop);
-        g_streamCtx.stream = nullptr;
+        teardownLocked();
         return rc;
     }
 
     if (pw_thread_loop_start(loop) < 0) {
-        pw_stream_destroy(stream);
-        pw_thread_loop_destroy(loop);
-        g_streamCtx.stream = nullptr;
+        teardownLocked();
         return -3;
     }
 
-    loop_ = loop;
-    stream_ = stream;
-    running_ = true;
     return 0;
 }
 
 void PipeWireAudioHook::stop() {
-    if (!running_) {
-        return;
-    }
-    auto* loop = static_cast<pw_thread_loop*>(loop_);
-    auto* stream = static_cast<pw_stream*>(stream_);
-    if (loop) {
-        pw_thread_loop_stop(loop);
-    }
-    if (stream) {
-        pw_stream_destroy(stream);
-    }
-    if (loop) {
-        pw_thread_loop_destroy(loop);
-    }
-    g_streamCtx.stream = nullptr;
-    loop_ = nullptr;
-    stream_ = nullptr;
-    running_ = false;
+    std::lock_guard<std::mutex> guard(lock_);
+    teardownLocked();
 }
 
 }  // namespace amirror::kde
@@ -179,6 +200,7 @@ namespace amirror::kde {
 
 PipeWireAudioHook::~PipeWireAudioHook() = default;
 bool PipeWireAudioHook::available() { return false; }
+void PipeWireAudioHook::teardownLocked() {}
 int32_t PipeWireAudioHook::start(uint64_t) { return -1; }
 void PipeWireAudioHook::stop() {}
 

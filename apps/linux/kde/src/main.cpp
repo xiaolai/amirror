@@ -99,9 +99,11 @@ int main(int argc, char* argv[]) {
     parser.process(app);
 
     const QString scheme = parser.value(schemeOpt).toLower();
+    bool isDark = (app.styleHints()->colorScheme() == Qt::ColorScheme::Dark);
     if (!scheme.isEmpty()) {
+        isDark = (scheme == QStringLiteral("dark"));
         app.styleHints()->setColorScheme(
-            scheme == QStringLiteral("dark") ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light
+            isDark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light
         );
         applyColorSchemePalette(app, scheme);
     }
@@ -112,7 +114,7 @@ int main(int argc, char* argv[]) {
     if (parser.isSet(togglesOpt)) {
         backend.setAllTogglesOn();
     }
-    backend.setDarkScheme(scheme == QStringLiteral("dark"));
+    backend.setDarkScheme(isDark);
     if (parser.isSet(selectOpt)) {
         bool ok = false;
         const int idx = parser.value(selectOpt).toInt(&ok);
@@ -146,11 +148,22 @@ int main(int argc, char* argv[]) {
     if (!shotPath.isEmpty()) {
         QTimer::singleShot(1200, &app, [&engine, &app, shotPath]() {
             const auto roots = engine.rootObjects();
-            if (!roots.isEmpty()) {
-                if (auto* win = qobject_cast<QQuickWindow*>(roots.first())) {
-                    const QImage img = win->grabWindow();
-                    img.save(shotPath, "PNG");
-                }
+            if (roots.isEmpty()) {
+                qCritical("Failed to capture screenshot: no root QML object.");
+                app.exit(1);
+                return;
+            }
+            auto* win = qobject_cast<QQuickWindow*>(roots.first());
+            if (!win) {
+                qCritical("Failed to capture screenshot: root object is not a QQuickWindow.");
+                app.exit(1);
+                return;
+            }
+            const QImage img = win->grabWindow();
+            if (img.isNull() || !img.save(shotPath, "PNG")) {
+                qCritical("Failed to save screenshot PNG: %s", qPrintable(shotPath));
+                app.exit(1);
+                return;
             }
             app.quit();
         });

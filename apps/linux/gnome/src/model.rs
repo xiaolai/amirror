@@ -51,9 +51,7 @@ impl AppPreferences {
         self.auto_reconnect = true;
         self.keep_phone_screen_awake = true;
         self.direct_hid_mode = true;
-        self.notifications_enabled = true;
-        self.notification_replies_enabled = true;
-        self.keep_running_in_tray = true;
+        // Notifications, inline replies, and background tray remain PHASE-2 (disabled).
         self
     }
 
@@ -67,16 +65,18 @@ impl AppPreferences {
 
     pub fn video_quality_index(&self) -> u32 {
         match self.video_quality.as_str() {
-            "LowLatency" => 0,
-            "HighDetail" => 2,
+            "Low bandwidth" => 0,
+            "High quality" => 2,
+            "Native resolution" => 3,
             _ => 1,
         }
     }
 
     pub fn set_video_quality_index(&mut self, idx: u32) {
         self.video_quality = match idx {
-            0 => "LowLatency",
-            2 => "HighDetail",
+            0 => "Low bandwidth",
+            2 => "High quality",
+            3 => "Native resolution",
             _ => "Balanced",
         }
         .to_string();
@@ -140,8 +140,11 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
             }
         }
         let is_wifi = serial.contains(':') || serial.contains("_adb-tls-connect");
+        let is_emulator = serial.starts_with("emulator-");
         let transport_label = if online {
-            if is_wifi {
+            if is_emulator {
+                "Emulator".to_string()
+            } else if is_wifi {
                 "Wi-Fi".to_string()
             } else {
                 "USB".to_string()
@@ -159,7 +162,7 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
             transport_label,
             online,
             resolution: if online {
-                "1080 × 2400".to_string()
+                "Unknown".to_string()
             } else {
                 state.to_string()
             },

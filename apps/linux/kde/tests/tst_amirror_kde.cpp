@@ -13,17 +13,41 @@ private slots:
             "List of devices attached\n"
             "4B190DLHN00214\tdevice usb:1-1 model:Pixel_10a transport_id:4\n"
             "203.0.113.10:5555\tdevice model:Galaxy_S25_Ultra transport_id:7\n"
+            "emulator-5554\tdevice model:sdk_gphone64 transport_id:8\n"
             "ZY22K98MNP\toffline transport_id:9\n"
         );
         const auto rows = amirror::kde::DeviceModel::parseAdbDevices(sample);
-        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows.size(), 4);
         QCOMPARE(rows[0].displayName, QStringLiteral("Pixel 10a"));
         QCOMPARE(rows[0].transportLabel, QStringLiteral("USB"));
+        QCOMPARE(rows[0].resolution, QStringLiteral("Unknown"));
         QVERIFY(rows[0].online);
         QCOMPARE(rows[1].transportLabel, QStringLiteral("Wi-Fi"));
         QVERIFY(rows[1].online);
-        QVERIFY(!rows[2].online);
-        QCOMPARE(rows[2].transportLabel, QStringLiteral("Offline"));
+        QCOMPARE(rows[2].transportLabel, QStringLiteral("Emulator"));
+        QVERIFY(rows[2].online);
+        QVERIFY(!rows[3].online);
+        QCOMPARE(rows[3].transportLabel, QStringLiteral("Offline"));
+
+        QString outText;
+        QString errText;
+        QVERIFY(!amirror::kde::AmirrorBackend::parseAdbExecResponse(
+            QByteArrayLiteral(R"({"ok":true,"status":1,"stdout_b64":"","stderr_b64":"YWRiIGZhaWxlZA=="})"),
+            &outText,
+            &errText
+        ));
+        QVERIFY(!errText.isEmpty());
+        QVERIFY(!amirror::kde::AmirrorBackend::parseAdbExecResponse(
+            QByteArrayLiteral(R"({"ok":true,"status":null,"stdout_b64":""})"),
+            &outText,
+            &errText
+        ));
+        QVERIFY(amirror::kde::AmirrorBackend::parseAdbExecResponse(
+            QByteArrayLiteral(R"({"ok":true,"status":0,"stdout_b64":"T0s="})"),
+            &outText,
+            &errText
+        ));
+        QCOMPARE(outText, QStringLiteral("OK"));
     }
 
     void consumesSpinaTokensAndDefaults() {
@@ -40,7 +64,12 @@ private slots:
         QCOMPARE(backend.autoReconnect(), true);
         QCOMPARE(backend.clipboardSyncMode(), QStringLiteral("textAndImages"));
         QCOMPARE(backend.deviceModel()->rowCount(), 3);
+#if AMIRROR_HAVE_PIPEWIRE
         QVERIFY(backend.pipeWireAvailable());
+#else
+        QVERIFY(!backend.pipeWireAvailable());
+#endif
+        QVERIFY(!backend.pipeWireRunning());
     }
 
     void waylandClipboardAndKernelPrivacyFailClosed() {
@@ -56,10 +85,16 @@ private slots:
         QCOMPARE(backend.readAudioSilenceFrames(16), 0u);
 
         backend.setAllTogglesOn();
-        QVERIFY(backend.notificationsEnabled());
-        QVERIFY(backend.notificationRepliesEnabled());
+        QVERIFY(backend.audioEnabled());
         QVERIFY(backend.directHidMode());
         QVERIFY(backend.keepPhoneScreenAwake());
+        QVERIFY(!backend.notificationsEnabled());
+        QVERIFY(!backend.notificationRepliesEnabled());
+        QVERIFY(!backend.keepRunningInTray());
+
+        backend.setAudioEnabled(false);
+        QVERIFY(!backend.audioEnabled());
+        QVERIFY(!backend.pipeWireRunning());
     }
 };
 

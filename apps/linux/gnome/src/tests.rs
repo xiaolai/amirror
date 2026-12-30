@@ -1,7 +1,7 @@
 //! Unit tests for `amirror-gtk` covering device parsing, launcher rules,
 //! preferences/Spina defaults, Wayland clipboard fail-closed policy, and live `libamirror_core.so`.
 
-use crate::core_ffi::{pipewire_audio_available, CoreKernel};
+use crate::core_ffi::{parse_adb_exec_response, pipewire_audio_available, CoreKernel};
 use crate::model::{
     demo_devices, parse_adb_devices, select_launcher_backend, spina_defaults, AppPreferences,
     LaunchOptions, LauncherBackend,
@@ -14,17 +14,44 @@ fn parses_adb_devices_output() {
 List of devices attached
 4B190DLHN00214\tdevice usb:1-1 product:stallion model:Pixel_10a device:stallion transport_id:4
 203.0.113.10:5555\tdevice model:Galaxy_S25_Ultra transport_id:7
+emulator-5554\tdevice model:sdk_gphone64 transport_id:8
 ZY22K98MNP\toffline transport_id:9
 ";
     let rows = parse_adb_devices(sample);
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].display_name, "Pixel 10a");
     assert_eq!(rows[0].transport_label, "USB");
+    assert_eq!(rows[0].resolution, "Unknown");
     assert!(rows[0].online);
     assert_eq!(rows[1].transport_label, "Wi-Fi");
     assert!(rows[1].online);
-    assert!(!rows[2].online);
-    assert_eq!(rows[2].transport_label, "Offline");
+    assert_eq!(rows[2].transport_label, "Emulator");
+    assert!(rows[2].online);
+    assert!(!rows[3].online);
+    assert_eq!(rows[3].transport_label, "Offline");
+
+    assert!(parse_adb_exec_response(&serde_json::json!({
+        "ok": true,
+        "status": 1,
+        "stdout_b64": "",
+        "stderr_b64": "YWRiIGZhaWxlZA=="
+    }))
+    .is_err());
+    assert!(parse_adb_exec_response(&serde_json::json!({
+        "ok": true,
+        "status": null,
+        "stdout_b64": ""
+    }))
+    .is_err());
+    assert_eq!(
+        parse_adb_exec_response(&serde_json::json!({
+            "ok": true,
+            "status": 0,
+            "stdout_b64": "T0s="
+        }))
+        .unwrap(),
+        "OK"
+    );
 }
 
 #[test]
@@ -52,14 +79,21 @@ fn preferences_consume_spina_defaults() {
         spina_defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE
     );
 
-    let toggled = prefs.with_all_toggles_on();
+    let mut toggled = prefs.with_all_toggles_on();
     assert!(toggled.audio_enabled);
     assert!(toggled.auto_reconnect);
     assert!(toggled.keep_phone_screen_awake);
     assert!(toggled.direct_hid_mode);
-    assert!(toggled.notifications_enabled);
-    assert!(toggled.notification_replies_enabled);
-    assert!(toggled.keep_running_in_tray);
+    assert!(!toggled.notifications_enabled);
+    assert!(!toggled.notification_replies_enabled);
+    assert!(!toggled.keep_running_in_tray);
+
+    toggled.set_video_quality_index(0);
+    assert_eq!(toggled.video_quality, "Low bandwidth");
+    toggled.set_video_quality_index(2);
+    assert_eq!(toggled.video_quality, "High quality");
+    toggled.set_video_quality_index(3);
+    assert_eq!(toggled.video_quality, "Native resolution");
 }
 
 #[test]

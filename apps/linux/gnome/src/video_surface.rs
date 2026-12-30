@@ -19,6 +19,7 @@ pub fn build_video_stage(
     fps: i64,
     video_quality: &str,
     audio_enabled: bool,
+    pipewire_running: bool,
 ) -> gtk::Box {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -77,9 +78,9 @@ pub fn build_video_stage(
     title.add_css_class("title-3");
 
     let surface_mode = if dmabuf_builder_available() {
-        "GdkDmabufTextureBuilder / VA-API ready"
+        "PHASE-2: Video decoder unprobed (DMABuf API present)"
     } else {
-        "GtkGLArea fallback ready"
+        "PHASE-2: Video decoder not attached"
     };
     let subtitle_text = match device {
         Some(d) if d.online => format!("{} • {} fps • {}", d.resolution, fps, video_quality),
@@ -101,10 +102,12 @@ pub fn build_video_stage(
     gl_hint.add_css_class("dim-label");
 
     let audio_hint = gtk::Label::builder()
-        .label(if audio_enabled {
-            "Audio: PipeWire RT ring enabled"
+        .label(if !audio_enabled {
+            "Audio: Off"
+        } else if pipewire_running {
+            "Audio: PipeWire RT running"
         } else {
-            "Audio: Disabled"
+            "Audio: Enabled (standby — stream inactive)"
         })
         .build();
     audio_hint.add_css_class("caption");

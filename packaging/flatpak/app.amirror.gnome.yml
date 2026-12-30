@@ -1,4 +1,4 @@
-app-id: app.amirror.desktop
+app-id: app.amirror.gnome
 runtime: org.gnome.Platform
 runtime-version: '47'
 sdk: org.gnome.Sdk
@@ -52,8 +52,9 @@ modules:
     build-commands:
       - cargo build --release --offline --manifest-path apps/linux/gnome/Cargo.toml
       - install -Dm755 apps/linux/gnome/target/release/amirror-gtk /app/bin/amirror-gtk
-      - install -Dm644 apps/linux/gnome/data/app.amirror.desktop /app/share/applications/app.amirror.desktop
-      - install -Dm644 apps/linux/gnome/data/app.amirror.svg /app/share/icons/hicolor/scalable/apps/app.amirror.svg
+      - install -Dm644 apps/linux/gnome/data/app.amirror.desktop /app/share/applications/app.amirror.gnome.desktop
+      - sed -i 's/^Icon=app\.amirror$/Icon=app.amirror.gnome/' /app/share/applications/app.amirror.gnome.desktop
+      - install -Dm644 apps/linux/gnome/data/app.amirror.svg /app/share/icons/hicolor/scalable/apps/app.amirror.gnome.svg
     sources:
       - type: dir
         path: ../..

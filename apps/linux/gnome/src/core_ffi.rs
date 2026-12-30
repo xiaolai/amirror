@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
+use std::sync::Mutex;
 
 #[repr(C)]
 pub struct SpinaKernelHandle {
@@ -53,6 +54,8 @@ extern "C" {
     fn amirror_audio_read(session_id: u64, out_interleaved: *mut f32, frames: u32) -> u32;
 
     fn amirror_pw_audio_available() -> i32;
+    fn amirror_pw_audio_running() -> i32;
+    #[allow(dead_code)]
     fn amirror_pw_audio_start(session_id: u64) -> i32;
     fn amirror_pw_audio_stop();
 }
@@ -71,12 +74,14 @@ unsafe fn take_buf_string(buf: SpinaBuf) -> Result<String, String> {
 #[allow(dead_code)]
 pub struct CoreKernel {
     handle: *mut SpinaKernelHandle,
+    op_lock: Mutex<()>,
     pub session_id: u64,
     pub abi_version: u32,
     pub media_abi_version: u32,
 }
 
 unsafe impl Send for CoreKernel {}
+unsafe impl Sync for CoreKernel {}
 
 impl CoreKernel {
     pub fn open() -> Result<Self, String> {
@@ -105,6 +110,7 @@ impl CoreKernel {
 
         Ok(Self {
             handle,
+            op_lock: Mutex::new(()),
             session_id,
             abi_version,
             media_abi_version,
@@ -112,6 +118,7 @@ impl CoreKernel {
     }
 
     pub fn dispatch(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let _guard = self.op_lock.lock().map_err(|_| "kernel mutex poisoned".to_string())?;
         let payload = cmd.to_string();
         let mut buf = SpinaBuf::empty();
         let rc = unsafe {
@@ -149,18 +156,7 @@ impl CoreKernel {
             "timeout_ms": 4000,
         });
         let resp = self.dispatch(&cmd)?;
-        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            let err = resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("adb unavailable");
-            return Err(err.to_string());
-        }
-        let b64 = resp
-            .get("stdout_b64")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        decode_base64_lossy(b64)
+        parse_adb_exec_response(&resp)
     }
 
     #[allow(dead_code)]
@@ -199,10 +195,46 @@ impl Drop for CoreKernel {
     }
 }
 
+pub fn parse_adb_exec_response(resp: &serde_json::Value) -> Result<String, String> {
+    let ok = resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let status = resp.get("status").and_then(|v| v.as_i64());
+    if !ok || status != Some(0) {
+        let stderr = resp
+            .get("stderr_b64")
+            .and_then(|v| v.as_str())
+            .and_then(|s| decode_base64_lossy(s).ok())
+            .unwrap_or_default();
+        let err = resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let trimmed = stderr.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            })
+            .unwrap_or_else(|| match status {
+                Some(code) => format!("adb exited with status {code}"),
+                None => "adb unavailable".to_string(),
+            });
+        return Err(err);
+    }
+    let b64 = resp
+        .get("stdout_b64")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    decode_base64_lossy(b64)
+}
+
 pub fn pipewire_audio_available() -> bool {
     unsafe { amirror_pw_audio_available() != 0 }
 }
 
+pub fn pipewire_audio_running() -> bool {
+    unsafe { amirror_pw_audio_running() != 0 }
+}
+
+#[allow(dead_code)]
 pub fn pipewire_audio_start(session_id: u64) -> Result<(), i32> {
     let rc = unsafe { amirror_pw_audio_start(session_id) };
     if rc == 0 {

@@ -85,9 +85,14 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
         }
         const bool isWifi = serial.contains(QLatin1Char(':')) ||
                             serial.contains(QStringLiteral("_adb-tls-connect"));
+        const bool isEmulator = serial.startsWith(QStringLiteral("emulator-"));
         QString transport;
         if (online) {
-            transport = isWifi ? QStringLiteral("Wi-Fi") : QStringLiteral("USB");
+            if (isEmulator) {
+                transport = QStringLiteral("Emulator");
+            } else {
+                transport = isWifi ? QStringLiteral("Wi-Fi") : QStringLiteral("USB");
+            }
         } else {
             transport = state.left(1).toUpper() + state.mid(1);
         }
@@ -96,7 +101,7 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
             .displayName = model,
             .transportLabel = transport,
             .online = online,
-            .resolution = online ? QStringLiteral("1080 × 2400") : state,
+            .resolution = online ? QStringLiteral("Unknown") : state,
         });
     }
     return out;

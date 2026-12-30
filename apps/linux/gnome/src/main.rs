@@ -14,7 +14,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
 use model::LaunchOptions;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const SPINA_TOKENS_CSS: &str = include_str!("../../generated/spina-tokens.generated.css");
 const APP_STYLE_CSS: &str = include_str!("../data/style.css");
@@ -43,7 +43,7 @@ fn load_stylesheets() {
 
 fn main() -> gtk::glib::ExitCode {
     let opts = LaunchOptions::parse(std::env::args().skip(1));
-    let kernel = CoreKernel::open().ok().map(Rc::new);
+    let kernel = CoreKernel::open().ok().map(Arc::new);
 
     let app = adw::Application::builder()
         .application_id("app.amirror.desktop")

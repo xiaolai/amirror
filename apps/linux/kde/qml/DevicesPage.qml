@@ -276,7 +276,7 @@ Kirigami.ScrollablePage {
 
                             Controls.Label {
                                 Layout.alignment: Qt.AlignHCenter
-                                text: amirrorBackend.selectedOnline ? "QQuickRhiItem Stage Ready" : "Device Offline"
+                                text: amirrorBackend.selectedOnline ? "PHASE-2: Video Decoder Unprobed" : "Device Offline"
                                 font.bold: true
                                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                                 horizontalAlignment: Text.AlignHCenter
@@ -288,7 +288,13 @@ Kirigami.ScrollablePage {
                                 horizontalAlignment: Text.AlignHCenter
                                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
                                 text: amirrorBackend.selectedOnline
-                                    ? amirrorBackend.selectedResolution + " • " + (amirrorBackend.audioEnabled ? "PipeWire RT enabled" : "Audio off")
+                                    ? amirrorBackend.selectedResolution + " • " + (
+                                        !amirrorBackend.audioEnabled
+                                            ? "Audio off"
+                                            : (amirrorBackend.pipeWireRunning
+                                                ? "PipeWire RT running"
+                                                : "Audio enabled (standby)")
+                                    )
                                     : "Reconnect USB or Wi-Fi ADB to resume."
                             }
                         }
@@ -301,18 +307,19 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             text: "Start Mirroring"
                             icon.name: "media-playback-start"
-                            highlighted: true
-                            enabled: amirrorBackend.selectedOnline
-                            Accessible.name: "Start Mirroring"
-                            onClicked: amirrorBackend.startMirrorRequested()
+                            enabled: false
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.text: "PHASE-2: live scrcpy-server streaming is not yet wired on Linux"
+                            Accessible.name: "Start Mirroring (PHASE-2 unavailable)"
                         }
 
                         Controls.Button {
                             text: "Send Text"
                             icon.name: "edit-paste"
-                            enabled: amirrorBackend.selectedOnline
-                            Accessible.name: "Send Text to focused device"
-                            onClicked: applicationWindow().showPassiveNotification("Manual clipboard send ready (focused Wayland window required).")
+                            enabled: false
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.text: "PHASE-2: live control-socket text injection is not yet wired on Linux"
+                            Accessible.name: "Send Text (PHASE-2 unavailable)"
                         }
                     }
 

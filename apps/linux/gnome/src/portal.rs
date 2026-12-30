@@ -69,6 +69,7 @@ pub fn evaluate_clipboard_policy(
     ClipboardAccessDecision::AllowFocused
 }
 
+#[allow(dead_code)]
 pub fn open_file_transfer_dialog(window: &impl gtk::prelude::IsA<gtk::Window>, on_result: impl Fn(Option<String>) + 'static) {
     let dialog = gtk::FileDialog::builder()
         .title("Select File to Send to Android")

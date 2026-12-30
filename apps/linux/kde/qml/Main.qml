@@ -148,7 +148,6 @@ Kirigami.ApplicationWindow {
                 Accessible.name: "Refresh devices"
                 onClicked: {
                     amirrorBackend.refreshDevices()
-                    root.showPassiveNotification("Refreshed device list")
                 }
                 background: Rectangle {
                     color: "transparent"

@@ -78,9 +78,9 @@ Kirigami.ScrollablePage {
         }
 
         Controls.ComboBox {
-            readonly property var values: ["LowLatency", "Balanced", "HighDetail"]
+            readonly property var values: ["Low bandwidth", "Balanced", "High quality", "Native resolution"]
             Kirigami.FormData.label: "Video quality:"
-            model: ["Low Latency", "Balanced", "High Detail"]
+            model: values
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.videoQuality))
             onActivated: amirrorBackend.videoQuality = values[currentIndex]
         }
@@ -162,24 +162,23 @@ Kirigami.ScrollablePage {
 
         Controls.Switch {
             Kirigami.FormData.label: "Show alerts while closed:"
-            text: "BridgeProvider v2 privacy-safe alerts"
-            checked: amirrorBackend.notificationsEnabled
-            onToggled: amirrorBackend.notificationsEnabled = checked
+            text: "PHASE-2: BridgeProvider v2 bridge not yet wired on Linux"
+            enabled: false
+            checked: false
         }
 
         Controls.Switch {
             Kirigami.FormData.label: "Allow inline replies:"
-            text: "Uses 120-second expiring reply tokens"
-            enabled: amirrorBackend.notificationsEnabled
-            checked: amirrorBackend.notificationRepliesEnabled
-            onToggled: amirrorBackend.notificationRepliesEnabled = checked
+            text: "PHASE-2: Requires notification bridge"
+            enabled: false
+            checked: false
         }
 
         Controls.Switch {
             Kirigami.FormData.label: "Keep running in background:"
-            text: "Preserves ADB tracking while window is closed"
-            checked: amirrorBackend.keepRunningInTray
-            onToggled: amirrorBackend.keepRunningInTray = checked
+            text: "PHASE-2: Background tray persistence not yet wired on Linux"
+            enabled: false
+            checked: false
         }
 
         Controls.Label {

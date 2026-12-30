@@ -8,6 +8,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QThread>
 #include <vector>
 
 namespace amirror::kde {
@@ -23,7 +25,37 @@ QByteArray takeBuf(SpinaBuf buf) {
     return out;
 }
 
+QByteArray dispatchWithOwner(const std::shared_ptr<KernelOwner>& owner, const QByteArray& json) {
+    if (!owner) {
+        return {};
+    }
+    std::lock_guard<std::mutex> guard(owner->opLock);
+    if (!owner->handle) {
+        return {};
+    }
+    SpinaBuf out{};
+    const int32_t rc = spina_kernel_dispatch(
+        owner->handle,
+        reinterpret_cast<const uint8_t*>(json.constData()),
+        static_cast<size_t>(json.size()),
+        &out
+    );
+    const QByteArray payload = takeBuf(out);
+    if (rc != 0) {
+        return {};
+    }
+    return payload;
+}
+
 }  // namespace
+
+KernelOwner::~KernelOwner() {
+    std::lock_guard<std::mutex> guard(opLock);
+    if (handle) {
+        spina_kernel_close(handle);
+        handle = nullptr;
+    }
+}
 
 AmirrorBackend::AmirrorBackend(bool demoMode, QObject* parent)
     : QObject(parent), demoMode_(demoMode) {
@@ -45,12 +77,16 @@ bool AmirrorBackend::openKernel() {
     if (kernelAbi_ != SPINA_KERNEL_ABI_VERSION || mediaAbi_ != AMIRROR_MEDIA_ABI_VERSION) {
         return false;
     }
+    SpinaKernelHandle* raw = nullptr;
     SpinaBuf out{};
-    const int32_t rc = spina_kernel_open(nullptr, 0, &handle_, &out);
+    const int32_t rc = spina_kernel_open(nullptr, 0, &raw, &out);
     const QByteArray payload = takeBuf(out);
-    if (rc != 0 || !handle_) {
+    if (rc != 0 || !raw) {
         return false;
     }
+    auto owner = std::make_shared<KernelOwner>();
+    owner->handle = raw;
+    kernel_ = std::move(owner);
     const auto doc = QJsonDocument::fromJson(payload);
     if (!doc.isObject()) {
         return false;
@@ -83,28 +119,50 @@ bool AmirrorBackend::openKernel() {
 }
 
 void AmirrorBackend::closeKernel() {
-    if (handle_) {
-        spina_kernel_close(handle_);
-        handle_ = nullptr;
-    }
+    kernel_.reset();
 }
 
 QByteArray AmirrorBackend::dispatchJson(const QByteArray& json) const {
-    if (!handle_) {
-        return {};
+    return dispatchWithOwner(kernel_, json);
+}
+
+bool AmirrorBackend::parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError) {
+    const auto doc = QJsonDocument::fromJson(raw);
+    if (!doc.isObject()) {
+        if (outError) {
+            *outError = QStringLiteral("invalid adb response");
+        }
+        return false;
     }
-    SpinaBuf out{};
-    const int32_t rc = spina_kernel_dispatch(
-        handle_,
-        reinterpret_cast<const uint8_t*>(json.constData()),
-        static_cast<size_t>(json.size()),
-        &out
+    const auto resp = doc.object();
+    const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
+    const auto statusVal = resp.value(QStringLiteral("status"));
+    const bool hasZeroStatus = statusVal.isDouble() && statusVal.toInt(-1) == 0;
+    if (!ok || !hasZeroStatus) {
+        QString err = resp.value(QStringLiteral("error")).toString();
+        if (err.isEmpty()) {
+            const QByteArray stderrRaw = QByteArray::fromBase64(
+                resp.value(QStringLiteral("stderr_b64")).toString().toLatin1()
+            );
+            err = QString::fromUtf8(stderrRaw).trimmed();
+        }
+        if (err.isEmpty()) {
+            err = statusVal.isDouble()
+                ? QStringLiteral("adb exited with status %1").arg(statusVal.toInt(-1))
+                : QStringLiteral("adb unavailable");
+        }
+        if (outError) {
+            *outError = err;
+        }
+        return false;
+    }
+    const QByteArray stdoutRaw = QByteArray::fromBase64(
+        resp.value(QStringLiteral("stdout_b64")).toString().toLatin1()
     );
-    const QByteArray payload = takeBuf(out);
-    if (rc != 0) {
-        return {};
+    if (outText) {
+        *outText = QString::fromUtf8(stdoutRaw);
     }
-    return payload;
+    return true;
 }
 
 void AmirrorBackend::setSelectedIndex(int idx) {
@@ -145,6 +203,10 @@ bool AmirrorBackend::pipeWireAvailable() const {
     return PipeWireAudioHook::available();
 }
 
+bool AmirrorBackend::pipeWireRunning() const {
+    return audioHook_.running();
+}
+
 void AmirrorBackend::setDarkScheme(bool dark) {
     if (darkScheme_ == dark) {
         return;
@@ -174,6 +236,10 @@ void AmirrorBackend::setAudioEnabled(bool on) {
         return;
     }
     audioEnabled_ = on;
+    if (!on) {
+        audioHook_.stop();
+        emit pipeWireRunningChanged();
+    }
     emit prefsChanged();
 }
 
@@ -268,31 +334,63 @@ void AmirrorBackend::refreshDevices() {
         return;
     }
 
-    if (!handle_) {
+    if (!kernel_ || refreshInFlight_) {
         return;
     }
+    refreshInFlight_ = true;
+    statusText_ = QStringLiteral("Querying ADB devices asynchronously...");
+    emit statusTextChanged();
+
     const QJsonObject cmd{
         {QStringLiteral("op"), QStringLiteral("adb_exec")},
         {QStringLiteral("adb_path"), QStringLiteral("adb")},
         {QStringLiteral("args"), QJsonArray{QStringLiteral("devices"), QStringLiteral("-l")}},
         {QStringLiteral("timeout_ms"), 4000},
     };
-    const auto resp = QJsonDocument::fromJson(dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).object();
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
-        deviceModel_.setDevices({});
-        selectedIndex_ = -1;
-        statusText_ = QStringLiteral("ADB unavailable: %1")
-                          .arg(resp.value(QStringLiteral("error")).toString(QStringLiteral("not found")));
-    } else {
-        const QByteArray raw = QByteArray::fromBase64(resp.value(QStringLiteral("stdout_b64")).toString().toLatin1());
-        auto rows = DeviceModel::parseAdbDevices(QString::fromUtf8(raw));
-        deviceModel_.setDevices(std::move(rows));
-        selectedIndex_ = deviceModel_.rowCount() > 0 ? 0 : -1;
-        statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(deviceModel_.rowCount());
-    }
-    emit selectedIndexChanged();
-    emit selectedDeviceChanged();
-    emit statusTextChanged();
+    const QByteArray payload = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
+    auto owner = kernel_;
+    QPointer<AmirrorBackend> self(this);
+
+    QThread* worker = QThread::create([owner, payload, self]() {
+        const QByteArray raw = dispatchWithOwner(owner, payload);
+        QString stdoutText;
+        QString errText;
+        const bool ok = AmirrorBackend::parseAdbExecResponse(raw, &stdoutText, &errText);
+        if (!self) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self,
+            [self, ok, stdoutText, errText]() {
+                if (!self) {
+                    return;
+                }
+                self->refreshInFlight_ = false;
+                if (!ok) {
+                    self->deviceModel_.setDevices({});
+                    self->selectedIndex_ = -1;
+                    self->statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
+                    emit self->selectedIndexChanged();
+                    emit self->selectedDeviceChanged();
+                    emit self->statusTextChanged();
+                    emit self->notificationRequested(QStringLiteral("ADB refresh failed."));
+                    return;
+                }
+                auto rows = DeviceModel::parseAdbDevices(stdoutText);
+                const int count = static_cast<int>(rows.size());
+                self->deviceModel_.setDevices(std::move(rows));
+                self->selectedIndex_ = count > 0 ? 0 : -1;
+                self->statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+                emit self->selectedIndexChanged();
+                emit self->selectedDeviceChanged();
+                emit self->statusTextChanged();
+                emit self->notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
+            },
+            Qt::QueuedConnection
+        );
+    });
+    QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void AmirrorBackend::setAllTogglesOn() {
@@ -300,24 +398,12 @@ void AmirrorBackend::setAllTogglesOn() {
     autoReconnect_ = true;
     keepPhoneScreenAwake_ = true;
     directHidMode_ = true;
-    notificationsEnabled_ = true;
-    notificationRepliesEnabled_ = true;
-    keepRunningInTray_ = true;
+    // Notifications, inline replies, and background tray remain PHASE-2 (disabled).
     emit prefsChanged();
 }
 
 QString AmirrorBackend::startMirrorRequested() {
-    if (!selectedOnline()) {
-        return QStringLiteral("Select an online device to begin mirroring.");
-    }
-    QString audioNote = QStringLiteral(" • audio off");
-    if (audioEnabled_) {
-        const int32_t rc = audioHook_.start(sessionId_);
-        audioNote = (rc == 0) ? QStringLiteral(" • PipeWire RT audio armed")
-                              : QStringLiteral(" • PipeWire unavailable");
-    }
-    const QString msg = QStringLiteral("Waiting for scrcpy-server stream from %1 (QQuickRhiItem ready%2)")
-                            .arg(selectedName(), audioNote);
+    const QString msg = QStringLiteral("PHASE-2: live scrcpy-server streaming is not yet wired on Linux.");
     emit notificationRequested(msg);
     return msg;
 }
@@ -349,7 +435,7 @@ bool AmirrorBackend::checkKernelClipboardPrivacy(
     bool screenLocked,
     bool isSensitive
 ) const {
-    if (!handle_) {
+    if (!kernel_) {
         return false;
     }
     const QJsonObject cmd{

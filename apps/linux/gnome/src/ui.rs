@@ -1,18 +1,36 @@
 //! Native GNOME Hub & Mirror window (`AdwApplicationWindow` + `AdwOverlaySplitView`
 //! + `AdwBreakpoint` + `AdwHeaderBar` + `AdwToastOverlay` + `AdwStatusPage`).
 
-use crate::core_ffi::{pipewire_audio_available, pipewire_audio_start, CoreKernel};
+use crate::core_ffi::{pipewire_audio_available, pipewire_audio_running, CoreKernel};
 use crate::model::{demo_devices, parse_adb_devices, AppPreferences, DeviceRow, LaunchOptions};
-use crate::portal::{
-    detect_display_server, open_file_transfer_dialog, DisplayServer, WAYLAND_CLIPBOARD_NOTICE,
-};
+use crate::portal::{detect_display_server, DisplayServer, WAYLAND_CLIPBOARD_NOTICE};
 use crate::settings_dialog::present_preferences_dialog;
-use crate::video_surface::{build_video_stage, dmabuf_builder_available};
+use crate::video_surface::build_video_stage;
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+type RefreshHandler = Box<dyn Fn(Result<String, String>)>;
+
+thread_local! {
+    static REFRESH_HANDLER: RefCell<Option<RefreshHandler>> = const { RefCell::new(None) };
+}
+
+fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
+    std::thread::spawn(move || {
+        let result = kernel.list_adb_devices();
+        gtk::glib::idle_add_once(move || {
+            REFRESH_HANDLER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(result);
+                }
+            });
+        });
+    });
+}
 
 struct AppUiState {
     devices: Vec<DeviceRow>,
@@ -21,7 +39,7 @@ struct AppUiState {
     status_line: String,
 }
 
-pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: Option<Rc<CoreKernel>>) {
+pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: Option<Arc<CoreKernel>>) {
     let style_mgr = adw::StyleManager::default();
     match opts.color_scheme.as_deref() {
         Some("dark") => style_mgr.set_color_scheme(adw::ColorScheme::ForceDark),
@@ -44,15 +62,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 adw::minor_version()
             ),
         )
-    } else if let Some(ref k) = kernel {
-        match k.list_adb_devices() {
-            Ok(out) => {
-                let rows = parse_adb_devices(&out);
-                let msg = format!("{} device(s) detected via libamirror_core", rows.len());
-                (rows, msg)
-            }
-            Err(err) => (Vec::new(), format!("ADB unavailable: {err}")),
-        }
+    } else if kernel.is_some() {
+        (Vec::new(), "Querying ADB devices asynchronously...".to_string())
     } else {
         (Vec::new(), "Core kernel failed to initialize".to_string())
     };
@@ -171,7 +182,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .build();
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
-        .tooltip_text("Send file via XDG portal")
+        .tooltip_text("PHASE-2: Staged ADB file transfer queue not yet wired on Linux")
+        .sensitive(false)
         .build();
     let prefs_btn = gtk::Button::builder()
         .icon_name("preferences-system-symbolic")
@@ -211,9 +223,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         let state = Rc::clone(&state);
         let content_container = content_container.clone();
         let window_title = window_title.clone();
-        let toast_overlay = toast_overlay.clone();
         let win_weak = window.downgrade();
-        let kernel = kernel.clone();
 
         Rc::new(move || {
             while let Some(child) = content_container.first_child() {
@@ -259,10 +269,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     prefs.target_fps,
                     &prefs.video_quality,
                     prefs.audio_enabled,
+                    pipewire_audio_running(),
                 );
                 body.append(&stage);
 
-                // Primary action bar
+                // Primary action bar (honestly fail-closed while PHASE-2 live session wiring is pending)
                 let actions = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(10)
@@ -271,70 +282,24 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
 
                 let start_btn = gtk::Button::builder()
                     .label("Start Mirroring")
-                    .sensitive(device.online)
+                    .sensitive(false)
+                    .tooltip_text("PHASE-2: live scrcpy-server streaming is not yet wired on Linux")
                     .build();
-                start_btn.add_css_class("suggested-action");
                 start_btn.add_css_class("pill");
-                {
-                    let toast_overlay = toast_overlay.clone();
-                    let name = device.display_name.clone();
-                    let audio_on = prefs.audio_enabled;
-                    let kernel_ref = kernel.clone();
-                    start_btn.connect_clicked(move |_| {
-                        let audio_note = if audio_on {
-                            if let Some(ref k) = kernel_ref {
-                                match pipewire_audio_start(k.session_id) {
-                                    Ok(()) => " • PipeWire RT audio armed",
-                                    Err(_) => " • PipeWire unavailable",
-                                }
-                            } else {
-                                " • core kernel offline"
-                            }
-                        } else {
-                            " • audio off"
-                        };
-                        let msg = if dmabuf_builder_available() {
-                            format!("Waiting for scrcpy-server stream from {name} (VA-API/DMABuf ready{audio_note})")
-                        } else {
-                            format!("Waiting for scrcpy-server stream from {name}{audio_note}")
-                        };
-                        toast_overlay.add_toast(adw::Toast::new(&msg));
-                    });
-                }
 
                 let files_btn = gtk::Button::builder()
                     .label("Transfer Files")
-                    .sensitive(device.online)
+                    .sensitive(false)
+                    .tooltip_text("PHASE-2: staged ADB file transfer queue is not yet wired on Linux")
                     .build();
                 files_btn.add_css_class("pill");
-                {
-                    let win_weak = win_weak.clone();
-                    let toast_overlay = toast_overlay.clone();
-                    files_btn.connect_clicked(move |_| {
-                        if let Some(win) = win_weak.upgrade() {
-                            let overlay = toast_overlay.clone();
-                            open_file_transfer_dialog(&win, move |picked| {
-                                if let Some(path) = picked {
-                                    overlay.add_toast(adw::Toast::new(&format!("Queued via portal: {path}")));
-                                }
-                            });
-                        }
-                    });
-                }
 
                 let clip_btn = gtk::Button::builder()
                     .label("Send Text")
-                    .sensitive(device.online)
+                    .sensitive(false)
+                    .tooltip_text("PHASE-2: live control-socket text injection is not yet wired on Linux")
                     .build();
                 clip_btn.add_css_class("pill");
-                {
-                    let toast_overlay = toast_overlay.clone();
-                    clip_btn.connect_clicked(move |_| {
-                        toast_overlay.add_toast(adw::Toast::new(
-                            "Manual clipboard send ready (focused Wayland window required).",
-                        ));
-                    });
-                }
 
                 actions.append(&start_btn);
                 actions.append(&files_btn);
@@ -354,7 +319,13 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 status_label.add_css_class("dim-label");
                 body.append(&status_label);
 
-                content_container.append(&body);
+                let detail_scroll = gtk::ScrolledWindow::builder()
+                    .child(&body)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .build();
+                content_container.append(&detail_scroll);
             } else {
                 window_title.set_title("amirror");
                 window_title.set_subtitle("No device selected");
@@ -479,12 +450,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     window.add_action(&prefs_action);
 
     let send_text_action = gtk::gio::SimpleAction::new("send-text", None);
-    {
-        let overlay = toast_overlay.clone();
-        send_text_action.connect_activate(move |_, _| {
-            overlay.add_toast(adw::Toast::new(WAYLAND_CLIPBOARD_NOTICE));
-        });
-    }
+    send_text_action.set_enabled(false);
     window.add_action(&send_text_action);
 
     let about_action = gtk::gio::SimpleAction::new("about", None);
@@ -505,10 +471,38 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     }
     window.add_action(&about_action);
 
-    let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
     {
         let state = Rc::clone(&state);
         let rebuild = Rc::clone(&rebuild_sidebar);
+        let overlay = toast_overlay.clone();
+        REFRESH_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |res| match res {
+                Ok(out) => {
+                    let rows = parse_adb_devices(&out);
+                    let count = rows.len();
+                    let mut st = state.borrow_mut();
+                    st.devices = rows;
+                    st.selected_index = if count > 0 { Some(0) } else { None };
+                    st.status_line = format!("{count} device(s) detected via libamirror_core");
+                    drop(st);
+                    rebuild();
+                    overlay.add_toast(adw::Toast::new(&format!("Found {count} device(s).")));
+                }
+                Err(err) => {
+                    let mut st = state.borrow_mut();
+                    st.devices.clear();
+                    st.selected_index = None;
+                    st.status_line = format!("ADB refresh failed: {err}");
+                    drop(st);
+                    rebuild();
+                    overlay.add_toast(adw::Toast::new("ADB refresh failed."));
+                }
+            }));
+        });
+    }
+
+    let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
+    {
         let overlay = toast_overlay.clone();
         let kernel = kernel.clone();
         let demo = opts.demo;
@@ -518,24 +512,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 return;
             }
             if let Some(ref k) = kernel {
-                match k.list_adb_devices() {
-                    Ok(out) => {
-                        let rows = parse_adb_devices(&out);
-                        let count = rows.len();
-                        let mut st = state.borrow_mut();
-                        st.devices = rows;
-                        st.selected_index = if count > 0 { Some(0) } else { None };
-                        st.status_line = format!("{count} device(s) detected via libamirror_core");
-                        drop(st);
-                        rebuild();
-                        overlay.add_toast(adw::Toast::new(&format!("Found {count} device(s).")));
-                    }
-                    Err(err) => {
-                        state.borrow_mut().status_line = format!("ADB unavailable: {err}");
-                        rebuild();
-                        overlay.add_toast(adw::Toast::new("ADB unavailable."));
-                    }
-                }
+                spawn_async_adb_refresh(Arc::clone(k));
             }
         });
     }
@@ -553,24 +530,19 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
             let _ = WidgetExt::activate_action(&win, "win.refresh", None);
         }
     });
-    send_file_btn.connect_clicked({
-        let win = window.clone();
-        let overlay = toast_overlay.clone();
-        move |_| {
-            let ov = overlay.clone();
-            open_file_transfer_dialog(&win, move |picked| {
-                if let Some(path) = picked {
-                    ov.add_toast(adw::Toast::new(&format!("Queued via portal: {path}")));
-                }
-            });
-        }
-    });
+    let _ = &send_file_btn;
 
     app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
     app.set_accels_for_action("win.refresh", &["<Primary>r"]);
 
     rebuild_sidebar();
     window.present();
+
+    if !opts.demo {
+        if let Some(ref k) = kernel {
+            spawn_async_adb_refresh(Arc::clone(k));
+        }
+    }
 
     if opts.open_settings {
         if let Some(settings) = gtk::Settings::default() {

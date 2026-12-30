@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace amirror::kde {
 
@@ -15,11 +17,14 @@ public:
     static bool available();
     int32_t start(uint64_t sessionId);
     void stop();
-    bool running() const { return running_; }
+    bool running() const { return armed_.load(std::memory_order_acquire); }
 
 private:
-    bool running_ = false;
-    uint64_t sessionId_ = 0;
+    void teardownLocked();
+
+    mutable std::mutex lock_;
+    std::atomic<bool> armed_{false};
+    std::atomic<uint64_t> sessionId_{0};
     void* loop_ = nullptr;
     void* stream_ = nullptr;
 };

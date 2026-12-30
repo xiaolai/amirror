@@ -6,10 +6,18 @@
 #include <QObject>
 #include <QString>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 
 struct SpinaKernelHandle;
 
 namespace amirror::kde {
+
+struct KernelOwner {
+    std::mutex opLock;
+    SpinaKernelHandle* handle = nullptr;
+    ~KernelOwner();
+};
 
 class AmirrorBackend final : public QObject {
     Q_OBJECT
@@ -22,6 +30,7 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(bool selectedOnline READ selectedOnline NOTIFY selectedDeviceChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(bool pipeWireAvailable READ pipeWireAvailable CONSTANT)
+    Q_PROPERTY(bool pipeWireRunning READ pipeWireRunning NOTIFY pipeWireRunningChanged)
     Q_PROPERTY(bool darkScheme READ darkScheme WRITE setDarkScheme NOTIFY darkSchemeChanged)
     Q_PROPERTY(uint32_t kernelAbiVersion READ kernelAbiVersion CONSTANT)
     Q_PROPERTY(uint32_t mediaAbiVersion READ mediaAbiVersion CONSTANT)
@@ -58,6 +67,7 @@ public:
     bool selectedOnline() const;
     QString statusText() const { return statusText_; }
     bool pipeWireAvailable() const;
+    bool pipeWireRunning() const;
     bool darkScheme() const { return darkScheme_; }
     void setDarkScheme(bool dark);
     uint32_t kernelAbiVersion() const { return kernelAbi_; }
@@ -106,11 +116,13 @@ public:
         bool isSensitive
     ) const;
     Q_INVOKABLE uint32_t readAudioSilenceFrames(uint32_t frames) const;
+    static bool parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError);
 
 signals:
     void selectedIndexChanged();
     void selectedDeviceChanged();
     void statusTextChanged();
+    void pipeWireRunningChanged();
     void darkSchemeChanged();
     void prefsChanged();
     void notificationRequested(const QString& message);
@@ -124,10 +136,11 @@ private:
     PipeWireAudioHook audioHook_;
     bool demoMode_ = false;
     bool darkScheme_ = false;
+    bool refreshInFlight_ = false;
     int selectedIndex_ = -1;
     QString statusText_;
 
-    SpinaKernelHandle* handle_ = nullptr;
+    std::shared_ptr<KernelOwner> kernel_;
     uint64_t sessionId_ = 0;
     uint32_t kernelAbi_ = 0;
     uint32_t mediaAbi_ = 0;

@@ -19,7 +19,7 @@ pub fn present_preferences_dialog(
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
         .content_width(540)
-        .content_height(600)
+        .content_height(640)
         .build();
 
     let on_change = Rc::new(on_change);
@@ -35,7 +35,12 @@ pub fn present_preferences_dialog(
         .description("Defaults sourced from Spina shared contract (spina_defaults.rs).")
         .build();
 
-    let quality_list = gtk::StringList::new(&["Low Latency", "Balanced", "High Detail"]);
+    let quality_list = gtk::StringList::new(&[
+        "Low bandwidth",
+        "Balanced",
+        "High quality",
+        "Native resolution",
+    ]);
     let quality_row = adw::ComboRow::builder()
         .title("Video quality")
         .model(&quality_list)
@@ -74,7 +79,11 @@ pub fn present_preferences_dialog(
         let prefs = Rc::clone(&prefs);
         let on_change = Rc::clone(&on_change);
         audio_row.connect_active_notify(move |row| {
-            prefs.borrow_mut().audio_enabled = row.is_active();
+            let active = row.is_active();
+            prefs.borrow_mut().audio_enabled = active;
+            if !active {
+                crate::core_ffi::pipewire_audio_stop();
+            }
             on_change();
         });
     }
@@ -180,48 +189,23 @@ pub fn present_preferences_dialog(
 
     let notify_row = adw::SwitchRow::builder()
         .title("Show alerts while mirror is closed")
-        .subtitle("BridgeProvider v2 policy with privacy-preserving body text")
-        .active(prefs.borrow().notifications_enabled)
+        .subtitle("PHASE-2: BridgeProvider v2 notification bridge not yet wired on Linux")
+        .active(false)
+        .sensitive(false)
         .build();
     let reply_row = adw::SwitchRow::builder()
         .title("Allow inline replies")
-        .subtitle("Uses 120-second expiring reply tokens")
-        .active(prefs.borrow().notification_replies_enabled)
-        .sensitive(prefs.borrow().notifications_enabled)
+        .subtitle("PHASE-2: Requires notification bridge")
+        .active(false)
+        .sensitive(false)
         .build();
-    {
-        let prefs = Rc::clone(&prefs);
-        let reply_ref = reply_row.clone();
-        let on_change = Rc::clone(&on_change);
-        notify_row.connect_active_notify(move |row| {
-            let active = row.is_active();
-            prefs.borrow_mut().notifications_enabled = active;
-            reply_ref.set_sensitive(active);
-            on_change();
-        });
-    }
-    {
-        let prefs = Rc::clone(&prefs);
-        let on_change = Rc::clone(&on_change);
-        reply_row.connect_active_notify(move |row| {
-            prefs.borrow_mut().notification_replies_enabled = row.is_active();
-            on_change();
-        });
-    }
 
     let tray_row = adw::SwitchRow::builder()
         .title("Keep running in background")
-        .subtitle("Preserves ADB tracking while the main window is closed")
-        .active(prefs.borrow().keep_running_in_tray)
+        .subtitle("PHASE-2: Background tray persistence not yet wired on Linux")
+        .active(false)
+        .sensitive(false)
         .build();
-    {
-        let prefs = Rc::clone(&prefs);
-        let on_change = Rc::clone(&on_change);
-        tray_row.connect_active_notify(move |row| {
-            prefs.borrow_mut().keep_running_in_tray = row.is_active();
-            on_change();
-        });
-    }
 
     let updates_row = adw::ActionRow::builder()
         .title("Application updates")

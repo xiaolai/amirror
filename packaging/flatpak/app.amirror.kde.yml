@@ -1,4 +1,4 @@
-app-id: app.amirror.desktop
+app-id: app.amirror.kde
 runtime: org.kde.Platform
 runtime-version: '6.8'
 sdk: org.kde.Sdk
@@ -54,7 +54,11 @@ modules:
       - -DCMAKE_BUILD_TYPE=Release
       - -DAMIRROR_CORE_LIB_DIR=/app/lib
     post-install:
-      - install -Dm644 ../../apps/linux/gnome/data/app.amirror.svg /app/share/icons/hicolor/scalable/apps/app.amirror.svg
+      - install -Dm644 /app/share/applications/app.amirror.desktop /app/share/applications/app.amirror.kde.desktop
+      - rm -f /app/share/applications/app.amirror.desktop
+      - sed -i 's/^Icon=app\.amirror$/Icon=app.amirror.kde/' /app/share/applications/app.amirror.kde.desktop
+      - install -Dm644 /app/share/icons/hicolor/scalable/apps/app.amirror.svg /app/share/icons/hicolor/scalable/apps/app.amirror.kde.svg
+      - rm -f /app/share/icons/hicolor/scalable/apps/app.amirror.svg
     sources:
       - type: dir
         path: ../..

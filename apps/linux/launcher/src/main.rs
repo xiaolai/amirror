@@ -156,6 +156,7 @@ pub fn select_executable<F>(
     desktop_session: Option<&str>,
     current_exe: Option<&Path>,
     path_env: Option<&OsString>,
+    appdir: Option<&Path>,
     exists_exec: F,
 ) -> Option<(TargetShell, PathBuf)>
 where
@@ -164,6 +165,24 @@ where
     let order = resolve_shell_order(pref, xdg_current_desktop, desktop_session);
     for shell in order {
         let name = shell.binary_name();
+        if let Some(root) = appdir {
+            // Inside an AppImage bundle, never fall back to unrelated system binaries.
+            let bundled = root.join("usr/bin").join(name);
+            if exists_exec(&bundled) {
+                return Some((shell, bundled));
+            }
+            if let Some(exe) = current_exe {
+                if exe.starts_with(root) {
+                    if let Some(dir) = exe.parent() {
+                        let sibling = dir.join(name);
+                        if exists_exec(&sibling) {
+                            return Some((shell, sibling));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(exe) = current_exe {
             if let Some(dir) = exe.parent() {
                 let sibling = dir.join(name);
@@ -225,6 +244,9 @@ fn main() -> ExitCode {
     let session = env::var("DESKTOP_SESSION").ok();
     let current_exe = env::current_exe().ok();
     let path_env = env::var_os("PATH");
+    let appdir = env::var_os("APPDIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
 
     let Some((shell, binary_path)) = select_executable(
         parsed.ui,
@@ -232,6 +254,7 @@ fn main() -> ExitCode {
         session.as_deref(),
         current_exe.as_deref(),
         path_env.as_ref(),
+        appdir.as_deref(),
         is_executable_file,
     ) else {
         eprintln!(
@@ -324,20 +347,60 @@ mod tests {
         let none = |_p: &Path| false;
 
         assert_eq!(
-            select_executable(UiPreference::Auto, Some("KDE"), None, Some(exe), None, only_gtk),
+            select_executable(UiPreference::Auto, Some("KDE"), None, Some(exe), None, None, only_gtk),
             Some((TargetShell::Gtk, PathBuf::from("/opt/amirror/bin/amirror-gtk")))
         );
         assert_eq!(
-            select_executable(UiPreference::Auto, Some("GNOME"), None, Some(exe), None, only_qt),
+            select_executable(UiPreference::Auto, Some("GNOME"), None, Some(exe), None, None, only_qt),
             Some((TargetShell::Qt, PathBuf::from("/opt/amirror/bin/amirror-qt")))
         );
         assert_eq!(
-            select_executable(UiPreference::Qt, Some("GNOME"), None, Some(exe), None, only_qt),
+            select_executable(UiPreference::Qt, Some("GNOME"), None, Some(exe), None, None, only_qt),
             Some((TargetShell::Qt, PathBuf::from("/opt/amirror/bin/amirror-qt")))
         );
         assert_eq!(
-            select_executable(UiPreference::Auto, Some("KDE"), None, Some(exe), None, none),
+            select_executable(UiPreference::Auto, Some("KDE"), None, Some(exe), None, None, none),
             None
+        );
+    }
+
+    #[test]
+    fn appdir_prevents_fallback_to_system_path() {
+        let appdir = Path::new("/tmp/.mount_amirror");
+        let exe = Path::new("/tmp/.mount_amirror/usr/bin/amirror");
+        let path_env = OsString::from("/usr/bin");
+        let only_system_qt = |p: &Path| p == Path::new("/usr/bin/amirror-qt");
+        let bundled_gtk = |p: &Path| {
+            p == Path::new("/tmp/.mount_amirror/usr/bin/amirror-gtk")
+                || p == Path::new("/usr/bin/amirror-qt")
+        };
+
+        assert_eq!(
+            select_executable(
+                UiPreference::Auto,
+                Some("KDE"),
+                None,
+                Some(exe),
+                Some(&path_env),
+                Some(appdir),
+                only_system_qt,
+            ),
+            None
+        );
+        assert_eq!(
+            select_executable(
+                UiPreference::Auto,
+                Some("KDE"),
+                None,
+                Some(exe),
+                Some(&path_env),
+                Some(appdir),
+                bundled_gtk,
+            ),
+            Some((
+                TargetShell::Gtk,
+                PathBuf::from("/tmp/.mount_amirror/usr/bin/amirror-gtk"),
+            ))
         );
     }
 }
