@@ -3,25 +3,17 @@ import ImageIO
 
 enum MirrorCapture {
     private static func adb(_ device: MirrorDevice, _ arguments: [String], timeout: TimeInterval = 15) async throws -> Data {
-        try await Task.detached(priority: .utility) {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
-            task.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial] + arguments
-            let output = Pipe()
-            task.standardInput = FileHandle.nullDevice
-            task.standardError = FileHandle.nullDevice
-            task.standardOutput = output
-            try task.run()
-            let deadline = DispatchWorkItem { if task.isRunning { task.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-            defer { deadline.cancel() }
-            let result = output.fileHandleForReading.readDataToEndOfFile()
-            task.waitUntilExit()
-            guard task.terminationStatus == 0 else {
-                throw CaptureError(text: "Android could not complete the request. Check the connection and unlock the device.")
-            }
-            return result
-        }.value
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: DeviceDiscovery.adbPath,
+            port: device.port,
+            pinHost: true,
+            arguments: ["-s", device.serial] + arguments,
+            timeout: timeout
+        )
+        guard res.succeeded else {
+            throw CaptureError(text: "Android could not complete the request. Check the connection and unlock the device.")
+        }
+        return res.stdout
     }
 
     static func displays(_ device: MirrorDevice) async throws -> [AndroidDisplay] {

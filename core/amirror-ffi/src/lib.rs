@@ -2,18 +2,17 @@
 //! - Spina fixed 7-symbol `cabi-bytes` v1 control/state plane (`core/include/spina_kernel.h`).
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
+use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
+use amirror_core::{defaults, DeviceHubState, HubCommand};
 use core_rt::{SpscAudioRing, DEFAULT_RAMP_FRAMES, DEFAULT_STEREO_SAMPLES};
+use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-
-#[allow(dead_code, clippy::redundant_static_lifetimes)]
-pub mod spina_defaults {
-    include!("../../generated/spina_defaults.rs");
-}
+use std::time::Duration;
 
 pub const SPINA_KERNEL_ABI_VERSION: u32 = 1;
 pub const AMIRROR_MEDIA_ABI_VERSION: u32 = 1;
@@ -55,6 +54,8 @@ impl SpinaBuf {
 pub struct SpinaKernelHandle {
     session_id: u64,
     audio_ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
+    adb: Arc<AdbClient>,
+    hub: Mutex<DeviceHubState>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -65,77 +66,187 @@ fn audio_registry() -> &'static Mutex<BTreeMap<u64, Arc<SpscAudioRing<DEFAULT_ST
     AUDIO_SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn json_escape(input: &str, out: &mut String) {
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+#[derive(Deserialize)]
+struct OpenConfig {
+    #[serde(default)]
+    profile_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AdbExecPayload {
+    adb_path: String,
+    #[serde(default = "default_host")]
+    host: String,
+    #[serde(default = "default_port")]
+    port: u16,
+    #[serde(default = "default_true")]
+    pin_host: bool,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    stdin_b64: Option<String>,
+    #[serde(default = "default_timeout_ms")]
+    timeout_ms: u64,
+    #[serde(default = "default_max_bytes")]
+    max_bytes: usize,
+}
+
+#[derive(Deserialize)]
+struct AdbBgHandlePayload {
+    handle: u64,
+}
+
+#[derive(Deserialize)]
+struct AdbPropOpenPayload {
+    adb_path: String,
+    #[serde(default = "default_port")]
+    port: u16,
+    #[serde(default)]
+    target_args: Vec<String>,
+    query: String,
+    delimiter_count: usize,
+    #[serde(default = "default_prop_timeout_ms")]
+    timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct AdbPropPingPayload {
+    handle: u64,
+    #[serde(default = "default_ping_timeout_ms")]
+    timeout_ms: u64,
+}
+
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_port() -> u16 {
+    5037
+}
+fn default_true() -> bool {
+    true
+}
+fn default_timeout_ms() -> u64 {
+    15_000
+}
+fn default_prop_timeout_ms() -> u64 {
+    4_000
+}
+fn default_ping_timeout_ms() -> u64 {
+    1_000
+}
+fn default_max_bytes() -> usize {
+    DEFAULT_MAX_OUTPUT_BYTES
+}
+
+mod b64 {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(input: &[u8]) -> String {
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        let mut i = 0;
+        while i < input.len() {
+            let b0 = input[i] as u32;
+            let b1 = if i + 1 < input.len() {
+                input[i + 1] as u32
+            } else {
+                0
+            };
+            let b2 = if i + 2 < input.len() {
+                input[i + 2] as u32
+            } else {
+                0
+            };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            if i + 1 < input.len() {
+                out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
             }
-            c => out.push(c),
+            if i + 2 < input.len() {
+                out.push(TABLE[(triple & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            i += 3;
         }
+        out
+    }
+
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    pub fn decode(input: &str) -> Result<Vec<u8>, String> {
+        let clean: Vec<u8> = input
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !clean.len().is_multiple_of(4) {
+            return Err("invalid base64 length".to_string());
+        }
+        let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+        let mut i = 0;
+        while i < clean.len() {
+            let c0 = val(clean[i]).ok_or_else(|| "invalid base64 byte".to_string())?;
+            let c1 = val(clean[i + 1]).ok_or_else(|| "invalid base64 byte".to_string())?;
+            let p2 = clean[i + 2] == b'=';
+            let p3 = clean[i + 3] == b'=';
+            let c2 = if p2 {
+                0
+            } else {
+                val(clean[i + 2]).ok_or_else(|| "invalid base64 byte".to_string())?
+            };
+            let c3 = if p3 {
+                0
+            } else {
+                val(clean[i + 3]).ok_or_else(|| "invalid base64 byte".to_string())?
+            };
+            let triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+            out.push(((triple >> 16) & 0xff) as u8);
+            if !p2 {
+                out.push(((triple >> 8) & 0xff) as u8);
+            }
+            if !p3 {
+                out.push((triple & 0xff) as u8);
+            }
+            i += 4;
+        }
+        Ok(out)
     }
 }
 
-fn write_opt_f64(val: Option<f64>, out: &mut String) {
-    match val {
-        Some(v) if v.is_finite() => {
-            let _ = write!(out, "{v}");
+fn snapshot_value(session_id: u64, epoch: u64, suppress: bool) -> serde_json::Value {
+    serde_json::json!({
+        "abi_version": SPINA_KERNEL_ABI_VERSION,
+        "media_abi_version": defaults::DEFAULT_MEDIA_ABI_VERSION,
+        "session_id": session_id,
+        "adb_server_epoch": epoch,
+        "suppress_auto_mirror": suppress,
+        "defaults": {
+            "mirror_video_quality": defaults::DEFAULT_MIRROR_VIDEO_QUALITY,
+            "mirror_fps": defaults::DEFAULT_MIRROR_FPS,
+            "mirror_audio_enabled": defaults::DEFAULT_MIRROR_AUDIO_ENABLED,
+            "mirror_display_id": defaults::DEFAULT_MIRROR_DISPLAY_ID,
+            "mirror_auto_reconnect": defaults::DEFAULT_MIRROR_AUTO_RECONNECT,
+            "mirror_clipboard_sync_mode": defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE,
+            "mirror_keep_phone_screen_awake": defaults::DEFAULT_MIRROR_KEEP_PHONE_SCREEN_AWAKE,
+            "mirror_window_zoom": defaults::DEFAULT_MIRROR_WINDOW_ZOOM,
+            "app_keep_running_in_tray": defaults::DEFAULT_APP_KEEP_RUNNING_IN_TRAY,
+            "max_clipboard_bytes": defaults::DEFAULT_MAX_CLIPBOARD_BYTES,
         }
-        _ => out.push_str("null"),
-    }
-}
-
-fn snapshot_json(session_id: u64) -> String {
-    let mut out = String::with_capacity(384);
-    out.push_str("{\"abi_version\":");
-    let _ = write!(out, "{SPINA_KERNEL_ABI_VERSION}");
-    out.push_str(",\"media_abi_version\":");
-    let _ = write!(out, "{}", spina_defaults::DEFAULT_MEDIA_ABI_VERSION);
-    out.push_str(",\"session_id\":");
-    let _ = write!(out, "{session_id}");
-    out.push_str(",\"defaults\":{\"mirror_video_quality\":\"");
-    json_escape(spina_defaults::DEFAULT_MIRROR_VIDEO_QUALITY, &mut out);
-    out.push_str("\",\"mirror_fps\":");
-    let _ = write!(out, "{}", spina_defaults::DEFAULT_MIRROR_FPS);
-    out.push_str(",\"mirror_audio_enabled\":");
-    out.push_str(if spina_defaults::DEFAULT_MIRROR_AUDIO_ENABLED {
-        "true"
-    } else {
-        "false"
-    });
-    out.push_str(",\"mirror_display_id\":");
-    let _ = write!(out, "{}", spina_defaults::DEFAULT_MIRROR_DISPLAY_ID);
-    out.push_str(",\"mirror_auto_reconnect\":");
-    out.push_str(if spina_defaults::DEFAULT_MIRROR_AUTO_RECONNECT {
-        "true"
-    } else {
-        "false"
-    });
-    out.push_str(",\"mirror_clipboard_sync_mode\":\"");
-    json_escape(spina_defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE, &mut out);
-    out.push_str("\",\"mirror_keep_phone_screen_awake\":");
-    out.push_str(if spina_defaults::DEFAULT_MIRROR_KEEP_PHONE_SCREEN_AWAKE {
-        "true"
-    } else {
-        "false"
-    });
-    out.push_str(",\"mirror_window_zoom\":");
-    write_opt_f64(spina_defaults::DEFAULT_MIRROR_WINDOW_ZOOM, &mut out);
-    out.push_str(",\"app_keep_running_in_tray\":");
-    out.push_str(if spina_defaults::DEFAULT_APP_KEEP_RUNNING_IN_TRAY {
-        "true"
-    } else {
-        "false"
-    });
-    out.push_str(",\"max_clipboard_bytes\":");
-    let _ = write!(out, "{}", spina_defaults::DEFAULT_MAX_CLIPBOARD_BYTES);
-    out.push_str("}}");
-    out
+    })
 }
 
 /// SAFETY: Caller must provide a valid writable `out_buf` pointer.
@@ -173,13 +284,22 @@ pub unsafe extern "C" fn spina_kernel_open(
         }
         *out_handle = ptr::null_mut();
         *out_buf = SpinaBuf::empty();
+        let mut profile_path: Option<PathBuf> = None;
         if cfg_len > 0 {
             if cfg_ptr.is_null() {
                 return ERR_NULL_PTR;
             }
             let cfg_bytes = std::slice::from_raw_parts(cfg_ptr, cfg_len);
-            if std::str::from_utf8(cfg_bytes).is_err() {
+            let Ok(cfg_str) = std::str::from_utf8(cfg_bytes) else {
                 return ERR_INVALID_ARG;
+            };
+            if !cfg_str.trim().is_empty() {
+                match serde_json::from_str::<OpenConfig>(cfg_str) {
+                    Ok(cfg) => {
+                        profile_path = cfg.profile_path.map(PathBuf::from);
+                    }
+                    Err(_) => return ERR_INVALID_ARG,
+                }
             }
         }
         let Some(ring) = SpscAudioRing::<DEFAULT_STEREO_SAMPLES>::new(DEFAULT_RAMP_FRAMES) else {
@@ -187,6 +307,10 @@ pub unsafe extern "C" fn spina_kernel_open(
         };
         let audio_ring = Arc::new(ring);
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let Ok(hub_state) = DeviceHubState::new(session_id, profile_path) else {
+            return ERR_PANIC;
+        };
+        let adb = Arc::clone(&hub_state.adb);
         if let Ok(mut reg) = audio_registry().lock() {
             reg.insert(session_id, Arc::clone(&audio_ring));
         } else {
@@ -195,8 +319,10 @@ pub unsafe extern "C" fn spina_kernel_open(
         let handle = Box::new(SpinaKernelHandle {
             session_id,
             audio_ring,
+            adb,
+            hub: Mutex::new(hub_state),
         });
-        let snap = snapshot_json(session_id);
+        let snap = snapshot_value(session_id, 0, false).to_string();
         *out_handle = Box::into_raw(handle);
         set_out_buf(out_buf, snap.into_bytes());
         OK
@@ -204,7 +330,116 @@ pub unsafe extern "C" fn spina_kernel_open(
     .unwrap_or(ERR_PANIC)
 }
 
-/// Dispatches a JSON command envelope (Phase 0 skeleton returns ack + current session id).
+fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Value, i32> {
+    let raw: serde_json::Value = serde_json::from_str(cmd_str).map_err(|_| ERR_INVALID_ARG)?;
+    let op = raw
+        .get("op")
+        .and_then(|v| v.as_str())
+        .ok_or(ERR_INVALID_ARG)?;
+
+    // Execute blocking ADB commands WITHOUT holding the hub mutex so concurrent
+    // discovery/file-transfer/clipboard calls proceed in parallel.
+    match op {
+        "adb_exec" => {
+            let p: AdbExecPayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            let stdin_data = match p.stdin_b64 {
+                Some(ref s) => Some(b64::decode(s).map_err(|_| ERR_INVALID_ARG)?),
+                None => None,
+            };
+            let req = AdbRequest {
+                adb_path: PathBuf::from(p.adb_path),
+                host: p.host,
+                port: p.port,
+                pin_host: p.pin_host,
+                args: p.args,
+                stdin_data,
+                timeout: Duration::from_millis(p.timeout_ms),
+                max_output_bytes: if p.max_bytes == 0 {
+                    DEFAULT_MAX_OUTPUT_BYTES
+                } else {
+                    p.max_bytes
+                },
+            };
+            let resp = h.adb.exec_blocking(&req);
+            Ok(serde_json::json!({
+                "ok": resp.error.is_none() && !resp.timed_out,
+                "status": resp.status,
+                "stdout_b64": b64::encode(&resp.stdout),
+                "stderr_b64": b64::encode(&resp.stderr),
+                "timed_out": resp.timed_out,
+                "stdout_truncated": resp.stdout_truncated,
+                "stderr_truncated": resp.stderr_truncated,
+                "error": resp.error,
+            }))
+        }
+        "adb_bg_spawn" => {
+            let p: AdbExecPayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            let req = AdbRequest {
+                adb_path: PathBuf::from(p.adb_path),
+                host: p.host,
+                port: p.port,
+                pin_host: p.pin_host,
+                args: p.args,
+                stdin_data: None,
+                timeout: Duration::from_millis(p.timeout_ms),
+                max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            };
+            match h.adb.spawn_background_blocking(&req) {
+                Ok(id) => Ok(serde_json::json!({ "ok": true, "handle": id })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
+        "adb_bg_running" => {
+            let p: AdbBgHandlePayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            Ok(serde_json::json!({
+                "ok": true,
+                "running": h.adb.background_running_blocking(p.handle),
+            }))
+        }
+        "adb_bg_stop" => {
+            let p: AdbBgHandlePayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            h.adb.stop_background_blocking(p.handle);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "adb_prop_open" => {
+            let p: AdbPropOpenPayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            match h.adb.prop_open_blocking(
+                PathBuf::from(p.adb_path),
+                p.port,
+                p.target_args,
+                &p.query,
+                p.delimiter_count,
+                Duration::from_millis(p.timeout_ms),
+            ) {
+                Ok((id, data)) => Ok(serde_json::json!({
+                    "ok": true,
+                    "handle": id,
+                    "data_b64": b64::encode(&data),
+                })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
+        "adb_prop_ping" => {
+            let p: AdbPropPingPayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            let alive = h
+                .adb
+                .prop_ping_blocking(p.handle, Duration::from_millis(p.timeout_ms));
+            Ok(serde_json::json!({ "ok": true, "alive": alive }))
+        }
+        "adb_prop_close" => {
+            let p: AdbBgHandlePayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            h.adb.prop_close_blocking(p.handle);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        _ => {
+            let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+            let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+            Ok(hub.apply(cmd))
+        }
+    }
+}
+
+/// Dispatches a JSON-lossless command envelope into `amirror-core` / `amirror-adb`.
 ///
 /// # Safety
 /// `handle` must be a live handle returned by `spina_kernel_open`, `out_buf` must be writable,
@@ -221,24 +456,30 @@ pub unsafe extern "C" fn spina_kernel_dispatch(
             return ERR_NULL_PTR;
         }
         *out_buf = SpinaBuf::empty();
-        if cmd_len > 0 {
-            if cmd_ptr.is_null() {
-                return ERR_NULL_PTR;
-            }
-            let cmd_bytes = std::slice::from_raw_parts(cmd_ptr, cmd_len);
-            if std::str::from_utf8(cmd_bytes).is_err() {
-                return ERR_INVALID_ARG;
-            }
+        if cmd_len == 0 || cmd_ptr.is_null() {
+            return if cmd_ptr.is_null() && cmd_len > 0 {
+                ERR_NULL_PTR
+            } else {
+                ERR_INVALID_ARG
+            };
         }
+        let cmd_bytes = std::slice::from_raw_parts(cmd_ptr, cmd_len);
+        let Ok(cmd_str) = std::str::from_utf8(cmd_bytes) else {
+            return ERR_INVALID_ARG;
+        };
         let h = &*handle;
-        let ack = format!("{{\"ok\":true,\"session_id\":{}}}", h.session_id);
-        set_out_buf(out_buf, ack.into_bytes());
-        OK
+        match dispatch_json(h, cmd_str) {
+            Ok(val) => {
+                set_out_buf(out_buf, val.to_string().into_bytes());
+                OK
+            }
+            Err(code) => code,
+        }
     }))
     .unwrap_or(ERR_PANIC)
 }
 
-/// Returns the canonical JSON-lossless state snapshot containing `SpinaDefaults`.
+/// Returns the canonical JSON-lossless state snapshot containing `SpinaDefaults` and hub epoch.
 ///
 /// # Safety
 /// `handle` must be a live handle returned by `spina_kernel_open` and `out_buf` must be writable.
@@ -252,28 +493,45 @@ pub unsafe extern "C" fn spina_kernel_snapshot(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        set_out_buf(out_buf, snapshot_json(h.session_id).into_bytes());
+        let (epoch, suppress) = match h.hub.lock() {
+            Ok(mut hub) => {
+                hub.drain_track_notifications();
+                (hub.adb_server_epoch, hub.suppress_auto_mirror != 0)
+            }
+            Err(_) => return ERR_PANIC,
+        };
+        set_out_buf(
+            out_buf,
+            snapshot_value(h.session_id, epoch, suppress)
+                .to_string()
+                .into_bytes(),
+        );
         OK
     }))
     .unwrap_or(ERR_PANIC)
 }
 
-/// Polls queued effects (Phase 0 skeleton returns an empty JSON array).
+/// Polls queued effects (such as `devices_changed` / `adb_restarted` events).
 ///
 /// # Safety
 /// `handle` must be a live handle returned by `spina_kernel_open` and `out_buf` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn spina_kernel_poll_effects(
     handle: *mut SpinaKernelHandle,
-    _max_items: u32,
+    max_items: u32,
     out_buf: *mut SpinaBuf,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         if handle.is_null() || out_buf.is_null() {
             return ERR_NULL_PTR;
         }
-        let _ = &*handle;
-        set_out_buf(out_buf, b"[]".to_vec());
+        let h = &*handle;
+        let effects = match h.hub.lock() {
+            Ok(mut hub) => hub.poll_effects(max_items as usize),
+            Err(_) => return ERR_PANIC,
+        };
+        let encoded = serde_json::to_vec(&effects).unwrap_or_else(|_| b"[]".to_vec());
+        set_out_buf(out_buf, encoded);
         OK
     }))
     .unwrap_or(ERR_PANIC)
@@ -290,6 +548,7 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
             return;
         }
         let boxed = Box::from_raw(handle);
+        boxed.adb.shutdown_all();
         if let Ok(mut reg) = audio_registry().lock() {
             reg.remove(&boxed.session_id);
         }
@@ -308,6 +567,15 @@ pub unsafe extern "C" fn spina_buf_free(buf: SpinaBuf) {
             let _ = Vec::from_raw_parts(buf.ptr, buf.len, buf.cap);
         }
     }));
+}
+
+/// Scalar-argument buffer free helper for dynamic `dlsym` loaders without C struct import.
+///
+/// # Safety
+/// `(ptr, len, cap)` must have been produced by this library and freed at most once.
+#[no_mangle]
+pub unsafe extern "C" fn amirror_buf_free_parts(ptr: *mut u8, len: usize, cap: usize) {
+    spina_buf_free(SpinaBuf { ptr, len, cap });
 }
 
 /// Real-time audio pull entry point matching `core/amirror-ffi/include/amirror_media.h`.
@@ -358,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn cabi_lifecycle_and_defaults_snapshot() {
+    fn cabi_lifecycle_dispatch_and_defaults_snapshot() {
         assert_eq!(spina_kernel_abi_version(), 1);
         assert_eq!(amirror_media_abi_version(), 1);
 
@@ -389,6 +657,20 @@ mod tests {
             );
             assert!(take_string(buf).contains("\"ok\":true"));
 
+            let route_cmd = br#"{"op":"route_select_pair","iface_a":2,"ip_a":1,"iface_b":1,"ip_b":1}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, route_cmd.as_ptr(), route_cmd.len(), &mut buf),
+                OK
+            );
+            assert!(take_string(buf).contains("\"decision\":2"));
+
+            let zoom_cmd = br#"{"op":"zoom_next_step","direction":1,"current_pm":1000}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, zoom_cmd.as_ptr(), zoom_cmd.len(), &mut buf),
+                OK
+            );
+            assert!(take_string(buf).contains("\"step_pm\":1250"));
+
             assert_eq!(spina_kernel_snapshot(handle, &mut buf), OK);
             assert!(take_string(buf).contains("\"media_abi_version\":1"));
 
@@ -396,10 +678,17 @@ mod tests {
             assert_eq!(take_string(buf), "[]");
 
             spina_kernel_close(handle);
-            // Unknown/closed session fills silence safely.
             let mut after = [1.0_f32; 4];
             assert_eq!(amirror_audio_read(session_id, after.as_mut_ptr(), 2), 0);
             assert_eq!(after, [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        for raw in [&b""[..], b"a", b"ab", b"abc", b"\x00\xff\x80\x01hello"] {
+            let enc = b64::encode(raw);
+            assert_eq!(b64::decode(&enc).expect("decode"), raw);
         }
     }
 

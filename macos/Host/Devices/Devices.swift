@@ -94,53 +94,37 @@ private actor MetadataCache {
 }
 
 // ADB can reconnect a TCP transport in place and can recycle IDs after a server
-// restart. Only the shell that actually read the properties proves continuity.
+// restart. Only the persistent Rust-owned shell proves continuity.
 private final class PropertyConnection: @unchecked Sendable {
-    private let process: Process
-    private let socket: Int32
+    private let handle: UInt64
     private let lock = NSLock()
     private var failed = false
 
-    private init(adb: URL, arguments: [String], query: String) throws {
-        var sockets: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw POSIXError(.EIO) }
-        let local = sockets[0]
-        let child = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
-        defer { try? child.close() }
-        var enabled: Int32 = 1
-        guard fcntl(local, F_SETFD, FD_CLOEXEC) != -1,
-              fcntl(child.fileDescriptor, F_SETFD, FD_CLOEXEC) != -1,
-              setsockopt(local, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-            close(local)
-            throw POSIXError(.EIO)
-        }
-        let command = Process()
-        command.executableURL = adb
-        command.arguments = arguments + ["shell", "-T", query + "; exec cat"]
-        command.environment = DeviceDiscovery.localADBEnvironment
-        command.standardInput = child
-        command.standardOutput = child
-        command.standardError = FileHandle.nullDevice
-        do { try command.run() } catch {
-            close(local)
-            throw error
-        }
-        process = command
-        socket = local
+    private init(handle: UInt64) {
+        self.handle = handle
     }
 
     deinit {
-        close(socket)
-        if process.isRunning { process.terminate() }
+        AmirrorCoreBridge.closePropertyConnection(handle)
     }
 
-    static func open(adb: URL, arguments: [String], query: String, propertyCount: Int) async
+    static func open(adb: URL, port: Int, targetArgs: [String], query: String, propertyCount: Int) async
         -> (PropertyConnection?, String?) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let connection = try? PropertyConnection(adb: adb, arguments: arguments, query: query)
-                let properties = connection?.receive(delimiter: 0, count: propertyCount, timeout: .seconds(4))
-                continuation.resume(returning: (properties == nil ? nil : connection, properties))
+                guard let (handle, data) = AmirrorCoreBridge.openPropertyConnection(
+                    adbPath: adb.path,
+                    port: port,
+                    targetArgs: targetArgs,
+                    query: query,
+                    delimiterCount: propertyCount,
+                    timeout: 4
+                ) else {
+                    continuation.resume(returning: (nil, nil))
+                    return
+                }
+                let text = String(decoding: data, as: UTF8.self)
+                continuation.resume(returning: (PropertyConnection(handle: handle), text))
             }
         }
     }
@@ -157,33 +141,11 @@ private final class PropertyConnection: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !failed else { return false }
-        var marker: UInt8 = 10
-        if send(socket, &marker, 1, 0) == 1,
-           receive(delimiter: marker, count: 1, timeout: .seconds(1)) == "\n" {
+        if AmirrorCoreBridge.pingPropertyConnection(handle, timeout: 1) {
             return true
         }
         failed = true
         return false
-    }
-
-    private func receive(delimiter: UInt8, count: Int, timeout: Duration) -> String? {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        var remaining = count
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while remaining > 0, data.count < 64 * 1024 {
-            let time = ContinuousClock.now.duration(to: deadline).components
-            let milliseconds = time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000
-            guard milliseconds > 0 else { return nil }
-            var ready = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
-            guard poll(&ready, 1, Int32(milliseconds)) > 0 else { return nil }
-            let length = recv(socket, &buffer, buffer.count, 0)
-            guard length > 0 else { return nil }
-            data.append(contentsOf: buffer.prefix(length))
-            remaining -= buffer.prefix(length).count { $0 == delimiter }
-        }
-        guard remaining == 0, data.last == delimiter else { return nil }
-        return String(decoding: data, as: UTF8.self)
     }
 }
 
@@ -213,7 +175,22 @@ enum DeviceDiscovery {
         return env
     }
 
-    private static func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async throws -> String {
+    private static func runADB(_ executable: URL, port: Int, _ arguments: [String], timeout: TimeInterval) async throws -> String {
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: executable.path,
+            port: port,
+            pinHost: true,
+            arguments: arguments,
+            timeout: timeout
+        )
+        let value = String(decoding: res.combined, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard res.succeeded else {
+            throw DiscoveryError(message: value.isEmpty ? "Unable to contact ADB." : String(value.prefix(500)))
+        }
+        return value
+    }
+
+    private static func runLocalTool(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async throws -> String {
         try await Task.detached(priority: .utility) {
             let command = Process()
             command.executableURL = executable
@@ -233,7 +210,7 @@ enum DeviceDiscovery {
             deadline.cancel()
             let value = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard command.terminationStatus == 0 else {
-                throw DiscoveryError(message: value.isEmpty ? "Unable to contact ADB." : String(value.prefix(500)))
+                throw DiscoveryError(message: value.isEmpty ? "Unable to inspect local ADB ports." : String(value.prefix(500)))
             }
             return value
         }.value
@@ -308,12 +285,12 @@ enum DeviceDiscovery {
     }
 
     private static func activePorts() async -> [Int] {
-        let listing = (try? await run(URL(fileURLWithPath: "/usr/sbin/lsof"),
+        let listing = (try? await runLocalTool(URL(fileURLWithPath: "/usr/sbin/lsof"),
             ["-nP", "-a", "-c", "adb", "-iTCP", "-sTCP:LISTEN", "-Fpcn"], timeout: 3)) ?? ""
         let listeners = localListeners(listing)
         guard !listeners.isEmpty else { return [5037] }
         let pids = listeners.keys.sorted().map(String.init).joined(separator: ",")
-        let processes = (try? await run(URL(fileURLWithPath: "/bin/ps"),
+        let processes = (try? await runLocalTool(URL(fileURLWithPath: "/bin/ps"),
             ["-ww", "-p", pids, "-o", "pid=,command="], timeout: 3)) ?? ""
         return serverPorts(listeners: listeners, processList: processes)
     }
@@ -328,16 +305,16 @@ enum DeviceDiscovery {
 
     private static func describe(_ link: Transport, adb: URL) async -> Discovered {
         let fallback = link.model.isEmpty ? "Android device" : link.model.replacingOccurrences(of: "_", with: " ")
-        let args = ["-H", "127.0.0.1", "-P", String(link.serverPort)] + link.target
+        let args = link.target
         if link.emulator {
             let response = link.state == "device"
-                ? try? await run(adb, args + ["emu", "avd", "name"], timeout: 2)
+                ? try? await runADB(adb, port: link.serverPort, args + ["emu", "avd", "name"], timeout: 2)
                 : nil
             var avd = response?.split(whereSeparator: \.isNewline).first.map(String.init)
             if avd == "OK" { avd = nil }
             // Remote ADB servers may lack access to the emulator's separate console.
             if avd?.isEmpty != false, link.state == "device" {
-                let prop = try? await run(adb, args + ["shell", "getprop", "ro.boot.qemu.avd_name"], timeout: 2)
+                let prop = try? await runADB(adb, port: link.serverPort, args + ["shell", "getprop", "ro.boot.qemu.avd_name"], timeout: 2)
                 if let prop, !prop.isEmpty { avd = prop }
             }
             let name = avd?.replacingOccurrences(of: "_", with: " ") ?? "Android Emulator"
@@ -359,9 +336,9 @@ enum DeviceDiscovery {
         let raw: String?
         if link.transport.isEmpty {
             connection = nil
-            raw = try? await run(adb, args + ["shell", query], timeout: 4)
+            raw = try? await runADB(adb, port: link.serverPort, args + ["shell", query], timeout: 4)
         } else {
-            (connection, raw) = await PropertyConnection.open(adb: adb, arguments: args, query: query,
+            (connection, raw) = await PropertyConnection.open(adb: adb, port: link.serverPort, targetArgs: args, query: query,
                                                               propertyCount: properties.count + 1)
         }
         guard let raw else {
@@ -475,7 +452,7 @@ enum DeviceDiscovery {
             for port in ports {
                 group.addTask {
                     do {
-                        let output = try await run(adb, ["-P", String(port), "devices", "-l"], timeout: 5)
+                        let output = try await runADB(adb, port: port, ["devices", "-l"], timeout: 5)
                         return .success(Transport.parse(output, serverPort: port))
                     } catch { return .failure(DiscoveryError(message: error.localizedDescription)) }
                 }

@@ -92,6 +92,7 @@ grep -q 'MenuBarRepair.apply' macos/Host/App/App.swift
 
 echo "==> 21b. Live menu bar: no empty top-level menu and no Format menu (6-state + NSTextView lockdown)"
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Shared/AndroidControls.swift \
   macos/Shared/ChromeMetrics.swift \
   macos/Shared/MacTextInput.swift \

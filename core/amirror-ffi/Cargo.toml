@@ -7,8 +7,13 @@ publish.workspace = true
 
 [lib]
 name = "amirror_core"
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["cdylib", "staticlib"]
 path = "src/lib.rs"
 
 [dependencies]
 core-rt = { path = "../../core-rt" }
+amirror-proto = { path = "../crates/amirror-proto" }
+amirror-adb = { path = "../crates/amirror-adb" }
+amirror-core = { path = "../crates/amirror-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

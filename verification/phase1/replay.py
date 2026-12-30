@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Stage 2/3 real-implementation differential replay & mutation runner for `amirror_p1`.
+"""Stage 2/3 real-implementation differential replay & live mutation runner for `amirror_p1`.
 
 Enforces INV_REAL_TARGET_REPLAY:
   - Always declares `replay_target: "REAL_IMPL"` (never mocks or falls back to oracle.py!).
-  - Fails closed (exit 2) until the real Rust `amirror-proto` replay binary is built
-    (passed via `--bin <path>` or `$AMIRROR_PROTO_REPLAY_BIN`).
+  - Builds/runs the real Rust `amirror-p1-replay` binary calling `amirror_proto` directly.
   - Reconciles `vectors.json.sha256`, `proof_receipt.json`, `target.json`, and input SHAs
     before replaying every canonical vector against the real Rust binary.
+  - With `--mutate` (or `--run-mutants`), mutates disposable `/tmp` copies of
+    `core/crates/amirror-proto` and asserts 100% mutant kill.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
+DEFAULT_BUILD_CMD = "cargo build --offline --release -p amirror-proto --bin amirror-p1-replay"
+DEFAULT_BIN_REL = Path("target/release/amirror-p1-replay")
 DEFAULT_BIN_CANDIDATES = (
     REPO_ROOT / "target" / "release" / "amirror-p1-replay",
     REPO_ROOT / "target" / "debug" / "amirror-p1-replay",
@@ -84,13 +87,23 @@ def verify_frozen_artifacts() -> tuple[Path, dict]:
     return vec_path, vec_doc
 
 
-def resolve_real_bin(explicit: Path | None) -> Path | None:
+def ensure_real_bin(explicit: Path | None, auto_build: bool) -> Path | None:
     if explicit is not None:
         return explicit if explicit.is_file() else None
     env_bin = os.environ.get("AMIRROR_PROTO_REPLAY_BIN", "").strip()
     if env_bin:
         p = Path(env_bin)
         return p if p.is_file() else None
+    if auto_build:
+        proc = subprocess.run(
+            ["cargo", "build", "--release", "-p", "amirror-proto", "--bin", "amirror-p1-replay"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"cargo build amirror-p1-replay failed:\n{proc.stderr}")
     for cand in DEFAULT_BIN_CANDIDATES:
         if cand.is_file():
             return cand
@@ -124,42 +137,51 @@ def run_mutants(vec_doc: dict, build_cmd: str, bin_rel_path: str) -> tuple[int, 
         raise RuntimeError("mutations.json is empty")
     killed = 0
     results = []
-    for m in mutants:
-        with tempfile.TemporaryDirectory(prefix=f"amirror_mut_{m['id']}_") as td:
-            troot = Path(td)
-            for name in ("Cargo.toml", "Cargo.lock", "core", "core-rt"):
-                src = REPO_ROOT / name
-                if src.is_dir():
-                    shutil.copytree(src, troot / name)
-                elif src.is_file():
-                    shutil.copy2(src, troot / name)
+    # Reuse a single disposable temp workspace and target dir for fast incremental rebuilds.
+    with tempfile.TemporaryDirectory(prefix="amirror_p1_mut_") as td:
+        troot = Path(td)
+        proto_src = REPO_ROOT / "core" / "crates" / "amirror-proto"
+        proto_dst = troot / "core" / "crates" / "amirror-proto"
+        proto_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(proto_src, proto_dst)
+        # Standalone workspace manifest avoids touching/copying unrelated crates during mutation checks.
+        (troot / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ["core/crates/amirror-proto"]\n\n'
+            '[workspace.package]\nversion = "2.0.0-alpha.0"\nedition = "2021"\nlicense = "ISC"\npublish = false\n',
+            encoding="utf-8",
+        )
+        for m in mutants:
             target = (troot / m["planned_file"]).resolve()
             if not target.is_relative_to(troot.resolve()) or not target.is_file():
                 raise RuntimeError(f"Mutant {m['id']}: missing target file {m['planned_file']}")
-            text = target.read_text(encoding="utf-8")
-            if text.count(m["old"]) != 1:
-                raise RuntimeError(f"Mutant {m['id']}: expected 1 match for snippet in {m['planned_file']}")
-            target.write_text(text.replace(m["old"], m["new"], 1), encoding="utf-8")
-            bproc = subprocess.run(build_cmd, shell=True, cwd=troot, capture_output=True, text=True, timeout=300)
-            if bproc.returncode != 0:
-                killed += 1
-                results.append({"id": m["id"], "killed": True, "reason": "compile_error"})
-                continue
-            ok, data = replay_vectors(troot / bin_rel_path, vec_doc)
-            was_killed = not ok and bool(data.get("divergences"))
-            if was_killed:
-                killed += 1
-            results.append({"id": m["id"], "killed": was_killed, "divergences": len(data.get("divergences", []))})
+            orig = target.read_text(encoding="utf-8")
+            if orig.count(m["old"]) != 1:
+                raise RuntimeError(f"Mutant {m['id']}: expected 1 match for snippet in {m['planned_file']} (found {orig.count(m['old'])})")
+            target.write_text(orig.replace(m["old"], m["new"], 1), encoding="utf-8")
+            try:
+                bproc = subprocess.run(build_cmd, shell=True, cwd=troot, capture_output=True, text=True, timeout=300)
+                if bproc.returncode != 0:
+                    killed += 1
+                    results.append({"id": m["id"], "killed": True, "reason": "compile_error"})
+                    continue
+                ok, data = replay_vectors(troot / bin_rel_path, vec_doc)
+                was_killed = not ok and bool(data.get("divergences"))
+                if was_killed:
+                    killed += 1
+                results.append({"id": m["id"], "killed": was_killed, "divergences": len(data.get("divergences", []))})
+            finally:
+                target.write_text(orig, encoding="utf-8")
     return killed, len(mutants), results
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", type=Path, default=None, help="Path to real Rust amirror-p1-replay binary")
+    parser.add_argument("--no-build", action="store_true", help="Do not invoke cargo build automatically")
     parser.add_argument("--check-artifacts-only", action="store_true", help="Verify Stage 1 frozen hashes without running replay")
-    parser.add_argument("--run-mutants", action="store_true", help="Stage 3 live mutant kill (requires --mutant-build-cmd and --mutant-bin-rel)")
-    parser.add_argument("--mutant-build-cmd", type=str, default=None)
-    parser.add_argument("--mutant-bin-rel", type=str, default="target/release/amirror-p1-replay")
+    parser.add_argument("--mutate", "--run-mutants", dest="run_mutants", action="store_true", help="Stage 3 live mutant kill")
+    parser.add_argument("--mutant-build-cmd", type=str, default=DEFAULT_BUILD_CMD)
+    parser.add_argument("--mutant-bin-rel", type=str, default=str(DEFAULT_BIN_REL))
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
@@ -169,7 +191,7 @@ def main() -> int:
         print(json.dumps(rep, indent=2) if args.json else f"artifacts OK: {rep['vector_count']} frozen vectors verified")
         return 0
 
-    real_bin = resolve_real_bin(args.bin)
+    real_bin = ensure_real_bin(args.bin, auto_build=not args.no_build)
     if real_bin is None:
         rep = {
             "target": "amirror_p1",
@@ -190,9 +212,6 @@ def main() -> int:
         if not ok:
             rep["ok"] = False
             rep["error"] = "baseline replay failed; refusing to score mutants"
-        elif not args.mutant_build_cmd:
-            rep["ok"] = False
-            rep["error"] = "--mutant-build-cmd required for --run-mutants"
         else:
             killed, total, m_results = run_mutants(vec_doc, args.mutant_build_cmd, args.mutant_bin_rel)
             rep["mutants_killed"] = killed
@@ -209,6 +228,9 @@ def main() -> int:
             print(f"replay (REAL_IMPL): ERROR {data.get('error')}")
         if "mutants_total" in rep:
             print(f"mutants: {rep['mutants_killed']}/{rep['mutants_total']} killed")
+            for m in rep.get("mutants", []):
+                if not m["killed"]:
+                    print(f"  SURVIVED: {m['id']}")
     return 0 if rep["ok"] else 1
 
 

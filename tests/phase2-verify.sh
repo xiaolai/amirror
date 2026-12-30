@@ -30,6 +30,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastListener.swift \
   macos/Host/Cast/CastVideoDecoder.swift \
   macos/Host/Cast/CastAddress.swift \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/DeviceTracker.swift \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/MirrorProfile.swift \

@@ -35,6 +35,7 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
   macos/Host/Mirroring/MirrorCursor.swift \
   macos/Shared/ViewerKeyboardInput.swift \
   macos/Host/Mirroring/MirrorTools.swift \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/MirrorProfile.swift \
   macos/Host/Cast/CastAddress.swift \

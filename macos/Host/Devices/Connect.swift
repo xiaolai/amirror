@@ -168,51 +168,31 @@ enum ADBConnection {
 
     private static func run(_ path: String, port: Int, arguments: [String], input: String?,
                             timeout: Duration) async throws -> Output {
-        let task = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            let child = Process()
-            child.executableURL = URL(fileURLWithPath: path)
-            child.arguments = ["-P", String(port)] + arguments
-            child.environment = DeviceDiscovery.localADBEnvironment
-            let output = Pipe()
-            child.standardOutput = output
-            child.standardError = output
-            // Feed the short-lived secret over stdin before spawn; it never enters argv.
-            if let input {
-                let stdin = Pipe()
-                try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8))
-                try stdin.fileHandleForWriting.close()
-                child.standardInput = stdin.fileHandleForReading
-            } else {
-                child.standardInput = FileHandle.nullDevice
-            }
-            do { try child.run() } catch {
-                throw ConnectError(message: "ADB could not start. Reopen amirror and try again.")
-            }
-            let reader = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
-            do {
-                let deadline = ContinuousClock.now.advanced(by: timeout)
-                while child.isRunning {
-                    try Task.checkCancellation()
-                    if ContinuousClock.now >= deadline {
-                        throw ConnectError(message: "The device didn’t respond in time. Check that both devices can reach each other and try again.")
-                    }
-                    try await Task.sleep(for: .milliseconds(80))
-                }
-            } catch {
-                if child.isRunning { kill(child.processIdentifier, SIGKILL) }
-                child.waitUntilExit()
-                throw error
-            }
-            let data = await reader.value
-            try Task.checkCancellation()
-            return Output(text: String(decoding: data, as: UTF8.self), status: child.terminationStatus)
+        try Task.checkCancellation()
+        let c = timeout.components
+        let secs = max(0.1, Double(c.seconds) + Double(c.attoseconds) / 1_000_000_000_000_000_000.0)
+        let res: AmirrorCoreBridge.AdbResult
+        do {
+            res = try await AmirrorCoreBridge.runAdb(
+                adbPath: path,
+                port: port,
+                pinHost: false,
+                arguments: arguments,
+                stdinData: input.map { Data(($0 + "\n").utf8) },
+                timeout: secs
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ConnectError(message: "ADB could not start. Reopen amirror and try again.")
         }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        if res.timedOut {
+            throw ConnectError(message: "The device didn’t respond in time. Check that both devices can reach each other and try again.")
         }
+        if res.error != nil {
+            throw ConnectError(message: "ADB could not start. Reopen amirror and try again.")
+        }
+        return Output(text: String(decoding: res.combined, as: UTF8.self), status: res.status ?? -1)
     }
 }
 

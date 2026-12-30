@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["core-rt", "core/amirror-ffi"]
+members = [
+    "core-rt",
+    "core/crates/amirror-proto",
+    "core/crates/amirror-adb",
+    "core/crates/amirror-core",
+    "core/amirror-ffi",
+]
 
 [workspace.package]
 version = "2.0.0-alpha.0"

@@ -329,51 +329,28 @@ enum ImageClipboard {
               FileManager.default.isExecutableFile(atPath: target.adbPath) else {
             throw Failure("Select a connected Android device with ADB available.")
         }
-        return try await Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: target.adbPath)
-            var selection = ["-H", "localhost", "-P", String(target.port)]
-            if let transport { selection += ["-t", transport] }
-            else if selectSerial { selection += ["-s", target.serial] }
-            process.arguments = selection + arguments
-            var environment = ProcessInfo.processInfo.environment
-            for key in ["ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT", "ADB_TRACE"] {
-                environment.removeValue(forKey: key)
-            }
-            process.environment = environment
-
-            let output = Pipe()
-            let stdin = input.map { _ in Pipe() }
-            let writer = stdin?.fileHandleForWriting
-            if let writer { _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) }
-            process.standardInput = stdin.map { $0 as Any } ?? FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = output
-            do {
-                try process.run()
-            } catch {
-                throw Failure("Could not start ADB for the selected Android device.")
-            }
-
-            let deadline = DispatchWorkItem {
-                if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-            defer { deadline.cancel() }
-            if let input, let writer {
-                DispatchQueue.global(qos: .utility).async {
-                    defer { try? writer.close() }
-                    try? writer.write(contentsOf: input)
-                }
-            }
-            var diagnostics = Data()
-            let reader = output.fileHandleForReading
-            while let chunk = try reader.read(upToCount: 4096), !chunk.isEmpty {
-                diagnostics.append(contentsOf: chunk.prefix(max(0, 8192 - diagnostics.count)))
-            }
-            process.waitUntilExit()
-            return CommandResult(exitCode: process.terminationStatus, output: String(decoding: diagnostics, as: UTF8.self))
-        }.value
+        var selection: [String] = []
+        if let transport { selection += ["-t", transport] }
+        else if selectSerial { selection += ["-s", target.serial] }
+        let res: AmirrorCoreBridge.AdbResult
+        do {
+            res = try await AmirrorCoreBridge.runAdb(
+                adbPath: target.adbPath,
+                host: "127.0.0.1",
+                port: target.port,
+                pinHost: true,
+                arguments: selection + arguments,
+                stdinData: input,
+                timeout: timeout,
+                maxBytes: 8192
+            )
+        } catch {
+            throw Failure("Could not start ADB for the selected Android device.")
+        }
+        if res.error != nil && !res.timedOut {
+            throw Failure("Could not start ADB for the selected Android device.")
+        }
+        return CommandResult(exitCode: res.status ?? -1, output: String(decoding: res.combined.prefix(8192), as: UTF8.self))
     }
 }
 

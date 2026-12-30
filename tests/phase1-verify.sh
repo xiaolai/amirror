@@ -13,6 +13,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastIdentity.swift \
   macos/Host/Cast/CastListener.swift \
   macos/Host/Cast/CastVideoDecoder.swift \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/MirrorTools.swift \
   macos/Shared/ChromeMetrics.swift \
@@ -35,6 +36,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastVideoDecoder.swift \
   macos/Host/Cast/CastPairingCode.swift \
   macos/Host/Cast/CastWindow.swift \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/Connect.swift \
   macos/Host/Devices/ConnectMetrics.swift \
   macos/Host/Devices/ConnectWireless.swift \

@@ -29,6 +29,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastIdentity.swift \
   macos/Host/Cast/CastListener.swift \
   macos/Host/Cast/CastVideoDecoder.swift \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/Devices.swift \
   macos/Host/Mirroring/HostedADBInput.swift \
   macos/Host/Mirroring/HostedADBTransport.swift \
@@ -45,6 +46,7 @@ xcrun swiftc -swift-version 6 -parse-as-library \
 
 echo "==> 3. macOS StandaloneInputSmoke (headless)"
 xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Shared/MacTextInput.swift \
   macos/Shared/ViewerFeedback.swift \
   macos/Shared/ViewerController.swift \

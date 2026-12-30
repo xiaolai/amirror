@@ -51,8 +51,7 @@ enum AppLaunchTools {
         return env
     }
 
-    private static func run(_ executable: String, _ arguments: [String], device: MirrorDevice,
-                            allowMissingActivity: Bool = false) async throws -> String {
+    private static func runScrcpy(_ executable: String, _ arguments: [String], device: MirrorDevice) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -69,16 +68,32 @@ enum AppLaunchTools {
             let bytes = out.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             let output = String(decoding: bytes, as: UTF8.self)
-            guard process.terminationStatus == 0 || (allowMissingActivity && missingActivity(in: output)) else {
+            guard process.terminationStatus == 0 else {
                 throw CaptureError(text: "Android could not complete the app request. Check the connection and unlock the device.")
             }
             return output
         }.value
     }
 
+    private static func runADB(_ adb: String, _ arguments: [String], device: MirrorDevice,
+                               allowMissingActivity: Bool = false) async throws -> String {
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: adb,
+            port: device.port,
+            pinHost: true,
+            arguments: ["-s", device.serial] + arguments,
+            timeout: 30
+        )
+        let output = String(decoding: res.combined, as: UTF8.self)
+        guard res.succeeded || (allowMissingActivity && missingActivity(in: output)) else {
+            throw CaptureError(text: "Android could not complete the app request. Check the connection and unlock the device.")
+        }
+        return output
+    }
+
     static func list(_ device: MirrorDevice) async throws -> [LaunchableApp] {
         guard let scrcpy = MirrorTools.scrcpyPath else { throw CaptureError(text: "The bundled viewer is missing.") }
-        let data = try await run(scrcpy, ["--serial", device.serial, "--list-apps"], device: device)
+        let data = try await runScrcpy(scrcpy, ["--serial", device.serial, "--list-apps"], device: device)
         guard data.contains("List of apps:") else { throw CaptureError(text: "Android could not list apps. Unlock the device and refresh.") }
         return LaunchableApp.parse(data)
     }
@@ -88,19 +103,19 @@ enum AppLaunchTools {
         guard LaunchableApp.validPackage(app.id), app.id.last?.isNewline == false, display >= 0 else {
             throw CaptureError(text: "Invalid Android app or display.")
         }
-        let shell = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", "-T"]
+        let shell = ["shell", "-T"]
         let displayOptions = display == 0 ? [] : ["--display", String(display)]
         var attemptedLaunch = false
         for category in ["android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER"] {
             let intent = ["-a", "android.intent.action.MAIN", "-c", category]
             // Package manager resolves launcher filters without requiring CATEGORY_DEFAULT.
-            let resolution = try await run(adb, shell + ["cmd", "package", "resolve-activity", "--brief", "--user", "current"] +
+            let resolution = try await runADB(adb, shell + ["cmd", "package", "resolve-activity", "--brief", "--user", "current"] +
                 intent + ["-p", app.id], device: device, allowMissingActivity: true)
             guard let component = launcherComponent(in: resolution, package: app.id) else { continue }
 
             attemptedLaunch = true
             // adb joins these arguments into a shell command. Class names can contain '$'.
-            let result = try await run(adb, shell + ["am", "start", "-W"] + displayOptions +
+            let result = try await runADB(adb, shell + ["am", "start", "-W"] + displayOptions +
                 intent + ["-n", "'\(component)'"], device: device, allowMissingActivity: true)
             if result.split(whereSeparator: \.isNewline).contains(where: {
                 $0.trimmingCharacters(in: .whitespaces) == "Status: ok"

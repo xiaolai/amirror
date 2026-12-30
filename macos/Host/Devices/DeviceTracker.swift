@@ -39,7 +39,6 @@ final class ADBDeviceTracker: @unchecked Sendable {
     private let onDevicesChanged: @Sendable () async -> Void
     private let lock = NSLock()
     private var task: Task<Void, Never>?
-    private var activeProcess: Process?
     private var stopped = false
 
     init(adbPathProvider: @escaping @Sendable () -> String = { DeviceDiscovery.adbPath },
@@ -60,16 +59,14 @@ final class ADBDeviceTracker: @unchecked Sendable {
     }
 
     func stop() {
-        let (runningTask, proc) = lock.withLock { () -> (Task<Void, Never>?, Process?) in
+        let runningTask = lock.withLock { () -> Task<Void, Never>? in
             stopped = true
             let t = task
             task = nil
-            let p = activeProcess
-            activeProcess = nil
-            return (t, p)
+            return t
         }
         runningTask?.cancel()
-        if let proc, proc.isRunning { proc.terminate() }
+        AmirrorCoreBridge.stopTrackDevices()
     }
 
     private func runLoop() async {
@@ -83,16 +80,11 @@ final class ADBDeviceTracker: @unchecked Sendable {
                 continue
             }
             let port = await portProvider()
-            let receivedAny = await streamOnce(adb: adb, port: port)
+            let started = await streamOnce(adb: adb, port: port)
             if Task.isCancelled || isStopped() { return }
-            if receivedAny {
-                attempt = 0
-            } else {
-                attempt += 1
-            }
+            attempt = started ? 0 : attempt + 1
             let wait = ADBTrackParser.backoffSeconds(attempt: attempt)
             do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-            // Reconcile state once ADB restarts after a drop.
             if !Task.isCancelled && !isStopped() {
                 await onDevicesChanged()
             }
@@ -100,55 +92,27 @@ final class ADBDeviceTracker: @unchecked Sendable {
     }
 
     private func streamOnce(adb: String, port: Int) async -> Bool {
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: adb)
-        child.arguments = ["-H", "127.0.0.1", "-P", String(port), "track-devices"]
-        child.environment = DeviceDiscovery.localADBEnvironment
-        let stdout = Pipe()
-        child.standardInput = FileHandle.nullDevice
-        child.standardOutput = stdout
-        child.standardError = FileHandle.nullDevice
-
-        let registered = lock.withLock { () -> Bool in
-            if stopped { return false }
-            activeProcess = child
-            return true
-        }
-        guard registered else { return false }
-
-        defer {
-            lock.withLock {
-                if activeProcess === child { activeProcess = nil }
-            }
-            if child.isRunning { child.terminate() }
-            child.waitUntilExit()
-        }
-
         do {
-            try child.run()
+            try AmirrorCoreBridge.startTrackDevices(adbPath: adb, port: port)
         } catch {
             return false
         }
+        defer { AmirrorCoreBridge.stopTrackDevices() }
 
-        var parser = ADBTrackParser()
-        var lastSnapshot: String?
         var receivedValidFrame = false
-        let reader = stdout.fileHandleForReading
-
         while !Task.isCancelled && !isStopped() {
-            let chunk = reader.availableData
-            if chunk.isEmpty { break }
-            guard let snapshots = parser.feed(chunk) else {
-                // Malformed header — recycle the stream cleanly.
-                break
-            }
-            for snapshot in snapshots {
-                receivedValidFrame = true
-                if snapshot != lastSnapshot {
-                    lastSnapshot = snapshot
+            if let effects = try? AmirrorCoreBridge.pollEffects(maxItems: 32) {
+                for effect in effects {
+                    if effect.restarted {
+                        // adb_server_epoch bumped inside Rust; re-sync device list without false auto-mirror.
+                        await onDevicesChanged()
+                        continue
+                    }
+                    receivedValidFrame = true
                     await onDevicesChanged()
                 }
             }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { break }
         }
         return receivedValidFrame
     }

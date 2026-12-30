@@ -36,7 +36,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
     private let onImage: @MainActor (Data) -> Void
     private let queue = DispatchQueue(label: "amirror.adb.clipboard")
     private let socketID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
-    private var process: Process?
+    private var agentHandle: UInt64?
     private var connection: NWConnection?
     private var forwardedPort: UInt16?
     private var remoteJar: String?
@@ -76,13 +76,13 @@ private final class ADBClipboardSession: @unchecked Sendable {
             self.connection?.stateUpdateHandler = nil
             self.connection?.cancel()
             self.connection = nil
-            let process = self.process
+            let agentHandle = self.agentHandle
             let port = self.forwardedPort
             let jar = self.remoteJar
-            self.process = nil
+            self.agentHandle = nil
             self.forwardedPort = nil
             self.remoteJar = nil
-            if let process, process.isRunning { process.terminate() }
+            if let agentHandle { AmirrorCoreBridge.stopBackground(agentHandle) }
             let device = self.device
             if port != nil || jar != nil {
                 Task.detached(priority: .utility) {
@@ -151,20 +151,18 @@ private final class ADBClipboardSession: @unchecked Sendable {
                 _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
                 return false
             }
-            let agent = Process()
-            agent.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
             let imageArg = mode.syncsImages ? " images" : ""
             // Remove the jar when this process exits, not when the Mac socket drops.
             let cmd = "trap 'rm -f \(remotePath)' EXIT; CLASSPATH=\(remotePath) app_process / app.amirror.clipboard.ClipboardAgent \(socketName)\(imageArg)"
-            agent.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial, "shell", cmd]
-            agent.environment = DeviceDiscovery.localADBEnvironment
-            agent.standardInput = FileHandle.nullDevice
-            agent.standardOutput = FileHandle.nullDevice
-            agent.standardError = FileHandle.nullDevice
-            try agent.run()
+            let agent = try AmirrorCoreBridge.spawnAdbBackground(
+                adbPath: DeviceDiscovery.adbPath,
+                port: device.port,
+                pinHost: true,
+                arguments: ["-s", device.serial, "shell", cmd]
+            )
             let stored = await storeTransport(agent: agent, port: port, jar: remotePath)
             if !stored {
-                if agent.isRunning { agent.terminate() }
+                AmirrorCoreBridge.stopBackground(agent)
                 _ = try? Self.runADB(["forward", "--remove", "tcp:\(port)"], device: device)
                 _ = try? Self.runADB(["shell", "rm", "-f", remotePath], device: device)
                 return false
@@ -430,7 +428,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
         }
     }
 
-    private func storeTransport(agent: Process, port: UInt16, jar: String) async -> Bool {
+    private func storeTransport(agent: UInt64, port: UInt16, jar: String) async -> Bool {
         await withCheckedContinuation { continuation in
             let ticket = OnceResume(continuation)
             queue.async { [weak self] in
@@ -438,7 +436,7 @@ private final class ADBClipboardSession: @unchecked Sendable {
                     ticket.resume(false)
                     return
                 }
-                self.process = agent
+                self.agentHandle = agent
                 self.forwardedPort = port
                 self.remoteJar = jar
                 ticket.resume(true)
@@ -447,8 +445,8 @@ private final class ADBClipboardSession: @unchecked Sendable {
     }
 
     private func cleanupTransport() async {
-        let snapshot: (Process?, UInt16?, String?) = await withCheckedContinuation { continuation in
-            let ticket = OnceResume<(Process?, UInt16?, String?)>(continuation)
+        let snapshot: (UInt64?, UInt16?, String?) = await withCheckedContinuation { continuation in
+            let ticket = OnceResume<(UInt64?, UInt16?, String?)>(continuation)
             queue.async { [weak self] in
                 guard let self else {
                     ticket.resume((nil, nil, nil))
@@ -458,17 +456,17 @@ private final class ADBClipboardSession: @unchecked Sendable {
                 self.connection?.stateUpdateHandler = nil
                 self.connection?.cancel()
                 self.connection = nil
-                let process = self.process
+                let handle = self.agentHandle
                 let port = self.forwardedPort
                 let jar = self.remoteJar
-                self.process = nil
+                self.agentHandle = nil
                 self.forwardedPort = nil
                 self.remoteJar = nil
-                ticket.resume((process, port, jar))
+                ticket.resume((handle, port, jar))
             }
         }
-        if let process = snapshot.0, process.isRunning {
-            process.terminate()
+        if let handle = snapshot.0 {
+            AmirrorCoreBridge.stopBackground(handle)
         }
         if let port = snapshot.1 {
             _ = try? Self.runADB(["forward", "--remove", "tcp:\(port)"], device: device)
@@ -491,7 +489,8 @@ private final class ADBClipboardSession: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             let ticket = OnceResume(continuation)
             queue.async { [weak self] in
-                ticket.resume(self?.process?.isRunning ?? false)
+                let running = self?.agentHandle.map { AmirrorCoreBridge.isBackgroundRunning($0) } ?? false
+                ticket.resume(running)
             }
         }
     }
@@ -506,19 +505,15 @@ private final class ADBClipboardSession: @unchecked Sendable {
     }
 
     private static func runADB(_ arguments: [String], device: MirrorDevice) throws -> (status: Int32, output: String) {
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
-        child.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial] + arguments
-        child.environment = DeviceDiscovery.localADBEnvironment
-        let stdout = Pipe()
-        child.standardInput = FileHandle.nullDevice
-        child.standardOutput = stdout
+        let res = try AmirrorCoreBridge.runAdbSync(
+            adbPath: DeviceDiscovery.adbPath,
+            port: device.port,
+            pinHost: true,
+            arguments: ["-s", device.serial] + arguments,
+            timeout: 15
+        )
         // Warnings stay off stdout. `adb forward` prints only the chosen port there.
-        child.standardError = FileHandle.nullDevice
-        try child.run()
-        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-        child.waitUntilExit()
-        return (child.terminationStatus, String(decoding: outData, as: UTF8.self))
+        return (res.status ?? -1, String(decoding: res.stdout, as: UTF8.self))
     }
 }
 

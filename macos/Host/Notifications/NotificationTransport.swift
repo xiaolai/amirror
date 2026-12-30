@@ -226,60 +226,29 @@ enum NotificationTransport {
         guard device.online else { throw AndroidProviderTrust.ConnectionIssue.disconnected }
         guard (1...65535).contains(device.port) else { throw Failure.unavailable }
         try Task.checkCancellation()
-        return try await Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: DeviceDiscovery.adbPath)
-            var target = ["-H", "127.0.0.1", "-P", String(device.port)]
-            if let transport { target += ["-t", transport] }
-            else if selectSerial { target += ["-s", device.serial] }
-            process.arguments = target + arguments
-            process.environment = DeviceDiscovery.localADBEnvironment
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardError = includeDiagnostics ? output : FileHandle.nullDevice
-
-            var sender: FileHandle?
-            var receiver: FileHandle?
-            if input != nil {
-                var sockets: [Int32] = [-1, -1]
-                guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw Failure.unavailable }
-                let pair = sockets.map { FileHandle(fileDescriptor: $0, closeOnDealloc: true) }
-                var enabled: Int32 = 1
-                guard setsockopt(sockets[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled,
-                                 socklen_t(MemoryLayout<Int32>.size)) == 0 else { throw Failure.unavailable }
-                sender = pair[0]
-                receiver = pair[1]
+        var target: [String] = []
+        if let transport { target += ["-t", transport] }
+        else if selectSerial { target += ["-s", device.serial] }
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: DeviceDiscovery.adbPath,
+            port: device.port,
+            pinHost: true,
+            arguments: target + arguments,
+            stdinData: input,
+            timeout: timeout,
+            maxBytes: 1_048_576 + 1
+        )
+        let data = includeDiagnostics ? res.combined : res.stdout
+        guard data.count <= 1_048_576, !res.stdoutTruncated, !(includeDiagnostics && res.stderrTruncated) else {
+            throw Failure.unavailable
+        }
+        if res.status == AndroidProviderTrust.mismatchExit { throw Failure.installRequired }
+        guard res.succeeded else {
+            if includeDiagnostics, let issue = AndroidProviderTrust.connectionIssue(in: String(decoding: data, as: UTF8.self)) {
+                throw issue
             }
-            process.standardInput = receiver ?? FileHandle.nullDevice
-            try process.run()
-            try? receiver?.close()
-            let deadline = DispatchWorkItem {
-                if process.isRunning { process.terminate() }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-            defer {
-                deadline.cancel()
-                if process.isRunning { process.terminate() }
-            }
-            if let sender, let input {
-                try sender.write(contentsOf: input)
-                shutdown(sender.fileDescriptor, SHUT_WR)
-                try sender.close()
-            }
-            var data = Data()
-            while let chunk = try output.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
-                data.append(chunk)
-                guard data.count <= 1_048_576 else { throw Failure.unavailable }
-            }
-            process.waitUntilExit()
-            if process.terminationStatus == AndroidProviderTrust.mismatchExit { throw Failure.installRequired }
-            guard process.terminationStatus == 0 else {
-                if includeDiagnostics, let issue = AndroidProviderTrust.connectionIssue(in: String(decoding: data, as: UTF8.self)) {
-                    throw issue
-                }
-                throw Failure.unavailable
-            }
-            return data
-        }.value
+            throw Failure.unavailable
+        }
+        return data
     }
 }

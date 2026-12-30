@@ -51,28 +51,17 @@ struct AndroidControls: Sendable {
 
     private func shell(_ command: String) async throws -> String {
         try Task.checkCancellation()
-        return try await Task.detached(priority: .utility) {
-            let p = Process(), pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: adb)
-            p.arguments = ["-H", "127.0.0.1", "-P", String(port), "-s", serial, "shell", "-T", command]
-            // A view module may be loaded into scrcpy; never propagate its loader configuration to adb.
-            var env = ProcessInfo.processInfo.environment
-            for key in env.keys where key.hasPrefix("DYLD_") { env.removeValue(forKey: key) }
-            p.environment = env
-            p.standardInput = FileHandle.nullDevice
-            p.standardOutput = pipe
-            p.standardError = pipe
-            try p.run()
-            let timeout = DispatchWorkItem { if p.isRunning { p.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: timeout)
-            defer { timeout.cancel() }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            guard p.terminationStatus == 0 else {
-                throw Failure(reason: "Android could not complete the command. Check that this device is connected and unlocked.")
-            }
-            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        }.value
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: adb,
+            port: port,
+            pinHost: true,
+            arguments: ["-s", serial, "shell", "-T", command],
+            timeout: 5
+        )
+        guard res.succeeded else {
+            throw Failure(reason: "Android could not complete the command. Check that this device is connected and unlocked.")
+        }
+        return String(decoding: res.combined, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func posture() async throws -> PhonePosture {

@@ -28,54 +28,23 @@ enum PhoneFiles {
         var errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
-    // Cancellation may race with Process.run(). Serialize both so an early stop also
-    // prevents a later launch. The pipes are drained by the worker thread.
-    private final class CommandProcess: @unchecked Sendable {
-        let process = Process()
-        private let lock = NSLock()
-        private var stopped = false
-        func launch() throws {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !stopped else { throw CancellationError() }
-            try process.run()
-        }
-        func stop() {
-            lock.lock()
-            defer { lock.unlock() }
-            stopped = true
-            if process.isRunning { process.terminate() }
-        }
-    }
     private static func command(_ device: MirrorDevice, _ args: [String],
                                 adbPath: String = DeviceDiscovery.adbPath) async throws -> Data {
-        let job = CommandProcess()
-        return try await withTaskCancellationHandler {
-            let result = try await Task.detached(priority: .utility) {
-                let p = job.process
-                p.executableURL = URL(fileURLWithPath: adbPath)
-                p.arguments = ["-H", "127.0.0.1", "-P", String(device.port), "-s", device.serial] + args
-                let pipe = Pipe()
-                p.standardOutput = pipe
-                p.standardError = pipe
-                p.standardInput = FileHandle.nullDevice
-                try job.launch()
-                let timeout = DispatchWorkItem { job.stop() }
-                if args.first != "push" && args.first != "pull" {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 600, execute: timeout)
-                }
-                defer { timeout.cancel() }
-                let result = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                guard p.terminationStatus == 0 else {
-                    let detail = String(decoding: result.suffix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    throw Failure(detail.isEmpty ? "The file transfer was interrupted." : detail)
-                }
-                return result
-            }.value
-            try Task.checkCancellation()
-            return result
-        } onCancel: { job.stop() }
+        try Task.checkCancellation()
+        let timeout: TimeInterval = (args.first == "push" || args.first == "pull") ? 3600 : 600
+        let res = try await AmirrorCoreBridge.runAdb(
+            adbPath: adbPath,
+            port: device.port,
+            pinHost: true,
+            arguments: ["-s", device.serial] + args,
+            timeout: timeout
+        )
+        try Task.checkCancellation()
+        guard res.succeeded else {
+            let detail = String(decoding: res.combined.suffix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure(detail.isEmpty ? "The file transfer was interrupted." : detail)
+        }
+        return res.combined
     }
     // Every shell action first resolves the selected directory within the shared storage root.
     private static func shell(in folder: PhoneFolder, action: String) throws -> [String] {

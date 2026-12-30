@@ -25,6 +25,14 @@ framework="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$sparkle/Sparkle.framework" "$framework"
 cp "$resources/Info.plist" "$bundle/Contents/"
 cp "$resources/send-text.pl" "$bundle/Contents/Resources/"
+# Build universal libamirror_core.dylib (cabi-bytes v1 + amirror_media v1)
+cargo build --release --target aarch64-apple-darwin -p amirror-ffi
+cargo build --release --target x86_64-apple-darwin -p amirror-ffi
+xcrun lipo -create \
+  target/aarch64-apple-darwin/release/libamirror_core.dylib \
+  target/x86_64-apple-darwin/release/libamirror_core.dylib \
+  -output "$bundle/Contents/Frameworks/libamirror_core.dylib"
+install_name_tool -id @rpath/libamirror_core.dylib "$bundle/Contents/Frameworks/libamirror_core.dylib"
 for arch in arm64 x86_64; do
   target="$arch-apple-macos14.0"
   xcrun swiftc -swift-version 6 -O -parse-as-library -target "$target" \
@@ -46,6 +54,7 @@ fi
 codesign --verify --strict "$bundle/Contents/Helpers/adb"
 codesign "${sign_args[@]}" "$bundle/Contents/Helpers/scrcpy-hosted"
 codesign "${sign_args[@]}" "$bundle/Contents/Helpers/scrcpy"
+codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/libamirror_core.dylib"
 
 # Sign the actual files in the versioned framework, from the inside out.
 sparkle_version="$framework/Versions/Current"
