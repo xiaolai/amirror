@@ -77,6 +77,7 @@ public final class AppState {
     var castMirrorWindow: MirrorWindowController?
     var castConnectedDeviceId: String?
     var castBoundSerial: String?
+    var castPendingBindSerial: String?
     var castHandoffKey: String?
     var castHandoffTargetSerial: String?
     var sessionAutosyncEnabled: Set<UInt64> = []
@@ -637,7 +638,7 @@ public final class AppState {
         let matchesCast = replaceExisting && matchesActiveCastDevice(serial: device.serial, hardwareId: hardwareId)
         if matchesCast {
             castHandoffTargetSerial = device.serial
-            stepCastHandoff(event: "adb_begin_probe", adbReady: false, helperLive: true)
+            stepCastHandoff(event: "adb_begin_probe", adbReady: false, helperLive: true, targetSerial: device.serial, hardwareId: hardwareId)
         }
 
         let title = startApp.map { "\(device.displayName) — \($0)" } ?? device.displayName

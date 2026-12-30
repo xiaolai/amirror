@@ -88,6 +88,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var sessionReleased = false
     private var audioWanted = false
     private var hasFiredFirstFrame = false
+    private var manualClipboardGetPending = 0
     private var lastWatchdogOverlay: String?
     private var castDragOrigin: (UInt32, UInt32)?
 
@@ -96,6 +97,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var castControlsActive = false
     public var castScreenLocked = false
     public var clipboardLocallyDisabled = false
+    public var onCastClipboardText: ((String) -> Void)?
     public var directHidKeyMode: Bool = false {
         didSet { videoView.directHidKeyMode = directHidKeyMode }
     }
@@ -226,7 +228,16 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             self?.handleFlagsChanged(event)
         }
         videoView.onTextCommit = { [weak self] text in
-            self?.injectText(text)
+            guard let self else { return }
+            if self.isCastMode {
+                if self.castControlsActive && !self.castScreenLocked {
+                    self.onCastClipboardText?(text)
+                } else {
+                    self.onStatusMessage?("Helper controls are locked (requires JPEG-25fps unlocked mode)")
+                }
+            } else {
+                self.injectText(text)
+            }
         }
         videoView.onFocusLost = { [weak self] in
             self?.releaseAllHeldKeys()
@@ -292,6 +303,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         sessionActive = false
         isSessionConnected = false
         hasFiredFirstFrame = false
+        manualClipboardGetPending = 0
         let shouldRelease = !sessionReleased && sid != 0 && sid != core.sessionId
         if shouldRelease {
             sessionReleased = true
@@ -363,7 +375,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 }
             }
         case .clipboard:
-            if !clipboardLocallyDisabled && !message.isEmpty {
+            let decision = Self.shouldForwardClipboardEvent(
+                clipboardLocallyDisabled: clipboardLocallyDisabled,
+                manualGetPending: manualClipboardGetPending,
+                message: message
+            )
+            if decision.consumedManualGet { manualClipboardGetPending = max(0, manualClipboardGetPending - 1) }
+            if decision.forward {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(message, forType: .string)
@@ -394,6 +412,24 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         case .recordingCorrupt:
             onStatusMessage?("Recording error: \(message)")
         }
+    }
+
+    public nonisolated static func shouldForwardClipboardEvent(
+        clipboardLocallyDisabled: Bool,
+        manualGetPending: Int,
+        message: String
+    ) -> (forward: Bool, consumedManualGet: Bool) {
+        if manualGetPending > 0 {
+            return (forward: !message.isEmpty, consumedManualGet: true)
+        }
+        return (forward: !clipboardLocallyDisabled && !message.isEmpty, consumedManualGet: false)
+    }
+
+    @discardableResult
+    public func requestClipboardGet(copyKey: UInt8 = 0) -> Int32 {
+        let rc = client.getClipboard(sessionId: mirrorSessionId, copyKey: copyKey)
+        if rc == 0 { manualClipboardGetPending += 1 }
+        return rc
     }
 
     private func showOverlay(_ text: String) {

@@ -122,6 +122,11 @@ extension AppState {
             return
         }
         castAdvertiseIP = lanIP
+        if let dev = selectedDevice, dev.online, let adbPath = Self.locateAdbPath() {
+            castPendingBindSerial = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial) ?? dev.serial
+        } else {
+            castPendingBindSerial = nil
+        }
         guard let data = try? client.dispatchJSON([
             "op": "cast_start_listener",
             "advertise_ip": lanIP,
@@ -156,9 +161,14 @@ extension AppState {
         castListenerSessionId = nil
         castConnectedDeviceId = nil
         castBoundSerial = nil
+        castPendingBindSerial = nil
         castHandoffTargetSerial = nil
+        castPairingURL = ""
+        castFingerprintHex = ""
+        castAdvertiseIP = ""
         castListenerPort = 0
         castVideoMode = "Idle"
+        castPairingStatus = "Not listening"
     }
 
     public func matchesActiveCastDevice(serial: String, hardwareId: String? = nil) -> Bool {
@@ -255,13 +265,15 @@ extension AppState {
                 let locked = st["screenLocked"] as? Bool ?? false
                 let reason = st["blockedReason"] as? String ?? ""
                 if !devId.isEmpty {
-                    let expectedTarget = trustedCastDevices.first(where: { $0.deviceId == devId })?.boundAdbDeviceId
-                    guard trustHelperDevice(deviceId: devId, name: devName, boundAdbDeviceId: expectedTarget) else {
+                    let existingTarget = trustedCastDevices.first(where: { $0.deviceId == devId })?.boundAdbDeviceId
+                    let bindTarget = existingTarget ?? castPendingBindSerial
+                    guard trustHelperDevice(deviceId: devId, name: devName, boundAdbDeviceId: bindTarget) else {
                         stopCastListener()
                         return
                     }
                     castConnectedDeviceId = devId
-                    castBoundSerial = expectedTarget
+                    castBoundSerial = bindTarget
+                    castPendingBindSerial = nil
                 }
                 castMirrorWindow?.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 castMirrorWindow?.window?.title = devName
@@ -325,6 +337,9 @@ extension AppState {
         controller.enterCastMode(title: "Android Helper Cast")
         controller.onStatusMessage = { [weak self] msg in
             self?.statusMessage = msg
+        }
+        controller.onCastClipboardText = { [weak self] text in
+            self?.sendCastClipboardText(text)
         }
         controller.onCastGesture = { [weak self] action, x0, y0, x1, y1 in
             self?.sendCastGesture(castSessionId: castSessionId, action: action, x0: x0, y0: y0, x1: x1, y1: y1)

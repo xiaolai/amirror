@@ -294,7 +294,8 @@ extension AppState {
         serial: String,
         folder: String,
         remoteName: String,
-        destinationURL: URL
+        destinationURL: URL,
+        timeoutSeconds: TimeInterval = 300
     ) throws {
         ActiveTransferGuard.shared.beginPromiseDownload()
         defer { ActiveTransferGuard.shared.endPromiseDownload() }
@@ -327,16 +328,19 @@ extension AppState {
             )
         }
         ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true)
+        var timedOut = false
         defer {
-            if let sData = try? client.dispatchJSON(["op": "files_queue_status"]),
-               let sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any] {
+            if timedOut {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(false)
+            } else if let sData = try? client.dispatchJSON(["op": "files_queue_status"]),
+                      let sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any] {
                 ActiveTransferGuard.shared.setWorkerQuitLocked(sObj["quit_locked"] as? Bool ?? false)
             } else {
                 ActiveTransferGuard.shared.setWorkerQuitLocked(false)
             }
         }
 
-        let deadline = Date().addingTimeInterval(300)
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             let sData = try client.dispatchJSON(["op": "files_queue_status", "id": jobId])
             if let sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any] {
@@ -367,6 +371,8 @@ extension AppState {
             Thread.sleep(forTimeInterval: 0.1)
         }
         _ = try? client.dispatchJSON(["op": "files_queue_cancel", "id": jobId])
+        timedOut = true
+        ActiveTransferGuard.shared.setWorkerQuitLocked(false)
         throw NSError(
             domain: "local.adbmirror.files",
             code: -4,

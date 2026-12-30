@@ -200,15 +200,29 @@ extension AppState {
     }
 
     public func applyClipboardPrivacyToAllMirrors() {
-        var needsReconnect = false
-        for sid in mirrorWindows.keys {
+        var reconnectTargets: [(serial: String, displayId: Int)] = []
+        var closeOnlySerials: [String] = []
+        for (sid, win) in mirrorWindows {
             applyClipboardPrivacy(to: sid)
-            if clipboardSyncMode == "off" && sessionAutosyncEnabled.contains(sid) {
-                needsReconnect = true
+            if clipboardSyncMode == "off" && !win.isCastMode && sessionAutosyncEnabled.contains(sid) {
+                sessionAutosyncEnabled.remove(sid)
+                if devices.contains(where: { $0.serial == win.deviceSerial && $0.online }) {
+                    reconnectTargets.append((serial: win.deviceSerial, displayId: win.currentDisplayId))
+                } else {
+                    closeOnlySerials.append(win.deviceSerial)
+                }
             }
         }
-        if needsReconnect {
-            clipboardStatusMessage = "Clipboard off locally — reconnect active mirror to stop on-device scrcpy autosync."
+        for target in reconnectTargets {
+            if let dev = devices.first(where: { $0.serial == target.serial && $0.online }) {
+                startMirroring(dev, resolvedDisplayId: target.displayId)
+            }
+        }
+        for serial in closeOnlySerials {
+            closeExistingMirrors(forSerial: serial)
+        }
+        if !reconnectTargets.isEmpty || !closeOnlySerials.isEmpty {
+            clipboardStatusMessage = "Reconnecting active mirror with clipboard sync disabled."
             statusMessage = clipboardStatusMessage
         }
     }

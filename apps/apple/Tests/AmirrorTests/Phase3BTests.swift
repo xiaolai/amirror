@@ -202,6 +202,69 @@ final class Phase3BTests: XCTestCase {
     }
 
     @MainActor
+    func testCtoCloseoutSixItemsGuardsAndCopy() throws {
+        // Item 1: Cast Send Text gate + honest dialog copy
+        XCTAssertFalse(AppState.canSendCastText(controlsActive: false, screenLocked: false))
+        XCTAssertFalse(AppState.canSendCastText(controlsActive: true, screenLocked: true))
+        XCTAssertTrue(AppState.canSendCastText(controlsActive: true, screenLocked: false))
+        XCTAssertEqual(
+            AppState.sendTextDialogMessage(isCastMode: true, hasActiveWindow: true),
+            "Replaces phone clipboard (Helper Cast does not inject or restore prior clipboard)."
+        )
+
+        // Item 2: Switching clipboard sync to off removes autosync state & builds clipboard_autosync=false
+        let suite = "local.adbmirror.cto.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(coreClient: nil, defaults: defaults)
+        state.clipboardSyncMode = "off"
+        let offCfg = try state.buildSessionConfigJSON(adbPath: "/usr/bin/adb", serial: "S1", serverJarPath: "/tmp/s", clipboardAgentAvailable: true)
+        let offObj = try XCTUnwrap(JSONSerialization.jsonObject(with: offCfg) as? [String: Any])
+        XCTAssertEqual(offObj["clipboard_autosync"] as? Bool, false)
+
+        // Item 3: Stop listener clears pairing code / fingerprint / status
+        state.castPairingURL = "amirror://pair?v=1"
+        state.castFingerprintHex = "deadbeef"
+        state.castAdvertiseIP = "192.0.2.10"
+        state.castPendingBindSerial = "HW_A"
+        state.stopCastListener()
+        XCTAssertEqual(state.castPairingURL, "")
+        XCTAssertEqual(state.castFingerprintHex, "")
+        XCTAssertEqual(state.castAdvertiseIP, "")
+        XCTAssertNil(state.castPendingBindSerial)
+        XCTAssertEqual(state.castPairingStatus, "Not listening")
+
+        // Item 4: Manual Get Clipboard Content replies stay allowed even when autosync is disabled
+        let manual = MirrorWindowController.shouldForwardClipboardEvent(
+            clipboardLocallyDisabled: true, manualGetPending: 1, message: "manual text"
+        )
+        XCTAssertTrue(manual.forward)
+        XCTAssertTrue(manual.consumedManualGet)
+        let unsolicited = MirrorWindowController.shouldForwardClipboardEvent(
+            clipboardLocallyDisabled: true, manualGetPending: 0, message: "secret"
+        )
+        XCTAssertFalse(unsolicited.forward)
+        XCTAssertFalse(unsolicited.consumedManualGet)
+
+        // Item 5: Poll generation gate drops stale/revoked/paused polls
+        XCTAssertFalse(NotificationBridgeClient.shouldAcceptPollResult(
+            expectedGeneration: 1, currentGeneration: 2, notificationsEnabled: true, hasOpenMirror: false
+        ))
+        XCTAssertFalse(NotificationBridgeClient.shouldAcceptPollResult(
+            expectedGeneration: 2, currentGeneration: 2, notificationsEnabled: false, hasOpenMirror: false
+        ))
+        XCTAssertTrue(NotificationBridgeClient.shouldAcceptPollResult(
+            expectedGeneration: 2, currentGeneration: 2, notificationsEnabled: true, hasOpenMirror: false
+        ))
+
+        // Item 6: Timeout clears quit-lock guard so Cmd+Q is never permanently blocked
+        ActiveTransferGuard.shared.setWorkerQuitLocked(true)
+        XCTAssertTrue(ActiveTransferGuard.shared.hasActiveTransfers)
+        ActiveTransferGuard.shared.setWorkerQuitLocked(false)
+        XCTAssertFalse(ActiveTransferGuard.shared.hasActiveTransfers)
+    }
+
+    @MainActor
     func testUpdateManagerCaskroomCheckAndHonestLocalBuildStatus() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("amirror-upd-\(UUID().uuidString)")
@@ -297,5 +360,21 @@ final class Phase3BTests: XCTestCase {
         ])
         let clipObj = try XCTUnwrap(JSONSerialization.jsonObject(with: clipData) as? [String: Any])
         XCTAssertEqual(clipObj["allowed"] as? Bool, false)
+
+        // Item 6 live check: timed-out Finder pull clears quit-lock guard cleanly.
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("amirror-to-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+        let slowAdb = tmp.appendingPathComponent("slow-adb.sh")
+        try Data("#!/bin/sh\nsleep 3\n".utf8).write(to: slowAdb)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowAdb.path)
+        XCTAssertThrowsError(try AppState.performFilePromisePull(
+            client: client, adbPath: slowAdb.path, serial: "SLOW1",
+            folder: "Download", remoteName: "big.bin",
+            destinationURL: tmp.appendingPathComponent("big.bin"),
+            timeoutSeconds: 0.25
+        ))
+        XCTAssertFalse(ActiveTransferGuard.shared.hasActiveTransfers)
     }
 }

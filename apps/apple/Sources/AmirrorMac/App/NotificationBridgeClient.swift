@@ -41,6 +41,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
 
     private weak var state: AppState?
     private var pollTask: Task<Void, Never>?
+    private var pollGeneration: UInt64 = 0
     private var sessionId: String = UUID().uuidString.lowercased()
     private var cachedCatalog: [String: NotificationCatalogSnapshot] = [:]
     private var deliveredTokens: [String: PendingTokenInfo] = [:]
@@ -113,6 +114,12 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             state.notificationStatusSummary = "Notification companion APK not bundled in this build"
             return
         }
+        if let serial = state.selectedDevice?.serial,
+           Self.loadAllowedApps(defaults: state.defaults, deviceKey: serial).isEmpty {
+            stopPolling(sendPause: true)
+            state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."
+            return
+        }
         startPollingIfNeeded()
     }
 
@@ -129,7 +136,17 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         }
     }
 
+    public nonisolated static func shouldAcceptPollResult(
+        expectedGeneration: UInt64,
+        currentGeneration: UInt64,
+        notificationsEnabled: Bool,
+        hasOpenMirror: Bool
+    ) -> Bool {
+        expectedGeneration == currentGeneration && notificationsEnabled && !hasOpenMirror
+    }
+
     public func stopPolling(sendPause: Bool) {
+        pollGeneration &+= 1
         pollTask?.cancel()
         pollTask = nil
         leaseGrantedAtSecs = nil
@@ -269,9 +286,11 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         let existingCatalog = cachedCatalog[dev.serial]
         let savedAllowedApps = Self.loadAllowedApps(defaults: state.defaults, deviceKey: dev.serial)
         guard !savedAllowedApps.isEmpty else {
+            stopPolling(sendPause: true)
             state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."
             return
         }
+        let expectedGen = pollGeneration
 
         let outcome: Result<(NotificationCatalogSnapshot, [PolledNotificationEvent]), AmirrorMessageError> = await Task.detached {
             let hw = AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
@@ -344,6 +363,15 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             return .success((catalog, events))
         }.value
 
+        guard Self.shouldAcceptPollResult(
+            expectedGeneration: expectedGen,
+            currentGeneration: pollGeneration,
+            notificationsEnabled: state.notificationsEnabled,
+            hasOpenMirror: state.hasOpenMirrorWindow
+        ) else {
+            return
+        }
+
         switch outcome {
         case let .success((catalog, events)):
             cachedCatalog[dev.serial] = catalog
@@ -351,6 +379,14 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             let hw = await Task.detached {
                 AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
             }.value
+            guard Self.shouldAcceptPollResult(
+                expectedGeneration: expectedGen,
+                currentGeneration: pollGeneration,
+                notificationsEnabled: state.notificationsEnabled,
+                hasOpenMirror: state.hasOpenMirrorWindow
+            ) else {
+                return
+            }
             for ev in events {
                 let canReply = ev.reply && repliesEnabled
                 let issuedAt = Self.nowEpochSecs()

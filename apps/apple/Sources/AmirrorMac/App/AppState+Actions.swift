@@ -101,11 +101,25 @@ extension AppState {
         }
     }
 
+    public static func canSendCastText(controlsActive: Bool, screenLocked: Bool) -> Bool {
+        controlsActive && !screenLocked
+    }
+
+    public static func sendTextDialogMessage(isCastMode: Bool, hasActiveWindow: Bool) -> String {
+        if isCastMode {
+            return "Replaces phone clipboard (Helper Cast does not inject or restore prior clipboard)."
+        }
+        return hasActiveWindow
+            ? "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
+            : "Sends text via a transient scrcpy control connection."
+    }
+
     func promptSendText() {
         let focused = focusedMirrorWindow.map {
             (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
         }
-        let openList = mirrorWindows.values.map {
+        // Exclude Helper Cast windows from Hub-key clipboard-preserving text-injection reuse.
+        let openList = mirrorWindows.values.filter { !$0.isCastMode }.map {
             (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
         }
         let target = Self.resolveSendTextTarget(
@@ -122,6 +136,10 @@ extension AppState {
                 statusMessage = "Focused mirror window is not connected"
                 return
             }
+            if win.isCastMode && !Self.canSendCastText(controlsActive: win.castControlsActive, screenLocked: win.castScreenLocked) {
+                statusMessage = "Helper controls are locked (requires JPEG-25fps unlocked mode)"
+                return
+            }
             activeWindow = win
         case .hubTransient:
             activeWindow = nil
@@ -131,9 +149,10 @@ extension AppState {
         }
         let alert = NSAlert()
         alert.messageText = "Send Text to Device"
-        alert.informativeText = activeWindow != nil
-            ? "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
-            : "Sends text via a transient scrcpy control connection."
+        alert.informativeText = Self.sendTextDialogMessage(
+            isCastMode: activeWindow?.isCastMode == true,
+            hasActiveWindow: activeWindow != nil
+        )
         alert.addButton(withTitle: "Send")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: AppleDesignTokens.menuBarPanelWidth, height: AppleDesignTokens.controlHeight))
@@ -144,6 +163,10 @@ extension AppState {
         guard !text.isEmpty else { return }
         if let activeWindow {
             if activeWindow.isCastMode {
+                guard Self.canSendCastText(controlsActive: activeWindow.castControlsActive, screenLocked: activeWindow.castScreenLocked) else {
+                    statusMessage = "Helper controls are locked (requires JPEG-25fps unlocked mode)"
+                    return
+                }
                 sendCastClipboardText(text)
             } else {
                 activeWindow.injectText(text)
@@ -217,7 +240,7 @@ extension AppState {
         case .screenshot: captureScreenshot()
         case .sendText: promptSendText()
         case .getClipboard:
-            if let win = targetMirror { _ = coreClient?.getClipboard(sessionId: win.mirrorSessionId) }
+            if let win = targetMirror, !win.isCastMode { _ = win.requestClipboardGet() }
         }
     }
 }
