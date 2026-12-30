@@ -355,13 +355,26 @@ final class AmirrorMacTests: XCTestCase {
         let genericCpp = AppState.friendlyDeviceScanMessage(
             "12-30 18:34:39.721 70197 11404095 E adb : transport.cpp:42 internal failure"
         )
-        XCTAssertEqual(genericCpp, "Could not scan Android devices. Click Refresh to try again.")
+        XCTAssertEqual(genericCpp, "Device scan failed. Check USB debugging or restart ADB, then click Refresh.")
         XCTAssertFalse(genericCpp.contains("transport.cpp"))
 
-        let plainError = AppState.friendlyDeviceScanError(
-            NSError(domain: "local.adbmirror.adb", code: 1, userInfo: [NSLocalizedDescriptionKey: "timed out"])
+        let serverVersionMsg = AppState.friendlyDeviceScanMessage("adb: failed to check server version")
+        XCTAssertEqual(
+            serverVersionMsg,
+            "ADB daemon is not running. Connect an Android device via USB or run 'adb start-server', then click Refresh."
         )
-        XCTAssertEqual(plainError, "Could not scan Android devices: timed out")
+
+        let protocolFaultMsg = AppState.friendlyDeviceScanMessage("error: protocol fault (couldn't read status)")
+        XCTAssertEqual(
+            protocolFaultMsg,
+            "ADB daemon is not running. Connect an Android device via USB or run 'adb start-server', then click Refresh."
+        )
+
+        let plainError = AppState.friendlyDeviceScanError(
+            NSError(domain: "local.adbmirror.adb", code: 1, userInfo: [NSLocalizedDescriptionKey: "raw stderr secret /tmp/x"])
+        )
+        XCTAssertEqual(plainError, "Device scan failed. Check USB debugging or restart ADB, then click Refresh.")
+        XCTAssertFalse(plainError.contains("/tmp/x"))
     }
 
     func testLiveCoreLibraryLoadsWhenConfigured() throws {
