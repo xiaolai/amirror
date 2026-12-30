@@ -521,6 +521,25 @@ mod tests {
     }
 
     fn write_fake_adb(dir: &Path, sdcard: &Path) -> PathBuf {
+        // Shim Android toybox `mv -nT` so the fake-adb shell test runs identically on macOS BSD mv.
+        let shim_dir = dir.join("android-bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let mv_shim = shim_dir.join("mv");
+        std::fs::write(
+            &mv_shim,
+            r#"#!/bin/sh
+if [ "$1" = "-nT" ] && [ $# -eq 3 ]; then
+  [ ! -e "$3" ] && [ ! -L "$3" ] || { echo 'destination exists' >&2; exit 1; }
+  exec "$REAL_MV" -n "$2" "$3"
+fi
+exec "$REAL_MV" "$@"
+"#,
+        )
+        .unwrap();
+        let mut mv_perms = std::fs::metadata(&mv_shim).unwrap().permissions();
+        mv_perms.set_mode(0o755);
+        std::fs::set_permissions(&mv_shim, mv_perms).unwrap();
+
         let p = dir.join("fake-adb.sh");
         let script = format!(
             r#"#!/bin/sh
@@ -535,6 +554,10 @@ cmd="$1"; shift
 case "$cmd" in
   shell)
     [ "$1" = "-T" ] && shift
+    REAL_MV=$(command -v mv)
+    export REAL_MV
+    PATH="{shim_dir}:$PATH"
+    export PATH
     body=$(printf '%s' "$1" | sed "s|/sdcard|{sdcard}|g")
     sh -c "$body"
     ;;
@@ -552,6 +575,7 @@ case "$cmd" in
   *) exit 1 ;;
 esac
 "#,
+            shim_dir = shim_dir.display(),
             sdcard = sdcard.display()
         );
         std::fs::write(&p, script).unwrap();
