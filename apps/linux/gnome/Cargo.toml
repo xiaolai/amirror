@@ -1,0 +1,17 @@
+[package]
+name = "amirror-gnome"
+version = "2.0.0-alpha.0"
+edition = "2021"
+license = "ISC"
+publish = false
+
+[[bin]]
+name = "amirror-gtk"
+path = "src/main.rs"
+
+[dependencies]
+gtk4 = { version = "0.9.7", features = ["v4_14"] }
+libadwaita = { version = "0.7.2", features = ["v1_5"] }
+serde_json = "1"
+
+[workspace]

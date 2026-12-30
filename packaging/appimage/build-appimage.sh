@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# AppDir recipe template for aMirror v2 Linux AppImage.
+# Stages zero-toolkit `amirror`, `libamirror_core.so`, and whichever shell binaries are built.
+
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+STAGE_DIR="${1:-${REPO_ROOT}/build/AppDir}"
+OUT_APPIMAGE="${2:-${REPO_ROOT}/build/amirror-x86_64.AppImage}"
+
+rm -rf "${STAGE_DIR}"
+mkdir -p \
+  "${STAGE_DIR}/usr/bin" \
+  "${STAGE_DIR}/usr/lib" \
+  "${STAGE_DIR}/usr/share/applications" \
+  "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps"
+
+install -Dm755 "${REPO_ROOT}/packaging/appimage/AppRun" "${STAGE_DIR}/AppRun"
+install -Dm644 "${REPO_ROOT}/packaging/appimage/app.amirror.desktop" "${STAGE_DIR}/app.amirror.desktop"
+install -Dm644 "${REPO_ROOT}/packaging/appimage/app.amirror.desktop" "${STAGE_DIR}/usr/share/applications/app.amirror.desktop"
+install -Dm644 "${REPO_ROOT}/apps/linux/gnome/data/app.amirror.svg" "${STAGE_DIR}/app.amirror.svg"
+install -Dm644 "${REPO_ROOT}/apps/linux/gnome/data/app.amirror.svg" "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps/app.amirror.svg"
+
+[[ -f "${REPO_ROOT}/target/release/libamirror_core.so" ]] || {
+  echo "Missing target/release/libamirror_core.so — run verify-linux-gnome.sh or verify-linux-kde.sh first." >&2
+  exit 1
+}
+install -Dm755 "${REPO_ROOT}/target/release/libamirror_core.so" "${STAGE_DIR}/usr/lib/libamirror_core.so"
+
+[[ -f "${REPO_ROOT}/apps/linux/launcher/target/release/amirror" ]] || {
+  echo "Missing apps/linux/launcher/target/release/amirror" >&2
+  exit 1
+}
+install -Dm755 "${REPO_ROOT}/apps/linux/launcher/target/release/amirror" "${STAGE_DIR}/usr/bin/amirror"
+
+staged_shells=0
+if [[ -f "${REPO_ROOT}/apps/linux/gnome/target/release/amirror-gtk" ]]; then
+  install -Dm755 "${REPO_ROOT}/apps/linux/gnome/target/release/amirror-gtk" "${STAGE_DIR}/usr/bin/amirror-gtk"
+  staged_shells=$((staged_shells + 1))
+fi
+if [[ -f "${REPO_ROOT}/apps/linux/kde/build/amirror-qt" ]]; then
+  install -Dm755 "${REPO_ROOT}/apps/linux/kde/build/amirror-qt" "${STAGE_DIR}/usr/bin/amirror-qt"
+  staged_shells=$((staged_shells + 1))
+fi
+
+if [[ "${staged_shells}" -eq 0 ]]; then
+  echo "No Linux shell binaries (amirror-gtk / amirror-qt) found to stage." >&2
+  exit 1
+fi
+
+echo "Staged AppDir at ${STAGE_DIR} (${staged_shells} shell(s))."
+if command -v appimagetool >/dev/null 2>&1; then
+  ARCH=x86_64 appimagetool "${STAGE_DIR}" "${OUT_APPIMAGE}"
+  echo "Built ${OUT_APPIMAGE}"
+else
+  echo "appimagetool not installed; AppDir ready for packaging."
+fi

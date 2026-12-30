@@ -1,0 +1,61 @@
+//! Entry point for `amirror-gtk` (GNOME GTK 4 / Libadwaita 1.5+ shell).
+
+mod core_ffi;
+mod model;
+mod portal;
+mod settings_dialog;
+#[cfg(test)]
+mod tests;
+mod ui;
+mod video_surface;
+
+use core_ffi::CoreKernel;
+use gtk4 as gtk;
+use gtk::prelude::*;
+use libadwaita as adw;
+use model::LaunchOptions;
+use std::rc::Rc;
+
+const SPINA_TOKENS_CSS: &str = include_str!("../../generated/spina-tokens.generated.css");
+const APP_STYLE_CSS: &str = include_str!("../data/style.css");
+
+fn load_stylesheets() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+
+    let tokens_provider = gtk::CssProvider::new();
+    tokens_provider.load_from_string(SPINA_TOKENS_CSS);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &tokens_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let app_provider = gtk::CssProvider::new();
+    app_provider.load_from_string(APP_STYLE_CSS);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &app_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
+}
+
+fn main() -> gtk::glib::ExitCode {
+    let opts = LaunchOptions::parse(std::env::args().skip(1));
+    let kernel = CoreKernel::open().ok().map(Rc::new);
+
+    let app = adw::Application::builder()
+        .application_id("app.amirror.desktop")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    let opts_for_activate = opts.clone();
+    app.connect_activate(move |app| {
+        load_stylesheets();
+        ui::build_main_window(app, &opts_for_activate, kernel.clone());
+    });
+
+    // Pass empty argv to GTK so custom CLI flags (--demo, --settings, etc.) are parsed cleanly above.
+    app.run_with_args::<&str>(&[])
+}

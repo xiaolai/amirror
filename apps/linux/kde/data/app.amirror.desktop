@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=amirror
+GenericName=Android Screen Mirror
+Comment=Low-latency Android screen mirroring and clipboard sync (KDE Plasma)
+Exec=amirror-qt %U
+Icon=app.amirror
+Terminal=false
+Categories=Utility;Network;RemoteAccess;
+StartupNotify=true
+StartupWMClass=app.amirror.desktop
