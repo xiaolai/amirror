@@ -1,0 +1,126 @@
+{
+  "target": "amirror_p1",
+  "crate": "amirror_p1",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 13,
+  "ensures_clauses": 134,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_sha256": "b73069a8cdac6dee1a3f8382d6bbe111224238424c80a47dc3c4f04e67c7cb2e",
+  "oracle_completed_at": "2026-12-30T02:18:39.153362Z",
+  "vectors_frozen_at": "2026-12-30T02:18:54.786630Z",
+  "oracle_scenarios_total": 108,
+  "oracle_scenarios_passed": 108,
+  "oracle_traces_total": 4,
+  "oracle_traces_passed": 4,
+  "binary_sha256": "1732290a20e27e5ef21b138be73b46f85d8da5d811fde0c49ec94823cc69bd46",
+  "vectors_sha256": "7cf52660b1b656a0c459102f2eccdd6c8dce0cfebe13faa7def16a60f6d4fed3",
+  "vector_count": 260,
+  "inputs": {
+    "BUILD.bazel": "e66becafff5d3893217bb387954f4bf559067f7cf67384ef4275366e6b4fb365",
+    "src/main.rt": "012d5a7114cfb0266643c90c2201b0b8fad3fc6062f44862352fd40a452a520c",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_track_drop_epoch_suppression",
+      "invariant": "AMIRROR_TRACK_EPOCH_SUPPRESS",
+      "fn": "track_next_suppress",
+      "old": "if (0 < prev_device_count) & (frame_device_count == 0) {\n            1",
+      "new": "if (0 < prev_device_count) & (frame_device_count == 0) {\n            0",
+      "title": "Collapse from non-empty snapshot fails to suppress auto-mirror",
+      "caught_by_antt": true,
+      "diagnostic": "error: `track_next_suppress` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_track_allow_auto_mirror_while_suppressed",
+      "invariant": "AMIRROR_TRACK_EPOCH_SUPPRESS",
+      "fn": "track_allow_auto_mirror",
+      "old": "    } else if prev_suppress != 0 {\n        0",
+      "new": "    } else if prev_suppress != 0 {\n        1",
+      "title": "Auto-mirror fires during post-restart baseline suppression",
+      "caught_by_antt": true,
+      "diagnostic": "error: `track_allow_auto_mirror` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_dedup_drop_active_wifi_for_usb",
+      "invariant": "AMIRROR_DEDUP_ACTIVE_PROTECT",
+      "fn": "dedup_select_transport",
+      "old": "    } else if (a_active_mirror == 1) & (b_active_mirror != 1) {\n        1",
+      "new": "    } else if (a_active_mirror == 1) & (b_active_mirror != 1) {\n        2",
+      "title": "Active Wi-Fi mirror dropped when idle USB plugs in",
+      "caught_by_antt": true,
+      "diagnostic": "error: `dedup_select_transport` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_route_accept_vpn_tun",
+      "invariant": "AMIRROR_ROUTE_WLAN_ONLY",
+      "fn": "route_select_pair",
+      "old": "    if (iface_a == 1) & (ip_a == 1) {\n        1",
+      "new": "    if ((iface_a == 1) | (iface_a == 2)) & (ip_a == 1) {\n        1",
+      "title": "VPN tun* route accepted ahead of wlan*",
+      "caught_by_antt": true,
+      "diagnostic": "error: `route_select_pair` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_reverse_drop_am_prefix",
+      "invariant": "AMIRROR_REVERSE_SCID_SCOPED",
+      "fn": "reverse_cleanup_decision",
+      "old": "    } else if has_am_prefix != 1 {\n        1",
+      "new": "    } else if has_am_prefix != 1 {\n        5",
+      "title": "External CLI scrcpy tunnel deleted without am_ prefix check",
+      "caught_by_antt": true,
+      "diagnostic": "error: `reverse_cleanup_decision` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_reverse_delete_live_tunnel",
+      "invariant": "AMIRROR_REVERSE_SCID_SCOPED",
+      "fn": "reverse_cleanup_decision",
+      "old": "    } else if in_live_scids != 0 {\n        4",
+      "new": "    } else if in_live_scids != 0 {\n        5",
+      "title": "Active aMirror reverse tunnel deleted during sweep",
+      "caught_by_antt": true,
+      "diagnostic": "error: `reverse_cleanup_decision` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_zoom_drop_180pt_floor",
+      "invariant": "AMIRROR_ZOOM_MIN_SHORT_180",
+      "fn": "zoom_effective_short_floor",
+      "old": "let floor = if toolbar_min_short < 180 { 180 } else { toolbar_min_short };",
+      "new": "let floor = if toolbar_min_short < 120 { 120 } else { toolbar_min_short };",
+      "title": "Minimum short-side floor drops below 180pt",
+      "caught_by_antt": true,
+      "diagnostic": "error: `zoom_effective_short_floor` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_zoom_drop_16pt_delta",
+      "invariant": "AMIRROR_ZOOM_MIN_DELTA_16",
+      "fn": "zoom_step_accepted",
+      "old": "        } else if (16 <= candidate_long - current_long) | (candidate_long == max_long) {",
+      "new": "        } else if (8 <= candidate_long - current_long) | (candidate_long == max_long) {",
+      "title": "Zoom-in step delta lowered below 16pt",
+      "caught_by_antt": true,
+      "diagnostic": "error: `zoom_step_accepted` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_zoom_drop_visible_height_clamp",
+      "invariant": "AMIRROR_ZOOM_VISIBLE_HEIGHT_CLAMP",
+      "fn": "zoom_clamp_content_height",
+      "old": "        if avail_h < proposed_h {\n            avail_h\n        } else {",
+      "new": "        if avail_h < proposed_h {\n            proposed_h\n        } else {",
+      "title": "Portrait rotation drops visibleFrame height clamp",
+      "caught_by_antt": true,
+      "diagnostic": "error: `zoom_clamp_content_height` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_fold_parity_allow_zero_avail",
+      "invariant": "AMIRROR_FOLD_PARITY_BOUNDS",
+      "fn": "fold_parity_width",
+      "old": "        if clamped < 1 {\n            1",
+      "new": "        if clamped < 1 {\n            0",
+      "title": "Valid fold parity geometry silently returns 0 (None)",
+      "caught_by_antt": true,
+      "diagnostic": "error: `fold_parity_width` has goals that its tactic doesn't prove"
+    }
+  ]
+}

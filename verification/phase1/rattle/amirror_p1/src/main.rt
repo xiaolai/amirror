@@ -1,0 +1,624 @@
+// aMirror v2 Phase 1 Core Deterministic Contracts (Task #3696, T2_FORMAL)
+//
+// 1. ADB track-devices -l 4-hex framing & adb_server_epoch suppression FSM
+//    Status codes: 0 = INCOMPLETE, 1 = VALID_FRAME, 2 = INVALID_HEX, 3 = RESTART_EOF
+// 2. ro.serialno USB+Wi-Fi deduplication & wlan* RFC1918 route selection
+//    Dedup codes:  0 = KEEP_BOTH, 1 = SELECT_A, 2 = SELECT_B, 3 = SELECT_NONE
+//    Iface codes:  0 = OTHER, 1 = WLAN, 2 = TUN_VPN, 3 = RMNET_CELL, 4 = AP_HOTSPOT, 5 = LOOPBACK
+//    IP codes:     0 = INVALID, 1 = RFC1918_PRIVATE, 2 = LOOPBACK, 3 = LINK_LOCAL,
+//                  4 = CGNAT, 5 = PUBLIC, 6 = MULTICAST_OR_BROADCAST
+//    Route codes:  0 = REJECT_BOTH, 1 = SELECT_A, 2 = SELECT_B
+// 3. SCID-scoped reverse tunnel ownership (localabstract:scrcpy_am_<scid>)
+//    Decision:     0 = KEEP_NON_SCRCPY, 1 = KEEP_EXTERNAL_SCRCPY, 2 = KEEP_MALFORMED,
+//                  3 = KEEP_OTHER_DEVICE, 4 = KEEP_LIVE_OWN, 5 = DELETE_STALE_OWN
+// 4. MirrorWindowZoom (9 steps in permille, 180pt short floor, 16pt delta, visibleFrame clamp)
+//    + FoldMirrorGeometry physical-inch parity width clamping
+
+// ---------------------------------------------------------------------------
+// Contract 1: track_frame_and_epoch
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn track_frame_status(
+    buf_len: u64,
+    header_valid: u64,
+    payload_len: u64,
+    eof_or_restart: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { ¬ (eof_or_restart ≡ 0) → result ≡ 3 }
+    ensures { (eof_or_restart ≡ 0) × (buf_len < 4) → result ≡ 0 }
+    ensures { (eof_or_restart ≡ 0) × (4 ≤ buf_len) × (¬ (header_valid ≡ 1)) → result ≡ 2 }
+    ensures { (eof_or_restart ≡ 0) × (4 ≤ buf_len) × (header_valid ≡ 1) × (65535 < payload_len) → result ≡ 2 }
+    ensures { (eof_or_restart ≡ 0) × (4 ≤ buf_len) × (header_valid ≡ 1) × (payload_len ≤ 65535) × (buf_len - 4 < payload_len) → result ≡ 0 }
+    ensures { (eof_or_restart ≡ 0) × (4 ≤ buf_len) × (header_valid ≡ 1) × (payload_len ≤ 65535) × (payload_len ≤ buf_len - 4) → result ≡ 1 }
+    ensures { result ≡ 1 → (eof_or_restart ≡ 0) × (4 ≤ buf_len) × (header_valid ≡ 1) × (payload_len ≤ 65535) × (payload_len ≤ buf_len - 4) }
+{
+    if eof_or_restart != 0 {
+        3
+    } else if buf_len < 4 {
+        0
+    } else if header_valid != 1 {
+        2
+    } else if 65535 < payload_len {
+        2
+    } else if buf_len - 4 < payload_len {
+        0
+    } else {
+        1
+    }
+}
+
+#[total]
+pub fn track_next_epoch(
+    status: u64,
+    prev_device_count: u64,
+    frame_device_count: u64,
+    epoch: u64
+) -> u64
+    ensures { status ≡ 0 → result ≡ epoch }
+    ensures { (status ≡ 1) × (prev_device_count ≡ 0) → result ≡ epoch }
+    ensures { (status ≡ 1) × (0 < frame_device_count) → result ≡ epoch }
+    ensures { (status ≡ 1) × (0 < prev_device_count) × (frame_device_count ≡ 0) × (epoch < 4294967295) → result ≡ epoch + 1 }
+    ensures { (status ≡ 1) × (0 < prev_device_count) × (frame_device_count ≡ 0) × (4294967295 ≤ epoch) → result ≡ epoch }
+    ensures { (2 ≤ status) × (epoch < 4294967295) → result ≡ epoch + 1 }
+    ensures { (2 ≤ status) × (4294967295 ≤ epoch) → result ≡ epoch }
+    ensures { epoch ≤ result }
+{
+    if status == 0 {
+        epoch
+    } else if status == 1 {
+        if (0 < prev_device_count) & (frame_device_count == 0) {
+            if epoch < 4294967295 {
+                epoch + 1
+            } else {
+                epoch
+            }
+        } else {
+            epoch
+        }
+    } else {
+        if epoch < 4294967295 {
+            epoch + 1
+        } else {
+            epoch
+        }
+    }
+}
+
+#[total]
+pub fn track_next_suppress(
+    status: u64,
+    prev_device_count: u64,
+    frame_device_count: u64,
+    prev_suppress: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { 2 ≤ status → result ≡ 1 }
+    ensures { (status ≡ 1) × (0 < prev_device_count) × (frame_device_count ≡ 0) → result ≡ 1 }
+    ensures { (status ≡ 1) × (¬ (prev_suppress ≡ 0)) × (frame_device_count ≡ 0) → result ≡ 1 }
+    ensures { (status ≡ 1) × (prev_device_count ≡ 0) × (¬ (prev_suppress ≡ 0)) × (0 < frame_device_count) → result ≡ 0 }
+    ensures { (status ≡ 1) × (prev_suppress ≡ 0) × (0 < frame_device_count) → result ≡ 0 }
+    ensures { (status ≡ 1) × (prev_device_count ≡ 0) × (frame_device_count ≡ 0) × (prev_suppress ≡ 0) → result ≡ 0 }
+    ensures { (status ≡ 0) × (prev_suppress ≡ 0) → result ≡ 0 }
+    ensures { (status ≡ 0) × (¬ (prev_suppress ≡ 0)) → result ≡ 1 }
+{
+    if status == 0 {
+        if prev_suppress == 0 { 0 } else { 1 }
+    } else if status == 1 {
+        if (0 < prev_device_count) & (frame_device_count == 0) {
+            1
+        } else if prev_suppress != 0 {
+            if 0 < frame_device_count { 0 } else { 1 }
+        } else {
+            0
+        }
+    } else {
+        1
+    }
+}
+
+#[total]
+pub fn track_allow_auto_mirror(
+    status: u64,
+    prev_device_count: u64,
+    frame_device_count: u64,
+    prev_suppress: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (status ≡ 1) → result ≡ 0 }
+    ensures { ¬ (prev_suppress ≡ 0) → result ≡ 0 }
+    ensures { (status ≡ 1) × (prev_suppress ≡ 0) × (frame_device_count ≤ prev_device_count) → result ≡ 0 }
+    ensures { (status ≡ 1) × (prev_suppress ≡ 0) × (prev_device_count < frame_device_count) → result ≡ 1 }
+    ensures { result ≡ 1 → (status ≡ 1) × (prev_suppress ≡ 0) × (prev_device_count < frame_device_count) }
+{
+    if status != 1 {
+        0
+    } else if prev_suppress != 0 {
+        0
+    } else if prev_device_count < frame_device_count {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 2: dedup_and_route
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn dedup_select_transport(
+    same_serial: u64,
+    a_online: u64,
+    a_is_usb: u64,
+    a_active_mirror: u64,
+    a_pinned: u64,
+    b_online: u64,
+    b_is_usb: u64,
+    b_active_mirror: u64,
+    b_pinned: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { ¬ (same_serial ≡ 1) → result ≡ 0 }
+    ensures { (same_serial ≡ 1) × (¬ (a_online ≡ 1)) × (¬ (b_online ≡ 1)) → result ≡ 3 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (¬ (b_online ≡ 1)) → result ≡ 1 }
+    ensures { (same_serial ≡ 1) × (¬ (a_online ≡ 1)) × (b_online ≡ 1) → result ≡ 2 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ 1) × (¬ (b_active_mirror ≡ 1)) → result ≡ 1 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (¬ (a_active_mirror ≡ 1)) × (b_active_mirror ≡ 1) → result ≡ 2 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (¬ (a_active_mirror ≡ 1)) × (¬ (b_active_mirror ≡ 1)) × (a_pinned ≡ 1) × (¬ (b_pinned ≡ 1)) → result ≡ 1 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (¬ (a_active_mirror ≡ 1)) × (¬ (b_active_mirror ≡ 1)) × (¬ (a_pinned ≡ 1)) × (b_pinned ≡ 1) → result ≡ 2 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ 1) × (b_active_mirror ≡ 1) × (a_pinned ≡ 1) × (¬ (b_pinned ≡ 1)) → result ≡ 1 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ 1) × (b_active_mirror ≡ 1) × (¬ (a_pinned ≡ 1)) × (b_pinned ≡ 1) → result ≡ 2 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ b_active_mirror) × (a_pinned ≡ b_pinned) × (a_is_usb ≡ 1) × (¬ (b_is_usb ≡ 1)) → result ≡ 1 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ b_active_mirror) × (a_pinned ≡ b_pinned) × (¬ (a_is_usb ≡ 1)) × (b_is_usb ≡ 1) → result ≡ 2 }
+    ensures { (same_serial ≡ 1) × (a_online ≡ 1) × (b_online ≡ 1) × (a_active_mirror ≡ b_active_mirror) × (a_pinned ≡ b_pinned) × (a_is_usb ≡ b_is_usb) → result ≡ 1 }
+{
+    if same_serial != 1 {
+        0
+    } else if (a_online != 1) & (b_online != 1) {
+        3
+    } else if a_online != 1 {
+        2
+    } else if b_online != 1 {
+        1
+    } else if (a_active_mirror == 1) & (b_active_mirror != 1) {
+        1
+    } else if (b_active_mirror == 1) & (a_active_mirror != 1) {
+        2
+    } else if (a_pinned == 1) & (b_pinned != 1) {
+        1
+    } else if (b_pinned == 1) & (a_pinned != 1) {
+        2
+    } else if (a_is_usb == 1) & (b_is_usb != 1) {
+        1
+    } else if (b_is_usb == 1) & (a_is_usb != 1) {
+        2
+    } else {
+        1
+    }
+}
+
+#[total]
+pub fn route_select_pair(
+    iface_a: u64,
+    ip_a: u64,
+    iface_b: u64,
+    ip_b: u64
+) -> u64
+    ensures { result ≤ 2 }
+    ensures { (iface_a ≡ 1) × (ip_a ≡ 1) → result ≡ 1 }
+    ensures { (¬ (iface_a ≡ 1)) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+    ensures { (¬ (ip_a ≡ 1)) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+    ensures { (¬ (iface_a ≡ 1)) × (¬ (iface_b ≡ 1)) → result ≡ 0 }
+    ensures { (¬ (ip_a ≡ 1)) × (¬ (ip_b ≡ 1)) → result ≡ 0 }
+    ensures { result ≡ 1 → (iface_a ≡ 1) × (ip_a ≡ 1) }
+    ensures { result ≡ 2 → (iface_b ≡ 1) × (ip_b ≡ 1) }
+    ensures { (iface_a ≡ 2) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+    ensures { (iface_a ≡ 3) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+    ensures { (iface_a ≡ 4) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+    ensures { (iface_a ≡ 5) × (iface_b ≡ 1) × (ip_b ≡ 1) → result ≡ 2 }
+{
+    if (iface_a == 1) & (ip_a == 1) {
+        1
+    } else if (iface_b == 1) & (ip_b == 1) {
+        2
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 3: reverse_cleanup_decision
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn reverse_cleanup_decision(
+    is_scrcpy_localabstract: u64,
+    has_am_prefix: u64,
+    is_valid_scid_suffix: u64,
+    same_device_scope: u64,
+    in_live_scids: u64
+) -> u64
+    ensures { result ≤ 5 }
+    ensures { ¬ (is_scrcpy_localabstract ≡ 1) → result ≡ 0 }
+    ensures { (is_scrcpy_localabstract ≡ 1) × (¬ (has_am_prefix ≡ 1)) → result ≡ 1 }
+    ensures { (is_scrcpy_localabstract ≡ 1) × (has_am_prefix ≡ 1) × (¬ (is_valid_scid_suffix ≡ 1)) → result ≡ 2 }
+    ensures { (is_scrcpy_localabstract ≡ 1) × (has_am_prefix ≡ 1) × (is_valid_scid_suffix ≡ 1) × (¬ (same_device_scope ≡ 1)) → result ≡ 3 }
+    ensures { (is_scrcpy_localabstract ≡ 1) × (has_am_prefix ≡ 1) × (is_valid_scid_suffix ≡ 1) × (same_device_scope ≡ 1) × (¬ (in_live_scids ≡ 0)) → result ≡ 4 }
+    ensures { (is_scrcpy_localabstract ≡ 1) × (has_am_prefix ≡ 1) × (is_valid_scid_suffix ≡ 1) × (same_device_scope ≡ 1) × (in_live_scids ≡ 0) → result ≡ 5 }
+    ensures { result ≡ 5 → (is_scrcpy_localabstract ≡ 1) × (has_am_prefix ≡ 1) × (is_valid_scid_suffix ≡ 1) × (same_device_scope ≡ 1) × (in_live_scids ≡ 0) }
+    ensures { ¬ (has_am_prefix ≡ 1) → ¬ (result ≡ 5) }
+    ensures { ¬ (in_live_scids ≡ 0) → ¬ (result ≡ 5) }
+{
+    if is_scrcpy_localabstract != 1 {
+        0
+    } else if has_am_prefix != 1 {
+        1
+    } else if is_valid_scid_suffix != 1 {
+        2
+    } else if same_device_scope != 1 {
+        3
+    } else if in_live_scids != 0 {
+        4
+    } else {
+        5
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 4: zoom_step_and_clamp + fold_parity_width
+// ---------------------------------------------------------------------------
+
+// direction: 1 = zoomIn, 0 = zoomOut
+// Steps in permille (1000 = 1.00x): [250, 330, 500, 670, 750, 1000, 1250, 1500, 2000]
+// Matches v1.8.2 MirrorWindowZoom tolerance of 0.005 (= 5 permille).
+#[total]
+pub fn zoom_next_step(direction: u64, current_pm: u64) -> u64
+    ensures { (250 ≤ result) × (result ≤ 2000) }
+    ensures { (direction ≡ 1) × (current_pm < 245) → result ≡ 250 }
+    ensures { (direction ≡ 1) × (245 ≤ current_pm) × (current_pm < 325) → result ≡ 330 }
+    ensures { (direction ≡ 1) × (325 ≤ current_pm) × (current_pm < 495) → result ≡ 500 }
+    ensures { (direction ≡ 1) × (495 ≤ current_pm) × (current_pm < 665) → result ≡ 670 }
+    ensures { (direction ≡ 1) × (665 ≤ current_pm) × (current_pm < 745) → result ≡ 750 }
+    ensures { (direction ≡ 1) × (745 ≤ current_pm) × (current_pm < 995) → result ≡ 1000 }
+    ensures { (direction ≡ 1) × (995 ≤ current_pm) × (current_pm < 1245) → result ≡ 1250 }
+    ensures { (direction ≡ 1) × (1245 ≤ current_pm) × (current_pm < 1495) → result ≡ 1500 }
+    ensures { (direction ≡ 1) × (1495 ≤ current_pm) → result ≡ 2000 }
+    ensures { (¬ (direction ≡ 1)) × (2005 < current_pm) → result ≡ 2000 }
+    ensures { (¬ (direction ≡ 1)) × (1505 < current_pm) × (current_pm ≤ 2005) → result ≡ 1500 }
+    ensures { (¬ (direction ≡ 1)) × (1255 < current_pm) × (current_pm ≤ 1505) → result ≡ 1250 }
+    ensures { (¬ (direction ≡ 1)) × (1005 < current_pm) × (current_pm ≤ 1255) → result ≡ 1000 }
+    ensures { (¬ (direction ≡ 1)) × (755 < current_pm) × (current_pm ≤ 1005) → result ≡ 750 }
+    ensures { (¬ (direction ≡ 1)) × (675 < current_pm) × (current_pm ≤ 755) → result ≡ 670 }
+    ensures { (¬ (direction ≡ 1)) × (505 < current_pm) × (current_pm ≤ 675) → result ≡ 500 }
+    ensures { (¬ (direction ≡ 1)) × (335 < current_pm) × (current_pm ≤ 505) → result ≡ 330 }
+    ensures { (¬ (direction ≡ 1)) × (current_pm ≤ 335) → result ≡ 250 }
+{
+    if direction == 1 {
+        if current_pm < 245 {
+            250
+        } else if current_pm < 325 {
+            330
+        } else if current_pm < 495 {
+            500
+        } else if current_pm < 665 {
+            670
+        } else if current_pm < 745 {
+            750
+        } else if current_pm < 995 {
+            1000
+        } else if current_pm < 1245 {
+            1250
+        } else if current_pm < 1495 {
+            1500
+        } else {
+            2000
+        }
+    } else {
+        if 2005 < current_pm {
+            2000
+        } else if 1505 < current_pm {
+            1500
+        } else if 1255 < current_pm {
+            1250
+        } else if 1005 < current_pm {
+            1000
+        } else if 755 < current_pm {
+            750
+        } else if 675 < current_pm {
+            670
+        } else if 505 < current_pm {
+            500
+        } else if 335 < current_pm {
+            330
+        } else {
+            250
+        }
+    }
+}
+
+// Minimum 16pt long-side delta or exact boundary (within 1pt snapped tolerance)
+// direction: 1 = zoomIn, 0 = zoomOut
+#[total]
+pub fn zoom_step_accepted(
+    direction: u64,
+    candidate_long: u64,
+    current_long: u64,
+    min_long: u64,
+    max_long: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { max_long < min_long → result ≡ 0 }
+    ensures { candidate_long < min_long → result ≡ 0 }
+    ensures { max_long < candidate_long → result ≡ 0 }
+    ensures { (direction ≡ 1) × (candidate_long ≤ current_long) → result ≡ 0 }
+    ensures { (¬ (direction ≡ 1)) × (current_long ≤ candidate_long) → result ≡ 0 }
+    ensures { (direction ≡ 1) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (current_long < candidate_long) × (candidate_long - current_long < 16) × (candidate_long < max_long) → result ≡ 0 }
+    ensures { (direction ≡ 1) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (current_long < candidate_long) × (16 ≤ candidate_long - current_long) → result ≡ 1 }
+    ensures { (direction ≡ 1) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (current_long < candidate_long) × (candidate_long ≡ max_long) → result ≡ 1 }
+    ensures { (¬ (direction ≡ 1)) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (candidate_long < current_long) × (current_long - candidate_long < 16) × (min_long < candidate_long) → result ≡ 0 }
+    ensures { (¬ (direction ≡ 1)) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (candidate_long < current_long) × (16 ≤ current_long - candidate_long) → result ≡ 1 }
+    ensures { (¬ (direction ≡ 1)) × (min_long ≤ candidate_long) × (candidate_long ≤ max_long) × (candidate_long < current_long) × (candidate_long ≡ min_long) → result ≡ 1 }
+{
+    if max_long < min_long {
+        0
+    } else if (candidate_long < min_long) | (max_long < candidate_long) {
+        0
+    } else if direction == 1 {
+        if candidate_long <= current_long {
+            0
+        } else if (16 <= candidate_long - current_long) | (candidate_long == max_long) {
+            1
+        } else {
+            0
+        }
+    } else {
+        if current_long <= candidate_long {
+            0
+        } else if (16 <= current_long - candidate_long) | (candidate_long == min_long) {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+// Minimum 180pt short-side floor (screen available short side wins when smaller; toolbar floor wins when larger)
+#[total]
+pub fn zoom_effective_short_floor(avail_short: u64, toolbar_min_short: u64) -> u64
+    ensures { result ≤ avail_short }
+    ensures { (toolbar_min_short < 180) × (180 ≤ avail_short) → result ≡ 180 }
+    ensures { (toolbar_min_short < 180) × (avail_short < 180) → result ≡ avail_short }
+    ensures { (180 ≤ toolbar_min_short) × (toolbar_min_short ≤ avail_short) → result ≡ toolbar_min_short }
+    ensures { (180 ≤ toolbar_min_short) × (avail_short < toolbar_min_short) → result ≡ avail_short }
+{
+    let floor = if toolbar_min_short < 180 { 180 } else { toolbar_min_short };
+    if avail_short < floor {
+        avail_short
+    } else {
+        floor
+    }
+}
+
+// 1D top-left / origin axis clamp to monitor visibleFrame [vis_min, vis_min + vis_len]
+#[total]
+pub fn zoom_clamp_axis_origin(
+    desired_origin: u64,
+    win_size: u64,
+    vis_min: u64,
+    vis_len: u64
+) -> u64
+    ensures { vis_min ≤ result }
+    ensures { vis_len ≤ win_size → result ≡ vis_min }
+    ensures { (win_size < vis_len) × (desired_origin < vis_min) → result ≡ vis_min }
+    ensures { (win_size < vis_len) × (vis_min ≤ desired_origin) × (desired_origin - vis_min ≤ vis_len - win_size) → result ≡ desired_origin }
+    ensures { (win_size < vis_len) × (vis_min ≤ desired_origin) × (vis_len - win_size < desired_origin - vis_min) × (vis_len - win_size ≤ 18446744073709551615 - vis_min) → result ≡ vis_min + (vis_len - win_size) }
+    ensures { (win_size < vis_len) × (vis_min ≤ desired_origin) × (vis_len - win_size < desired_origin - vis_min) × (18446744073709551615 - vis_min < vis_len - win_size) → result ≡ vis_min }
+{
+    if vis_len <= win_size {
+        vis_min
+    } else if desired_origin < vis_min {
+        vis_min
+    } else {
+        let slack = vis_len - win_size;
+        if slack < desired_origin - vis_min {
+            if 18446744073709551615 - vis_min < slack {
+                vis_min
+            } else {
+                vis_min + slack
+            }
+        } else {
+            desired_origin
+        }
+    }
+}
+
+// Clamp content height so content + chrome never exceeds monitor visible height on portrait rotation
+#[total]
+pub fn zoom_clamp_content_height(
+    proposed_h: u64,
+    chrome_h: u64,
+    vis_h: u64
+) -> u64
+    ensures { vis_h ≤ chrome_h → result ≡ 0 }
+    ensures { (chrome_h < vis_h) × (vis_h - chrome_h < proposed_h) → result ≡ vis_h - chrome_h }
+    ensures { (chrome_h < vis_h) × (proposed_h ≤ vis_h - chrome_h) → result ≡ proposed_h }
+    ensures { chrome_h < vis_h → result + chrome_h ≤ vis_h }
+    ensures { result ≤ proposed_h }
+    ensures { result ≤ vis_h }
+{
+    if vis_h <= chrome_h {
+        0
+    } else {
+        let avail_h = vis_h - chrome_h;
+        if avail_h < proposed_h {
+            avail_h
+        } else {
+            proposed_h
+        }
+    }
+}
+
+// FoldMirrorGeometry physical-inch parity width clamping (integer milli-inches & milli-scale)
+// Returns 0 on invalid inputs (None), otherwise clamped width in [1, 65535].
+#[total]
+pub fn fold_parity_width(
+    avail_w: u64,
+    avail_h: u64,
+    inner_px_w: u64,
+    inner_px_h: u64,
+    inner_in_w_milli: u64,
+    cur_px_w: u64,
+    cur_px_h: u64,
+    cur_in_w_milli: u64,
+    saved_scale_milli: u64
+) -> u64
+    ensures { result ≤ 65535 }
+    ensures { avail_w ≡ 0 → result ≡ 0 }
+    ensures { avail_h ≡ 0 → result ≡ 0 }
+    ensures { inner_px_w ≡ 0 → result ≡ 0 }
+    ensures { inner_px_h ≡ 0 → result ≡ 0 }
+    ensures { inner_in_w_milli ≡ 0 → result ≡ 0 }
+    ensures { cur_px_w ≡ 0 → result ≡ 0 }
+    ensures { cur_px_h ≡ 0 → result ≡ 0 }
+    ensures { cur_in_w_milli ≡ 0 → result ≡ 0 }
+    ensures { 65535 < avail_w → result ≡ 0 }
+    ensures { 65535 < avail_h → result ≡ 0 }
+    ensures { 65535 < inner_px_w → result ≡ 0 }
+    ensures { 65535 < inner_px_h → result ≡ 0 }
+    ensures { 65535 < inner_in_w_milli → result ≡ 0 }
+    ensures { 65535 < cur_px_w → result ≡ 0 }
+    ensures { 65535 < cur_px_h → result ≡ 0 }
+    ensures { 65535 < cur_in_w_milli → result ≡ 0 }
+    ensures { 65535000 < saved_scale_milli → result ≡ 0 }
+    ensures { (1 ≤ avail_w) × (avail_w ≤ 65535) × (1 ≤ avail_h) × (avail_h ≤ 65535) × (1 ≤ inner_px_w) × (inner_px_w ≤ 65535) × (1 ≤ inner_px_h) × (inner_px_h ≤ 65535) × (1 ≤ inner_in_w_milli) × (inner_in_w_milli ≤ 65535) × (1 ≤ cur_px_w) × (cur_px_w ≤ 65535) × (1 ≤ cur_px_h) × (cur_px_h ≤ 65535) × (1 ≤ cur_in_w_milli) × (cur_in_w_milli ≤ 65535) × (saved_scale_milli ≤ 65535000) → (1 ≤ result) × (result ≤ avail_w) }
+{
+    if (avail_w == 0) | (avail_h == 0)
+        | (inner_px_w == 0) | (inner_px_h == 0) | (inner_in_w_milli == 0)
+        | (cur_px_w == 0) | (cur_px_h == 0) | (cur_in_w_milli == 0)
+        | (65535 < avail_w) | (65535 < avail_h)
+        | (65535 < inner_px_w) | (65535 < inner_px_h) | (65535 < inner_in_w_milli)
+        | (65535 < cur_px_w) | (65535 < cur_px_h) | (65535 < cur_in_w_milli)
+        | (65535000 < saved_scale_milli)
+    {
+        0
+    } else {
+        let inner_cap_h = (avail_h * inner_px_w) / inner_px_h;
+        let inner_min_1 = if inner_px_w < avail_w { inner_px_w } else { avail_w };
+        let inner_fit_w = if inner_cap_h < inner_min_1 { inner_cap_h } else { inner_min_1 };
+        let target_w = if 0 < saved_scale_milli {
+            (saved_scale_milli * cur_in_w_milli) / 1000
+        } else {
+            (inner_fit_w * cur_in_w_milli) / inner_in_w_milli
+        };
+        let cur_cap_h = (avail_h * cur_px_w) / cur_px_h;
+        let min_1 = if target_w < avail_w { target_w } else { avail_w };
+        let clamped = if cur_cap_h < min_1 { cur_cap_h } else { min_1 };
+        if clamped < 1 {
+            1
+        } else if 65535 < clamped {
+            65535
+        } else {
+            clamped
+        }
+    }
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", track_frame_status(a, b, c, d));
+        } else if tag == 2 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", track_next_epoch(a, b, c, d));
+        } else if tag == 3 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", track_next_suppress(a, b, c, d));
+        } else if tag == 4 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", track_allow_auto_mirror(a, b, c, d));
+        } else if tag == 5 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            let h: u64 = fields.next().unwrap().parse().unwrap();
+            let i: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", dedup_select_transport(a, b, c, d, e, f, g, h, i));
+        } else if tag == 6 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", route_select_pair(a, b, c, d));
+        } else if tag == 7 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", reverse_cleanup_decision(a, b, c, d, e));
+        } else if tag == 8 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", zoom_next_step(a, b));
+        } else if tag == 9 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", zoom_step_accepted(a, b, c, d, e));
+        } else if tag == 10 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", zoom_effective_short_floor(a, b));
+        } else if tag == 11 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", zoom_clamp_axis_origin(a, b, c, d));
+        } else if tag == 12 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            let h: u64 = fields.next().unwrap().parse().unwrap();
+            let i: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", fold_parity_width(a, b, c, d, e, f, g, h, i));
+        } else if tag == 13 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", zoom_clamp_content_height(a, b, c));
+        }
+    }
+}
