@@ -9,7 +9,7 @@ use crate::media_callbacks::{clear_session_callbacks, emit_status};
 pub use crate::media_input::{
     amirror_send_input, amirror_session_get_clipboard, amirror_session_inject_text,
     amirror_session_keyboard_mode, amirror_session_set_clipboard,
-    amirror_session_set_screen_power,
+    amirror_session_set_clipboard_privacy, amirror_session_set_screen_power,
 };
 use crate::media_input::{probe_device_uhid, ClipboardSync, ClipboardSyncState};
 pub use crate::media_recording::{amirror_session_start_recording, amirror_session_stop_recording};
@@ -768,7 +768,7 @@ fn start_session_attempt(
         return OK;
     }
 
-    let prior_virtual_displays = if cfg.new_display.is_some() && cfg.start_app.is_some() && cfg.display_id == 0 {
+    let prior_virtual_displays = if cfg.new_display.is_some() && cfg.start_app.is_some() {
         Some(query_scrcpy_virtual_display_ids(&adb, &adb_path, cfg.port, &cfg.serial))
     } else {
         None

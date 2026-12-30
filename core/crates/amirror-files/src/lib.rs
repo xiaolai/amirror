@@ -109,17 +109,19 @@ pub fn can_commit_transfer(contained: bool, dest_collision: bool, quit_locked: b
     ) == 1
 }
 
-/// Canonical NFC + case/alias-folded key (`ſ` -> `s`, `ß`/`ẞ` -> `ss`).
+/// Canonical NFKC + full Unicode case/alias-folded key (`ſ`→`s`, `ß`/`ẞ`→`ss`, `ς`→`σ`, `µ`→`μ`).
 pub fn normalize_collision_key(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
-    for ch in name.nfc().flat_map(|c| c.to_lowercase()) {
+    for ch in name.nfkc().flat_map(|c| c.to_lowercase()) {
         match ch {
             '\u{017F}' => out.push('s'),
             '\u{00DF}' | '\u{1E9E}' => out.push_str("ss"),
+            '\u{03C2}' => out.push('\u{03C3}'),
+            '\u{00B5}' => out.push('\u{03BC}'),
             other => out.push(other),
         }
     }
-    out.nfc().collect()
+    out.nfkc().collect()
 }
 
 pub fn canonical_filename_key(name: &str) -> String {
@@ -431,9 +433,13 @@ mod tests {
         assert!(PhoneFolder::from_relative("Download ").is_err());
         assert!(PhoneFolder::from_relative("DCIM/ Camera").is_err());
 
-        // Alias folding: ſ -> s, ß/ẞ -> ss.
+        // Alias & NFKC folding: ſ→s, ß/ẞ→ss, ﬁ→fi, ﬃ→ffi, µ→μ, ς→σ.
         assert_eq!(normalize_collision_key("Strau\u{00DF}.jpg"), normalize_collision_key("strauss.jpg"));
         assert_eq!(normalize_collision_key("ſample.txt"), normalize_collision_key("Sample.txt"));
+        assert_eq!(normalize_collision_key("\u{FB01}le.txt"), normalize_collision_key("file.txt"));
+        assert_eq!(normalize_collision_key("\u{FB03}.txt"), normalize_collision_key("ffi.txt"));
+        assert_eq!(normalize_collision_key("\u{00B5}.txt"), normalize_collision_key("\u{03BC}.txt"));
+        assert_eq!(normalize_collision_key("\u{03C2}.txt"), normalize_collision_key("\u{03C3}.txt"));
         assert!(has_case_collision(&["Straße.txt".to_string()], "STRASSE.TXT"));
 
         // Contained shell rejects symlink on every intermediate component.

@@ -67,33 +67,14 @@ fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
 
     let c_path = CString::new(src.as_os_str().as_bytes())
         .map_err(|_| "NUL byte in local source path".to_string())?;
-    let fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
+    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         let err = io::Error::last_os_error();
-        return Err(if err.raw_os_error() == Some(libc::ELOOP) {
-            "refusing to push symlink source".to_string()
-        } else {
-            format!("cannot open local source safely: {err}")
-        });
+        return Err(if err.raw_os_error() == Some(libc::ELOOP) { "refusing to push symlink source".into() } else { format!("open failed: {err}") });
     }
     let mut reader = unsafe { std::fs::File::from_raw_fd(fd) };
-    let meta = reader
-        .metadata()
-        .map_err(|e| format!("cannot fstat local source: {e}"))?;
-    if !meta.is_file() {
-        return Err("local source is not a regular file".to_string());
-    }
-    let mut writer = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dst)
-        .map_err(|e| format!("cannot create push staging file: {e}"))?;
+    if !reader.metadata().map_err(|e| format!("fstat failed: {e}"))?.is_file() { return Err("local source is not a regular file".into()); }
+    let mut writer = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dst).map_err(|e| format!("stage create failed: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
@@ -116,59 +97,53 @@ fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
     }
 }
 
-fn stage_dir_recursive(src: &Path, dst: &Path, total: &mut u64) -> Result<(), String> {
+fn stage_dir_recursive(
+    src: &Path, dst: &Path, rel: &str, total: &mut u64, empty_dirs: &mut Vec<String>,
+) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let meta = std::fs::symlink_metadata(src).map_err(|e| format!("inspect dir failed: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("refusing to push symlink or non-directory".to_string());
     }
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(dst)
+    std::fs::DirBuilder::new().mode(0o700).create(dst)
         .map_err(|e| format!("create staging dir failed: {e}"))?;
+    let mut had_child = false;
     for entry in std::fs::read_dir(src).map_err(|e| format!("read dir failed: {e}"))? {
         let entry = entry.map_err(|e| format!("read dir entry failed: {e}"))?;
         let path = entry.path();
-        let child_dst = dst.join(entry.file_name());
-        let ft = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("inspect entry failed: {e}"))?
-            .file_type();
+        let name = entry.file_name();
+        let ft = std::fs::symlink_metadata(&path).map_err(|e| format!("inspect failed: {e}"))?.file_type();
+        had_child = true;
         if ft.is_symlink() {
             return Err("refusing to push symlink inside directory".to_string());
         } else if ft.is_dir() {
-            stage_dir_recursive(&path, &child_dst, total)?;
+            let n = name.to_str().ok_or_else(|| "non-UTF8 subdir name".to_string())?;
+            if !valid_name(n) { return Err("invalid subdir name".to_string()); }
+            let sub_rel = if rel.is_empty() { n.to_string() } else { format!("{rel}/{n}") };
+            stage_dir_recursive(&path, &dst.join(&name), &sub_rel, total, empty_dirs)?;
         } else if ft.is_file() {
-            *total = total.saturating_add(copy_verified_regular_file(&path, &child_dst)?);
+            *total = total.saturating_add(copy_verified_regular_file(&path, &dst.join(&name))?);
         } else {
             return Err("unsupported entry inside pushed directory".to_string());
         }
     }
+    if !had_child { empty_dirs.push(rel.to_string()); }
     Ok(())
 }
 
-fn stage_verified_dir(src: &Path) -> Result<(PathBuf, u64), String> {
+fn stage_verified_dir(src: &Path) -> Result<(PathBuf, u64, Vec<String>), String> {
     let stage = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
-    let mut total = 0u64;
-    if let Err(e) = stage_dir_recursive(src, &stage, &mut total) {
+    let (mut total, mut empty_dirs) = (0u64, Vec::new());
+    if let Err(e) = stage_dir_recursive(src, &stage, "", &mut total, &mut empty_dirs) {
         let _ = std::fs::remove_dir_all(&stage);
         return Err(e);
     }
-    Ok((stage, total))
+    Ok((stage, total, empty_dirs))
 }
 
 enum WorkItem {
-    Pull {
-        id: String,
-        spec: PullJobSpec,
-        phase: Arc<AtomicU8>,
-        active_req_id: Arc<AtomicU64>,
-    },
-    Push {
-        id: String,
-        spec: PushJobSpec,
-        phase: Arc<AtomicU8>,
-        active_req_id: Arc<AtomicU64>,
-    },
+    Pull { id: String, spec: PullJobSpec, phase: Arc<AtomicU8>, active_req_id: Arc<AtomicU64> },
+    Push { id: String, spec: PushJobSpec, phase: Arc<AtomicU8>, active_req_id: Arc<AtomicU64> },
 }
 
 struct JobControl {
@@ -619,12 +594,12 @@ fn execute_push(
         if src_meta.file_type().is_symlink() {
             return Err("refusing to push symlink source".to_string());
         }
-        let (staged_local, is_dir_stage, bytes) = if src_meta.is_file() {
+        let (staged_local, is_dir_stage, bytes, empty_dirs) = if src_meta.is_file() {
             let (tmp, b) = stage_verified_regular_file(&spec.local_path)?;
-            (tmp, false, b)
+            (tmp, false, b, Vec::new())
         } else if src_meta.is_dir() {
-            let (tmp, b) = stage_verified_dir(&spec.local_path)?;
-            (tmp, true, b)
+            let (tmp, b, empties) = stage_verified_dir(&spec.local_path)?;
+            (tmp, true, b, empties)
         } else {
             return Err("local source is not a regular file or directory".to_string());
         };
@@ -665,6 +640,18 @@ fn execute_push(
             vec!["push".to_string(), push_src.to_string_lossy().into_owned(), remote_stage_payload],
             Duration::from_secs(3600),
         )?;
+        // Real `adb push` omits empty directories; explicitly recreate them before `mv -nT`.
+        if !empty_dirs.is_empty() {
+            let mk = empty_dirs.iter().map(|r| {
+                let target_rel = if r.is_empty() {
+                    format!("./{stage}/payload")
+                } else {
+                    format!("./{stage}/payload/{r}")
+                };
+                format!("mkdir -p {}", shell_quote(&target_rel))
+            }).collect::<Vec<_>>().join(" && ");
+            run_tracked_adb_step(&target, base_req + 5, contained_shell_args(&spec.folder, &mk)?, Duration::from_secs(30))?;
+        }
         // Atomic CAS Active -> Committing; if cancel() won, skip `mv -nT` and clean staging.
         if !try_begin_commit(&phase) {
             return Err("cancelled".to_string());
@@ -753,6 +740,7 @@ case "$cmd" in
     PATH="{shim_dir}:$PATH"
     export PATH
     body=$(printf '%s' "$1" | sed "s|/sdcard|{sdcard}|g")
+    printf '%s\n' "$body" >> "{sdcard}/../adb-shell.log"
     sh -c "$body"
     ;;
   pull)
@@ -765,6 +753,7 @@ case "$cmd" in
     dst=$(printf '%s' "$2" | sed "s|/sdcard|{sdcard}|g")
     mkdir -p "$(dirname "$dst")"
     cp -R "$src" "$dst"
+    if [ -d "$dst" ]; then find "$dst" -type d -empty -delete; fi
     ;;
   *) exit 1 ;;
 esac
@@ -991,6 +980,8 @@ esac
         assert_eq!(wait_terminal(&worker, &d_id).status, TransferStatus::Completed);
         assert!(dl.join("dir_ok/empty_sub").is_dir());
         assert_eq!(std::fs::read(dl.join("dir_ok/note.txt")).unwrap(), b"ok-dir");
+        let shell_log = std::fs::read_to_string(root.join("adb-shell.log")).unwrap_or_default();
+        assert!(shell_log.contains("mkdir -p") && shell_log.contains("/payload/empty_sub'"));
 
         let dir_bad = host.join("dir_bad");
         std::fs::create_dir_all(dir_bad.join("sub")).unwrap();

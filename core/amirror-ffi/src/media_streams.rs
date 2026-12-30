@@ -232,24 +232,16 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         if let Some(mut sess) = taken {
             let had_decoded = decoded_for_video.load(Ordering::Acquire) > 0;
             let _ = sess.writer.shutdown().await;
-            for t in sess.tasks.drain(..) {
-                t.abort();
-            }
-            // Keep any in-flight `/dev/uhid` fallback probe alive across early video EOF so a
-            // control drop racing video EOF still triggers the one-shot SDK keyboard fallback.
-            if uhid_in_flight_for_video.load(Ordering::Acquire) {
-                let mut res = *uhid_rx_for_video.borrow();
-                if res.is_none() {
-                    if let Ok(Ok(())) = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        uhid_rx_for_video.changed(),
-                    )
-                    .await
-                    {
-                        res = *uhid_rx_for_video.borrow();
-                    }
-                }
-                if res == Some(Some(false)) && !uhid_handled_for_video.swap(true, Ordering::AcqRel) {
+            // Await any in-flight `/dev/uhid` probe BEFORE aborting sibling tasks, and never
+            // abort this `video_task` from inside itself.
+            if let Some(Some(false)) = await_uhid_probe_result(
+                &uhid_in_flight_for_video,
+                &mut uhid_rx_for_video,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            {
+                if !uhid_handled_for_video.swap(true, Ordering::AcqRel) {
                     let cache_key = hw_serial_for_video
                         .as_deref()
                         .unwrap_or(&cfg_for_video.serial);
@@ -265,6 +257,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     }
                 }
             }
+            abort_other_tasks(&mut sess.tasks);
             let adb_c = Arc::clone(&sess.adb);
             let bg_id = sess.bg_id;
             let rec_c = Arc::clone(&sess.recording);
@@ -407,6 +400,9 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         let mut saw_uhid_output = false;
         let exit = run_device_msg_reader(ctrl_reader, |msg| match msg {
             ScrcpyDeviceMessage::Clipboard(text) => {
+                // Stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE metadata;
+                // the Android clipboard companion reports lock/sensitive state via
+                // `amirror_session_set_clipboard_privacy`.
                 if handle_incoming_clipboard_with_meta(
                     &clip_for_ctrl,
                     &text,
@@ -473,4 +469,81 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
     });
     tasks.push(ctrl_task);
     tasks
+}
+
+async fn await_uhid_probe_result(
+    uhid_in_flight: &AtomicBool,
+    uhid_rx: &mut tokio::sync::watch::Receiver<Option<Option<bool>>>,
+    timeout: std::time::Duration,
+) -> Option<Option<bool>> {
+    if !uhid_in_flight.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut res = *uhid_rx.borrow();
+    if res.is_none() && tokio::time::timeout(timeout, uhid_rx.changed()).await.is_ok() {
+        res = *uhid_rx.borrow();
+    }
+    res
+}
+
+fn abort_other_tasks(tasks: &mut Vec<JoinHandle<()>>) {
+    let my_id = tokio::task::id();
+    for t in tasks.drain(..) {
+        if t.id() != my_id {
+            t.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_video_eof_observes_uhid_probe_without_self_abort() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let observed = rt.block_on(async {
+            let (tx, rx) = tokio::sync::watch::channel::<Option<Option<bool>>>(None);
+            let in_flight = Arc::new(AtomicBool::new(true));
+            let tasks: Arc<tokio::sync::Mutex<Vec<JoinHandle<()>>>> =
+                Arc::new(tokio::sync::Mutex::new(Vec::new()));
+            let sibling_aborted = Arc::new(AtomicBool::new(false));
+            let sib_flag = Arc::clone(&sibling_aborted);
+            let sib = tokio::spawn(async move {
+                struct DropFlag(Arc<AtomicBool>);
+                impl Drop for DropFlag {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _g = DropFlag(sib_flag);
+                std::future::pending::<()>().await;
+            });
+            tasks.lock().await.push(sib);
+            let tasks_c = Arc::clone(&tasks);
+            let mut rx_v = rx;
+            let in_flight_v = Arc::clone(&in_flight);
+            let video = tokio::spawn(async move {
+                let probe_sender = tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    let _ = tx.send(Some(Some(false)));
+                });
+                let res = await_uhid_probe_result(
+                    &in_flight_v,
+                    &mut rx_v,
+                    std::time::Duration::from_secs(2),
+                )
+                .await;
+                let mut list = tasks_c.lock().await;
+                abort_other_tasks(&mut list);
+                let _ = probe_sender.await;
+                // Must still run after abort_other_tasks (never aborted itself).
+                res
+            });
+            let r = video.await.expect("video task must not self-abort");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            (r, sibling_aborted.load(Ordering::Acquire))
+        });
+        assert_eq!(observed, (Some(Some(false)), true));
+    }
 }

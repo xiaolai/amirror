@@ -116,6 +116,7 @@ int32_t amirror_session_set_screen_power(uint64_t session_id, uint8_t on);
 int32_t amirror_session_start_recording(uint64_t session_id, const uint8_t *path_utf8, size_t path_len);
 int32_t amirror_session_stop_recording(uint64_t session_id);
 int32_t amirror_session_set_clipboard(uint64_t session_id, uint64_t seq, uint8_t paste, const uint8_t *utf8, size_t len);
+int32_t amirror_session_set_clipboard_privacy(uint64_t session_id, uint32_t sync_mode, uint8_t screen_locked);
 int32_t amirror_session_get_clipboard(uint64_t session_id, uint8_t copy_key);
 int32_t amirror_session_inject_text(uint64_t session_id, const uint8_t *utf8, size_t len);
 int32_t amirror_session_keyboard_mode(uint64_t session_id);

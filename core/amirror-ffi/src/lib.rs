@@ -11,6 +11,8 @@ pub mod media_streams;
 pub mod phase3_cast_ops;
 pub mod phase3_dispatch;
 
+pub use media_input::amirror_session_set_clipboard_privacy;
+
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
 use amirror_core::{defaults, DeviceHubState, HubCommand};
 use core_rt::{SpscAudioRing, DEFAULT_STEREO_SAMPLES};
