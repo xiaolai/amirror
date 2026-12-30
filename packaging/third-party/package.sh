@@ -46,6 +46,8 @@ fi
 static_lib_prefix=""
 if [[ -n "${OPUS_STATIC_LIB:-}" ]]; then
     static_lib_prefix="$(dirname "$(dirname "$OPUS_STATIC_LIB")")"
+elif [[ -n "${OPUS_LIB_DIR:-}" ]]; then
+    static_lib_prefix="$(dirname "$OPUS_LIB_DIR")"
 fi
 for opus_copying in \
     "${OPUS_COPYING_PATH:-}" \

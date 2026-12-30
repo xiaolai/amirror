@@ -52,9 +52,12 @@ fn concurrent_start_and_release_never_publishes_orphan() {
     let (token, flag) = begin_session_token(sid).expect("begin");
     assert!(is_token_live(sid, token));
     mark_session_released(sid);
+    cancel_session_token(sid); // Must NEVER erase released tombstone!
     assert!(flag.load(Ordering::Acquire));
     assert!(!is_token_live(sid, token));
-    assert!(begin_session_token(sid).is_none());
+    let cfg = br#"{"adb_path":"/usr/bin/true","serial":"T","server_jar_path":"/nope"}"#;
+    let rc = unsafe { amirror_session_start(sid, cfg.as_ptr(), cfg.len()) };
+    assert_eq!(rc, ERR_NOT_FOUND);
     assert!(active_sessions().lock().unwrap().get(&sid).is_none());
 }
 

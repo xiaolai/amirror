@@ -174,10 +174,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option])
-        if !hasMarkedText() && (!mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
-            locallyForwardedDownKeys.insert(event.keyCode)
-            onKeyEvent?(event, true)
-            return
+        let inUhid = isSdkKeyboardMode?() == false
+        if !hasMarkedText() && (inUhid || !mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
+            if !inUhid || KeyMap.hidUsage(forMacKeyCode: event.keyCode) != nil {
+                locallyForwardedDownKeys.insert(event.keyCode)
+                onKeyEvent?(event, true)
+                return
+            }
         }
         currentKeyEvent = event
         interpretKeyEvents([event])

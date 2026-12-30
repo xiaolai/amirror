@@ -240,45 +240,41 @@ public final class AppState {
         (raw == "textAndImages" || raw == "text_and_images") ? "textOnly" : raw
     }
 
-    /// Reads real legacy `MirrorProfile` persisted fields (`clipboardMode` / `syncClipboard`) under
-    /// `Devices.swift` hardware identity keys (`mirror.profile.phone/<hardware>`), current key, or
-    /// legacy global `amirror.defaults.clipboardSyncMode` before falling back to `SpinaDefaults`.
+    /// Reads explicit current `"off"` override first, then real legacy `MirrorProfile` fields
+    /// (`clipboardMode` / `syncClipboard`) under `phone/<hw>`, `endpoint/<serial>`, `emulator/<serial>`,
+    /// `phone/<serial>`, and bare `<serial>`, then legacy global default, then `SpinaDefaults`.
     public static func resolveInitialClipboardSyncMode(
         defaults: UserDefaults,
         deviceId: String? = nil,
         hardwareId: String? = nil
     ) -> String {
-        var profileKeys: [String] = []
+        let currentRaw = defaults.string(forKey: Keys.clipboardSyncMode)
+        let currentNorm = currentRaw.map(normalizeClipboardMode)
+        if let currentRaw, let currentNorm, currentNorm != currentRaw {
+            defaults.set(currentNorm, forKey: Keys.clipboardSyncMode)
+        }
+        // Explicit current Settings "off" overrides legacy per-device enabled profiles.
+        if currentNorm == "off" { return "off" }
+        var keys: [String] = []
         if let hw = hardwareId, !hw.isEmpty {
-            let normalizedHw = hw.hasPrefix("phone/") ? hw : "phone/\(hw)"
-            profileKeys.append("\(legacyProfilePrefix)\(normalizedHw)")
-            profileKeys.append("\(legacyProfilePrefix)\(hw)")
+            keys.append("\(legacyProfilePrefix)\(hw.hasPrefix("phone/") ? hw : "phone/\(hw)")")
+            keys.append("\(legacyProfilePrefix)\(hw)")
         }
-        if let deviceId, !deviceId.isEmpty {
-            let normalizedDev = deviceId.hasPrefix("phone/") || deviceId.hasPrefix("endpoint/")
-                ? deviceId
-                : "phone/\(deviceId)"
-            profileKeys.append("\(legacyProfilePrefix)\(normalizedDev)")
-            profileKeys.append("\(legacyProfilePrefix)\(deviceId)")
-        }
-        for key in profileKeys {
-            guard let rawData = defaults.data(forKey: key),
-                  let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
-                continue
-            }
-            if let mode = obj["clipboardMode"] as? String {
-                return normalizeClipboardMode(mode)
-            }
-            if let syncBool = obj["syncClipboard"] as? Bool {
-                return syncBool ? "textOnly" : "off"
+        if let d = deviceId, !d.isEmpty {
+            let hasPfx = d.hasPrefix("phone/") || d.hasPrefix("endpoint/") || d.hasPrefix("emulator/")
+            for pfx in hasPfx ? [""] : ["phone/", "endpoint/", "emulator/", ""] {
+                let k = "\(legacyProfilePrefix)\(pfx)\(d)"
+                if !keys.contains(k) { keys.append(k) }
             }
         }
-        if let current = defaults.string(forKey: Keys.clipboardSyncMode) {
-            let norm = normalizeClipboardMode(current)
-            if norm != current {
-                defaults.set(norm, forKey: Keys.clipboardSyncMode)
-            }
-            return norm
+        for key in keys {
+            guard let data = defaults.data(forKey: key),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let mode = obj["clipboardMode"] as? String { return normalizeClipboardMode(mode) }
+            if let sync = obj["syncClipboard"] as? Bool { return sync ? "textOnly" : "off" }
+        }
+        if let currentNorm {
+            return currentNorm
         }
         if let legacy = defaults.string(forKey: legacyClipboardKey) {
             let norm = normalizeClipboardMode(legacy)
@@ -482,7 +478,8 @@ public final class AppState {
                     guard let self,
                           self.mirrorWindows[sid] != nil,
                           self.pendingStartTokens[serial] == nil else { return }
-                    self.startMirroring(dev)
+                    // Pass resolved foldable displayId directly (never discard & re-query).
+                    self.startMirroring(dev, resolvedDisplayId: nextDisplay)
                 }
             }
         }
@@ -591,7 +588,7 @@ public final class AppState {
         activeMirrorSerial = sessionRouter.activeSerial
     }
 
-    public func startMirroring(_ device: AndroidDeviceRow) {
+    public func startMirroring(_ device: AndroidDeviceRow, resolvedDisplayId: Int? = nil) {
         // Guard online state BEFORE closing any existing active mirror window.
         guard device.online else {
             statusMessage = "\(device.displayName) is \(device.transportLabel)"
@@ -610,12 +607,12 @@ public final class AppState {
             return
         }
 
-        // Resolve foldable active display and hardware serial asynchronously off @MainActor.
+        // Resolve foldable active display (unless caller supplied it) and hardware serial off @MainActor.
         let token = UUID()
         pendingStartTokens[device.serial] = token
         statusMessage = "Preparing \(device.displayName)…"
         Task.detached { [weak self] in
-            let displayId = Self.resolveActiveDisplayId(
+            let displayId = resolvedDisplayId ?? Self.resolveActiveDisplayId(
                 client: client,
                 adbPath: adbPath,
                 serial: device.serial
@@ -679,6 +676,9 @@ public final class AppState {
             guard let self else { return }
             self.sessionRouter.becomeKey(sessionId: keySid)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
+            if let menu = NSApp.mainMenu {
+                MenuBarRepair.apply(to: menu, hasActiveMirror: true)
+            }
         }
         controller.onClose = { [weak self] closedId in
             guard let self else { return }
@@ -688,10 +688,16 @@ public final class AppState {
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
             self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
+            if let menu = NSApp.mainMenu {
+                MenuBarRepair.apply(to: menu, hasActiveMirror: !self.mirrorWindows.isEmpty)
+            }
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
         activeMirrorSerial = sessionRouter.activeSerial
+        if let menu = NSApp.mainMenu {
+            MenuBarRepair.apply(to: menu, hasActiveMirror: true)
+        }
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
@@ -712,20 +718,33 @@ public final class AppState {
         }
     }
 
+    private var isHubKey: Bool {
+        if let win = NSApp.keyWindow {
+            return !(win.windowController is MirrorWindowController)
+        }
+        return false
+    }
+
     private func captureScreenshot() {
+        let targetSerial = isHubKey
+            ? (selectedDevice?.serial ?? activeMirrorSerial)
+            : (focusedMirrorWindow?.deviceSerial ?? activeMirrorSerial ?? selectedDevice?.serial)
         guard let client = coreClient,
-              let serial = activeMirrorSerial ?? selectedDevice?.serial,
+              let serial = targetSerial,
               let adbPath = Self.locateAdbPath() else {
             statusMessage = "No active device for screenshot"
             return
         }
-        let logicalDisplay = focusedMirrorWindow?.deviceSerial == serial
-            ? (focusedMirrorWindow?.currentDisplayId ?? 0)
-            : 0
+        let openDisplay: Int? = (focusedMirrorWindow?.deviceSerial == serial && !isHubKey)
+            ? focusedMirrorWindow?.currentDisplayId
+            : nil
         let filename = Self.nextScreenshotFilename()
         statusMessage = "Capturing screenshot…"
         Task.detached { [weak self] in
             do {
+                let logicalDisplay = openDisplay ?? Self.resolveActiveDisplayId(
+                    client: client, adbPath: adbPath, serial: serial
+                ) ?? 0
                 let dispRes = try client.adbExec(
                     adbPath: adbPath,
                     args: ["-s", serial, "shell", "dumpsys", "display"],
@@ -832,51 +851,36 @@ public final class AppState {
     }
 
     public func handleMenuCommand(_ id: MenuCommandID) {
+        let targetMirror: MirrorWindowController? = isHubKey ? nil : focusedMirrorWindow
         switch id {
         case .reconnectDevice:
-            if let serial = activeMirrorSerial ?? selectedDevice?.serial,
-               let dev = devices.first(where: { $0.serial == serial && $0.online }) {
+            let preferred = isHubKey ? (selectedDevice?.serial ?? activeMirrorSerial) : (activeMirrorSerial ?? selectedDevice?.serial)
+            if let serial = preferred {
+                let dev = devices.first(where: { $0.serial == serial && $0.online })
+                    ?? AndroidDeviceRow(id: serial, serial: serial, displayName: serial, transportLabel: serial.contains(":") ? "Wi-Fi" : "USB", online: true, resolution: "Auto")
                 startMirroring(dev)
-            } else {
-                refreshDevices()
-            }
+            } else { refreshDevices() }
         case .disconnectDevice:
-            if let win = focusedMirrorWindow {
-                pendingStartTokens.removeValue(forKey: win.deviceSerial)
-                win.close()
-            } else if let serial = activeMirrorSerial ?? selectedDevice?.serial {
+            if let win = targetMirror {
+                pendingStartTokens.removeValue(forKey: win.deviceSerial); win.close()
+            } else if let serial = selectedDevice?.serial ?? activeMirrorSerial {
                 pendingStartTokens.removeValue(forKey: serial)
             }
-        case .zoomIn:
-            focusedMirrorWindow?.applyZoom(.zoomIn)
-        case .zoomOut:
-            focusedMirrorWindow?.applyZoom(.zoomOut)
-        case .actualSize:
-            focusedMirrorWindow?.applyZoom(.actualSize)
-        case .fitWindow:
-            focusedMirrorWindow?.applyZoom(.fit)
-        case .alwaysOnTop:
-            focusedMirrorWindow?.togglePin()
-        case .back:
-            focusedMirrorWindow?.sendDisplayAction(0)
-        case .home:
-            focusedMirrorWindow?.sendDisplayAction(1)
-        case .appSwitcher:
-            focusedMirrorWindow?.sendDisplayAction(2)
-        case .rotate:
-            focusedMirrorWindow?.sendDisplayAction(5)
-        case .screenOff:
-            _ = focusedMirrorWindow?.setScreenPower(on: false)
-        case .screenOn:
-            _ = focusedMirrorWindow?.setScreenPower(on: true)
-        case .screenshot:
-            captureScreenshot()
-        case .sendText:
-            promptSendText()
+        case .zoomIn: targetMirror?.applyZoom(.zoomIn)
+        case .zoomOut: targetMirror?.applyZoom(.zoomOut)
+        case .actualSize: targetMirror?.applyZoom(.actualSize)
+        case .fitWindow: targetMirror?.applyZoom(.fit)
+        case .alwaysOnTop: targetMirror?.togglePin()
+        case .back: targetMirror?.sendDisplayAction(0)
+        case .home: targetMirror?.sendDisplayAction(1)
+        case .appSwitcher: targetMirror?.sendDisplayAction(2)
+        case .rotate: targetMirror?.sendDisplayAction(5)
+        case .screenOff: _ = targetMirror?.setScreenPower(on: false)
+        case .screenOn: _ = targetMirror?.setScreenPower(on: true)
+        case .screenshot: captureScreenshot()
+        case .sendText: promptSendText()
         case .getClipboard:
-            if let win = focusedMirrorWindow {
-                _ = coreClient?.getClipboard(sessionId: win.mirrorSessionId)
-            }
+            if let win = targetMirror { _ = coreClient?.getClipboard(sessionId: win.mirrorSessionId) }
         }
     }
 }

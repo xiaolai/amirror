@@ -35,8 +35,6 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/Cast/CastVideoDecoder.swift \
   macos/Host/Core/AmirrorCoreBridge.swift \
   macos/Host/Devices/Devices.swift \
-  macos/Host/Mirroring/HostedADBInput.swift \
-  macos/Host/Mirroring/HostedADBTransport.swift \
   macos/Host/Mirroring/MirrorCursor.swift \
   macos/Host/Mirroring/MirrorDisplayView.swift \
   macos/Host/Mirroring/MirrorProfile.swift \

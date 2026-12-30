@@ -38,6 +38,14 @@ struct MenuBarPanelView: View {
                     .buttonStyle(.borderless)
                     .disabled(!device.online)
                 }
+                if state.statusMessage.localizedCaseInsensitiveContains("fail")
+                    || state.statusMessage.localizedCaseInsensitiveContains("cannot")
+                    || state.statusMessage.localizedCaseInsensitiveContains("unavailable")
+                    || state.statusMessage.localizedCaseInsensitiveContains("error") {
+                    Text(state.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
             Divider()
             HStack {

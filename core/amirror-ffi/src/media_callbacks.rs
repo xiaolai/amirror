@@ -66,12 +66,16 @@ pub(crate) struct StatusCbEntry {
 // Zero-deadlock per-session callback drain slots
 // ---------------------------------------------------------------------------
 
+const CB_VIDEO: u8 = 0;
+const CB_STATUS: u8 = 1;
+
 thread_local! {
-    static ACTIVE_CALLBACK_SIDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_CALLBACK_SIDS: RefCell<Vec<(u64, u8)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct CallbackGuard<'a, T: Copy> {
     session_id: u64,
+    kind: u8,
     slot: &'a CallbackSlot<T>,
 }
 
@@ -79,7 +83,7 @@ impl<T: Copy> Drop for CallbackGuard<'_, T> {
     fn drop(&mut self) {
         ACTIVE_CALLBACK_SIDS.with(|sids| {
             let mut v = sids.borrow_mut();
-            if let Some(pos) = v.iter().rposition(|&id| id == self.session_id) {
+            if let Some(pos) = v.iter().rposition(|&k| k == (self.session_id, self.kind)) {
                 v.remove(pos);
             }
         });
@@ -110,7 +114,7 @@ impl<T: Copy> CallbackSlot<T> {
         }
     }
 
-    fn enter(&self, session_id: u64) -> Option<CallbackGuard<'_, T>> {
+    fn enter(&self, session_id: u64, kind: u8) -> Option<CallbackGuard<'_, T>> {
         if self.unregistered.load(Ordering::Acquire) {
             return None;
         }
@@ -123,16 +127,13 @@ impl<T: Copy> CallbackSlot<T> {
             }
             return None;
         }
-        ACTIVE_CALLBACK_SIDS.with(|sids| sids.borrow_mut().push(session_id));
-        Some(CallbackGuard {
-            session_id,
-            slot: self,
-        })
+        ACTIVE_CALLBACK_SIDS.with(|sids| sids.borrow_mut().push((session_id, kind)));
+        Some(CallbackGuard { session_id, kind, slot: self })
     }
 
-    fn unregister_and_drain(&self, session_id: u64) {
+    fn unregister_and_drain(&self, session_id: u64, kind: u8) {
         self.unregistered.store(true, Ordering::Release);
-        let reentrant = ACTIVE_CALLBACK_SIDS.with(|sids| sids.borrow().contains(&session_id));
+        let reentrant = ACTIVE_CALLBACK_SIDS.with(|sids| sids.borrow().contains(&(session_id, kind)));
         if reentrant {
             return;
         }
@@ -151,6 +152,7 @@ impl<T: Copy> CallbackSlot<T> {
 fn replace_callback_slot<T: Copy>(
     map_mu: &Mutex<BTreeMap<u64, Arc<CallbackSlot<T>>>>,
     session_id: u64,
+    kind: u8,
     next: Option<T>,
 ) {
     let old = map_mu.lock().ok().and_then(|mut m| match next {
@@ -158,7 +160,7 @@ fn replace_callback_slot<T: Copy>(
         None => m.remove(&session_id),
     });
     if let Some(slot) = old {
-        slot.unregister_and_drain(session_id);
+        slot.unregister_and_drain(session_id, kind);
     }
 }
 
@@ -170,6 +172,7 @@ pub const MAX_RT_AUDIO_SLOTS: usize = 16;
 
 struct RtAudioSlot {
     session_id: AtomicU64,
+    generation: AtomicU64,
     ring_ptr: AtomicPtr<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     storage: OnceLock<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>,
 }
@@ -178,6 +181,7 @@ impl RtAudioSlot {
     const fn empty() -> Self {
         Self {
             session_id: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
             ring_ptr: AtomicPtr::new(ptr::null_mut()),
             storage: OnceLock::new(),
         }
@@ -229,6 +233,7 @@ pub fn claim_rt_audio_slot(
             ring.set_muted(false);
             slot.ring_ptr
                 .store(Arc::as_ptr(&ring) as *mut _, Ordering::Release);
+            slot.generation.fetch_add(1, Ordering::AcqRel);
             return Some((idx, ring));
         }
     }
@@ -252,6 +257,7 @@ pub fn clear_rt_audio_ring(session_id: u64) {
 pub fn release_rt_audio_slot(slot_idx: usize, session_id: u64) {
     if let Some(slot) = RT_AUDIO_SLOTS.get(slot_idx) {
         if slot.session_id.load(Ordering::Acquire) == session_id {
+            slot.generation.fetch_add(1, Ordering::AcqRel);
             if let Some(ring) = slot.storage.get() {
                 ring.clear();
             }
@@ -268,12 +274,15 @@ pub fn rt_audio_read_lockfree(session_id: u64, out: &mut [f32]) -> u32 {
     }
     for slot in &RT_AUDIO_SLOTS {
         if slot.session_id.load(Ordering::Acquire) == session_id {
+            let gen0 = slot.generation.load(Ordering::Acquire);
             let ptr = slot.ring_ptr.load(Ordering::Acquire);
-            if !ptr.is_null() {
-                // SAFETY: `ring_ptr` always points to an immutable `Arc` allocation owned by
-                // `slot.storage` (`OnceLock`, never dropped for process lifetime).
+            if !ptr.is_null() && slot.session_id.load(Ordering::Acquire) == session_id {
                 let ring = unsafe { &*ptr };
                 let live_samples = ring.read_interleaved(out);
+                if slot.generation.load(Ordering::Acquire) != gen0 || slot.session_id.load(Ordering::Acquire) != session_id {
+                    out.fill(0.0);
+                    return 0;
+                }
                 return (live_samples >> 1) as u32;
             }
         }
@@ -300,7 +309,7 @@ pub(crate) fn emit_status(session_id: u64, kind: u32, code: i32, msg: &str) {
     let Some(slot) = slot else {
         return;
     };
-    let Some(_guard) = slot.enter(session_id) else {
+    let Some(_guard) = slot.enter(session_id, CB_STATUS) else {
         return;
     };
     if let Some(func) = slot.entry.cb {
@@ -330,7 +339,7 @@ pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
     let Some(slot) = slot else {
         return;
     };
-    let Some(_guard) = slot.enter(meta.session_id) else {
+    let Some(_guard) = slot.enter(meta.session_id, CB_VIDEO) else {
         return;
     };
     if let Some(func) = slot.entry.cb {
@@ -362,8 +371,8 @@ pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
 
 
 pub(crate) fn clear_session_callbacks(session_id: u64) {
-    replace_callback_slot(video_cbs(), session_id, None);
-    replace_callback_slot(status_cbs(), session_id, None);
+    replace_callback_slot(video_cbs(), session_id, CB_VIDEO, None);
+    replace_callback_slot(status_cbs(), session_id, CB_STATUS, None);
 }
 
 pub(crate) fn rt_audio_ring_for_session(session_id: u64) -> Option<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>> {
@@ -387,7 +396,7 @@ pub extern "C" fn amirror_set_video_callback(
             cb,
             user_data: user_data as usize,
         });
-        replace_callback_slot(video_cbs(), session_id, entry);
+        replace_callback_slot(video_cbs(), session_id, CB_VIDEO, entry);
         OK
     }))
     .unwrap_or(ERR_PANIC)
@@ -404,7 +413,7 @@ pub extern "C" fn amirror_set_status_callback(
             cb,
             user_data: user_data as usize,
         });
-        replace_callback_slot(status_cbs(), session_id, entry);
+        replace_callback_slot(status_cbs(), session_id, CB_STATUS, entry);
         OK
     }))
     .unwrap_or(ERR_PANIC)

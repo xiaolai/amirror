@@ -86,6 +86,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var sessionActive = false
     private var sessionReleased = false
     private var audioWanted = false
+    private var lastWatchdogOverlay: String?
 
     public var onClose: ((UInt64) -> Void)?
     public var onBecomeKey: ((UInt64) -> Void)?
@@ -157,6 +158,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
         super.init(window: win)
         win.delegate = self
+        self.decoder.onError = { [weak self] msg in
+            Task { @MainActor in
+                self?.lastWatchdogOverlay = msg
+                self?.showOverlay(msg)
+                self?.onStatusMessage?(msg)
+            }
+        }
 
         let bar = NSToolbar(identifier: Self.toolbarIdentifier)
         bar.delegate = self
@@ -310,15 +318,18 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 pb.setString(message, forType: .string)
             }
         case .noData:
+            lastWatchdogOverlay = "No video data received"
             showOverlay("No video data received")
         case .undecodable:
+            lastWatchdogOverlay = "Video stream undecodable"
             showOverlay("Video stream undecodable")
         case .reconnecting:
+            lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
             audio.stop()
             releaseAllHeldKeys()
-            showOverlay("Disconnected")
+            showOverlay(lastWatchdogOverlay ?? "Disconnected")
         case .teardownError:
             onStatusMessage?(message.isEmpty ? "Session error" : message)
         case .audioUnsupported:
@@ -437,24 +448,30 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func injectText(_ text: String) {
         guard !text.isEmpty else { return }
-        let data = Data(text.utf8)
-        let rc = data.withUnsafeBytes { raw -> Int32 in
-            var ev = amirror_input_event_t(
-                session_id: mirrorSessionId,
-                kind: AMIRROR_INPUT_TEXT_COMMIT.rawValue,
-                action: 0,
-                arg0: 0,
-                arg1: 0,
-                x: 0,
-                y: 0,
-                data: raw.bindMemory(to: UInt8.self).baseAddress,
-                len: raw.count
-            )
-            return client.sendInput(sessionId: mirrorSessionId, &ev)
-        }
-        if rc != 0 {
-            // Preserve the failure without issuing a duplicate GET_CLIPBOARD retry.
-            onStatusMessage?("Text commit failed (err \(rc))")
+        let core = client
+        let sid = mirrorSessionId
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = Data(text.utf8)
+            let rc = data.withUnsafeBytes { raw -> Int32 in
+                var ev = amirror_input_event_t(
+                    session_id: sid,
+                    kind: AMIRROR_INPUT_TEXT_COMMIT.rawValue,
+                    action: 0,
+                    arg0: 0,
+                    arg1: 0,
+                    x: 0,
+                    y: 0,
+                    data: raw.bindMemory(to: UInt8.self).baseAddress,
+                    len: raw.count
+                )
+                return core.sendInput(sessionId: sid, &ev)
+            }
+            if rc != 0 {
+                Task { @MainActor in
+                    // Preserve the failure without issuing a duplicate GET_CLIPBOARD retry.
+                    self?.onStatusMessage?("Text commit failed (err \(rc))")
+                }
+            }
         }
     }
 

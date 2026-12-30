@@ -36,25 +36,36 @@ static NEXT_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct ClipboardSyncState {
     pub(crate) seq: u64,
     pub(crate) generation: u64,
+    pub(crate) clipboard_autosync: bool,
+    pub(crate) last_known_clipboard: Option<String>,
     pub(crate) awaiting_internal_snapshot: usize,
     pub(crate) timed_out_internal_snapshots: usize,
+    pub(crate) explicit_get_pending: usize,
     pub(crate) pending_internal_reply: Option<String>,
-    pub(crate) active_paste_original: Option<(String, u64)>,
+    pub(crate) active_paste_original: Option<(String, u64, Instant)>,
     pub(crate) active_paste_batch_id: u64,
+}
+
+impl ClipboardSyncState {
+    pub(crate) fn new(clipboard_autosync: bool) -> Self {
+        Self {
+            clipboard_autosync,
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) type ClipboardSync = Arc<(Mutex<ClipboardSyncState>, Condvar)>;
 
-/// Routes an incoming `DEVICE_MSG_TYPE_CLIPBOARD` message.
-/// Returns `false` when consumed by a live or timed-out internal IME CJK snapshot request
-/// (must NOT emit `AMIRROR_STATUS_CLIPBOARD` or touch `NSPasteboard.general`), and `true` for
-/// external updates (clearing active paste original and incrementing monotonic `generation`).
+/// Routes `DEVICE_MSG_TYPE_CLIPBOARD`; always updates `last_known_clipboard` (used under
+/// `clipboard_autosync`, where scrcpy 5.0.1 ignores `GET_CLIPBOARD(COPY_KEY_NONE)`).
 pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
     let (mu, cv) = &**clip_sync;
     let Ok(mut g) = mu.lock() else {
         return true;
     };
     g.seq = g.seq.wrapping_add(1);
+    g.last_known_clipboard = Some(text.to_string());
     if g.awaiting_internal_snapshot > 0 {
         g.awaiting_internal_snapshot -= 1;
         g.pending_internal_reply = Some(text.to_string());
@@ -64,6 +75,10 @@ pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -
     if g.timed_out_internal_snapshots > 0 {
         g.timed_out_internal_snapshots -= 1;
         return false;
+    }
+    if g.explicit_get_pending > 0 {
+        g.explicit_get_pending -= 1;
+        return true;
     }
     g.active_paste_original = None;
     g.generation = g.generation.wrapping_add(1);
@@ -87,7 +102,14 @@ pub(crate) fn should_execute_batch_restore(
     }
 }
 
-pub(crate) fn probe_device_uhid(adb: &AdbClient, adb_path: &Path, port: u16, serial: &str) -> bool {
+/// Returns `Some(true)` if `/dev/uhid` exists & is writable, `Some(false)` if `test` exited 1,
+/// and `None` on transient ADB error/timeout (so callers never poison `UHID_CACHE`).
+pub(crate) fn probe_device_uhid(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+) -> Option<bool> {
     let req = AdbRequest {
         adb_path: adb_path.to_path_buf(),
         host: "127.0.0.1".to_string(),
@@ -108,7 +130,11 @@ pub(crate) fn probe_device_uhid(adb: &AdbClient, adb_path: &Path, port: u16, ser
         timeout: Duration::from_secs(4),
         max_output_bytes: 4 * 1024,
     };
-    adb.exec_blocking(&req).status == Some(0)
+    match adb.exec_blocking(&req).status {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 fn build_nav_display_action_frames(action: u32) -> Result<Vec<Vec<u8>>, i32> {
@@ -150,25 +176,32 @@ pub extern "C" fn amirror_session_keyboard_mode(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-/// Reuses the original pre-batch clipboard text across rapid Unicode commits (<150ms) when
-/// no external clipboard change intervened; otherwise fetches a fresh `GET_CLIPBOARD` snapshot.
-/// Timed-out requests increment `timed_out_internal_snapshots` so late replies are swallowed.
-/// Returns `(prior_text, generation_before_paste, batch_id)`.
+/// Returns `(Option<prior>, gen, batch_id, created_new)`; autosync reuses `last_known_clipboard`.
 fn fetch_or_reuse_batch_snapshot(
     writer: &ControlWriterHandle,
     clip_sync: &ClipboardSync,
     timeout: Duration,
-) -> Option<(String, u64, u64)> {
+) -> Option<(Option<String>, u64, u64, bool)> {
     let (mu, cv) = &**clip_sync;
+    let now = Instant::now();
     {
         let mut g = mu.lock().ok()?;
-        if let Some((ref orig, orig_gen)) = g.active_paste_original {
-            if g.generation == orig_gen {
+        if let Some((ref orig, orig_gen, expires_at)) = g.active_paste_original {
+            if g.generation == orig_gen && now < expires_at {
                 let orig_copy = orig.clone();
                 g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-                return Some((orig_copy, orig_gen, g.active_paste_batch_id));
+                return Some((Some(orig_copy), orig_gen, g.active_paste_batch_id, false));
             }
             g.active_paste_original = None;
+        }
+        if g.clipboard_autosync {
+            let gen = g.generation;
+            let known = g.last_known_clipboard.clone();
+            if let Some(ref k) = known {
+                g.active_paste_original = Some((k.clone(), gen, now + CLIPBOARD_RESTORE_DELAY));
+            }
+            g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
+            return Some((known, gen, g.active_paste_batch_id, true));
         }
         g.pending_internal_reply = None;
         g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_add(1);
@@ -201,9 +234,9 @@ fn fetch_or_reuse_batch_snapshot(
     }
     let text = g.pending_internal_reply.take()?;
     let gen = g.generation;
-    g.active_paste_original = Some((text.clone(), gen));
+    g.active_paste_original = Some((text.clone(), gen, Instant::now() + CLIPBOARD_RESTORE_DELAY));
     g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-    Some((text, gen, g.active_paste_batch_id))
+    Some((Some(text), gen, g.active_paste_batch_id, true))
 }
 
 fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
@@ -214,11 +247,11 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
     let Some((writer, clip_sync, adb)) = entry else {
         return ERR_NOT_FOUND;
     };
-    let (prior, gen_before_paste, batch_id) = if is_direct_inject_text_safe(text) {
-        (None, None, 0)
+    let (prior, gen_before_paste, batch_id, created_new) = if is_direct_inject_text_safe(text) {
+        (None, None, 0, false)
     } else {
         match fetch_or_reuse_batch_snapshot(&writer, &clip_sync, CLIPBOARD_FETCH_TIMEOUT) {
-            Some((p, gen, bid)) => (Some(p), Some(gen), bid),
+            Some((p, gen, bid, created)) => (p, Some(gen), bid, created),
             None => {
                 emit_status(
                     session_id,
@@ -230,11 +263,24 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
             }
         }
     };
+    let clear_batch = |clear_any: bool| {
+        if clear_any {
+            if let Ok(mut g) = clip_sync.0.lock() {
+                if g.active_paste_batch_id == batch_id {
+                    g.active_paste_original = None;
+                }
+            }
+        }
+    };
     let seq = NEXT_CLIP_SEQ.fetch_add(2, Ordering::Relaxed);
     let Ok((primary, restore)) = encode_text_commit_frames(text, seq, prior.as_deref()) else {
+        clear_batch(created_new);
         return ERR_INVALID_ARG;
     };
+    // Clear TTL slot immediately on equal text (restore == None) or rejected new commit.
+    clear_batch(restore.is_none());
     if writer.try_send(primary).is_err() {
+        clear_batch(created_new);
         return ERR_RESOURCE_EXHAUSTED;
     }
     if let (Some(restore_frame), Some(gen)) = (restore, gen_before_paste) {
@@ -576,17 +622,23 @@ pub unsafe extern "C" fn amirror_session_set_clipboard(
 #[no_mangle]
 pub extern "C" fn amirror_session_get_clipboard(session_id: u64, copy_key: u8) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        let writer = active_sessions()
+        let entry = active_sessions()
             .lock()
             .ok()
-            .and_then(|m| m.get(&session_id).map(|s| s.writer.clone()));
-        let Some(writer) = writer else {
+            .and_then(|m| m.get(&session_id).map(|s| (s.writer.clone(), Arc::clone(&s.clip_sync))));
+        let Some((writer, clip_sync)) = entry else {
             return ERR_NOT_FOUND;
         };
+        if let Ok(mut g) = clip_sync.0.lock() {
+            g.explicit_get_pending = g.explicit_get_pending.saturating_add(1);
+        }
         let frame = encode_get_clipboard(copy_key).to_vec();
         if writer.try_send(frame).is_ok() {
             OK
         } else {
+            if let Ok(mut g) = clip_sync.0.lock() {
+                g.explicit_get_pending = g.explicit_get_pending.saturating_sub(1);
+            }
             ERR_RESOURCE_EXHAUSTED
         }
     }))
@@ -680,18 +732,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
             assert!(!handle_incoming_clipboard(&sync_reply, "orig-A"));
         });
-        let (txt_1, gen_1, bid_1) =
+        let (txt_1, gen_1, bid_1, _) =
             fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
                 .expect("fresh A");
-        let (txt_2, gen_2, bid_2) =
+        let (txt_2, gen_2, bid_2, _) =
             fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
                 .expect("reused A");
-        assert_eq!(txt_1, "orig-A");
-        assert_eq!(txt_2, "orig-A");
+        assert_eq!(txt_1.as_deref(), Some("orig-A"));
+        assert_eq!(txt_2.as_deref(), Some("orig-A"));
         assert_eq!(gen_1, gen_2);
         assert!(bid_2 > bid_1);
         assert!(!should_execute_batch_restore(&sync2, gen_1, bid_1));
         assert!(should_execute_batch_restore(&sync2, gen_2, bid_2));
+
+        // Autosync mode NEVER sends GET_CLIPBOARD(COPY_KEY_NONE) (scrcpy 5.0.1 ignores it).
+        let auto_sync: ClipboardSync =
+            Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));
+        let (auto_none, _, _, _) =
+            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
+                .expect("autosync commits immediately even with None");
+        assert!(auto_none.is_none());
+        assert!(handle_incoming_clipboard(&auto_sync, "live-auto"));
+        let (auto_some, _, _, _) =
+            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
+                .expect("autosync reuses last_known_clipboard");
+        assert_eq!(auto_some.as_deref(), Some("live-auto"));
 
         // External clipboard change B emits status and cancels pending restore.
         let sync_reply2 = Arc::clone(&sync2);
@@ -699,7 +764,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
             assert!(!handle_incoming_clipboard(&sync_reply2, "orig-A2"));
         });
-        let (_t3, gen_3, bid_3) =
+        let (_t3, gen_3, bid_3, _) =
             fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
                 .expect("fresh A2");
         assert!(handle_incoming_clipboard(&sync2, "external-B"));

@@ -16,7 +16,7 @@ updates. Leave the private key in Keychain.
 1. Update `CFBundleShortVersionString` and increment the integer
    `CFBundleVersion` in `macos/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
-2. Run `./build.sh dist` with the PANDO Developer ID Application identity
+2. Run `scripts/package-macos.sh` with the PANDO Developer ID Application identity
    for team `Y53RSUA3SM` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
    Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. The build creates a
    universal app, signs Sparkle's nested code, submits the archive for
@@ -119,7 +119,7 @@ repeat its public verification before advancing Latest or Homebrew.
 
 For releases that include **Connect with Android Helper…** on the Mac, attach
 `amirror-helper-VERSION.apk` to the same GitHub Release as `amirror-VERSION.zip`.
-Build both artifacts from the tagged source in the same `build.sh` run. Before
+Build both artifacts from the tagged source in the same `scripts/package-macos.sh` run. Before
 tagging, set `android:versionName` in `android/cast/AndroidManifest.xml` to the
 release version and set `android:versionCode` above the last published APK's
 code. Use the macOS build number if it meets that requirement.

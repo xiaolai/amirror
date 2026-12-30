@@ -10,8 +10,20 @@ use amirror_scrcpy::{RecordingSink, StreamCodec};
 use std::fs::File;
 use std::io::BufWriter;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+static NEXT_REC_TMP: AtomicU64 = AtomicU64::new(1);
+
+fn temp_recording_path(dest: &Path) -> PathBuf {
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.mp4");
+    let seq = NEXT_REC_TMP.fetch_add(1, Ordering::Relaxed);
+    dest.with_file_name(format!("{fname}.amirror-tmp-{}-{seq}", std::process::id()))
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct StreamCache {
@@ -29,6 +41,7 @@ pub(crate) enum RecordingEntry {
     },
     Active {
         path: PathBuf,
+        temp_path: PathBuf,
         sink: Box<RecordingSink<BufWriter<File>>>,
     },
 }
@@ -46,21 +59,24 @@ pub(crate) fn new_recording_slot() -> RecordingSlot {
 }
 
 pub(crate) fn activate_pending_recording(
-    path: PathBuf,
+    dest_path: PathBuf,
     cache: &StreamCache,
     seed_cached_config: bool,
-) -> Result<RecordingSink<BufWriter<File>>, String> {
+) -> Result<(PathBuf, RecordingSink<BufWriter<File>>), String> {
     let w = cache.width.min(u16::MAX as u32) as u16;
     let h = cache.height.min(u16::MAX as u32) as u16;
-    let file = File::create(&path).map_err(|e| e.to_string())?;
+    let tmp = temp_recording_path(&dest_path);
+    let file = File::create(&tmp).map_err(|e| e.to_string())?;
     let mut sink = RecordingSink::new(cache.codec, w, h, cache.fps, BufWriter::new(file));
     if seed_cached_config {
         if let Some(cfg_bytes) = cache.last_config.as_deref() {
-            sink.seed_config(cache.codec, cfg_bytes)
-                .map_err(|e| e.to_string())?;
+            if let Err(e) = sink.seed_config(cache.codec, cfg_bytes) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
         }
     }
-    Ok(sink)
+    Ok((tmp, sink))
 }
 
 pub(crate) fn finalize_recording_arc(
@@ -86,76 +102,50 @@ pub(crate) fn finalize_recording_arc(
             );
             ERR_IO
         }
-        Some(RecordingEntry::Active { path, mut sink }) => {
-            finalize_recording_owned(path, &mut sink, session_id, suffix)
-        }
+        Some(RecordingEntry::Active {
+            path,
+            temp_path,
+            mut sink,
+        }) => finalize_recording_owned(path, temp_path, &mut sink, session_id, suffix),
     }
 }
 
 pub(crate) fn finalize_recording_owned(
-    path: PathBuf,
+    dest_path: PathBuf,
+    temp_path: PathBuf,
     sink: &mut RecordingSink<BufWriter<File>>,
     session_id: u64,
     suffix: &str,
 ) -> i32 {
-    let finish_res = sink.finish();
-    let had_err = sink.had_io_error() || finish_res.is_err();
-    if had_err {
-        let msg = finish_res
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "recording write failed".to_string());
-        emit_status(session_id, AMIRROR_STATUS_RECORDING_CORRUPT, ERR_IO, &msg);
-        return ERR_IO;
-    }
-    let mut file = match File::open(&path) {
-        Ok(f) => f,
-        Err(e) => {
-            emit_status(
-                session_id,
-                AMIRROR_STATUS_RECORDING_CORRUPT,
-                ERR_IO,
-                &e.to_string(),
-            );
-            return ERR_IO;
-        }
+    let fail = |msg: &str| {
+        let _ = std::fs::remove_file(&temp_path);
+        emit_status(session_id, AMIRROR_STATUS_RECORDING_CORRUPT, ERR_IO, msg);
+        ERR_IO
     };
-    let label = format!("{}{suffix}", path.to_string_lossy());
-    match amirror_proto::mp4::verify_mp4_reader(&mut file) {
-        Ok(rep) => match rep.class {
-            amirror_proto::mp4::RecordingClass::Complete => {
-                emit_status(session_id, AMIRROR_STATUS_RECORDING_SAVED, 0, &label);
-                OK
-            }
-            amirror_proto::mp4::RecordingClass::PartialRecoverable => {
-                emit_status(session_id, AMIRROR_STATUS_RECORDING_PARTIAL, 1, &label);
-                OK
-            }
-            amirror_proto::mp4::RecordingClass::Empty => {
-                let _ = std::fs::remove_file(&path);
-                emit_status(
-                    session_id,
-                    AMIRROR_STATUS_RECORDING_CORRUPT,
-                    ERR_IO,
-                    "empty recording",
-                );
-                ERR_IO
-            }
-            _ => {
-                emit_status(session_id, AMIRROR_STATUS_RECORDING_CORRUPT, ERR_IO, &label);
-                ERR_IO
-            }
-        },
-        Err(e) => {
-            emit_status(
-                session_id,
-                AMIRROR_STATUS_RECORDING_CORRUPT,
-                ERR_IO,
-                &e.to_string(),
-            );
-            ERR_IO
-        }
+    let finish_res = sink.finish();
+    if sink.had_io_error() || finish_res.is_err() {
+        return fail(&finish_res.err().map(|e| e.to_string()).unwrap_or_else(|| "recording write failed".into()));
     }
+    let mut file = match File::open(&temp_path) {
+        Ok(f) => f,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let label = format!("{}{suffix}", dest_path.to_string_lossy());
+    let rep = match amirror_proto::mp4::verify_mp4_reader(&mut file) {
+        Ok(r) => r,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let (ev, code) = match rep.class {
+        amirror_proto::mp4::RecordingClass::Complete => (AMIRROR_STATUS_RECORDING_SAVED, 0),
+        amirror_proto::mp4::RecordingClass::PartialRecoverable => (AMIRROR_STATUS_RECORDING_PARTIAL, 1),
+        amirror_proto::mp4::RecordingClass::Empty => return fail("empty recording"),
+        _ => return fail(&label),
+    };
+    if let Err(e) = std::fs::rename(&temp_path, &dest_path) {
+        return fail(&e.to_string());
+    }
+    emit_status(session_id, ev, code, &label);
+    OK
 }
 
 /// Starts streaming fMP4 recording to the UTF-8 path at `(path_utf8, path_len)`.
@@ -204,12 +194,13 @@ pub unsafe extern "C" fn amirror_session_start_recording(
             state.entry = Some(RecordingEntry::Pending { path });
             return OK;
         }
-        let sink = match activate_pending_recording(path.clone(), &cache, true) {
-            Ok(s) => s,
+        let (temp_path, sink) = match activate_pending_recording(path.clone(), &cache, true) {
+            Ok(pair) => pair,
             Err(_) => return ERR_IO,
         };
         state.entry = Some(RecordingEntry::Active {
             path,
+            temp_path,
             sink: Box::new(sink),
         });
         OK
@@ -317,5 +308,21 @@ mod tests {
         assert!(sink.seed_config(StreamCodec::H264, &sps_pps).is_err());
         assert!(sink.had_io_error());
         assert!(sink.finish().is_err());
+
+    let dest = std::env::temp_dir().join(format!("amirror-rec-atomic-{}.mp4", std::process::id()));
+    std::fs::write(&dest, b"original-movie").expect("seed dest");
+    let tmp = temp_recording_path(&dest);
+    let mut real_sink = RecordingSink::new(StreamCodec::H264, 1280, 720, 60, BufWriter::new(File::create(&tmp).expect("tmp")));
+    real_sink.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+    static LAST_EV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    unsafe extern "C" fn cb(_: u64, ev: u32, _: i32, _: *const u8, _: usize, _: *mut core::ffi::c_void) { LAST_EV.store(ev, Ordering::Release); }
+    let sid = 999_999_994u64;
+    crate::media_callbacks::amirror_set_status_callback(sid, Some(cb), std::ptr::null_mut());
+    assert_eq!(finalize_recording_owned(dest.clone(), tmp.clone(), &mut real_sink, sid, ""), ERR_IO);
+    crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
+    assert_eq!(LAST_EV.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_CORRUPT);
+    assert_eq!(std::fs::read(&dest).expect("dest kept"), b"original-movie");
+    assert!(!tmp.exists());
+    let _ = std::fs::remove_file(&dest);
     }
 }

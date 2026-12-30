@@ -145,6 +145,9 @@ def run_mutants(vec_doc: dict, build_cmd: str, bin_rel_path: str) -> tuple[int, 
     results = []
     with tempfile.TemporaryDirectory(prefix="amirror_p2_mut_") as td:
         troot = Path(td)
+        tmp_target = troot / "target"
+        mut_env = dict(os.environ)
+        mut_env["CARGO_TARGET_DIR"] = str(tmp_target)
         proto_src = REPO_ROOT / "core" / "crates" / "amirror-proto"
         proto_dst = troot / "core" / "crates" / "amirror-proto"
         proto_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -166,7 +169,7 @@ def run_mutants(vec_doc: dict, build_cmd: str, bin_rel_path: str) -> tuple[int, 
                 )
             target.write_text(orig.replace(m["old"], m["new"], 1), encoding="utf-8")
             try:
-                bproc = subprocess.run(build_cmd, shell=True, cwd=troot, capture_output=True, text=True, timeout=300)
+                bproc = subprocess.run(build_cmd, shell=True, cwd=troot, env=mut_env, capture_output=True, text=True, timeout=300)
                 if bproc.returncode != 0:
                     raise RuntimeError(
                         f"MUTANT_BUILD_FAILURE: mutant {m['id']} failed to build (exit {bproc.returncode}); "

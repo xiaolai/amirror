@@ -16,6 +16,9 @@ public struct DecodedVideoFrame: @unchecked Sendable {
 /// Immutable `VideoColorSpaceTag` travels with every output `DecodedVideoFrame` (no dimension races).
 public final class VideoDecoder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "local.adbmirror.mac.vtdecode", qos: .userInteractive)
+    private let backlogLock = NSLock()
+    private var pendingPackets = 0
+    private static let maxPendingPackets = 8
     private var formatDesc: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private var sps: Data?
@@ -24,6 +27,7 @@ public final class VideoDecoder: @unchecked Sendable {
     private var currentIsHevc = false
     private var currentFullRange = false
     private let onFrame: @Sendable (DecodedVideoFrame) -> Void
+    public var onError: (@Sendable (String) -> Void)?
 
     public static func preferredPixelFormat(fullRange: Bool) -> OSType {
         fullRange
@@ -40,7 +44,21 @@ public final class VideoDecoder: @unchecked Sendable {
     }
 
     public func submitAnnexB(meta: VideoPacketMeta, data: Data) {
+        backlogLock.lock()
+        if !meta.isConfig && !meta.isKeyframe && pendingPackets >= Self.maxPendingPackets {
+            backlogLock.unlock()
+            return
+        }
+        pendingPackets += 1
+        backlogLock.unlock()
         queue.async { [weak self] in
+            defer {
+                if let self {
+                    self.backlogLock.lock()
+                    self.pendingPackets = max(0, self.pendingPackets - 1)
+                    self.backlogLock.unlock()
+                }
+            }
             self?.handlePacket(meta: meta, data: data)
         }
     }
@@ -216,7 +234,10 @@ public final class VideoDecoder: @unchecked Sendable {
                 }
             }
         }
-        guard descStatus == noErr, let newDesc else { return }
+        guard descStatus == noErr, let newDesc else {
+            onError?("Video format description failed (\(descStatus))")
+            return
+        }
         invalidateSession()
         formatDesc = newDesc
 
@@ -239,6 +260,8 @@ public final class VideoDecoder: @unchecked Sendable {
         )
         if rc == noErr {
             session = newSession
+        } else {
+            onError?("Video decoder creation failed (\(rc))")
         }
     }
 

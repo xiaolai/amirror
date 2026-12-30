@@ -117,7 +117,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     }
                     c.clone()
                 });
-                let mut finish_reconfigured: Option<(PathBuf, RecordingSink<BufWriter<File>>)> =
+                let mut finish_reconfigured: Option<(PathBuf, PathBuf, RecordingSink<BufWriter<File>>)> =
                     None;
                 let mut write_failed = false;
                 if let Ok(mut g) = rec_for_video.lock() {
@@ -126,9 +126,10 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                             if snap.width > 0 && snap.height > 0 {
                                 let p = path.clone();
                                 match activate_pending_recording(p.clone(), snap, !is_config) {
-                                    Ok(sink) => {
+                                    Ok((temp_path, sink)) => {
                                         g.entry = Some(RecordingEntry::Active {
                                             path: p,
+                                            temp_path,
                                             sink: Box::new(sink),
                                         });
                                     }
@@ -145,20 +146,30 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                         {
                             Ok(RecordingEvent::Continue) => {}
                             Ok(RecordingEvent::ConfigChanged) => {
-                                if let Some(RecordingEntry::Active { path, sink }) = g.entry.take()
+                                if let Some(RecordingEntry::Active {
+                                    path,
+                                    temp_path,
+                                    sink,
+                                }) = g.entry.take()
                                 {
-                                    finish_reconfigured = Some((path, *sink));
+                                    finish_reconfigured = Some((path, temp_path, *sink));
                                 }
                             }
                             Err(_) => {
+                                if let Some(RecordingEntry::Active { temp_path, .. }) =
+                                    g.entry.take()
+                                {
+                                    let _ = std::fs::remove_file(&temp_path);
+                                }
                                 write_failed = true;
                             }
                         }
                     }
                 }
-                if let Some((path, mut sink)) = finish_reconfigured {
+                if let Some((path, temp_path, mut sink)) = finish_reconfigured {
                     let _ = finalize_recording_owned(
                         path,
+                        temp_path,
                         &mut sink,
                         session_id,
                         " (stopped on config change)",
@@ -369,15 +380,14 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                 probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial)
             })
             .await
-            .unwrap_or(true);
-            if !can_uhid {
+            .ok()
+            .flatten();
+            if can_uhid == Some(false) {
                 let cache_key = hw_serial.as_deref().unwrap_or(&cfg_for_ctrl.serial);
                 let should_retry_sdk = record_runtime_uhid_failure(
                     if hw_serial.is_some() { Some(cache_key) } else { None },
                     &kb_c,
                 );
-                // Signal video_task teardown so spawn_reconnect_loop executes the one-shot
-                // non-penalized SDK fallback retry instead of dropping the decision.
                 if should_retry_sdk {
                     uhid_fb_for_ctrl.store(true, Ordering::Release);
                 }

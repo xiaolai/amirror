@@ -463,6 +463,9 @@ pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
                 if on_panels.len() == 1 {
                     return Some(on_panels[0]);
                 }
+                if on_panels.len() > 1 {
+                    return None; // Both panels awake -> ambiguous; fail closed.
+                }
                 if let Some((id, _, _)) = base_panels
                     .iter()
                     .find(|(_, uid, _)| uid_is_cli.get(uid) == Some(&false))
@@ -479,6 +482,9 @@ pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
                     .collect();
                 if on_panels.len() == 1 {
                     return Some(on_panels[0]);
+                }
+                if on_panels.len() > 1 {
+                    return None; // Both panels awake -> ambiguous; fail closed.
                 }
                 return None;
             }

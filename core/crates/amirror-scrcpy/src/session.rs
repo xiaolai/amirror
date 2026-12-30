@@ -506,7 +506,8 @@ impl<W: Write> RecordingSink<W> {
             ));
         }
         if let Some((last_data, _, last_sync)) = self.pending_sample.take() {
-            let dur = self.last_duration.max(1);
+            // Cap trailing synthetic duration at 2s so a long pause before stop doesn't stall EOF.
+            let dur = self.last_duration.clamp(1, 90_000 * 2);
             self.commit_sample(&last_data, dur, last_sync)?;
         }
         if let Some(frag) = self.mux.flush_fragment() {

@@ -391,6 +391,7 @@ final class AmirrorMacTests: XCTestCase {
             AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV2", hardwareId: "HW_BOOL_OFF"),
             "off"
         )
+        defaults.removeObject(forKey: "mirrorClipboardSyncMode")
         let syncTrueProfile = try JSONSerialization.data(withJSONObject: ["syncClipboard": true])
         defaults.set(syncTrueProfile, forKey: "mirror.profile.phone/HW_BOOL_ON")
         XCTAssertEqual(
@@ -403,6 +404,19 @@ final class AmirrorMacTests: XCTestCase {
             AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV4", hardwareId: "HW_IMG"),
             "textOnly"
         )
+
+        // Wireless endpoint/ and emulator/ per-device opt-outs stay "off" without global key masking.
+        defaults.removeObject(forKey: "mirrorClipboardSyncMode")
+        defaults.removeObject(forKey: "amirror.defaults.clipboardSyncMode")
+        defaults.set(try JSONSerialization.data(withJSONObject: ["clipboardMode": "off"]), forKey: "mirror.profile.endpoint/192.0.2.5:5555")
+        XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "192.0.2.5:5555"), "off")
+        defaults.set(try JSONSerialization.data(withJSONObject: ["syncClipboard": false]), forKey: "mirror.profile.emulator/emulator-5554")
+        XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "emulator-5554"), "off")
+
+        // Explicit current Settings "off" overrides an enabled legacy per-device profile.
+        defaults.set(try JSONSerialization.data(withJSONObject: ["clipboardMode": "textOnly"]), forKey: "mirror.profile.phone/HW_ON")
+        defaults.set("off", forKey: "mirrorClipboardSyncMode")
+        XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV5", hardwareId: "HW_ON"), "off")
     }
 
     func testZoomOutAtMinSizeNeverEnlarges() {

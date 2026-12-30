@@ -164,9 +164,14 @@ fn begin_session_token(session_id: u64) -> Option<(u64, Arc<AtomicBool>)> {
 
 fn cancel_session_token(session_id: u64) {
     if let Ok(mut map) = cancel_flags().lock() {
-        if let Some(prev) = map.remove(&session_id) {
+        if let Some(prev) = map.get(&session_id) {
             prev.cancelled.store(true, Ordering::Release);
+            if prev.released {
+                // Keep released tombstone intact so queued starts fail closed forever.
+                return;
+            }
         }
+        map.remove(&session_id);
     }
 }
 
@@ -715,20 +720,21 @@ fn start_session_attempt(
         if cancelled.load(Ordering::Acquire) {
             return OK;
         }
-        let ev = if probe_device_uhid(&adb, &adb_path, cfg.port, &cfg.serial) {
-            KB_EVENT_PROBE_OK
-        } else {
-            KB_EVENT_PROBE_FAIL
-        };
-        if let Some(ref hs) = hw_serial {
-            uhid_cache()
-                .lock()
-                .map(|mut c| c.record_event(hs, ev))
-                .unwrap_or(cached_uhid)
-        } else if ev == KB_EVENT_PROBE_OK {
-            amirror_proto::keyboard::UHID_CACHE_SUPPORTED
-        } else {
-            amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
+        match probe_device_uhid(&adb, &adb_path, cfg.port, &cfg.serial) {
+            Some(ok) => {
+                let ev = if ok { KB_EVENT_PROBE_OK } else { KB_EVENT_PROBE_FAIL };
+                if let Some(ref hs) = hw_serial {
+                    uhid_cache()
+                        .lock()
+                        .map(|mut c| c.record_event(hs, ev))
+                        .unwrap_or(cached_uhid)
+                } else if ok {
+                    amirror_proto::keyboard::UHID_CACHE_SUPPORTED
+                } else {
+                    amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
+                }
+            }
+            None => amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED,
         }
     } else {
         cached_uhid
@@ -944,8 +950,10 @@ fn start_session_attempt(
         last_config: None,
         last_pts_us: 0,
     }));
-    let clip_sync: ClipboardSync =
-        Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
+    let clip_sync: ClipboardSync = Arc::new((
+        Mutex::new(ClipboardSyncState::new(cfg.clipboard_autosync)),
+        Condvar::new(),
+    ));
     let decoded_frames = Arc::new(AtomicU64::new(0));
 
     // Lock order ALWAYS `cancel_flags()` -> `active_sessions()` so concurrent release cannot
@@ -1046,7 +1054,9 @@ fn start_session_attempt(
         }
     }
     if cancelled.load(Ordering::Acquire) {
-        let _ = stop_session_internal(session_id);
+        if is_token_live(session_id, token) {
+            let _ = stop_session_internal(session_id);
+        }
         return OK;
     }
     let still_active = is_token_live(session_id, token)

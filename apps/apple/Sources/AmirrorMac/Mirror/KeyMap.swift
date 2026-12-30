@@ -49,6 +49,17 @@ public enum KeyMap {
         UInt16(kVK_ANSI_9): KeyEntry(hidUsage: 0x26, androidKeyCode: 16),
         UInt16(kVK_ANSI_0): KeyEntry(hidUsage: 0x27, androidKeyCode: 7),
         UInt16(kVK_Return): KeyEntry(hidUsage: 0x28, androidKeyCode: 66),
+        UInt16(kVK_ANSI_KeypadEnter): KeyEntry(hidUsage: 0x58, androidKeyCode: 160),
+        UInt16(kVK_ANSI_Keypad0): KeyEntry(hidUsage: 0x62, androidKeyCode: 144),
+        UInt16(kVK_ANSI_Keypad1): KeyEntry(hidUsage: 0x59, androidKeyCode: 145),
+        UInt16(kVK_ANSI_Keypad2): KeyEntry(hidUsage: 0x5A, androidKeyCode: 146),
+        UInt16(kVK_ANSI_Keypad3): KeyEntry(hidUsage: 0x5B, androidKeyCode: 147),
+        UInt16(kVK_ANSI_Keypad4): KeyEntry(hidUsage: 0x5C, androidKeyCode: 148),
+        UInt16(kVK_ANSI_Keypad5): KeyEntry(hidUsage: 0x5D, androidKeyCode: 149),
+        UInt16(kVK_ANSI_Keypad6): KeyEntry(hidUsage: 0x5E, androidKeyCode: 150),
+        UInt16(kVK_ANSI_Keypad7): KeyEntry(hidUsage: 0x5F, androidKeyCode: 151),
+        UInt16(kVK_ANSI_Keypad8): KeyEntry(hidUsage: 0x60, androidKeyCode: 152),
+        UInt16(kVK_ANSI_Keypad9): KeyEntry(hidUsage: 0x61, androidKeyCode: 153),
         UInt16(kVK_Escape): KeyEntry(hidUsage: 0x29, androidKeyCode: 111),
         UInt16(kVK_Delete): KeyEntry(hidUsage: 0x2A, androidKeyCode: 67),
         UInt16(kVK_Tab): KeyEntry(hidUsage: 0x2B, androidKeyCode: 61),
@@ -103,7 +114,7 @@ public enum KeyMap {
 
     public static func isSpecialNavigationOrControlKey(_ keyCode: UInt16) -> Bool {
         switch Int(keyCode) {
-        case kVK_Return, kVK_Escape, kVK_Delete, kVK_ForwardDelete, kVK_Tab,
+        case kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape, kVK_Delete, kVK_ForwardDelete, kVK_Tab,
              kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown,
              kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
              kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6,
