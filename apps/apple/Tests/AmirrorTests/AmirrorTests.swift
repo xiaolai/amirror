@@ -127,7 +127,8 @@ final class AmirrorMacTests: XCTestCase {
         let cfgData = try reloaded.buildSessionConfigJSON(
             adbPath: "/usr/bin/adb",
             serial: "SER123",
-            serverJarPath: "/tmp/scrcpy-server.jar"
+            serverJarPath: "/tmp/scrcpy-server.jar",
+            clipboardAgentAvailable: true
         )
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: cfgData) as? [String: Any])
         XCTAssertEqual(obj["max_size"] as? Int, 2560)
@@ -136,15 +137,25 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertEqual(obj["audio_enabled"] as? Bool, false)
         XCTAssertEqual(obj["clipboard_autosync"] as? Bool, true)
 
-        // Legacy text_and_images migrates honestly to textOnly until Phase 3 (#3732)
+        // Phase 3B (#3732): text_and_images normalizes to textAndImages; stock scrcpy keeps
+        // clipboard_autosync privacy-safe (false) when ClipboardAgent is absent.
         defaults.set("text_and_images", forKey: "mirrorClipboardSyncMode")
         let migrated = AppState(coreClient: nil, defaults: defaults)
-        XCTAssertEqual(migrated.clipboardSyncMode, "textOnly")
+        XCTAssertEqual(migrated.clipboardSyncMode, "textAndImages")
+        let noAgentCfg = try migrated.buildSessionConfigJSON(
+            adbPath: "/usr/bin/adb",
+            serial: "SER123",
+            serverJarPath: "/tmp/scrcpy-server.jar",
+            clipboardAgentAvailable: false
+        )
+        let noAgentObj = try XCTUnwrap(JSONSerialization.jsonObject(with: noAgentCfg) as? [String: Any])
+        XCTAssertEqual(noAgentObj["clipboard_autosync"] as? Bool, false)
         migrated.clipboardSyncMode = "off"
         let offCfg = try migrated.buildSessionConfigJSON(
             adbPath: "/usr/bin/adb",
             serial: "SER123",
-            serverJarPath: "/tmp/scrcpy-server.jar"
+            serverJarPath: "/tmp/scrcpy-server.jar",
+            clipboardAgentAvailable: true
         )
         let offObj = try XCTUnwrap(JSONSerialization.jsonObject(with: offCfg) as? [String: Any])
         XCTAssertEqual(offObj["clipboard_autosync"] as? Bool, false)
@@ -402,7 +413,7 @@ final class AmirrorMacTests: XCTestCase {
         defaults.set(imgProfile, forKey: "mirror.profile.phone/HW_IMG")
         XCTAssertEqual(
             AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV4", hardwareId: "HW_IMG"),
-            "textOnly"
+            "textAndImages"
         )
 
         // Wireless endpoint/ and emulator/ per-device opt-outs stay "off" without global key masking.

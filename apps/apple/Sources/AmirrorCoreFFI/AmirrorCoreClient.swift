@@ -143,6 +143,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private typealias RecStartFn = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias RecStopFn = @convention(c) (UInt64) -> Int32
     private typealias SetClipFn = @convention(c) (UInt64, UInt64, UInt8, UnsafePointer<UInt8>?, Int) -> Int32
+    private typealias SetClipPrivacyFn = @convention(c) (UInt64, UInt32, UInt8) -> Int32
     private typealias GetClipFn = @convention(c) (UInt64, UInt8) -> Int32
     private typealias InjectTextFn = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias KeyboardModeFn = @convention(c) (UInt64) -> Int32
@@ -168,6 +169,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private let fnRecStart: RecStartFn
     private let fnRecStop: RecStopFn
     private let fnSetClip: SetClipFn
+    private let fnSetClipPrivacy: SetClipPrivacyFn
     private let fnGetClip: GetClipFn
     private let fnInjectText: InjectTextFn
     private let fnKeyboardMode: KeyboardModeFn
@@ -252,6 +254,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnRecStart = try sym("amirror_session_start_recording", as: RecStartFn.self)
         self.fnRecStop = try sym("amirror_session_stop_recording", as: RecStopFn.self)
         self.fnSetClip = try sym("amirror_session_set_clipboard", as: SetClipFn.self)
+        self.fnSetClipPrivacy = try sym("amirror_session_set_clipboard_privacy", as: SetClipPrivacyFn.self)
         self.fnGetClip = try sym("amirror_session_get_clipboard", as: GetClipFn.self)
         self.fnInjectText = try sym("amirror_session_inject_text", as: InjectTextFn.self)
         self.fnKeyboardMode = try sym("amirror_session_keyboard_mode", as: KeyboardModeFn.self)
@@ -388,6 +391,11 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return data.withUnsafeBytes { raw in
             fnSetClip(sid, sequence, paste ? 1 : 0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
+    }
+
+    @discardableResult
+    public func setClipboardPrivacy(sessionId overrideId: UInt64? = nil, syncMode: UInt32, screenLocked: Bool) -> Int32 {
+        fnSetClipPrivacy(overrideId ?? sessionId, syncMode, screenLocked ? 1 : 0)
     }
 
     public func getClipboard(sessionId overrideId: UInt64? = nil, copyKey: UInt8 = 0) -> Int32 {

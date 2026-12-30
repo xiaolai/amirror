@@ -83,7 +83,28 @@ else
   packaging/third-party/package.sh "$bundle" "$stage/tools"
 fi
 
-# Sparkle 2 re-wired in Phase 3 (Updates.swift) — do not ship dead framework in Phase 2 bundle.
+# Sparkle 2.10.1 embedding: invoke via `bash` (works even when script is 0644).
+sparkle_fw=""
+if [[ -d "${SPARKLE_FRAMEWORK_PATH:-}" ]]; then
+  sparkle_fw="$SPARKLE_FRAMEWORK_PATH"
+elif [[ -f packaging/sparkle-distribution.sh ]]; then
+  if sparkle_dir="$(bash packaging/sparkle-distribution.sh)"; then
+    if [[ -d "$sparkle_dir/Sparkle.framework" ]]; then
+      sparkle_fw="$sparkle_dir/Sparkle.framework"
+    fi
+  else
+    echo "==> WARNING: packaging/sparkle-distribution.sh failed; continuing without Sparkle" >&2
+  fi
+fi
+if [[ -n "$sparkle_fw" && -f "$sparkle_fw/Sparkle" ]]; then
+  echo "==> Embedding Sparkle.framework from $sparkle_fw"
+  ditto "$sparkle_fw" "$bundle/Contents/Frameworks/Sparkle.framework"
+elif [[ "${AMIRROR_REQUIRE_SPARKLE:-0}" == "1" ]]; then
+  echo "FAIL: AMIRROR_REQUIRE_SPARKLE=1 but Sparkle.framework was not found" >&2
+  exit 1
+else
+  echo "==> WARNING: Sparkle.framework not present; skipping embed/sign"
+fi
 
 # Optional Android helper APK bundle
 if [[ -f android/build-helpers.sh ]]; then
@@ -102,7 +123,18 @@ fi
 
 codesign --verify --strict "$bundle/Contents/Helpers/adb"
 codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/libamirror_core.dylib"
-# Sparkle 2 framework signing re-enabled in Phase 3 (Updates.swift).
+if [[ -d "$bundle/Contents/Frameworks/Sparkle.framework" ]]; then
+  for inner in \
+    "$bundle/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" \
+    "$bundle/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc" \
+    "$bundle/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
+    "$bundle/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app"; do
+    if [[ -e "$inner" ]]; then
+      codesign "${sign_args[@]}" "$inner"
+    fi
+  done
+  codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/Sparkle.framework"
+fi
 codesign "${sign_args[@]}" "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 

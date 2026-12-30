@@ -55,6 +55,10 @@ struct MenuBarPanelView: View {
                 }
                 .adaptiveGlassButton()
                 Spacer()
+                Button("Updates") {
+                    state.checkForUpdates()
+                }
+                .buttonStyle(.borderless)
                 Button("Quit") {
                     NSApp.terminate(nil)
                 }

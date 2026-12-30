@@ -55,7 +55,8 @@ for sym in \
   _amirror_set_status_callback _amirror_send_input _amirror_session_start \
   _amirror_session_stop _amirror_session_set_screen_power \
   _amirror_session_start_recording _amirror_session_stop_recording \
-  _amirror_session_set_clipboard _amirror_session_get_clipboard \
+  _amirror_session_set_clipboard _amirror_session_set_clipboard_privacy \
+  _amirror_session_get_clipboard \
   _amirror_session_inject_text _amirror_session_keyboard_mode \
   _amirror_session_notify_frame_decoded _amirror_session_alloc \
   _amirror_session_release _amirror_parse_active_display; do

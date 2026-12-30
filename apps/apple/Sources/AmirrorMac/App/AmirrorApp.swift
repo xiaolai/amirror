@@ -13,6 +13,19 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
         !AppDelegateState.shared.keepRunningInTray
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ActiveTransferGuard.shared.hasActiveTransfers else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "File Transfer in Progress"
+        alert.informativeText = "Wait for active Android file transfers or Finder drag downloads to finish before quitting aMirror."
+        alert.addButton(withTitle: "Keep Open")
+        alert.runModal()
+        return .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppDelegateState.shared.onTerminate?()
@@ -38,6 +51,7 @@ struct AmirrorApp: App {
             HubWindowView(state: state)
                 .task {
                     state.startTrackingDevices()
+                    applyInitialRouteIfRequested()
                 }
                 .onAppear {
                     AppDelegateState.shared.onTerminate = {
@@ -56,7 +70,25 @@ struct AmirrorApp: App {
         )
         .commands {
             CommandGroup(replacing: .textFormatting) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    state.checkForUpdates()
+                }
+            }
             CommandGroup(after: .newItem) {
+                Button("Pair Helper…") {
+                    state.showCastSheet = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                Button("Apps…") {
+                    state.showAppsSheet = true
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Files…") {
+                    state.showFilesSheet = true
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                Divider()
                 Button(MenuCommandCatalog.title(.reconnectDevice)) {
                     state.handleMenuCommand(.reconnectDevice)
                 }
@@ -94,6 +126,9 @@ struct AmirrorApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
+                Button("Send Image Clipboard") {
+                    state.pushClipboardImageToSelectedDevice()
+                }
             }
         }
 
@@ -107,5 +142,33 @@ struct AmirrorApp: App {
             MenuBarPanelView(state: state)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @MainActor
+    private func applyInitialRouteIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let route = env["AMIRROR_INITIAL_VIEW"], !route.isEmpty else { return }
+        switch route {
+        case "hub_no_inspector":
+            state.showInspector = false
+        case "hub_inspector":
+            state.showInspector = true
+        case "apps":
+            state.showAppsSheet = true
+        case "files":
+            state.showFilesSheet = true
+        case "cast":
+            state.showCastSheet = true
+        case "mirror_cast":
+            if let client = state.coreClient {
+                let win = MirrorWindowController(title: "Pixel 10a", deviceSerial: "preview", displayId: 0, client: client)
+                win.enterCastMode(title: "Pixel 10a")
+                win.directHidKeyMode = state.directHidKeyMode
+                win.showWindow(nil)
+                NSApp.activate()
+            }
+        default:
+            break
+        }
     }
 }

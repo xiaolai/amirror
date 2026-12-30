@@ -1,0 +1,263 @@
+import AmirrorCoreFFI
+@testable import AmirrorMac
+import AppKit
+import Carbon.HIToolbox
+import Foundation
+import XCTest
+
+final class Phase3BTests: XCTestCase {
+    @MainActor
+    func testBatch0SendTextFocusIsolationAndConnectedFilter() {
+        // Mirror A focused (even disconnected/connecting) MUST NOT fall through to Hub-selected device B!
+        let targetDisconnected = AppState.resolveSendTextTarget(
+            isHubKey: false,
+            focusedMirror: (sessionId: 10, serial: "PHONE_A", connected: false),
+            hubSelectedSerial: "PHONE_B",
+            hubSelectedOnline: true,
+            openMirrors: [
+                (sessionId: 10, serial: "PHONE_A", connected: false),
+                (sessionId: 20, serial: "PHONE_B", connected: true),
+            ]
+        )
+        XCTAssertEqual(targetDisconnected, .mirrorSession(sessionId: 10, serial: "PHONE_A", connected: false))
+
+        // Hub key filters mirrorWindows to connected sessions before reusing a window.
+        let hubWithConnecting = AppState.resolveSendTextTarget(
+            isHubKey: true,
+            focusedMirror: (sessionId: 10, serial: "PHONE_A", connected: false),
+            hubSelectedSerial: "PHONE_B",
+            hubSelectedOnline: true,
+            openMirrors: [
+                (sessionId: 20, serial: "PHONE_B", connected: false),
+            ]
+        )
+        XCTAssertEqual(hubWithConnecting, .hubTransient(serial: "PHONE_B"))
+
+        let hubWithLive = AppState.resolveSendTextTarget(
+            isHubKey: true,
+            focusedMirror: nil,
+            hubSelectedSerial: "PHONE_B",
+            hubSelectedOnline: true,
+            openMirrors: [
+                (sessionId: 20, serial: "PHONE_B", connected: false),
+                (sessionId: 21, serial: "PHONE_B", connected: true),
+            ]
+        )
+        XCTAssertEqual(hubWithLive, .mirrorSession(sessionId: 21, serial: "PHONE_B", connected: true))
+    }
+
+    @MainActor
+    func testBatch0MenuBarRepairDisablesAutoenablesOnNewDeviceMenu() {
+        let main = NSMenu(title: "Main")
+        main.addItem(NSMenuItem(title: "File", action: nil, keyEquivalent: ""))
+        main.addItem(NSMenuItem(title: "Window", action: nil, keyEquivalent: ""))
+        MenuBarRepair.apply(to: main, hasActiveMirror: false, hasOnlineSelection: true)
+        let deviceMenu = main.items.first { $0.title == "Device" }?.submenu
+        XCTAssertNotNil(deviceMenu)
+        XCTAssertEqual(deviceMenu?.autoenablesItems, false)
+    }
+
+    @MainActor
+    func testBatch0MetalVideoViewDirectHidKeyModeAndMarkedBadgeAndKeyUpGuard() throws {
+        let view = MetalVideoView(frame: CGRect(x: 0, y: 0, width: 360, height: 720))
+        var events: [(UInt16, Bool)] = []
+        view.onKeyEvent = { ev, down in events.append((ev.keyCode, down)) }
+
+        // Default IME-friendly mode: unmatched keyUp is dropped (wasForwarded guard).
+        XCTAssertFalse(view.directHidKeyMode)
+        let wUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+            isARepeat: false, keyCode: UInt16(kVK_ANSI_W)
+        ))
+        view.keyUp(with: wUp)
+        XCTAssertTrue(events.isEmpty)
+
+        // Marked-text badge displays composition text and hides on unmark.
+        view.setMarkedText("pinyin", selectedRange: NSRange(location: 6, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(view.isMarkedBadgeVisibleForTesting())
+        XCTAssertEqual(view.markedBadgeTextForTesting(), "pinyin")
+        view.unmarkText()
+        XCTAssertFalse(view.isMarkedBadgeVisibleForTesting())
+
+        // Direct HID mode forwards held-key WASD down + matched up cleanly.
+        view.directHidKeyMode = true
+        let wDown = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+            isARepeat: false, keyCode: UInt16(kVK_ANSI_W)
+        ))
+        view.keyDown(with: wDown)
+        XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 1)
+        view.keyUp(with: wUp)
+        XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 0)
+        XCTAssertEqual(events.map(\.1), [true, false])
+    }
+
+    @MainActor
+    func testAppLauncherIncludesAppIdInBothLaunchArgsAndSessionConfig() throws {
+        let suite = "local.adbmirror.apps.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(coreClient: nil, defaults: defaults)
+        let app = LaunchableApp(id: "com.example.reader", name: "Reader")
+
+        let launchReq = AppState.buildLaunchAppRequest(
+            adbPath: "/opt/homebrew/bin/adb",
+            serial: "SER999",
+            package: app.id,
+            displayId: 0
+        )
+        XCTAssertEqual(launchReq["op"] as? String, "launch_app")
+        XCTAssertEqual(launchReq["package"] as? String, app.id)
+
+        let cfgData = try state.buildSessionConfigJSON(
+            adbPath: "/opt/homebrew/bin/adb",
+            serial: "SER999",
+            serverJarPath: "/tmp/scrcpy-server",
+            startApp: app.id,
+            newDisplay: VirtualDisplayConfig(width: 1080, height: 1920, dpi: 420)
+        )
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: cfgData) as? [String: Any])
+        XCTAssertEqual(obj["start_app"] as? String, app.id)
+        let vd = try XCTUnwrap(obj["new_display"] as? [String: Any])
+        XCTAssertEqual(vd["width"] as? Int, 1080)
+        XCTAssertEqual(vd["height"] as? Int, 1920)
+        XCTAssertEqual(vd["dpi"] as? Int, 420)
+    }
+
+    func testAtomicFileCommitRefusesOverwriteAndTransferGuardTracksDownloads() throws {
+        let guardObj = ActiveTransferGuard()
+        XCTAssertFalse(guardObj.hasActiveTransfers)
+        guardObj.beginPromiseDownload()
+        XCTAssertTrue(guardObj.hasActiveTransfers)
+        guardObj.endPromiseDownload()
+        XCTAssertFalse(guardObj.hasActiveTransfers)
+        guardObj.setWorkerQuitLocked(true)
+        XCTAssertTrue(guardObj.hasActiveTransfers)
+        guardObj.setWorkerQuitLocked(false)
+        XCTAssertFalse(guardObj.hasActiveTransfers)
+
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("amirror-atomic-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let existing = dir.appendingPathComponent("notes.txt")
+        let tmp1 = AtomicFileCommit.siblingTempURL(for: existing)
+        try Data("original".utf8).write(to: existing)
+        try Data("incoming".utf8).write(to: tmp1)
+        XCTAssertThrowsError(try AtomicFileCommit.commitNoOverwrite(tempURL: tmp1, destinationURL: existing))
+        XCTAssertEqual(try Data(contentsOf: existing), Data("original".utf8))
+
+        let fresh = dir.appendingPathComponent("fresh.txt")
+        try AtomicFileCommit.commitNoOverwrite(tempURL: tmp1, destinationURL: fresh)
+        XCTAssertEqual(try Data(contentsOf: fresh), Data("incoming".utf8))
+    }
+
+    func testNotificationReplyValidationEnforcesTTLAndRejectsFormatChars() {
+        XCTAssertNoThrow(try NotificationBridgeClient.validateReplyText("On my way", issuedAtSecs: 100, nowSecs: 200, repliesEnabled: true).get())
+        // Expired > 120s
+        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("Too late", issuedAtSecs: 100, nowSecs: 221, repliesEnabled: true).get())
+        // Bidi override U+202E rejected
+        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi\u{202E}bye", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: true).get())
+        // Disabled replies rejected
+        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: false).get())
+    }
+
+    @MainActor
+    func testUpdateManagerCaskroomCheckAndHonestLocalBuildStatus() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("amirror-upd-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+
+        // Local build without Sparkle.framework reports truthful status (no fake EdDSA string!).
+        let fakeApp = root.appendingPathComponent("Applications/amirror.app")
+        try fm.createDirectory(at: fakeApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleShortVersionString": "1.9.0"]
+        let pData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try pData.write(to: fakeApp.appendingPathComponent("Contents/Info.plist"))
+
+        let localMgr = UpdateManager(bundleURL: fakeApp, environment: ["PATH": "/usr/bin:/bin"])
+        XCTAssertEqual(localMgr.channel, .localBuild)
+        XCTAssertEqual(localMgr.statusSummary, "Local build — Sparkle framework not embedded")
+        XCTAssertFalse(localMgr.statusSummary.contains("EdDSA appcast verified"))
+
+        // Homebrew Caskroom symlink match across custom prefix in PATH / HOMEBREW_PREFIX
+        let prefix = root.appendingPathComponent("custom-brew")
+        let caskVersionDir = prefix.appendingPathComponent("Caskroom/amirror/1.9.0")
+        try fm.createDirectory(at: caskVersionDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: caskVersionDir.appendingPathComponent("amirror.app"), withDestinationURL: fakeApp)
+        let env = ["HOMEBREW_PREFIX": prefix.path, "PATH": "\(prefix.path)/bin:/usr/bin:/bin"]
+        let brewMgr = UpdateManager(bundleURL: fakeApp, environment: env)
+        if case let .homebrewCask(_, ver) = brewMgr.channel {
+            XCTAssertEqual(ver, "1.9.0")
+        } else {
+            XCTFail("Expected homebrewCask channel, got \(brewMgr.channel)")
+        }
+
+        // Version mismatch in Caskroom (1.8.2 vs installed 1.9.0) MUST NOT claim Homebrew ownership!
+        let staleRoot = root.appendingPathComponent("stale-brew")
+        let staleDir = staleRoot.appendingPathComponent("Caskroom/amirror/1.8.2")
+        try fm.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: staleDir.appendingPathComponent("amirror.app"), withDestinationURL: fakeApp)
+        let staleMgr = UpdateManager(bundleURL: fakeApp, environment: ["HOMEBREW_PREFIX": staleRoot.path, "PATH": "/usr/bin:/bin"])
+        XCTAssertEqual(staleMgr.channel, .localBuild)
+    }
+
+    func testLivePhase3ADispatchOpsWhenCoreLibConfigured() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        // Loopback MUST be rejected by real cast_start_listener!
+        let badCastData = try client.dispatchJSON([
+            "op": "cast_start_listener",
+            "advertise_ip": "127.0.0.1",
+            "port": 0,
+        ])
+        let badCast = try XCTUnwrap(JSONSerialization.jsonObject(with: badCastData) as? [String: Any])
+        XCTAssertEqual(badCast["ok"] as? Bool, false)
+
+        // Private LAN IPv4 listener starts real rustls P-256 server and stops cleanly!
+        let testLanIP = try XCTUnwrap(AppState.detectPrivateLANIPv4(), "host should have a non-loopback private LAN IPv4")
+        XCTAssertNotEqual(testLanIP, "127.0.0.1")
+        let goodCastData = try client.dispatchJSON([
+            "op": "cast_start_listener",
+            "advertise_ip": testLanIP,
+            "port": 0,
+            "ttl_secs": 30,
+        ])
+        let goodCast = try XCTUnwrap(JSONSerialization.jsonObject(with: goodCastData) as? [String: Any])
+        XCTAssertEqual(goodCast["ok"] as? Bool, true)
+        let sess = try XCTUnwrap(goodCast["session"] as? [String: Any])
+        let castSid = try XCTUnwrap((sess["session_id"] as? NSNumber)?.uint64Value)
+        let url = try XCTUnwrap(sess["pairing_url"] as? String)
+        XCTAssertTrue(url.hasPrefix("amirror://pair?v=1&host=\(testLanIP)&"))
+        let stopData = try client.dispatchJSON(["op": "cast_stop_listener", "session_id": castSid])
+        let stopObj = try XCTUnwrap(JSONSerialization.jsonObject(with: stopData) as? [String: Any])
+        XCTAssertEqual(stopObj["ok"] as? Bool, true)
+
+        // Real files_queue_status returns quit_locked=false when idle.
+        let filesData = try client.dispatchJSON(["op": "files_queue_status"])
+        let filesObj = try XCTUnwrap(JSONSerialization.jsonObject(with: filesData) as? [String: Any])
+        XCTAssertEqual(filesObj["ok"] as? Bool, true)
+        XCTAssertEqual(filesObj["quit_locked"] as? Bool, false)
+
+        // Real clipboard privacy C ABI exported and fails closed on unknown session ID.
+        XCTAssertEqual(client.setClipboardPrivacy(sessionId: 999_999, syncMode: 0, screenLocked: true), -4)
+
+        // Real clip_privacy_check respects sensitive flags & mode.
+        let clipData = try client.dispatchJSON([
+            "op": "clip_privacy_check",
+            "mode": "textAndImages",
+            "types": ["org.nspasteboard.ConcealedType"],
+            "is_screen_locked": false,
+            "is_sensitive": false,
+            "is_image": false,
+        ])
+        let clipObj = try XCTUnwrap(JSONSerialization.jsonObject(with: clipData) as? [String: Any])
+        XCTAssertEqual(clipObj["allowed"] as? Bool, false)
+    }
+}

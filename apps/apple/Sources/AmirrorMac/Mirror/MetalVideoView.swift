@@ -105,13 +105,32 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     private var lastAnchor = NSPoint.zero
     private var currentKeyEvent: NSEvent?
     private var locallyForwardedDownKeys = Set<UInt16>()
+    private let jpegImageView = NSImageView()
+    private let markedBadgeContainer = NSView()
+    private let markedBadgeLabel = NSTextField(labelWithString: "")
 
+    /// When false (default), printable keys flow through macOS IME (Pinyin/Shuangpin).
+    /// When true, physical key down/up events are forwarded directly (held-key WASD).
+    public var directHidKeyMode: Bool = false
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
     public var onFlagsChangedEvent: ((NSEvent) -> Void)?
     public var onTextCommit: ((String) -> Void)?
+    public var onMarkedTextChanged: ((String?) -> Void)?
     public var onFocusLost: (() -> Void)?
+
+    public func forwardedDownKeyCountForTesting() -> Int {
+        locallyForwardedDownKeys.count
+    }
+
+    public func isMarkedBadgeVisibleForTesting() -> Bool {
+        !markedBadgeContainer.isHidden
+    }
+
+    public func markedBadgeTextForTesting() -> String {
+        markedBadgeLabel.stringValue
+    }
 
     public init(frame: CGRect) {
         let gpu = MTLCreateSystemDefaultDevice()
@@ -138,6 +157,42 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         delegate = self
         lastAnchor = NSPoint(x: frame.midX, y: frame.midY)
+
+        jpegImageView.translatesAutoresizingMaskIntoConstraints = false
+        jpegImageView.imageScaling = .scaleProportionallyUpOrDown
+        jpegImageView.imageAlignment = .alignCenter
+        jpegImageView.isHidden = true
+        addSubview(jpegImageView)
+
+        markedBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        markedBadgeContainer.wantsLayer = true
+        markedBadgeContainer.layer?.backgroundColor = NSColor.windowBackgroundColor
+            .withAlphaComponent(AppleDesignTokens.badgeOpacity).cgColor
+        markedBadgeContainer.layer?.cornerRadius = AppleDesignTokens.radiusSmall
+        markedBadgeContainer.layer?.borderWidth = AppleDesignTokens.hairlineStroke
+        markedBadgeContainer.layer?.borderColor = NSColor.separatorColor.cgColor
+        markedBadgeContainer.isHidden = true
+
+        markedBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        markedBadgeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        markedBadgeLabel.textColor = .labelColor
+        markedBadgeLabel.lineBreakMode = .byTruncatingMiddle
+        markedBadgeContainer.addSubview(markedBadgeLabel)
+        addSubview(markedBadgeContainer)
+
+        NSLayoutConstraint.activate([
+            jpegImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            jpegImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            jpegImageView.topAnchor.constraint(equalTo: topAnchor),
+            jpegImageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            markedBadgeLabel.leadingAnchor.constraint(equalTo: markedBadgeContainer.leadingAnchor, constant: AppleDesignTokens.badgeHorizontalPadding),
+            markedBadgeLabel.trailingAnchor.constraint(equalTo: markedBadgeContainer.trailingAnchor, constant: -AppleDesignTokens.badgeHorizontalPadding),
+            markedBadgeLabel.topAnchor.constraint(equalTo: markedBadgeContainer.topAnchor, constant: AppleDesignTokens.badgeVerticalPadding),
+            markedBadgeLabel.bottomAnchor.constraint(equalTo: markedBadgeContainer.bottomAnchor, constant: -AppleDesignTokens.badgeVerticalPadding),
+            markedBadgeContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            markedBadgeContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -AppleDesignTokens.badgeBottomInset),
+            markedBadgeContainer.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -AppleDesignTokens.space24),
+        ])
     }
 
     public required init(coder: NSCoder) {
@@ -147,14 +202,45 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public override var acceptsFirstResponder: Bool { true }
 
     public func present(frame: DecodedVideoFrame) {
+        jpegImageView.isHidden = true
+        jpegImageView.image = nil
         frameLock.lock()
         latestFrame = frame
         frameLock.unlock()
         setNeedsDisplay(bounds)
     }
 
+    @discardableResult
+    public func presentJpeg(_ data: Data) -> CGSize? {
+        guard let image = NSImage(data: data), image.size.width > 1, image.size.height > 1 else {
+            return nil
+        }
+        jpegImageView.image = image
+        jpegImageView.isHidden = false
+        return image.size
+    }
+
+    public func clearPresentation() {
+        jpegImageView.isHidden = true
+        jpegImageView.image = nil
+        frameLock.lock()
+        latestFrame = nil
+        frameLock.unlock()
+        setNeedsDisplay(bounds)
+    }
+
     public func setMarkedTextActive(_ active: Bool) {
         showingMarkedText = active
+        if !active {
+            markedBadgeContainer.isHidden = true
+            markedBadgeLabel.stringValue = ""
+        } else {
+            let text = markedTextStorage.string
+            markedBadgeLabel.stringValue = text
+            markedBadgeContainer.isHidden = text.isEmpty
+            markedBadgeContainer.layer?.backgroundColor = NSColor.windowBackgroundColor
+                .withAlphaComponent(AppleDesignTokens.badgeOpacity).cgColor
+        }
         window?.invalidateCursorRects(for: self)
     }
 
@@ -174,6 +260,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if directHidKeyMode {
+            // Direct HID mode forwards held keys (e.g. WASD) without IME interception.
+            if hasMarkedText() { unmarkText() }
+            locallyForwardedDownKeys.insert(event.keyCode)
+            onKeyEvent?(event, true)
+            return
+        }
         // Always route unmodified printable keys through interpretKeyEvents first so macOS IME
         // (Pinyin/Shuangpin) works on UHID-capable devices as well as SDK fallback.
         if !hasMarkedText() && (!mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
@@ -188,8 +281,8 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func keyUp(with event: NSEvent) {
         let wasForwarded = locallyForwardedDownKeys.remove(event.keyCode) != nil
-        if isSdkKeyboardMode?() == true && !wasForwarded {
-            // Do not leak unmatched ACTION_UP for keys consumed by macOS IME composition.
+        guard wasForwarded else {
+            // Never emit an unmatched ACTION_UP for keys consumed by macOS IME composition.
             return
         }
         onKeyEvent?(event, false)
@@ -239,7 +332,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
             markedTextStorage = NSAttributedString()
         }
         markedSelection = selectedRange
+        let text = markedTextStorage.string
         setMarkedTextActive(markedTextStorage.length > 0)
+        onMarkedTextChanged?(text.isEmpty ? nil : text)
         inputContext?.invalidateCharacterCoordinates()
     }
 
@@ -247,6 +342,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         markedTextStorage = NSAttributedString()
         markedSelection = NSRange(location: 0, length: 0)
         setMarkedTextActive(false)
+        onMarkedTextChanged?(nil)
         inputContext?.invalidateCharacterCoordinates()
     }
 

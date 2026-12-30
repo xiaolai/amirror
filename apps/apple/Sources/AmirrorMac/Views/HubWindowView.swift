@@ -54,13 +54,33 @@ struct HubWindowView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                    Button {
-                        state.startMirroring(device)
-                    } label: {
-                        Label("Start Mirroring", systemImage: "rectangle.on.rectangle")
+                    HStack(spacing: AppleDesignTokens.space10) {
+                        Button {
+                            state.startMirroring(device)
+                        } label: {
+                            Label("Start Mirroring", systemImage: "rectangle.on.rectangle")
+                        }
+                        .adaptiveGlassButton(prominent: true)
+                        .disabled(!device.online)
+                        Button {
+                            state.showCastSheet = true
+                        } label: {
+                            Label("Pair Helper", systemImage: "qrcode")
+                        }
+                        .adaptiveGlassButton()
+                        Button {
+                            state.showFilesSheet = true
+                        } label: {
+                            Label("Files", systemImage: "folder")
+                        }
+                        .adaptiveGlassButton()
+                        Button {
+                            state.showAppsSheet = true
+                        } label: {
+                            Label("Apps", systemImage: "square.grid.2x2")
+                        }
+                        .adaptiveGlassButton()
                     }
-                    .adaptiveGlassButton(prominent: true)
-                    .disabled(!device.online)
                     Text(state.statusMessage)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -75,10 +95,16 @@ struct HubWindowView: View {
                 } description: {
                     Text(state.statusMessage)
                 } actions: {
-                    Button("Refresh") {
-                        state.refreshDevices()
+                    HStack(spacing: AppleDesignTokens.space10) {
+                        Button("Refresh") {
+                            state.refreshDevices()
+                        }
+                        .adaptiveGlassButton()
+                        Button("Pair Helper") {
+                            state.showCastSheet = true
+                        }
+                        .adaptiveGlassButton()
                     }
-                    .adaptiveGlassButton()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppleDesignTokens.windowBackground)
@@ -108,6 +134,15 @@ struct HubWindowView: View {
                 }
             }
         }
+        .sheet(isPresented: $state.showCastSheet) {
+            CastPairingSheet(state: state)
+        }
+        .sheet(isPresented: $state.showFilesSheet) {
+            FilesTransferSheet(state: state)
+        }
+        .sheet(isPresented: $state.showAppsSheet) {
+            AppLauncherSheet(state: state)
+        }
         .frame(
             minWidth: AppleDesignTokens.hubMinWidth,
             idealWidth: AppleDesignTokens.hubIdealWidth,
@@ -128,6 +163,16 @@ private struct DeviceInspectorView: View {
                 LabeledContent("Frame Rate", value: "\(state.targetFps) fps")
                     .monospacedDigit()
                 LabeledContent("Audio", value: state.audioEnabled ? "Enabled" : "Off")
+                LabeledContent("Input Mode", value: state.directHidKeyMode ? "Direct HID" : "IME")
+                LabeledContent("Clipboard", value: clipboardLabel)
+                if !state.clipboardAgentAvailable && state.clipboardSyncMode != "off" {
+                    Text("ClipboardAgent absent: stock scrcpy auto-sync paused for privacy.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                LabeledContent("Notifications", value: state.notificationsEnabled ? "On" : "Off")
+                LabeledContent("Updates", value: updateShortLabel)
+                    .help(state.updateStatusSummary)
             }
             if let device = state.selectedDevice {
                 Section("Selected Device") {
@@ -139,5 +184,21 @@ private struct DeviceInspectorView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var clipboardLabel: String {
+        switch state.clipboardSyncMode {
+        case "textOnly": "Text Only"
+        case "textAndImages": "Text & Images"
+        default: "Off"
+        }
+    }
+
+    private var updateShortLabel: String {
+        switch state.updateManager.channel {
+        case .homebrewCask: "Homebrew Cask"
+        case .sparkleEmbedded: "Sparkle Active"
+        case .localBuild: "Local (No Sparkle)"
+        }
     }
 }

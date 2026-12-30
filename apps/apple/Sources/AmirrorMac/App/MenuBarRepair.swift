@@ -97,6 +97,8 @@ public enum MenuBarRepair {
                     menu.addItem(item)
                 }
             }
+            menu.autoenablesItems = false
+            menu.update()
         } else {
             ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection)
         }

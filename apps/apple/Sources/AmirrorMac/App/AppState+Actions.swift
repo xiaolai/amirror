@@ -1,0 +1,219 @@
+import AmirrorCoreFFI
+import AppKit
+import Foundation
+
+extension AppState {
+    public static func resolveSendTextTarget(
+        isHubKey: Bool,
+        focusedMirror: (sessionId: UInt64, serial: String, connected: Bool)?,
+        hubSelectedSerial: String?,
+        hubSelectedOnline: Bool,
+        openMirrors: [(sessionId: UInt64, serial: String, connected: Bool)]
+    ) -> SendTextTarget {
+        if !isHubKey, let focused = focusedMirror {
+            // Never fall through to Hub-selected device B when mirror window A is focused,
+            // even while A is connecting or disconnected.
+            return .mirrorSession(sessionId: focused.sessionId, serial: focused.serial, connected: focused.connected)
+        }
+        if let serial = hubSelectedSerial {
+            if let live = openMirrors.first(where: { $0.serial == serial && $0.connected }) {
+                return .mirrorSession(sessionId: live.sessionId, serial: live.serial, connected: true)
+            }
+            if hubSelectedOnline {
+                return .hubTransient(serial: serial)
+            }
+        }
+        return .none
+    }
+
+    public func syncMenuBar() {
+        guard let menu = NSApp?.mainMenu else { return }
+        MenuBarRepair.apply(
+            to: menu,
+            hasActiveMirror: !mirrorWindows.isEmpty,
+            hasOnlineSelection: selectedDevice?.online == true
+        )
+    }
+
+    func captureScreenshot() {
+        let targetSerial = isHubKey
+            ? (selectedDevice?.serial ?? activeMirrorSerial)
+            : (focusedMirrorWindow?.deviceSerial ?? activeMirrorSerial ?? selectedDevice?.serial)
+        guard let client = coreClient,
+              let serial = targetSerial,
+              let adbPath = Self.locateAdbPath() else {
+            statusMessage = "No active device for screenshot"
+            return
+        }
+        let openDisplay: Int? = (focusedMirrorWindow?.deviceSerial == serial && !isHubKey)
+            ? focusedMirrorWindow?.currentDisplayId
+            : nil
+        let filename = Self.nextScreenshotFilename()
+        statusMessage = "Capturing screenshot…"
+        Task.detached { [weak self] in
+            do {
+                let logicalDisplay = openDisplay ?? Self.resolveActiveDisplayId(
+                    client: client, adbPath: adbPath, serial: serial
+                ) ?? 0
+                let dispRes = try client.adbExec(
+                    adbPath: adbPath,
+                    args: ["-s", serial, "shell", "dumpsys", "display"],
+                    timeoutMs: 3_000,
+                    maxBytes: 1024 * 1024
+                )
+                guard dispRes.ok, dispRes.status == 0, !dispRes.stdoutTruncated else {
+                    await MainActor.run { self?.statusMessage = "Screenshot failed: display query error" }
+                    return
+                }
+                let dispText = String(decoding: dispRes.stdout, as: UTF8.self)
+                let targets = DisplayCaptureHelper.parsePhysicalDisplays(from: dispText)
+                let cmdArgs = try DisplayCaptureHelper.screenshotCommand(
+                    logicalDisplayId: logicalDisplay,
+                    available: targets
+                )
+                let res = try client.adbExec(
+                    adbPath: adbPath,
+                    args: ["-s", serial] + cmdArgs,
+                    timeoutMs: 10_000,
+                    maxBytes: 24 * 1024 * 1024
+                )
+                guard res.ok, res.status == 0, !res.stdoutTruncated,
+                      DisplayCaptureHelper.validatePNG(res.stdout) else {
+                    await MainActor.run {
+                        self?.statusMessage = res.stdoutTruncated
+                            ? "Screenshot failed: output truncated"
+                            : "Screenshot failed: invalid or incomplete PNG"
+                    }
+                    return
+                }
+                let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let outURL = desktop.appendingPathComponent(filename)
+                try res.stdout.write(to: outURL)
+                await MainActor.run {
+                    self?.statusMessage = "Saved \(outURL.lastPathComponent)"
+                }
+            } catch {
+                await MainActor.run {
+                    self?.statusMessage = "Screenshot failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func promptSendText() {
+        let focused = focusedMirrorWindow.map {
+            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
+        }
+        let openList = mirrorWindows.values.map {
+            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
+        }
+        let target = Self.resolveSendTextTarget(
+            isHubKey: isHubKey,
+            focusedMirror: focused,
+            hubSelectedSerial: selectedDevice?.serial,
+            hubSelectedOnline: selectedDevice?.online == true,
+            openMirrors: openList
+        )
+        let activeWindow: MirrorWindowController?
+        switch target {
+        case let .mirrorSession(sid, _, connected):
+            guard connected, let win = mirrorWindows[sid] else {
+                statusMessage = "Focused mirror window is not connected"
+                return
+            }
+            activeWindow = win
+        case .hubTransient:
+            activeWindow = nil
+        case .none:
+            statusMessage = "Connect an Android device before sending text"
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Send Text to Device"
+        alert.informativeText = activeWindow != nil
+            ? "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
+            : "Sends text via a transient scrcpy control connection."
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: AppleDesignTokens.menuBarPanelWidth, height: AppleDesignTokens.controlHeight))
+        field.placeholderString = "Text to send"
+        alert.accessoryView = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = field.stringValue
+        guard !text.isEmpty else { return }
+        if let activeWindow {
+            activeWindow.injectText(text)
+            return
+        }
+        guard case let .hubTransient(serial) = target,
+              let client = coreClient,
+              let adbPath = Self.locateAdbPath(),
+              let jarPath = Self.locateServerJarPath() else {
+            statusMessage = "Cannot send text: adb or bundled scrcpy-server unavailable"
+            return
+        }
+        statusMessage = "Sending text to \(selectedDevice?.displayName ?? serial)…"
+        Task.detached { [weak self] in
+            do {
+                let data = try client.dispatchJSON([
+                    "op": "send_clipboard_text",
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": serial,
+                    "server_jar_path": jarPath,
+                    "text": text,
+                    "paste": true,
+                ])
+                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let ok = obj?["ok"] as? Bool ?? false
+                let err = obj?["error"] as? String ?? "send failed"
+                await MainActor.run {
+                    self?.statusMessage = ok ? "Sent text to \(serial)" : "Send text failed: \(err)"
+                }
+            } catch {
+                await MainActor.run {
+                    self?.statusMessage = "Send text failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func handleMenuCommand(_ id: MenuCommandID) {
+        let targetMirror: MirrorWindowController? = isHubKey ? nil : focusedMirrorWindow
+        switch id {
+        case .reconnectDevice:
+            let preferred = isHubKey ? (selectedDevice?.serial ?? activeMirrorSerial) : (activeMirrorSerial ?? selectedDevice?.serial)
+            if let serial = preferred, let dev = devices.first(where: { $0.serial == serial }) {
+                if dev.online { startMirroring(dev) }
+                else { statusMessage = "\(dev.displayName) is \(dev.transportLabel)"; refreshDevices() }
+            } else {
+                refreshDevices()
+            }
+        case .disconnectDevice:
+            if isHubKey, let serial = selectedDevice?.serial {
+                closeExistingMirrors(forSerial: serial)
+            } else if let win = targetMirror {
+                pendingStartTokens.removeValue(forKey: win.deviceSerial)
+                win.close()
+            } else if let serial = selectedDevice?.serial ?? activeMirrorSerial {
+                pendingStartTokens.removeValue(forKey: serial)
+            }
+        case .zoomIn: targetMirror?.applyZoom(.zoomIn)
+        case .zoomOut: targetMirror?.applyZoom(.zoomOut)
+        case .actualSize: targetMirror?.applyZoom(.actualSize)
+        case .fitWindow: targetMirror?.applyZoom(.fit)
+        case .alwaysOnTop: targetMirror?.togglePin()
+        case .back: targetMirror?.sendDisplayAction(0)
+        case .home: targetMirror?.sendDisplayAction(1)
+        case .appSwitcher: targetMirror?.sendDisplayAction(2)
+        case .rotate: targetMirror?.sendDisplayAction(5)
+        case .screenOff: _ = targetMirror?.setScreenPower(on: false)
+        case .screenOn: _ = targetMirror?.setScreenPower(on: true)
+        case .screenshot: captureScreenshot()
+        case .sendText: promptSendText()
+        case .getClipboard:
+            if let win = targetMirror { _ = coreClient?.getClipboard(sessionId: win.mirrorSessionId) }
+        }
+    }
+}

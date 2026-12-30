@@ -17,6 +17,7 @@ public struct DecodedVideoFrame: @unchecked Sendable {
 public final class VideoDecoder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "local.adbmirror.mac.vtdecode", qos: .userInteractive)
     private let backlogLock = NSLock()
+    private var generation: UInt64 = 0
     private var pendingPackets = 0
     private var awaitingKeyframe = false
     private static let maxPendingPackets = 8
@@ -56,27 +57,37 @@ public final class VideoDecoder: @unchecked Sendable {
                 return
             }
         }
+        let gen = generation
         pendingPackets += 1
         backlogLock.unlock()
         queue.async { [weak self] in
-            defer {
-                if let self {
-                    self.backlogLock.lock()
-                    self.pendingPackets = max(0, self.pendingPackets - 1)
-                    self.backlogLock.unlock()
-                }
+            guard let self else { return }
+            self.backlogLock.lock()
+            let currentGen = self.generation
+            if currentGen == gen {
+                self.pendingPackets = max(0, self.pendingPackets - 1)
             }
-            self?.handlePacket(meta: meta, data: data)
+            self.backlogLock.unlock()
+            guard currentGen == gen else { return }
+            self.handlePacket(meta: meta, data: data)
         }
     }
 
+    /// Non-blocking reset: advances generation so queued stale packets are dropped immediately
+    /// and schedules `VTDecompressionSession` teardown asynchronously on the serial decode queue.
     public func reset() {
-        queue.sync {
-            invalidateSession()
-            sps = nil
-            pps = nil
-            vps = nil
-            formatDesc = nil
+        backlogLock.lock()
+        generation &+= 1
+        pendingPackets = 0
+        awaitingKeyframe = false
+        backlogLock.unlock()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.invalidateSession()
+            self.sps = nil
+            self.pps = nil
+            self.vps = nil
+            self.formatDesc = nil
         }
     }
 

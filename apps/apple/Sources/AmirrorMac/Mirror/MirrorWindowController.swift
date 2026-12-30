@@ -87,11 +87,24 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var sessionActive = false
     private var sessionReleased = false
     private var audioWanted = false
+    private var hasFiredFirstFrame = false
     private var lastWatchdogOverlay: String?
+    private var castDragOrigin: (UInt32, UInt32)?
+
+    public private(set) var isSessionConnected = false
+    public private(set) var isCastMode = false
+    public var castControlsActive = false
+    public var castScreenLocked = false
+    public var directHidKeyMode: Bool = false {
+        didSet { videoView.directHidKeyMode = directHidKeyMode }
+    }
 
     public var onClose: ((UInt64) -> Void)?
     public var onBecomeKey: ((UInt64) -> Void)?
     public var onStatusMessage: ((String) -> Void)?
+    public var onSessionConnected: ((UInt64) -> Void)?
+    public var onFirstDecodedFrame: ((UInt64) -> Void)?
+    public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
 
     public init(
         title: String,
@@ -132,18 +145,23 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         )
         win.center()
 
+        let hostView = NSView(frame: initialRect)
+        hostView.autoresizingMask = [.width, .height]
         let mv = MetalVideoView(frame: initialRect)
         mv.autoresizingMask = [.width, .height]
+        hostView.addSubview(mv)
+
         let label = NSTextField(labelWithString: "")
         label.alignment = .center
-        label.textColor = .secondaryLabelColor
+        label.textColor = .lightGray
         label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.isHidden = true
-        mv.addSubview(label)
+        hostView.addSubview(label)
         NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: mv.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: mv.centerYAnchor),
+            label.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: hostView.centerYAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -AppleDesignTokens.space24),
         ])
 
         self.videoView = mv
@@ -156,7 +174,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 mv?.present(frame: decoded)
             }
         }
-        win.contentView = mv
+        win.contentView = hostView
+        win.initialFirstResponder = mv
 
         super.init(window: win)
         win.delegate = self
@@ -213,6 +232,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
         audioWanted = audioEnabled
+        hasFiredFirstFrame = false
+        isSessionConnected = false
+        isCastMode = false
         showOverlay("Connecting…")
         relay.configure(
             onVideo: { [weak self] gen, meta, data in
@@ -220,6 +242,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 Task { @MainActor in
                     guard self.relay.isValid(generation: gen) else { return }
                     self.submitEncodedPacket(meta: meta, data: data)
+                    if !meta.isConfig && !self.hasFiredFirstFrame {
+                        self.hasFiredFirstFrame = true
+                        self.onFirstDecodedFrame?(self.mirrorSessionId)
+                    }
                 }
             },
             onStatus: { [weak self] gen, event, code, message in
@@ -260,6 +286,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let rel = retainedRelay
         retainedRelay = nil
         sessionActive = false
+        isSessionConnected = false
+        hasFiredFirstFrame = false
         let shouldRelease = !sessionReleased && sid != 0 && sid != core.sessionId
         if shouldRelease {
             sessionReleased = true
@@ -316,8 +344,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard let kind = AmirrorCoreClient.StatusEvent(rawValue: event) else { return }
         switch kind {
         case .connecting:
+            isSessionConnected = false
             showOverlay("Connecting…")
         case .connected:
+            isSessionConnected = true
+            hasFiredFirstFrame = false
+            onSessionConnected?(mirrorSessionId)
             showOverlay("Waiting for video…")
             if audioWanted {
                 do {
@@ -339,9 +371,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             lastWatchdogOverlay = "Video stream undecodable"
             showOverlay("Video stream undecodable")
         case .reconnecting:
+            isSessionConnected = false
             lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
+            isSessionConnected = false
             audio.stop()
             releaseAllHeldKeys()
             showOverlay(lastWatchdogOverlay ?? "Disconnected")
@@ -361,6 +395,44 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func showOverlay(_ text: String) {
         statusLabel.stringValue = text
         statusLabel.isHidden = text.isEmpty
+    }
+
+    public func enterCastMode(title: String) {
+        isCastMode = true
+        isSessionConnected = true
+        window?.title = title
+        showOverlay("Waiting for Helper video…")
+    }
+
+    public func exitCastMode() {
+        isCastMode = false
+        castControlsActive = false
+        castScreenLocked = false
+        castDragOrigin = nil
+        videoView.clearPresentation()
+        decoder.reset()
+    }
+
+    public func presentCastJpeg(_ data: Data) {
+        guard let sz = videoView.presentJpeg(data) else { return }
+        statusLabel.isHidden = true
+        if !hasReceivedNativeSize
+            || abs(sz.width - nativeSize.width) > 1
+            || abs(sz.height - nativeSize.height) > 1 {
+            updateNativeSize(sz)
+        }
+    }
+
+    public func updateCastStatus(controlsActive: Bool, screenLocked: Bool, blockedReason: String) {
+        castControlsActive = controlsActive
+        castScreenLocked = screenLocked
+        if !blockedReason.isEmpty && !controlsActive {
+            onStatusMessage?("Helper view-only: \(blockedReason)")
+        }
+    }
+
+    public func showStatusOverlay(_ text: String) {
+        showOverlay(text)
     }
 
     private var effectiveNativeSize: CGSize {
@@ -491,18 +563,36 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func sendDisplayAction(_ action: UInt32) {
-        var ev = amirror_input_event_t(
-            session_id: mirrorSessionId,
-            kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
-            action: action,
-            arg0: 0,
-            arg1: 0,
-            x: 0,
-            y: 0,
-            data: nil,
-            len: 0
-        )
-        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        if isCastMode {
+            guard castControlsActive && !castScreenLocked else {
+                onStatusMessage?("Helper controls are locked (requires JPEG-25fps unlocked mode)")
+                return
+            }
+            let castAction: UInt8? = switch action {
+            case 0: 3 // Back
+            case 1: 4 // Home
+            case 2: 5 // Overview
+            default: nil
+            }
+            if let castAction { onCastGesture?(castAction, 0, 0, 0, 0) }
+            return
+        }
+        let core = client
+        let sid = mirrorSessionId
+        inputQueue.async {
+            var ev = amirror_input_event_t(
+                session_id: sid,
+                kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
+                action: action,
+                arg0: 0,
+                arg1: 0,
+                x: 0,
+                y: 0,
+                data: nil,
+                len: 0
+            )
+            _ = core.sendInput(sessionId: sid, &ev)
+        }
     }
 
     public func releaseAllHeldKeys() {
@@ -640,50 +730,73 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let h = max(1, videoView.bounds.height)
         let nx = Double(max(0, min(1, pt.x / w)))
         let ny = Double(max(0, min(1, 1 - (pt.y / h))))
-        if event.type == .scrollWheel {
-            let eff = effectiveNativeSize
-            // Pass real pointer coordinates (px, py) as 8-byte LE payload so Rust scrolls under cursor.
-            let px = Int32((nx * Double(max(1, eff.width))).rounded())
-            let py = Int32((ny * Double(max(1, eff.height))).rounded())
-            var coords = [UInt8]()
-            coords.reserveCapacity(8)
-            withUnsafeBytes(of: px.littleEndian) { coords.append(contentsOf: $0) }
-            withUnsafeBytes(of: py.littleEndian) { coords.append(contentsOf: $0) }
-            coords.withUnsafeBufferPointer { ptr in
-                var ev = amirror_input_event_t(
-                    session_id: mirrorSessionId,
-                    kind: AMIRROR_INPUT_SCROLL.rawValue,
-                    action: 0,
-                    arg0: Int32(eff.width),
-                    arg1: Int32(eff.height),
-                    x: Double(event.scrollingDeltaX),
-                    y: Double(event.scrollingDeltaY),
-                    data: ptr.baseAddress,
-                    len: ptr.count
-                )
-                _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        if isCastMode {
+            guard castControlsActive && !castScreenLocked else { return }
+            let cx = UInt32((nx * 10_000.0).rounded())
+            let cy = UInt32((ny * 10_000.0).rounded())
+            switch event.type {
+            case .leftMouseDown:
+                castDragOrigin = (cx, cy)
+            case .leftMouseUp:
+                let start = castDragOrigin ?? (cx, cy)
+                castDragOrigin = nil
+                let isDrag = abs(Int(cx) - Int(start.0)) > 80 || abs(Int(cy) - Int(start.1)) > 80
+                onCastGesture?(isDrag ? 2 : 1, start.0, start.1, cx, cy)
+            default:
+                break
             }
             return
         }
-        let action: UInt32
-        switch event.type {
-        case .leftMouseDown: action = 0
-        case .leftMouseUp: action = 1
-        default: action = 2
-        }
         let eff = effectiveNativeSize
-        var ev = amirror_input_event_t(
-            session_id: mirrorSessionId,
-            kind: AMIRROR_INPUT_TOUCH.rawValue,
-            action: action,
-            arg0: Int32(eff.width),
-            arg1: Int32(eff.height),
-            x: nx,
-            y: ny,
-            data: nil,
-            len: 0
-        )
-        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        let eventType = event.type
+        let scrollDX = Double(event.scrollingDeltaX)
+        let scrollDY = Double(event.scrollingDeltaY)
+        let core = client
+        let sid = mirrorSessionId
+        // Serialize pointer events behind inputQueue to preserve ordering with keys and text.
+        inputQueue.async {
+            if eventType == .scrollWheel {
+                let px = Int32((nx * Double(max(1, eff.width))).rounded())
+                let py = Int32((ny * Double(max(1, eff.height))).rounded())
+                var coords = [UInt8]()
+                coords.reserveCapacity(8)
+                withUnsafeBytes(of: px.littleEndian) { coords.append(contentsOf: $0) }
+                withUnsafeBytes(of: py.littleEndian) { coords.append(contentsOf: $0) }
+                coords.withUnsafeBufferPointer { ptr in
+                    var ev = amirror_input_event_t(
+                        session_id: sid,
+                        kind: AMIRROR_INPUT_SCROLL.rawValue,
+                        action: 0,
+                        arg0: Int32(eff.width),
+                        arg1: Int32(eff.height),
+                        x: scrollDX,
+                        y: scrollDY,
+                        data: ptr.baseAddress,
+                        len: ptr.count
+                    )
+                    _ = core.sendInput(sessionId: sid, &ev)
+                }
+                return
+            }
+            let action: UInt32
+            switch eventType {
+            case .leftMouseDown: action = 0
+            case .leftMouseUp: action = 1
+            default: action = 2
+            }
+            var ev = amirror_input_event_t(
+                session_id: sid,
+                kind: AMIRROR_INPUT_TOUCH.rawValue,
+                action: action,
+                arg0: Int32(eff.width),
+                arg1: Int32(eff.height),
+                x: nx,
+                y: ny,
+                data: nil,
+                len: 0
+            )
+            _ = core.sendInput(sessionId: sid, &ev)
+        }
     }
 
     private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {

@@ -19,14 +19,59 @@ struct SettingsView: View {
                 Toggle("Stream Android Audio", isOn: $state.audioEnabled)
                 Toggle("Auto-Reconnect", isOn: $state.autoReconnect)
                 Toggle("Keep Phone Screen Awake", isOn: $state.keepScreenAwake)
+                Toggle("Direct HID Key Mode (Games / WASD)", isOn: $state.directHidKeyMode)
             }
             Section("Clipboard") {
                 Picker("Sync Mode", selection: $state.clipboardSyncMode) {
                     Text("Off").tag("off")
-                    Text("Text Only (Images in Phase 3)").tag("textOnly")
+                    Text("Text Only").tag("textOnly")
+                    Text("Text & Images").tag("textAndImages")
+                }
+                if !state.clipboardAgentAvailable {
+                    Label(
+                        "ClipboardAgent not installed — stock scrcpy carries no IS_SENSITIVE metadata, so auto-sync stays paused for privacy.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                }
+                HStack {
+                    if !state.clipboardStatusMessage.isEmpty {
+                        Text(state.clipboardStatusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Mac → Android image upload uses UploadProvider when helper is bundled.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Send Image") {
+                        state.pushClipboardImageToSelectedDevice()
+                    }
+                    .disabled(state.clipboardSyncMode != "textAndImages" || state.selectedDevice?.online != true)
                 }
             }
-            Section("General") {
+            Section("Notifications") {
+                Toggle("Show Alerts While Mirror Is Closed", isOn: $state.notificationsEnabled)
+                Toggle("Allow Inline Replies", isOn: $state.notificationRepliesEnabled)
+                    .disabled(!state.notificationsEnabled)
+                Text(state.notificationStatusSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Updates & General") {
+                Toggle("Check for Updates Daily", isOn: $state.automaticUpdateChecks)
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Text(state.updateStatusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Check Now") {
+                        state.checkForUpdates()
+                    }
+                }
                 Toggle("Keep Running in Menu Bar", isOn: $state.keepRunningInTray)
             }
         }
@@ -35,6 +80,5 @@ struct SettingsView: View {
             width: AppleDesignTokens.settingsWidth,
             height: AppleDesignTokens.settingsHeight
         )
-        .padding(AppleDesignTokens.space16)
     }
 }
