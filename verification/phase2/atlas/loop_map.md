@@ -1,6 +1,6 @@
-# aMirror v2 Phase 2 Proof Summary (amirror_p2)
+# aMirror v2 Phase 2 Proof Summary (amirror_p2 Rev 2)
 
-- Functions proved: **20** (`202` ensures clauses, **0** escapes)
-- Oracle scenarios passed BEFORE freeze: **185/185** (`5/5` distinguishing traces)
-- AnTT negative controls caught: **14/14**
-- Canonical vectors frozen: **646** (`c786ab8b185f85ad...`)
+- Functions proved: **20** (`206` ensures clauses, **0** escapes)
+- Oracle scenarios passed BEFORE freeze: **118/118** (`5/5` distinguishing traces)
+- AnTT negative controls caught: **15/15**
+- Canonical vectors frozen: **373** (33777 bytes, `f667cf4e49a386ba...`)

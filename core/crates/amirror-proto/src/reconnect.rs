@@ -1,5 +1,6 @@
 //! Reconnect exponential backoff FSM (`min(15, 1 << min(attempts, 4))`s, 600s deadline),
-//! 12-byte scrcpy video packet header classifier, and first-frame watchdog.
+//! exact `scrcpy-server` 5.0.1 `Streamer.java` 12-byte video packet header classifier,
+//! and first-frame watchdog.
 
 pub const MAX_VIDEO_PACKET_BYTES: u64 = 4_000_000;
 pub const RECONNECT_DEADLINE_SECS: u64 = 600;
@@ -16,21 +17,18 @@ pub const RECONNECT_RETRY_UHID_FALLBACK: u64 = 3;
 pub const RECONNECT_WAIT: u64 = 4;
 
 pub const VIDEO_HDR_INCOMPLETE: u64 = 0;
-pub const VIDEO_HDR_CONFIG_PACKET: u64 = 1;
-pub const VIDEO_HDR_KEYFRAME_PACKET: u64 = 2;
-pub const VIDEO_HDR_DELTA_FRAME_PACKET: u64 = 3;
-pub const VIDEO_HDR_INVALID_SIZE: u64 = 4;
+pub const VIDEO_HDR_SESSION_META: u64 = 1;
+pub const VIDEO_HDR_CONFIG_PACKET: u64 = 2;
+pub const VIDEO_HDR_KEYFRAME_PACKET: u64 = 3;
+pub const VIDEO_HDR_DELTA_FRAME_PACKET: u64 = 4;
+pub const VIDEO_HDR_INVALID_SIZE: u64 = 5;
 
 pub const WATCHDOG_DECODED_OK: u64 = 0;
 pub const WATCHDOG_WAITING: u64 = 1;
 pub const WATCHDOG_NO_DATA: u64 = 2;
 pub const WATCHDOG_UNDECODABLE: u64 = 3;
 
-/// Frozen Stage 1 contract packet flag layout (`bit63` = config, `bit62` = keyframe).
-pub const VIDEO_FLAG_CONFIG_BIT63: u64 = 1u64 << 63;
-pub const VIDEO_FLAG_KEYFRAME_BIT62: u64 = 1u64 << 62;
-
-/// Real `scrcpy-server` 5.0.1 `Streamer.java` wire layout:
+/// Exact `scrcpy-server` 5.0.1 `Streamer.java` wire layout:
 /// `PACKET_FLAG_SESSION = 1 << 63`, `PACKET_FLAG_CONFIG = 1 << 62`, `PACKET_FLAG_KEY_FRAME = 1 << 61`.
 pub const SCRCPY_V5_FLAG_SESSION_BIT63: u64 = 1u64 << 63;
 pub const SCRCPY_V5_FLAG_CONFIG_BIT62: u64 = 1u64 << 62;
@@ -69,10 +67,13 @@ pub fn reconnect_decision(elapsed_secs: u64, event: u64) -> u64 {
     }
 }
 
-/// Frozen Stage 1 contract classifier (`bit63` config, `bit62` keyframe, `1..=4_000_000` size).
-pub fn scrcpy_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64) -> u64 {
+/// Formally proved classifier for the exact `scrcpy-server` 5.0.1 `Streamer.java` 12B video header.
+pub fn scrcpy_v5_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64) -> u64 {
     if buf_len < 12 {
         return VIDEO_HDR_INCOMPLETE;
+    }
+    if pts_and_flags & SCRCPY_V5_FLAG_SESSION_BIT63 != 0 {
+        return VIDEO_HDR_SESSION_META;
     }
     if pkt_size == 0 || pkt_size > 4_000_000 {
         return VIDEO_HDR_INVALID_SIZE;
@@ -80,9 +81,9 @@ pub fn scrcpy_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64
     if buf_len - 12 < pkt_size {
         return VIDEO_HDR_INCOMPLETE;
     }
-    if pts_and_flags & VIDEO_FLAG_CONFIG_BIT63 != 0 {
+    if pts_and_flags & SCRCPY_V5_FLAG_CONFIG_BIT62 != 0 {
         VIDEO_HDR_CONFIG_PACKET
-    } else if pts_and_flags & VIDEO_FLAG_KEYFRAME_BIT62 != 0 {
+    } else if pts_and_flags & SCRCPY_V5_FLAG_KEYFRAME_BIT61 != 0 {
         VIDEO_HDR_KEYFRAME_PACKET
     } else {
         VIDEO_HDR_DELTA_FRAME_PACKET
@@ -118,35 +119,53 @@ pub enum ScrcpyV5VideoHeader {
     InvalidSize(u32),
 }
 
-/// Decodes a 12-byte `scrcpy-server` 5.0.1 video header (`Streamer.java:17-124`).
-/// Guards media packets to `1..=4_000_000` bytes; distinguishes `SESSION` (`bit63`),
-/// `CONFIG` (`bit62`), and `KEY_FRAME` (`bit61`).
+/// Decodes a 12-byte `scrcpy-server` 5.0.1 video header using `scrcpy_v5_video_hdr_classify`.
 pub fn parse_scrcpy_v5_video_header(hdr: [u8; 12]) -> ScrcpyV5VideoHeader {
     let pts_and_flags = u64::from_be_bytes([
         hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
     ]);
-    if pts_and_flags & SCRCPY_V5_FLAG_SESSION_BIT63 != 0 {
-        let flags = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-        let width = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-        let height = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
-        return ScrcpyV5VideoHeader::SessionMeta {
-            width,
-            height,
-            client_resize: (flags & 1) != 0,
-        };
-    }
     let size = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
-    if size == 0 || size as u64 > MAX_VIDEO_PACKET_BYTES {
-        return ScrcpyV5VideoHeader::InvalidSize(size);
-    }
-    let config = (pts_and_flags & SCRCPY_V5_FLAG_CONFIG_BIT62) != 0;
-    let keyframe = !config && (pts_and_flags & SCRCPY_V5_FLAG_KEYFRAME_BIT61) != 0;
-    let pts_mask = !(SCRCPY_V5_FLAG_SESSION_BIT63 | SCRCPY_V5_FLAG_CONFIG_BIT62 | SCRCPY_V5_FLAG_KEYFRAME_BIT61);
-    ScrcpyV5VideoHeader::Packet {
-        pts_us: if config { 0 } else { pts_and_flags & pts_mask },
-        size,
-        config,
-        keyframe,
+    let cls = scrcpy_v5_video_hdr_classify(12 + size as u64, pts_and_flags, size as u64);
+    match cls {
+        VIDEO_HDR_SESSION_META => {
+            let flags = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            let width = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            let height = size;
+            ScrcpyV5VideoHeader::SessionMeta {
+                width,
+                height,
+                client_resize: (flags & 1) != 0,
+            }
+        }
+        VIDEO_HDR_INVALID_SIZE => ScrcpyV5VideoHeader::InvalidSize(size),
+        VIDEO_HDR_CONFIG_PACKET => ScrcpyV5VideoHeader::Packet {
+            pts_us: 0,
+            size,
+            config: true,
+            keyframe: false,
+        },
+        VIDEO_HDR_KEYFRAME_PACKET => {
+            let pts_mask = !(SCRCPY_V5_FLAG_SESSION_BIT63
+                | SCRCPY_V5_FLAG_CONFIG_BIT62
+                | SCRCPY_V5_FLAG_KEYFRAME_BIT61);
+            ScrcpyV5VideoHeader::Packet {
+                pts_us: pts_and_flags & pts_mask,
+                size,
+                config: false,
+                keyframe: true,
+            }
+        }
+        _ => {
+            let pts_mask = !(SCRCPY_V5_FLAG_SESSION_BIT63
+                | SCRCPY_V5_FLAG_CONFIG_BIT62
+                | SCRCPY_V5_FLAG_KEYFRAME_BIT61);
+            ScrcpyV5VideoHeader::Packet {
+                pts_us: pts_and_flags & pts_mask,
+                size,
+                config: false,
+                keyframe: false,
+            }
+        }
     }
 }
 

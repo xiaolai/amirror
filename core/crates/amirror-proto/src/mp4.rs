@@ -68,11 +68,12 @@ pub fn mp4_classify_recording(
     has_moov: u64,
     has_mdat: u64,
     complete_fragments: u64,
+    pending_moof: u64,
     hit_parse_error: u64,
 ) -> u64 {
     if file_len == 0 {
         MP4_REC_EMPTY
-    } else if hit_parse_error == 0 && has_moov == 1 && has_mdat == 1 {
+    } else if hit_parse_error == 0 && pending_moof == 0 && has_moov == 1 && has_mdat == 1 {
         MP4_REC_COMPLETE
     } else if has_ftyp == 1 && has_moov == 1 && complete_fragments > 0 {
         MP4_REC_PARTIAL_RECOVERABLE
@@ -97,6 +98,7 @@ pub struct Mp4VerificationReport {
     pub has_moov: bool,
     pub has_mdat: bool,
     pub complete_fragments: u64,
+    pub pending_moof: bool,
     pub hit_parse_error: bool,
 }
 
@@ -109,6 +111,7 @@ pub fn verify_mp4_bytes(bytes: &[u8]) -> Mp4VerificationReport {
         has_moov: false,
         has_mdat: false,
         complete_fragments: 0,
+        pending_moof: false,
         hit_parse_error: true,
     })
 }
@@ -182,6 +185,7 @@ pub fn verify_mp4_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Mp4Verifi
         u64::from(has_moov),
         u64::from(has_mdat),
         complete_fragments,
+        u64::from(pending_moof),
         u64::from(hit_parse_error),
     ) {
         MP4_REC_EMPTY => RecordingClass::Empty,
@@ -196,6 +200,7 @@ pub fn verify_mp4_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Mp4Verifi
         has_moov,
         has_mdat,
         complete_fragments,
+        pending_moof,
         hit_parse_error,
     })
 }
@@ -476,5 +481,16 @@ mod tests {
         // Strip ftyp -> CORRUPT on truncated recording
         let ftyp_size = u32::from_be_bytes([partial[0], partial[1], partial[2], partial[3]]) as usize;
         assert_eq!(verify_mp4_bytes(&partial[ftyp_size..]).class, RecordingClass::Corrupt);
+
+        // Slice real muxer output exactly at the end of a second `moof` box (no `mdat`, clean box EOF).
+        mux.push_annexb_sample(&[0, 0, 0, 1, 0x65, 0x77], 1500, true);
+        let frag2 = mux.flush_fragment().expect("frag2");
+        let moof2_len = u32::from_be_bytes([frag2[0], frag2[1], frag2[2], frag2[3]]) as usize;
+        let mut moof_eof = stream.clone();
+        moof_eof.extend_from_slice(&frag2[..moof2_len]);
+        let moof_rep = verify_mp4_bytes(&moof_eof);
+        assert!(!moof_rep.hit_parse_error);
+        assert!(moof_rep.pending_moof);
+        assert_eq!(moof_rep.class, RecordingClass::PartialRecoverable);
     }
 }

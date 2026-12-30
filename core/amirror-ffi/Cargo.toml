@@ -11,14 +11,14 @@ crate-type = ["cdylib", "staticlib"]
 path = "src/lib.rs"
 
 [features]
-default = []
+default = ["audio-opus"]
 audio-opus = ["amirror-scrcpy/audio-opus"]
 
 [dependencies]
 core-rt = { path = "../../core-rt" }
 amirror-proto = { path = "../crates/amirror-proto" }
 amirror-adb = { path = "../crates/amirror-adb" }
-amirror-scrcpy = { path = "../crates/amirror-scrcpy" }
+amirror-scrcpy = { path = "../crates/amirror-scrcpy", default-features = false }
 amirror-core = { path = "../crates/amirror-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

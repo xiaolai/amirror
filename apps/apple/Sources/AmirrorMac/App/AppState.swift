@@ -12,9 +12,58 @@ public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
     public let resolution: String
 }
 
+/// Parses `adb devices -l` output into structured `AndroidDeviceRow` items.
+public enum AdbDeviceListParser {
+    public static func parse(_ output: String) -> [AndroidDeviceRow] {
+        var rows: [AndroidDeviceRow] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("List of devices") || line.hasPrefix("*") {
+                continue
+            }
+            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard parts.count >= 2 else { continue }
+            let serial = parts[0]
+            let state = parts[1]
+            let online = state == "device"
+            var model = serial
+            for token in parts.dropFirst(2) {
+                if let val = token.split(separator: ":", maxSplits: 1).dropFirst().first,
+                   token.hasPrefix("model:") {
+                    model = String(val).replacingOccurrences(of: "_", with: " ")
+                }
+            }
+            let isWifi = serial.contains(":") || serial.contains("_adb-tls-connect")
+            let transport = online ? (isWifi ? "Wi-Fi" : "USB") : state.capitalized
+            rows.append(
+                AndroidDeviceRow(
+                    id: serial,
+                    serial: serial,
+                    displayName: model,
+                    transportLabel: transport,
+                    online: online,
+                    resolution: online ? "Auto" : state
+                )
+            )
+        }
+        return rows
+    }
+}
+
 @Observable
 @MainActor
 public final class AppState {
+    private static let suiteName = "local.adbmirror.mac"
+    private enum Keys {
+        static let videoQuality = "mirrorVideoQuality"
+        static let targetFps = "mirrorTargetFps"
+        static let audioEnabled = "mirrorAudioEnabled"
+        static let autoReconnect = "mirrorAutoReconnect"
+        static let keepScreenAwake = "mirrorKeepPhoneScreenAwake"
+        static let clipboardSyncMode = "mirrorClipboardSyncMode"
+        static let keepRunningInTray = "appKeepRunningInTray"
+    }
+
     public var devices: [AndroidDeviceRow] = []
     public var selectedDeviceId: String?
     public var showInspector = true
@@ -22,19 +71,70 @@ public final class AppState {
     public var statusMessage = "No Android device connected"
     public var coreStatus = "Initializing"
 
-    // Settings seeded from SpinaDefaults
-    public var videoQuality: String = SpinaDefaults.mirrorVideoQuality
-    public var targetFps: Int = SpinaDefaults.mirrorFps
-    public var audioEnabled: Bool = SpinaDefaults.mirrorAudioEnabled
-    public var autoReconnect: Bool = SpinaDefaults.mirrorAutoReconnect
-    public var keepScreenAwake: Bool = SpinaDefaults.mirrorKeepPhoneScreenAwake
-    public var clipboardSyncMode: String = SpinaDefaults.mirrorClipboardSyncMode
-    public var keepRunningInTray: Bool = SpinaDefaults.appKeepRunningInTray
+    private let defaults: UserDefaults
+    private var isRefreshing = false
+
+    // Persisted settings seeded from SpinaDefaults
+    public var videoQuality: String {
+        didSet { defaults.set(videoQuality, forKey: Keys.videoQuality) }
+    }
+    public var targetFps: Int {
+        didSet { defaults.set(targetFps, forKey: Keys.targetFps) }
+    }
+    public var audioEnabled: Bool {
+        didSet { defaults.set(audioEnabled, forKey: Keys.audioEnabled) }
+    }
+    public var autoReconnect: Bool {
+        didSet { defaults.set(autoReconnect, forKey: Keys.autoReconnect) }
+    }
+    public var keepScreenAwake: Bool {
+        didSet { defaults.set(keepScreenAwake, forKey: Keys.keepScreenAwake) }
+    }
+    public var clipboardSyncMode: String {
+        didSet { defaults.set(clipboardSyncMode, forKey: Keys.clipboardSyncMode) }
+    }
+    public var keepRunningInTray: Bool {
+        didSet {
+            defaults.set(keepRunningInTray, forKey: Keys.keepRunningInTray)
+            AppDelegateState.shared.keepRunningInTray = keepRunningInTray
+        }
+    }
 
     public let coreClient: AmirrorCoreClient?
     private var mirrorWindow: MirrorWindowController?
 
-    public init(coreClient: AmirrorCoreClient? = nil) {
+    public init(
+        coreClient: AmirrorCoreClient? = nil,
+        defaults: UserDefaults = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard
+    ) {
+        self.defaults = defaults
+        let q = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
+        let fps = defaults.object(forKey: Keys.targetFps) != nil
+            ? defaults.integer(forKey: Keys.targetFps)
+            : SpinaDefaults.mirrorFps
+        let audio = defaults.object(forKey: Keys.audioEnabled) != nil
+            ? defaults.bool(forKey: Keys.audioEnabled)
+            : SpinaDefaults.mirrorAudioEnabled
+        let reconnect = defaults.object(forKey: Keys.autoReconnect) != nil
+            ? defaults.bool(forKey: Keys.autoReconnect)
+            : SpinaDefaults.mirrorAutoReconnect
+        let awake = defaults.object(forKey: Keys.keepScreenAwake) != nil
+            ? defaults.bool(forKey: Keys.keepScreenAwake)
+            : SpinaDefaults.mirrorKeepPhoneScreenAwake
+        let clip = defaults.string(forKey: Keys.clipboardSyncMode) ?? SpinaDefaults.mirrorClipboardSyncMode
+        let tray = defaults.object(forKey: Keys.keepRunningInTray) != nil
+            ? defaults.bool(forKey: Keys.keepRunningInTray)
+            : SpinaDefaults.appKeepRunningInTray
+
+        self.videoQuality = q
+        self.targetFps = fps
+        self.audioEnabled = audio
+        self.autoReconnect = reconnect
+        self.keepScreenAwake = awake
+        self.clipboardSyncMode = clip
+        self.keepRunningInTray = tray
+        AppDelegateState.shared.keepRunningInTray = tray
+
         if let coreClient {
             self.coreClient = coreClient
             self.coreStatus = "Core ABI v\(coreClient.kernelAbiVersion) / Media v\(coreClient.mediaAbiVersion)"
@@ -54,8 +154,116 @@ public final class AppState {
         devices.first { $0.id == selectedDeviceId }
     }
 
+    public static func locateAdbPath() -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let env = ProcessInfo.processInfo.environment["ADB"], !env.isEmpty {
+            candidates.append(env)
+        }
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/adb").path)
+        candidates.append("/opt/homebrew/bin/adb")
+        candidates.append("/usr/local/bin/adb")
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                candidates.append("\(dir)/adb")
+            }
+        }
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    public static func locateServerJarPath() -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let env = ProcessInfo.processInfo.environment["AMIRROR_SCRCPY_SERVER_JAR"], !env.isEmpty {
+            candidates.append(env)
+        }
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("scrcpy-server.jar").path)
+            candidates.append(res.appendingPathComponent("scrcpy-server-v5.0.1").path)
+        }
+        let cwd = fm.currentDirectoryPath
+        candidates.append("\(cwd)/packaging/third-party/cache/scrcpy-server-v5.0.1")
+        return candidates.first { fm.fileExists(atPath: $0) }
+    }
+
     public func refreshDevices() {
-        statusMessage = devices.isEmpty ? "No Android device connected" : "\(devices.count) device(s) ready"
+        guard !isRefreshing else { return }
+        guard let client = coreClient else {
+            statusMessage = "Core library unavailable"
+            return
+        }
+        guard let adbPath = Self.locateAdbPath() else {
+            devices = []
+            statusMessage = "No Android device connected (adb not found)"
+            return
+        }
+        isRefreshing = true
+        Task.detached { [weak self] in
+            let outcome: Result<[AndroidDeviceRow], Error>
+            do {
+                let res = try client.adbExec(adbPath: adbPath, args: ["devices", "-l"], timeoutMs: 5_000)
+                if res.ok, res.status == 0 {
+                    let text = String(decoding: res.stdout, as: UTF8.self)
+                    outcome = .success(AdbDeviceListParser.parse(text))
+                } else {
+                    let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let msg = res.error ?? (errText.isEmpty ? "adb devices exited \(res.status ?? -1)" : errText)
+                    outcome = .failure(NSError(domain: "local.adbmirror.adb", code: Int(res.status ?? -1), userInfo: [NSLocalizedDescriptionKey: msg]))
+                }
+            } catch {
+                outcome = .failure(error)
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.isRefreshing = false
+                switch outcome {
+                case let .success(rows):
+                    self.devices = rows
+                    if let sel = self.selectedDeviceId, !rows.contains(where: { $0.id == sel }) {
+                        self.selectedDeviceId = rows.first?.id
+                    } else if self.selectedDeviceId == nil {
+                        self.selectedDeviceId = rows.first?.id
+                    }
+                    self.statusMessage = rows.isEmpty
+                        ? "No Android device connected"
+                        : "\(rows.count) device(s) ready"
+                case let .failure(err):
+                    self.statusMessage = "Device scan failed: \(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func qualityPreset() -> (maxSize: Int, bitRate: Int) {
+        switch videoQuality {
+        case "LowLatency": (1280, 4_000_000)
+        case "HighDetail": (2560, 16_000_000)
+        default: (1920, 8_000_000)
+        }
+    }
+
+    public func buildSessionConfigJSON(
+        adbPath: String,
+        serial: String,
+        serverJarPath: String
+    ) throws -> Data {
+        let preset = qualityPreset()
+        let dict: [String: Any] = [
+            "adb_path": adbPath,
+            "port": 5037,
+            "serial": serial,
+            "server_jar_path": serverJarPath,
+            "video_codec": "h264",
+            "max_size": preset.maxSize,
+            "max_fps": max(1, targetFps),
+            "video_bit_rate": preset.bitRate,
+            "audio_enabled": audioEnabled,
+            "display_id": 0,
+            "stay_awake": keepScreenAwake,
+            "power_off_on_close": false,
+            "auto_reconnect": autoReconnect,
+        ]
+        return try JSONSerialization.data(withJSONObject: dict)
     }
 
     public func startMirroring(_ device: AndroidDeviceRow) {
@@ -63,7 +271,28 @@ public final class AppState {
             statusMessage = "Cannot mirror: libamirror_core.dylib unavailable."
             return
         }
+        guard let adbPath = Self.locateAdbPath() else {
+            statusMessage = "Cannot mirror: adb executable not found."
+            return
+        }
+        guard let jarPath = Self.locateServerJarPath() else {
+            statusMessage = "Cannot mirror: bundled scrcpy-server.jar not found."
+            return
+        }
+        guard let cfgJSON = try? buildSessionConfigJSON(
+            adbPath: adbPath,
+            serial: device.serial,
+            serverJarPath: jarPath
+        ) else {
+            statusMessage = "Cannot mirror: invalid session configuration."
+            return
+        }
+
+        mirrorWindow?.close()
         let controller = MirrorWindowController(title: device.displayName, client: client)
+        controller.onStatusMessage = { [weak self] msg in
+            self?.statusMessage = msg
+        }
         controller.onClose = { [weak self] in
             self?.activeMirrorSerial = nil
             self?.mirrorWindow = nil
@@ -71,13 +300,76 @@ public final class AppState {
         mirrorWindow = controller
         activeMirrorSerial = device.serial
         controller.showWindow(nil)
+        controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
+    }
+
+    private func captureScreenshot() {
+        guard let client = coreClient,
+              let serial = activeMirrorSerial ?? selectedDevice?.serial,
+              let adbPath = Self.locateAdbPath() else {
+            statusMessage = "No active device for screenshot"
+            return
+        }
+        statusMessage = "Capturing screenshot…"
+        Task.detached { [weak self] in
+            do {
+                let res = try client.adbExec(
+                    adbPath: adbPath,
+                    args: ["-s", serial, "exec-out", "screencap", "-p"],
+                    timeoutMs: 10_000,
+                    maxBytes: 24 * 1024 * 1024
+                )
+                guard res.ok, res.status == 0, !res.stdout.isEmpty else {
+                    await MainActor.run { self?.statusMessage = "Screenshot failed" }
+                    return
+                }
+                let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let ts = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+                let outURL = desktop.appendingPathComponent("aMirror-\(ts).png")
+                try res.stdout.write(to: outURL)
+                await MainActor.run {
+                    self?.statusMessage = "Saved \(outURL.lastPathComponent)"
+                }
+            } catch {
+                await MainActor.run {
+                    self?.statusMessage = "Screenshot failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func promptSendText() {
+        guard activeMirrorSerial != nil, let mirrorWindow else {
+            statusMessage = "Open a mirror window before sending text"
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Send Text to Device"
+        alert.informativeText = "ASCII types directly; Unicode/CJK pastes safely without losing your clipboard."
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: AppleDesignTokens.menuBarPanelWidth, height: AppleDesignTokens.controlHeight))
+        field.placeholderString = "Text to send"
+        alert.accessoryView = field
+        if alert.runModal() == .alertFirstButtonReturn {
+            let text = field.stringValue
+            if !text.isEmpty {
+                mirrorWindow.injectText(text)
+            }
+        }
     }
 
     public func handleMenuCommand(_ id: MenuCommandID) {
         switch id {
         case .reconnectDevice:
-            refreshDevices()
+            if let serial = activeMirrorSerial,
+               let dev = devices.first(where: { $0.serial == serial }) {
+                startMirroring(dev)
+            } else {
+                refreshDevices()
+            }
         case .disconnectDevice:
             mirrorWindow?.close()
             _ = coreClient?.stopSession()
@@ -91,14 +383,24 @@ public final class AppState {
             mirrorWindow?.applyZoom(.fit)
         case .alwaysOnTop:
             mirrorWindow?.togglePin()
+        case .back:
+            mirrorWindow?.sendDisplayAction(0)
+        case .home:
+            mirrorWindow?.sendDisplayAction(1)
+        case .appSwitcher:
+            mirrorWindow?.sendDisplayAction(2)
+        case .rotate:
+            mirrorWindow?.sendDisplayAction(5)
         case .screenOff:
             _ = coreClient?.setScreenPower(on: false)
         case .screenOn:
             _ = coreClient?.setScreenPower(on: true)
+        case .screenshot:
+            captureScreenshot()
+        case .sendText:
+            promptSendText()
         case .getClipboard:
             _ = coreClient?.getClipboard()
-        default:
-            break
         }
     }
 }

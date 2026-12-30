@@ -1,8 +1,21 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class AppDelegateState {
+    static let shared = AppDelegateState()
+    var keepRunningInTray: Bool = SpinaDefaults.appKeepRunningInTray
+}
+
+final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !AppDelegateState.shared.keepRunningInTray
+    }
+}
+
 @main
 struct AmirrorApp: App {
+    @NSApplicationDelegateAdaptor(AmirrorAppDelegate.self) private var appDelegate
     @State private var state = AppState()
 
     init() {
@@ -16,6 +29,9 @@ struct AmirrorApp: App {
     var body: some Scene {
         Window("aMirror", id: "hub") {
             HubWindowView(state: state)
+                .task {
+                    state.refreshDevices()
+                }
                 .onAppear {
                     MenuBarActions.shared.perform = { cmd in
                         state.handleMenuCommand(cmd)
@@ -37,6 +53,21 @@ struct AmirrorApp: App {
                     state.handleMenuCommand(.reconnectDevice)
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Button(MenuCommandCatalog.title(.disconnectDevice)) {
+                    state.handleMenuCommand(.disconnectDevice)
+                }
+            }
+            CommandMenu(MenuCommandCatalog.viewMenu) {
+                Button(MenuCommandCatalog.title(.zoomIn)) { state.handleMenuCommand(.zoomIn) }
+                    .keyboardShortcut("=", modifiers: .command)
+                Button(MenuCommandCatalog.title(.zoomOut)) { state.handleMenuCommand(.zoomOut) }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button(MenuCommandCatalog.title(.actualSize)) { state.handleMenuCommand(.actualSize) }
+                    .keyboardShortcut("0", modifiers: .command)
+                Button(MenuCommandCatalog.title(.fitWindow)) { state.handleMenuCommand(.fitWindow) }
+                    .keyboardShortcut("9", modifiers: .command)
+                Divider()
+                Button(MenuCommandCatalog.title(.alwaysOnTop)) { state.handleMenuCommand(.alwaysOnTop) }
             }
             CommandMenu(MenuCommandCatalog.deviceMenu) {
                 Button(MenuCommandCatalog.title(.back)) { state.handleMenuCommand(.back) }
@@ -51,16 +82,20 @@ struct AmirrorApp: App {
                 Divider()
                 Button(MenuCommandCatalog.title(.rotate)) { state.handleMenuCommand(.rotate) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button(MenuCommandCatalog.title(.screenshot)) { state.handleMenuCommand(.screenshot) }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
             }
         }
 
         Settings {
             SettingsView(state: state)
+                .navigationTitle("aMirror Settings")
         }
         .windowResizability(.contentSize)
 
-        MenuBarExtra("amirror", systemImage: "rectangle.on.rectangle") {
+        MenuBarExtra("aMirror", systemImage: "rectangle.on.rectangle") {
             MenuBarPanelView(state: state)
         }
         .menuBarExtraStyle(.window)

@@ -261,6 +261,9 @@ pub fn encode_inject_touch(
 }
 
 /// Encodes `INJECT_SCROLL_EVENT` (type 3, 21 bytes).
+/// Matches `scrcpy-server` 5.0.1 `ControlMessageReader.java:123-125`:
+/// the wire range is `[-16, 16]` mapped onto signed 16-bit fixed-point `[-1, 1]`,
+/// so wheel units are divided by `16.0` (`delta = 1.0 -> 0x0800`).
 pub fn encode_inject_scroll(
     x: i32,
     y: i32,
@@ -276,8 +279,8 @@ pub fn encode_inject_scroll(
     out[5..9].copy_from_slice(&y.to_be_bytes());
     out[9..11].copy_from_slice(&width.to_be_bytes());
     out[11..13].copy_from_slice(&height.to_be_bytes());
-    out[13..15].copy_from_slice(&to_i16_fixed_point(h_scroll).to_be_bytes());
-    out[15..17].copy_from_slice(&to_i16_fixed_point(v_scroll).to_be_bytes());
+    out[13..15].copy_from_slice(&to_i16_fixed_point(h_scroll / 16.0).to_be_bytes());
+    out[15..17].copy_from_slice(&to_i16_fixed_point(v_scroll / 16.0).to_be_bytes());
     out[17..21].copy_from_slice(&buttons.to_be_bytes());
     out
 }
@@ -458,5 +461,10 @@ mod tests {
         let scroll = encode_inject_scroll(10, 20, 1080, 2400, 0.0, 1.0, 0);
         assert_eq!(scroll.len(), 21);
         assert_eq!(scroll[0], 3);
+        // scrcpy 5.0.1 ControlMessageReader: delta 1.0 -> (1/16) * 32768 = 2048 = 0x0800
+        assert_eq!(i16::from_be_bytes([scroll[15], scroll[16]]), 0x0800);
+        let neg_scroll = encode_inject_scroll(10, 20, 1080, 2400, -1.0, -16.0, 0);
+        assert_eq!(i16::from_be_bytes([neg_scroll[13], neg_scroll[14]]), -0x0800);
+        assert_eq!(i16::from_be_bytes([neg_scroll[15], neg_scroll[16]]), i16::MIN);
     }
 }

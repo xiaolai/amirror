@@ -73,9 +73,12 @@ def verify_frozen_artifacts() -> tuple[Path, dict]:
         raise RuntimeError("Invalid oracle_completed_at <= vectors_frozen_at ordering")
 
     rec_inputs = receipt.get("inputs") or {}
+    target_inputs = target.get("inputs") or {}
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}
     if set(rec_inputs.keys()) != required_inputs:
         raise RuntimeError(f"Unexpected receipt inputs: {sorted(rec_inputs.keys())}")
+    if target_inputs != rec_inputs:
+        raise RuntimeError("target.json inputs SHA mismatch against proof_receipt.json")
     rattle_dir = HERE / "rattle" / "amirror_p2"
     for rel, rec_sha in rec_inputs.items():
         p = rattle_dir / rel

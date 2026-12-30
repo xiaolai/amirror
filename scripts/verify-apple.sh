@@ -2,8 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+opus_flags=()
+if [[ -n "${OPUS_LIB_DIR:-}" && -d "${OPUS_LIB_DIR}" ]] \
+  || (command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus) \
+  || [[ -f /opt/homebrew/lib/libopus.a ]] \
+  || [[ -f /usr/local/lib/libopus.a ]]; then
+  echo "==> libopus detected: building with audio-opus enabled (static libopus.a on macOS)"
+else
+  if [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
+    echo "AMIRROR_REQUIRE_OPUS=1 but libopus was not found" >&2
+    exit 1
+  fi
+  echo "==> WARNING: libopus not found on this host; building with --no-default-features (audio_codec=raw fallback)"
+  opus_flags=(--no-default-features)
+fi
+
 echo "==> Building libamirror_core.dylib (release)"
-cargo build --release -p amirror-ffi
+cargo build --release -p amirror-ffi "${opus_flags[@]}"
 
 dylib="$PWD/target/release/libamirror_core.dylib"
 [[ -f "$dylib" ]] || { echo "Missing $dylib" >&2; exit 1; }
@@ -18,7 +33,8 @@ for sym in \
   _amirror_session_stop _amirror_session_set_screen_power \
   _amirror_session_start_recording _amirror_session_stop_recording \
   _amirror_session_set_clipboard _amirror_session_get_clipboard \
-  _amirror_session_inject_text; do
+  _amirror_session_inject_text _amirror_session_keyboard_mode \
+  _amirror_session_notify_frame_decoded; do
   grep -q " ${sym}\$" <<<"$syms" || { echo "Missing exported symbol: $sym" >&2; exit 1; }
 done
 

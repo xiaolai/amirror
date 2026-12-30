@@ -79,6 +79,7 @@ typedef enum amirror_status_event_t {
     AMIRROR_STATUS_RECORDING_SAVED = 8,
     AMIRROR_STATUS_RECORDING_PARTIAL = 9,
     AMIRROR_STATUS_RECORDING_CORRUPT = 10,
+    AMIRROR_STATUS_RECONNECTING = 11,
 } amirror_status_event_t;
 
 typedef struct amirror_input_event_t {
@@ -117,6 +118,8 @@ int32_t amirror_session_stop_recording(uint64_t session_id);
 int32_t amirror_session_set_clipboard(uint64_t session_id, uint64_t seq, uint8_t paste, const uint8_t *utf8, size_t len);
 int32_t amirror_session_get_clipboard(uint64_t session_id, uint8_t copy_key);
 int32_t amirror_session_inject_text(uint64_t session_id, const uint8_t *utf8, size_t len);
+int32_t amirror_session_keyboard_mode(uint64_t session_id);
+int32_t amirror_session_notify_frame_decoded(uint64_t session_id);
 
 #ifdef __cplusplus
 }

@@ -7,7 +7,10 @@ pub mod config;
 pub mod session;
 pub mod sha256;
 
-pub use audio::{audio_support_status, AudioStatus, OpusRingDecoder};
+pub use audio::{
+    active_audio_codec, audio_support_status, opus_support_status, push_raw_pcm_i16le,
+    AudioCodecKind, AudioStatus, OpusRingDecoder, CODEC_ID_OPUS, CODEC_ID_RAW,
+};
 pub use config::{
     build_am_start_args, is_valid_android_package, parse_active_builtin_display,
     parse_virtual_display_id, LiveScidGuard, LiveScidSet, ServerLaunchConfig, VideoCodecArg,
@@ -15,8 +18,9 @@ pub use config::{
     PINNED_SCRCPY_SERVER_SHA256, PINNED_SCRCPY_SERVER_VERSION,
 };
 pub use session::{
-    run_device_msg_reader, run_video_reader, split_control_stream, ControlWriterHandle,
-    DeviceReaderExit, RecordingSink, StreamCodec, VideoFrameMeta, VideoReaderExit, CODEC_ID_H264,
-    CODEC_ID_H265, CODEC_ID_OPUS, VIDEO_FLAG_CONFIG, VIDEO_FLAG_KEYFRAME,
+    encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader, run_video_reader,
+    run_video_reader_with_watchdog, split_control_stream, ControlWriterHandle, DeviceReaderExit,
+    RecordingSink, StreamCodec, VideoFrameMeta, VideoReaderExit, CODEC_ID_H264, CODEC_ID_H265,
+    MAX_DIRECT_INJECT_TEXT_BYTES, VIDEO_FLAG_CONFIG, VIDEO_FLAG_KEYFRAME,
 };
 pub use sha256::{file_sha256_hex, sha256_hex, verify_file_sha256, Sha256};

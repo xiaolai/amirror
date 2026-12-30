@@ -1,12 +1,19 @@
 //! Direct `scrcpy-server` 5.0.1 session transport:
-//! - Single-writer control socket (`mpsc` -> `write_all` + `shutdown(Both)` before drop).
+//! - Single-writer control socket (`mpsc` -> `write_all` raced against `shutdown_rx`
+//!   + `Shutdown::Both` before drop).
 //! - Fail-closed device-message reader (never `buf.clear()`).
 //! - Video socket reader emitting immutable `VideoFrameMeta` + borrowed Annex-B slices
-//!   with VUI `ColorSpaceTag` extraction and optional streaming fMP4 recording tee.
-//! - In-process `GET_CLIPBOARD` / `SET_CLIPBOARD` / `INJECT_TEXT` replacing `send-text.pl`.
+//!   with VUI `ColorSpaceTag` extraction, first-frame watchdog (`NoData` vs `Undecodable`),
+//!   and optional streaming fMP4 recording tee with real `pts_us` sample durations.
+//! - In-process `GET_CLIPBOARD` / `SET_CLIPBOARD` / `INJECT_TEXT` replacing `send-text.pl`
+//!   (Unicode/CJK and `>300B` routed via `SET_CLIPBOARD(paste=true)` with prior-clipboard restore).
 
+pub use crate::audio::{CODEC_ID_OPUS, CODEC_ID_RAW};
 use amirror_proto::mp4::{Fmp4Muxer, MuxVideoCodec};
-use amirror_proto::reconnect::{parse_scrcpy_v5_video_header, ScrcpyV5VideoHeader, MAX_VIDEO_PACKET_BYTES};
+use amirror_proto::reconnect::{
+    first_frame_watchdog, parse_scrcpy_v5_video_header, ScrcpyV5VideoHeader,
+    MAX_VIDEO_PACKET_BYTES, WATCHDOG_NO_DATA, WATCHDOG_UNDECODABLE,
+};
 use amirror_proto::scrcpy_msg::{
     encode_get_clipboard, encode_inject_text, encode_set_clipboard, parse_device_message,
     ParseDeviceMsgOutcome, ScrcpyDeviceMessage, COPY_KEY_NONE,
@@ -16,7 +23,10 @@ use amirror_proto::vui::{
     VideoSpsInfo,
 };
 use std::io::Write;
-use std::sync::Arc;
+use std::net::Shutdown;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
@@ -24,10 +34,40 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const CODEC_ID_H264: u32 = 0x6832_3634; // "h264"
 pub const CODEC_ID_H265: u32 = 0x6832_3635; // "h265"
-pub const CODEC_ID_OPUS: u32 = 0x6f70_7573; // "opus"
 
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 0;
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 1;
+
+/// Maximum UTF-8 byte length sent directly via `INJECT_TEXT` (printable ASCII only).
+/// Non-ASCII/CJK or longer strings route through `SET_CLIPBOARD(paste=true)` with restore.
+pub const MAX_DIRECT_INJECT_TEXT_BYTES: usize = 300;
+
+/// Returns `true` iff `text` is short printable ASCII safe for `INJECT_TEXT`.
+pub fn is_direct_inject_text_safe(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_DIRECT_INJECT_TEXT_BYTES
+        && text.bytes().all(|b| (0x20..=0x7E).contains(&b))
+}
+
+/// Builds primary + optional restore control frames for Unicode/CJK-safe text injection.
+///
+/// - Short printable ASCII (`<= 300B`): `(INJECT_TEXT, None)`.
+/// - Non-ASCII/CJK/control/`> 300B`: `(SET_CLIPBOARD(seq, paste=true, text), optional restore)`.
+pub fn encode_text_commit_frames(
+    text: &str,
+    seq: u64,
+    prior_clipboard: Option<&str>,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), &'static str> {
+    if is_direct_inject_text_safe(text) {
+        return Ok((encode_inject_text(text)?, None));
+    }
+    let primary = encode_set_clipboard(seq, true, text)?;
+    let restore = match prior_clipboard {
+        Some(prev) if prev != text => Some(encode_set_clipboard(seq.wrapping_add(1), false, prev)?),
+        _ => None,
+    };
+    Ok((primary, restore))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamCodec {
@@ -56,30 +96,45 @@ pub struct VideoFrameMeta {
 pub struct ControlWriterHandle {
     tx: mpsc::Sender<Vec<u8>>,
     shutdown_tx: Arc<tokio::sync::Mutex<Option<oneshot::Sender<()>>>>,
+    killer: Arc<Mutex<Option<std::net::TcpStream>>>,
 }
 
 impl ControlWriterHandle {
-    pub fn spawn(mut writer: OwnedWriteHalf) -> Self {
+    pub fn spawn(writer: OwnedWriteHalf) -> Self {
+        Self::spawn_with_killer(writer, None)
+    }
+
+    fn spawn_with_killer(mut writer: OwnedWriteHalf, killer: Option<std::net::TcpStream>) -> Self {
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let killer_arc = Arc::new(Mutex::new(killer));
+        let killer_for_task = Arc::clone(&killer_arc);
+
         tokio::spawn(async move {
             loop {
-                tokio::select! {
+                let maybe_msg = tokio::select! {
                     biased;
-                    _ = &mut shutdown_rx => {
-                        break;
-                    }
-                    maybe_msg = rx.recv() => {
-                        let Some(bytes) = maybe_msg else {
-                            break;
-                        };
-                        if writer.write_all(&bytes).await.is_err() {
-                            break;
-                        }
-                        if writer.flush().await.is_err() {
-                            break;
-                        }
-                    }
+                    _ = &mut shutdown_rx => break,
+                    m = rx.recv() => m,
+                };
+                let Some(bytes) = maybe_msg else {
+                    break;
+                };
+                let write_res = tokio::select! {
+                    biased;
+                    _ = &mut shutdown_rx => break,
+                    res = async {
+                        writer.write_all(&bytes).await?;
+                        writer.flush().await
+                    } => res,
+                };
+                if write_res.is_err() {
+                    break;
+                }
+            }
+            if let Ok(mut k) = killer_for_task.lock() {
+                if let Some(sock) = k.take() {
+                    let _ = sock.shutdown(Shutdown::Both);
                 }
             }
             let _ = writer.shutdown().await;
@@ -88,6 +143,7 @@ impl ControlWriterHandle {
         Self {
             tx,
             shutdown_tx: Arc::new(tokio::sync::Mutex::new(Some(shutdown_tx))),
+            killer: killer_arc,
         }
     }
 
@@ -96,7 +152,9 @@ impl ControlWriterHandle {
     }
 
     pub fn try_send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
-        self.tx.try_send(bytes).map_err(|_| "control channel full or closed")
+        self.tx
+            .try_send(bytes)
+            .map_err(|_| "control channel full or closed")
     }
 
     pub async fn get_clipboard(&self, copy_key: u8) -> Result<(), &'static str> {
@@ -107,7 +165,12 @@ impl ControlWriterHandle {
         self.get_clipboard(COPY_KEY_NONE).await
     }
 
-    pub async fn set_clipboard(&self, sequence: u64, paste: bool, text: &str) -> Result<(), &'static str> {
+    pub async fn set_clipboard(
+        &self,
+        sequence: u64,
+        paste: bool,
+        text: &str,
+    ) -> Result<(), &'static str> {
         let frame = encode_set_clipboard(sequence, paste, text)?;
         self.send(frame).await
     }
@@ -117,17 +180,54 @@ impl ControlWriterHandle {
         self.send(frame).await
     }
 
+    pub async fn send_text_safe(
+        &self,
+        text: &str,
+        seq: u64,
+        prior_clipboard: Option<&str>,
+        restore_delay: Duration,
+    ) -> Result<(), &'static str> {
+        let (primary, restore) = encode_text_commit_frames(text, seq, prior_clipboard)?;
+        self.send(primary).await?;
+        if let Some(restore_frame) = restore {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                if !restore_delay.is_zero() {
+                    tokio::time::sleep(restore_delay).await;
+                }
+                let _ = tx.send(restore_frame).await;
+            });
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(&self) {
         if let Some(sig) = self.shutdown_tx.lock().await.take() {
             let _ = sig.send(());
+        }
+        if let Ok(mut k) = self.killer.lock() {
+            if let Some(sock) = k.take() {
+                let _ = sock.shutdown(Shutdown::Both);
+            }
         }
     }
 }
 
 /// Splits a connected `scrcpy` control `TcpStream` into a single-writer handle and strict reader.
+/// Clones a std handle solely for `Shutdown::Both` teardown so blocked reads/writes unblock immediately.
 pub fn split_control_stream(stream: TcpStream) -> (ControlWriterHandle, OwnedReadHalf) {
+    let (stream, killer) = match stream.into_std() {
+        Ok(std_stream) => {
+            let cloned = std_stream.try_clone().ok();
+            match TcpStream::from_std(std_stream) {
+                Ok(ts) => (ts, cloned),
+                Err(_) => unreachable!("tokio TcpStream round-trip inside runtime"),
+            }
+        }
+        Err(_) => unreachable!("fresh TcpStream converts to std"),
+    };
     let (r, w) = stream.into_split();
-    (ControlWriterHandle::spawn(w), r)
+    (ControlWriterHandle::spawn_with_killer(w, killer), r)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +285,8 @@ where
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VideoReaderExit {
     Eof,
+    NoData,
+    Undecodable,
     StreamDisabled,
     StreamConfigError,
     UnsupportedCodec(u32),
@@ -193,6 +295,7 @@ pub enum VideoReaderExit {
 }
 
 /// Optional streaming fMP4 recording sink fed directly from Annex-B video packets.
+/// Computes sample durations from real `pts_us` deltas and supports mid-stream config seeding.
 pub struct RecordingSink<W: Write> {
     mux: Fmp4Muxer,
     writer: W,
@@ -201,6 +304,8 @@ pub struct RecordingSink<W: Write> {
     pps: Option<Vec<u8>>,
     vps: Option<Vec<u8>>,
     default_duration: u32,
+    last_pts_us: Option<u64>,
+    had_io_error: bool,
 }
 
 impl<W: Write> RecordingSink<W> {
@@ -218,76 +323,152 @@ impl<W: Write> RecordingSink<W> {
             pps: None,
             vps: None,
             default_duration: (timescale / fps.max(1)).max(1),
+            last_pts_us: None,
+            had_io_error: false,
         }
     }
 
-    pub fn push_packet(&mut self, codec: StreamCodec, annexb: &[u8], config: bool, keyframe: bool) -> std::io::Result<()> {
+    pub fn had_io_error(&self) -> bool {
+        self.had_io_error
+    }
+
+    pub fn seed_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
+        self.ingest_config(codec, annexb)
+    }
+
+    fn ingest_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
+        for nalu in split_annexb_nalus(annexb) {
+            if nalu.is_empty() {
+                continue;
+            }
+            match codec {
+                StreamCodec::H264 => match nalu[0] & 0x1F {
+                    7 => self.sps = Some(nalu.to_vec()),
+                    8 => self.pps = Some(nalu.to_vec()),
+                    _ => {}
+                },
+                StreamCodec::Hevc => match (nalu[0] >> 1) & 0x3F {
+                    32 => self.vps = Some(nalu.to_vec()),
+                    33 => self.sps = Some(nalu.to_vec()),
+                    34 => self.pps = Some(nalu.to_vec()),
+                    _ => {}
+                },
+            }
+        }
+        if !self.init_written {
+            if let (Some(sps), Some(pps)) = (&self.sps, &self.pps) {
+                let init = self.mux.init_segment(sps, pps, self.vps.as_deref());
+                if let Err(e) = self.writer.write_all(&init).and_then(|_| self.writer.flush()) {
+                    self.had_io_error = true;
+                    return Err(e);
+                }
+                self.init_written = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn push_packet(
+        &mut self,
+        codec: StreamCodec,
+        annexb: &[u8],
+        pts_us: u64,
+        config: bool,
+        keyframe: bool,
+    ) -> std::io::Result<()> {
         if config {
-            for nalu in split_annexb_nalus(annexb) {
-                if nalu.is_empty() {
-                    continue;
-                }
-                match codec {
-                    StreamCodec::H264 => match nalu[0] & 0x1F {
-                        7 => self.sps = Some(nalu.to_vec()),
-                        8 => self.pps = Some(nalu.to_vec()),
-                        _ => {}
-                    },
-                    StreamCodec::Hevc => match (nalu[0] >> 1) & 0x3F {
-                        32 => self.vps = Some(nalu.to_vec()),
-                        33 => self.sps = Some(nalu.to_vec()),
-                        34 => self.pps = Some(nalu.to_vec()),
-                        _ => {}
-                    },
-                }
-            }
-            if !self.init_written {
-                if let (Some(sps), Some(pps)) = (&self.sps, &self.pps) {
-                    let init = self.mux.init_segment(sps, pps, self.vps.as_deref());
-                    self.writer.write_all(&init)?;
-                    self.writer.flush()?;
-                    self.init_written = true;
-                }
-            }
-            return Ok(());
+            return self.ingest_config(codec, annexb);
         }
         if !self.init_written {
             return Ok(());
         }
+        let duration_ticks = match self.last_pts_us {
+            Some(prev) if pts_us > prev => {
+                let delta_us = pts_us - prev;
+                let ticks = delta_us.saturating_mul(90_000) / 1_000_000;
+                ticks.clamp(1, 90_000 * 5) as u32
+            }
+            _ => self.default_duration,
+        };
+        self.last_pts_us = Some(pts_us);
+
         if keyframe {
             if let Some(frag) = self.mux.flush_fragment() {
-                self.writer.write_all(&frag)?;
-                self.writer.flush()?;
+                if let Err(e) = self.writer.write_all(&frag).and_then(|_| self.writer.flush()) {
+                    self.had_io_error = true;
+                    return Err(e);
+                }
             }
         }
-        self.mux.push_annexb_sample(annexb, self.default_duration, keyframe);
+        self.mux.push_annexb_sample(annexb, duration_ticks, keyframe);
         Ok(())
     }
 
     pub fn finish(&mut self) -> std::io::Result<()> {
+        if self.had_io_error {
+            return Err(std::io::Error::other("recording encountered earlier I/O error"));
+        }
         if self.init_written {
             if let Some(frag) = self.mux.flush_fragment() {
-                self.writer.write_all(&frag)?;
+                if let Err(e) = self.writer.write_all(&frag) {
+                    self.had_io_error = true;
+                    return Err(e);
+                }
             }
-            self.writer.flush()?;
+            if let Err(e) = self.writer.flush() {
+                self.had_io_error = true;
+                return Err(e);
+            }
         }
         Ok(())
     }
 }
 
 /// Reads the `scrcpy-server` 5.0.1 video stream (4B codec ID + 12B headers + Annex-B payload)
-/// and forwards immutable `VideoFrameMeta` + borrowed payload slices zero-copy to `on_packet`.
+/// without a first-frame timeout (useful for deterministic EOF replay tests).
 pub async fn run_video_reader<R, F>(
     session_id: u64,
+    reader: R,
+    on_packet: F,
+) -> VideoReaderExit
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: FnMut(VideoFrameMeta, &[u8]),
+{
+    let decoded = Arc::new(AtomicU64::new(1));
+    run_video_reader_with_watchdog(session_id, reader, decoded, None, on_packet).await
+}
+
+/// Reads the `scrcpy-server` 5.0.1 video stream with an active first-frame watchdog
+/// distinguishing `VideoReaderExit::NoData` (0 packets) vs `VideoReaderExit::Undecodable`
+/// (>0 packets received, 0 decoded frames before timeout).
+pub async fn run_video_reader_with_watchdog<R, F>(
+    session_id: u64,
     mut reader: R,
+    decoded_frames: Arc<AtomicU64>,
+    first_frame_timeout: Option<Duration>,
     mut on_packet: F,
 ) -> VideoReaderExit
 where
     R: tokio::io::AsyncRead + Unpin,
     F: FnMut(VideoFrameMeta, &[u8]),
 {
+    let deadline = first_frame_timeout.map(|d| tokio::time::Instant::now() + d);
+
     let mut codec_buf = [0u8; 4];
-    if let Err(e) = reader.read_exact(&mut codec_buf).await {
+    let codec_read = match deadline {
+        Some(dl) => match tokio::time::timeout_at(dl, reader.read_exact(&mut codec_buf)).await {
+            Ok(r) => r,
+            Err(_) => {
+                return match first_frame_watchdog(0, decoded_frames.load(Ordering::Acquire), 1) {
+                    WATCHDOG_UNDECODABLE => VideoReaderExit::Undecodable,
+                    _ => VideoReaderExit::NoData,
+                };
+            }
+        },
+        None => reader.read_exact(&mut codec_buf).await,
+    };
+    if let Err(e) = codec_read {
         return VideoReaderExit::IoError(e.to_string());
     }
     let codec_id = u32::from_be_bytes(codec_buf);
@@ -305,9 +486,22 @@ where
     let mut height = 0u32;
     let mut sps_info: Option<VideoSpsInfo> = None;
     let mut frame_seq = 0u64;
+    let mut packets_received = 0u64;
 
     loop {
-        match reader.read_exact(&mut hdr).await {
+        let hdr_res = match (deadline, decoded_frames.load(Ordering::Acquire)) {
+            (Some(dl), 0) => match tokio::time::timeout_at(dl, reader.read_exact(&mut hdr)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    return match first_frame_watchdog(packets_received, 0, 1) {
+                        WATCHDOG_NO_DATA => VideoReaderExit::NoData,
+                        _ => VideoReaderExit::Undecodable,
+                    };
+                }
+            },
+            _ => reader.read_exact(&mut hdr).await,
+        };
+        match hdr_res {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return VideoReaderExit::Eof,
             Err(e) => return VideoReaderExit::IoError(e.to_string()),
@@ -334,13 +528,28 @@ where
                     return VideoReaderExit::InvalidPacketSize(size);
                 }
                 payload.resize(size as usize, 0);
-                if let Err(e) = reader.read_exact(&mut payload).await {
+                let body_res = match (deadline, decoded_frames.load(Ordering::Acquire)) {
+                    (Some(dl), 0) => {
+                        match tokio::time::timeout_at(dl, reader.read_exact(&mut payload)).await {
+                            Ok(r) => r,
+                            Err(_) => {
+                                return match first_frame_watchdog(packets_received, 0, 1) {
+                                    WATCHDOG_NO_DATA => VideoReaderExit::NoData,
+                                    _ => VideoReaderExit::Undecodable,
+                                };
+                            }
+                        }
+                    }
+                    _ => reader.read_exact(&mut payload).await,
+                };
+                if let Err(e) = body_res {
                     return if e.kind() == std::io::ErrorKind::UnexpectedEof {
                         VideoReaderExit::Eof
                     } else {
                         VideoReaderExit::IoError(e.to_string())
                     };
                 }
+                packets_received = packets_received.saturating_add(1);
                 if config {
                     let parsed = match codec {
                         StreamCodec::H264 => parse_h264_sps_from_annexb(&payload),
@@ -393,8 +602,34 @@ where
 mod tests {
     use super::*;
     use amirror_proto::reconnect::{SCRCPY_V5_FLAG_CONFIG_BIT62, SCRCPY_V5_FLAG_KEYFRAME_BIT61};
-    use amirror_proto::scrcpy_msg::DEVICE_MSG_TYPE_CLIPBOARD;
+    use amirror_proto::scrcpy_msg::{
+        CTRL_TYPE_INJECT_TEXT, CTRL_TYPE_SET_CLIPBOARD, DEVICE_MSG_TYPE_CLIPBOARD,
+    };
     use tokio::net::TcpListener;
+
+    #[test]
+    fn text_commit_routes_cjk_via_clipboard_paste_and_ascii_via_inject_text() {
+        let (ascii, restore) =
+            encode_text_commit_frames("hello world", 10, Some("old")).expect("ascii");
+        assert_eq!(ascii[0], CTRL_TYPE_INJECT_TEXT);
+        assert!(restore.is_none());
+
+        let (cjk, restore) =
+            encode_text_commit_frames("你好世界", 42, Some("old clip")).expect("cjk");
+        assert_eq!(cjk[0], CTRL_TYPE_SET_CLIPBOARD);
+        assert_eq!(u64::from_be_bytes(cjk[1..9].try_into().unwrap()), 42);
+        assert_eq!(cjk[9], 1); // paste = true
+        assert_eq!(&cjk[14..], "你好世界".as_bytes());
+        let rest = restore.expect("restore prior clipboard");
+        assert_eq!(rest[0], CTRL_TYPE_SET_CLIPBOARD);
+        assert_eq!(u64::from_be_bytes(rest[1..9].try_into().unwrap()), 43);
+        assert_eq!(rest[9], 0); // paste = false
+        assert_eq!(&rest[14..], b"old clip");
+
+        let long_ascii = "a".repeat(301);
+        let (long_frame, _) = encode_text_commit_frames(&long_ascii, 7, None).expect("long");
+        assert_eq!(long_frame[0], CTRL_TYPE_SET_CLIPBOARD);
+    }
 
     #[tokio::test]
     async fn control_single_writer_and_fail_closed_device_reader() {
@@ -424,19 +659,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_reader_parses_v5_session_and_frames() {
+    async fn control_writer_shutdown_unblocks_stalled_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _server = tokio::spawn(async move {
+            let (_sock, _) = listener.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let (writer, mut reader) = split_control_stream(client);
+        for _ in 0..64 {
+            let _ = writer.try_send(vec![0u8; 16 * 1024]);
+        }
+        tokio::time::timeout(Duration::from_secs(2), writer.shutdown())
+            .await
+            .expect("shutdown must not hang");
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(2), reader.read(&mut b))
+            .await
+            .expect("reader must unblock on Shutdown::Both");
+        assert!(matches!(r, Ok(0) | Err(_)));
+    }
+
+    #[tokio::test]
+    async fn video_reader_parses_v5_and_watchdog_distinguishes_no_data_vs_undecodable() {
         let mut stream = Vec::new();
         stream.extend_from_slice(&CODEC_ID_H264.to_be_bytes());
-        // SessionMeta 1080x2400
         stream.extend_from_slice(&0x8000_0000u32.to_be_bytes());
         stream.extend_from_slice(&1080u32.to_be_bytes());
         stream.extend_from_slice(&2400u32.to_be_bytes());
-        // Config packet
         let cfg = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F];
         stream.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
         stream.extend_from_slice(&(cfg.len() as u32).to_be_bytes());
         stream.extend_from_slice(&cfg);
-        // Keyframe
         let idr = [0, 0, 0, 1, 0x65, 0x88];
         stream.extend_from_slice(&(SCRCPY_V5_FLAG_KEYFRAME_BIT61 | 16_666).to_be_bytes());
         stream.extend_from_slice(&(idr.len() as u32).to_be_bytes());
@@ -452,5 +708,57 @@ mod tests {
         assert_eq!(seen[0].0.flags & VIDEO_FLAG_CONFIG, VIDEO_FLAG_CONFIG);
         assert_eq!(seen[1].0.flags & VIDEO_FLAG_KEYFRAME, VIDEO_FLAG_KEYFRAME);
         assert_eq!(seen[1].0.pts_us, 16_666);
+
+        // Watchdog: 0 bytes -> NoData
+        let (r1, _w1) = tokio::io::duplex(64);
+        let ex1 = run_video_reader_with_watchdog(
+            1,
+            r1,
+            Arc::new(AtomicU64::new(0)),
+            Some(Duration::from_millis(40)),
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(ex1, VideoReaderExit::NoData);
+
+        // Watchdog: codec + packet delivered, 0 decoded frames -> Undecodable
+        let (r2, mut w2) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&CODEC_ID_H264.to_be_bytes());
+            pkt.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
+            pkt.extend_from_slice(&(cfg.len() as u32).to_be_bytes());
+            pkt.extend_from_slice(&cfg);
+            let _ = w2.write_all(&pkt).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let ex2 = run_video_reader_with_watchdog(
+            2,
+            r2,
+            Arc::new(AtomicU64::new(0)),
+            Some(Duration::from_millis(60)),
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(ex2, VideoReaderExit::Undecodable);
+    }
+
+    #[test]
+    fn recording_sink_uses_real_pts_deltas_and_seeds_mid_stream_config() {
+        let mut buf = Vec::new();
+        {
+            let mut sink = RecordingSink::new(StreamCodec::H264, 1280, 720, 60, &mut buf);
+            let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+            sink.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x65, 0x88], 0, false, true)
+                .expect("kf1");
+            // 33.333 ms delta -> 30 fps (3000 ticks at 90kHz, not hardcoded 1500!)
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x9A], 33_333, false, false)
+                .expect("p1");
+            sink.finish().expect("finish");
+        }
+        let rep = amirror_proto::mp4::verify_mp4_bytes(&buf);
+        assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
+        assert!(buf.windows(4).any(|w| w == 2999u32.to_be_bytes() || w == 3000u32.to_be_bytes()));
     }
 }

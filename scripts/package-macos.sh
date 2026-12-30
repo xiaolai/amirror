@@ -25,8 +25,22 @@ resources="macos/Resources"
 cp "$resources/Info.plist" "$bundle/Contents/"
 
 # Build universal libamirror_core.dylib (cabi-bytes v1 + amirror_media v1)
-cargo build --release --target aarch64-apple-darwin -p amirror-ffi
-cargo build --release --target x86_64-apple-darwin -p amirror-ffi
+cargo_opus_flags=()
+if [[ -n "${OPUS_LIB_DIR:-}" && -d "${OPUS_LIB_DIR}" ]] \
+  || (command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus) \
+  || [[ -f /opt/homebrew/lib/libopus.a ]] \
+  || [[ -f /usr/local/lib/libopus.a ]]; then
+  echo "==> Packaging with audio-opus enabled (static libopus.a when present)"
+else
+  if [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
+    echo "AMIRROR_REQUIRE_OPUS=1 but libopus was not found" >&2
+    exit 1
+  fi
+  echo "==> WARNING: libopus not found; packaging with --no-default-features (audio_codec=raw fallback)"
+  cargo_opus_flags=(--no-default-features)
+fi
+cargo build --release --target aarch64-apple-darwin -p amirror-ffi "${cargo_opus_flags[@]}"
+cargo build --release --target x86_64-apple-darwin -p amirror-ffi "${cargo_opus_flags[@]}"
 xcrun lipo -create \
   target/aarch64-apple-darwin/release/libamirror_core.dylib \
   target/x86_64-apple-darwin/release/libamirror_core.dylib \

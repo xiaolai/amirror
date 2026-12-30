@@ -5,9 +5,10 @@ import Metal
 import MetalKit
 
 /// Demand-driven zero-copy NV12 -> RGB Metal view honoring per-frame VUI `ColorSpaceTag`
-/// (`BT.601 | BT.709 | BT.2020`, limited/full range) and calling `CVMetalTextureCacheFlush`
-/// on every frame commit and resize.
-public final class MetalVideoView: MTKView, MTKViewDelegate {
+/// (`BT.601 | BT.709 | BT.2020`, limited/full range), calling `CVMetalTextureCacheFlush`
+/// on every frame commit and resize, and conforming to `NSTextInputClient` for macOS CJK/IME input.
+@MainActor
+public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextInputClient {
     private struct ColorUniforms {
         var matrixKind: UInt32
         var fullRange: UInt32
@@ -90,10 +91,15 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
     private let frameLock = NSLock()
     private var latestFrame: DecodedVideoFrame?
     private var showingMarkedText = false
+    private var markedTextStorage = NSAttributedString()
+    private var markedSelection = NSRange(location: 0, length: 0)
+    private var lastAnchor = NSPoint.zero
+    private var currentKeyEvent: NSEvent?
 
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
     public var onFlagsChangedEvent: ((NSEvent) -> Void)?
+    public var onTextCommit: ((String) -> Void)?
     public var onFocusLost: (() -> Void)?
 
     public init(frame: CGRect) {
@@ -120,6 +126,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         colorPixelFormat = .bgra8Unorm
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         delegate = self
+        lastAnchor = NSPoint(x: frame.midX, y: frame.midY)
     }
 
     public required init(coder: NSCoder) {
@@ -146,12 +153,22 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
     }
 
     public override func resignFirstResponder() -> Bool {
+        if hasMarkedText() {
+            unmarkText()
+        }
         onFocusLost?()
         return super.resignFirstResponder()
     }
 
     public override func keyDown(with event: NSEvent) {
-        onKeyEvent?(event, true)
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if !hasMarkedText() && (!mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
+            onKeyEvent?(event, true)
+            return
+        }
+        currentKeyEvent = event
+        interpretKeyEvents([event])
+        currentKeyEvent = nil
     }
 
     public override func keyUp(with event: NSEvent) {
@@ -162,10 +179,104 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         onFlagsChangedEvent?(event)
     }
 
-    public override func mouseDown(with event: NSEvent) { onPointerEvent?(event) }
+    public override func mouseDown(with event: NSEvent) {
+        lastAnchor = convert(event.locationInWindow, from: nil)
+        onPointerEvent?(event)
+    }
+
     public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
     public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
     public override func scrollWheel(with event: NSEvent) { onPointerEvent?(event) }
+
+    @objc public func paste(_ sender: Any?) {
+        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
+            onTextCommit?(str)
+        }
+    }
+
+    // MARK: - NSTextInputClient
+
+    public func hasMarkedText() -> Bool {
+        markedTextStorage.length > 0
+    }
+
+    public func markedRange() -> NSRange {
+        hasMarkedText()
+            ? NSRange(location: 0, length: markedTextStorage.length)
+            : NSRange(location: NSNotFound, length: 0)
+    }
+
+    public func selectedRange() -> NSRange {
+        markedSelection
+    }
+
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let attr = string as? NSAttributedString {
+            markedTextStorage = attr
+        } else if let str = string as? String {
+            markedTextStorage = NSAttributedString(string: str)
+        } else {
+            markedTextStorage = NSAttributedString()
+        }
+        markedSelection = selectedRange
+        setMarkedTextActive(markedTextStorage.length > 0)
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    public func unmarkText() {
+        markedTextStorage = NSAttributedString()
+        markedSelection = NSRange(location: 0, length: 0)
+        setMarkedTextActive(false)
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        [.underlineStyle, .foregroundColor, .backgroundColor]
+    }
+
+    public func attributedSubstring(
+        forProposedRange range: NSRange,
+        actualRange: NSRangePointer?
+    ) -> NSAttributedString? {
+        guard hasMarkedText() else { return nil }
+        let clamped = NSIntersectionRange(range, NSRange(location: 0, length: markedTextStorage.length))
+        actualRange?.pointee = clamped
+        return markedTextStorage.attributedSubstring(from: clamped)
+    }
+
+    public func insertText(_ string: Any, replacementRange: NSRange) {
+        let text: String
+        if let attr = string as? NSAttributedString {
+            text = attr.string
+        } else if let str = string as? String {
+            text = str
+        } else {
+            text = ""
+        }
+        unmarkText()
+        if !text.isEmpty {
+            onTextCommit?(text)
+        }
+    }
+
+    public func characterIndex(for point: NSPoint) -> Int {
+        NSNotFound
+    }
+
+    public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        actualRange?.pointee = range
+        let localRect = NSRect(x: lastAnchor.x, y: lastAnchor.y, width: 1, height: NSFont.systemFontSize)
+        guard let window else { return localRect }
+        return window.convertToScreen(convert(localRect, to: nil))
+    }
+
+    public override func doCommand(by selector: Selector) {
+        if let ev = currentKeyEvent {
+            onKeyEvent?(ev, true)
+        }
+    }
+
+    // MARK: - Metal
 
     public func flushTextureCache() {
         if let cache = textureCache {

@@ -35,7 +35,7 @@ linux = "rust"
 
 [renderers.macos]
 consumption_check = "warn"
-test_cmd = "bash tests/phase3-verify.sh"
+test_cmd = "bash scripts/verify-apple.sh"
 
 [renderers.windows]
 consumption_check = "warn"
@@ -62,7 +62,7 @@ outputs = ["apps/linux/kde/generated/SpinaTokens.generated.qml", "apps/linux/kde
 strict = false
 
 [evidence_targets.macos_native]
-command = "bash tests/phase3-verify.sh"
+command = "bash scripts/verify-apple.sh"
 platform = "macos"
 variant = "appkit-swiftui"
 scope = "native"

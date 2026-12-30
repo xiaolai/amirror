@@ -37,6 +37,34 @@ public struct VideoPacketMeta: Sendable, Equatable {
     public let flags: UInt8
     public let colorSpace: VideoColorSpaceTag
 
+    public init(
+        sessionId: UInt64,
+        ptsUs: UInt64,
+        frameSeq: UInt64,
+        width: Int,
+        height: Int,
+        cropLeft: Int,
+        cropTop: Int,
+        cropRight: Int,
+        cropBottom: Int,
+        codec: UInt8,
+        flags: UInt8,
+        colorSpace: VideoColorSpaceTag
+    ) {
+        self.sessionId = sessionId
+        self.ptsUs = ptsUs
+        self.frameSeq = frameSeq
+        self.width = width
+        self.height = height
+        self.cropLeft = cropLeft
+        self.cropTop = cropTop
+        self.cropRight = cropRight
+        self.cropBottom = cropBottom
+        self.codec = codec
+        self.flags = flags
+        self.colorSpace = colorSpace
+    }
+
     public var isConfig: Bool { (flags & UInt8(AMIRROR_VIDEO_FLAG_CONFIG.rawValue)) != 0 }
     public var isKeyframe: Bool { (flags & UInt8(AMIRROR_VIDEO_FLAG_KEYFRAME.rawValue)) != 0 }
     public var isHevc: Bool { codec == UInt8(AMIRROR_CODEC_HEVC.rawValue) }
@@ -51,6 +79,29 @@ public enum AmirrorCoreError: Error, Equatable, Sendable {
 }
 
 public final class AmirrorCoreClient: @unchecked Sendable {
+    public enum StatusEvent: UInt32, Sendable {
+        case connecting = 0
+        case connected = 1
+        case clipboard = 2
+        case noData = 3
+        case undecodable = 4
+        case teardownError = 5
+        case audioUnsupported = 6
+        case disconnected = 7
+        case recordingSaved = 8
+        case recordingPartial = 9
+        case recordingCorrupt = 10
+        case reconnecting = 11
+    }
+
+    public struct AdbExecResult: Sendable {
+        public let ok: Bool
+        public let status: Int32?
+        public let stdout: Data
+        public let stderr: Data
+        public let error: String?
+    }
+
     private typealias AbiVersionFn = @convention(c) () -> UInt32
     private typealias OpenFn = @convention(c) (
         UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<SpinaBuf>?
@@ -74,6 +125,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private typealias SetClipFn = @convention(c) (UInt64, UInt64, UInt8, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias GetClipFn = @convention(c) (UInt64, UInt8) -> Int32
     private typealias InjectTextFn = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
+    private typealias KeyboardModeFn = @convention(c) (UInt64) -> Int32
+    private typealias NotifyFrameDecodedFn = @convention(c) (UInt64) -> Int32
 
     private let dylib: UnsafeMutableRawPointer
     private let fnOpen: OpenFn
@@ -94,6 +147,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private let fnSetClip: SetClipFn
     private let fnGetClip: GetClipFn
     private let fnInjectText: InjectTextFn
+    private let fnKeyboardMode: KeyboardModeFn
+    private let fnNotifyFrameDecoded: NotifyFrameDecodedFn
 
     public let kernelAbiVersion: UInt32
     public let mediaAbiVersion: UInt32
@@ -171,15 +226,19 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnSetClip = try sym("amirror_session_set_clipboard", as: SetClipFn.self)
         self.fnGetClip = try sym("amirror_session_get_clipboard", as: GetClipFn.self)
         self.fnInjectText = try sym("amirror_session_inject_text", as: InjectTextFn.self)
+        self.fnKeyboardMode = try sym("amirror_session_keyboard_mode", as: KeyboardModeFn.self)
+        self.fnNotifyFrameDecoded = try sym("amirror_session_notify_frame_decoded", as: NotifyFrameDecodedFn.self)
 
         var outHandle: UnsafeMutableRawPointer?
         var outBuf = SpinaBuf(ptr: nil, len: 0, cap: 0)
         let rc = fnOpen(nil, 0, &outHandle, &outBuf)
-        defer { fnFreeBuf(outBuf) }
         guard rc == 0, let rawHandle = outHandle else {
+            // Free Rust-allocated buffer BEFORE dlclose unmaps fnFreeBuf!
+            fnFreeBuf(outBuf)
             dlclose(dylib)
             throw AmirrorCoreError.callFailed(rc)
         }
+        defer { fnFreeBuf(outBuf) }
         self.handle = rawHandle
         if let ptr = outBuf.ptr, outBuf.len > 0 {
             let data = Data(bytes: ptr, count: outBuf.len)
@@ -280,6 +339,46 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return data.withUnsafeBytes { raw in
             fnInjectText(sessionId, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
+    }
+
+    /// Returns `0` for UHID boot-keyboard mode, `1` for SDK `INJECT_KEYCODE` fallback, or `<0` on error.
+    public func sessionKeyboardMode() -> Int32 {
+        fnKeyboardMode(sessionId)
+    }
+
+    @discardableResult
+    public func notifyFrameDecoded() -> Int32 {
+        fnNotifyFrameDecoded(sessionId)
+    }
+
+    public func adbExec(
+        adbPath: String,
+        port: UInt16 = 5037,
+        args: [String],
+        timeoutMs: UInt64 = 10_000,
+        maxBytes: Int = 4 * 1024 * 1024
+    ) throws -> AdbExecResult {
+        let respData = try dispatchJSON([
+            "op": "adb_exec",
+            "adb_path": adbPath,
+            "host": "127.0.0.1",
+            "port": Int(port),
+            "pin_host": true,
+            "args": args,
+            "timeout_ms": timeoutMs,
+            "max_bytes": maxBytes,
+        ])
+        guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
+            throw AmirrorCoreError.invalidResponse
+        }
+        let ok = obj["ok"] as? Bool ?? false
+        let status = (obj["status"] as? NSNumber)?.int32Value
+        let stdoutB64 = obj["stdout_b64"] as? String ?? ""
+        let stderrB64 = obj["stderr_b64"] as? String ?? ""
+        let stdout = Data(base64Encoded: stdoutB64) ?? Data()
+        let stderr = Data(base64Encoded: stderrB64) ?? Data()
+        let err = obj["error"] as? String
+        return AdbExecResult(ok: ok, status: status, stdout: stdout, stderr: stderr, error: err)
     }
 
     public nonisolated static func staticAudioPull(

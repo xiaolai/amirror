@@ -3,6 +3,43 @@ import AppKit
 import CAmirrorCore
 import Foundation
 
+private final class MirrorCallbackRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var videoHandler: (@Sendable (VideoPacketMeta, Data) -> Void)?
+    private var statusHandler: (@Sendable (UInt32, Int32, String) -> Void)?
+
+    func configure(
+        onVideo: @escaping @Sendable (VideoPacketMeta, Data) -> Void,
+        onStatus: @escaping @Sendable (UInt32, Int32, String) -> Void
+    ) {
+        lock.lock()
+        videoHandler = onVideo
+        statusHandler = onStatus
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        videoHandler = nil
+        statusHandler = nil
+        lock.unlock()
+    }
+
+    func handleVideo(meta: VideoPacketMeta, data: Data) {
+        lock.lock()
+        let fn = videoHandler
+        lock.unlock()
+        fn?(meta, data)
+    }
+
+    func handleStatus(event: UInt32, code: Int32, message: String) {
+        lock.lock()
+        let fn = statusHandler
+        lock.unlock()
+        fn?(event, code, message)
+    }
+}
+
 /// Pure AppKit mirror window controller (`NSToolbar` `.unifiedCompact`, `titleVisibility = .hidden`,
 /// native traffic lights intact). Avoids SwiftUI toolbar KVO crashes on macOS 27.
 @MainActor
@@ -17,15 +54,21 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private let client: AmirrorCoreClient
     private let videoView: MetalVideoView
+    private let statusLabel: NSTextField
     private let decoder: VideoDecoder
     private let audio: AudioOutputEngine
+    private let relay = MirrorCallbackRelay()
     private var nativeSize = CGSize(width: 1080, height: 2400)
     private var screenOff = false
     private var pinned = false
     private var cmdHeld = false
-    private var heldKeyCodes = Set<UInt16>()
+    private var hidState = HidKeyboardState()
+    private var heldMacKeys = Set<UInt16>()
+    private var sessionActive = false
+    private var audioWanted = false
 
     public var onClose: (() -> Void)?
+    public var onStatusMessage: ((String) -> Void)?
 
     public init(title: String, client: AmirrorCoreClient) {
         self.client = client
@@ -45,13 +88,33 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         win.titleVisibility = .hidden
         win.toolbarStyle = .unifiedCompact
         win.isReleasedWhenClosed = false
+        win.contentAspectRatio = CGSize(
+            width: MirrorMetrics.initialVideoWidth,
+            height: MirrorMetrics.initialVideoHeight
+        )
         win.center()
 
         let mv = MetalVideoView(frame: initialRect)
+        mv.autoresizingMask = [.width, .height]
+        let label = NSTextField(labelWithString: "")
+        label.alignment = .center
+        label.textColor = .secondaryLabelColor
+        label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isHidden = true
+        mv.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: mv.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: mv.centerYAnchor),
+        ])
+
         self.videoView = mv
+        self.statusLabel = label
         self.audio = AudioOutputEngine(client: client)
-        self.decoder = VideoDecoder { [weak mv] decoded in
+        self.decoder = VideoDecoder { [weak mv, weak label, client] decoded in
+            client.notifyFrameDecoded()
             Task { @MainActor in
+                label?.isHidden = true
                 mv?.present(frame: decoded)
             }
         }
@@ -83,16 +146,146 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         videoView.onFlagsChangedEvent = { [weak self] event in
             self?.handleFlagsChanged(event)
         }
+        videoView.onTextCommit = { [weak self] text in
+            self?.injectText(text)
+        }
         videoView.onFocusLost = { [weak self] in
             self?.releaseAllHeldKeys()
         }
     }
 
+    public func startMirrorSession(configJSON: Data, audioEnabled: Bool) {
+        audioWanted = audioEnabled
+        showOverlay("Connecting…")
+        relay.configure(
+            onVideo: { [weak self] meta, data in
+                guard let self else { return }
+                Task { @MainActor in
+                    self.submitEncodedPacket(meta: meta, data: data)
+                }
+            },
+            onStatus: { [weak self] event, code, message in
+                guard let self else { return }
+                Task { @MainActor in
+                    self.handleSessionStatus(event: event, code: code, message: message)
+                }
+            }
+        )
+        let rawRelay = Unmanaged.passUnretained(relay).toOpaque()
+        _ = client.setVideoCallback(Self.cVideoCallback, userData: rawRelay)
+        _ = client.setStatusCallback(Self.cStatusCallback, userData: rawRelay)
+        sessionActive = true
+
+        let core = client
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let rc = core.startSession(configJSON: configJSON)
+            if rc != 0 {
+                Task { @MainActor in
+                    self?.showOverlay("Connection failed (err \(rc))")
+                    self?.onStatusMessage?("Mirror start failed (err \(rc))")
+                }
+            }
+        }
+    }
+
+    private func handleSessionStatus(event: UInt32, code: Int32, message: String) {
+        guard let kind = AmirrorCoreClient.StatusEvent(rawValue: event) else { return }
+        switch kind {
+        case .connecting:
+            showOverlay("Connecting…")
+        case .connected:
+            showOverlay("Waiting for video…")
+            if audioWanted {
+                do {
+                    try audio.start()
+                } catch {
+                    onStatusMessage?("Audio unavailable: \(error.localizedDescription)")
+                }
+            }
+        case .clipboard:
+            if !message.isEmpty {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(message, forType: .string)
+            }
+        case .noData:
+            showOverlay("No video data received")
+        case .undecodable:
+            showOverlay("Video stream undecodable")
+        case .reconnecting:
+            showOverlay("Reconnecting in \(code)s…")
+        case .disconnected:
+            audio.stop()
+            releaseAllHeldKeys()
+            showOverlay("Disconnected")
+        case .teardownError:
+            onStatusMessage?(message.isEmpty ? "Session error" : message)
+        case .audioUnsupported:
+            onStatusMessage?(message.isEmpty ? "Audio unsupported" : message)
+        case .recordingSaved:
+            onStatusMessage?("Saved recording: \(message)")
+        case .recordingPartial:
+            onStatusMessage?("Saved partial recording: \(message)")
+        case .recordingCorrupt:
+            onStatusMessage?("Recording error: \(message)")
+        }
+    }
+
+    private func showOverlay(_ text: String) {
+        statusLabel.stringValue = text
+        statusLabel.isHidden = text.isEmpty
+    }
+
     public func submitEncodedPacket(meta: VideoPacketMeta, data: Data) {
         if meta.width > 1, meta.height > 1 {
-            nativeSize = CGSize(width: meta.width, height: meta.height)
+            let incoming = CGSize(width: meta.width, height: meta.height)
+            if abs(incoming.width - nativeSize.width) > 1 || abs(incoming.height - nativeSize.height) > 1 {
+                updateNativeSize(incoming)
+            }
         }
         decoder.submitAnnexB(meta: meta, data: data)
+    }
+
+    public func updateNativeSize(_ newSize: CGSize) {
+        guard newSize.width > 1, newSize.height > 1 else { return }
+        nativeSize = newSize
+        guard let window else { return }
+        window.contentAspectRatio = newSize
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+        let chrome = CGSize(
+            width: max(0, window.frame.width - videoView.bounds.width),
+            height: max(0, window.frame.height - videoView.bounds.height)
+        )
+        let constrained = MirrorWindowZoom.constrainFrameSize(
+            window.frame.size,
+            nativePixels: newSize,
+            chrome: chrome,
+            visible: visible,
+            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
+        )
+        var frame = window.frame
+        frame.origin.y = frame.maxY - constrained.height
+        frame.size = constrained
+        if frame.maxX > visible.maxX { frame.origin.x = visible.maxX - frame.width }
+        if frame.minX < visible.minX { frame.origin.x = visible.minX }
+        if frame.maxY > visible.maxY { frame.origin.y = visible.maxY - frame.height }
+        if frame.minY < visible.minY { frame.origin.y = visible.minY }
+        window.setFrame(frame, display: true, animate: false)
+    }
+
+    public func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let visible = (sender.screen ?? NSScreen.main)?.visibleFrame ?? sender.frame
+        let chrome = CGSize(
+            width: max(0, sender.frame.width - videoView.bounds.width),
+            height: max(0, sender.frame.height - videoView.bounds.height)
+        )
+        return MirrorWindowZoom.constrainFrameSize(
+            frameSize,
+            nativePixels: nativeSize,
+            chrome: chrome,
+            visible: visible,
+            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
+        )
     }
 
     public func applyZoom(_ action: MirrorWindowZoom.Action) {
@@ -124,37 +317,138 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         _ = client.setScreenPower(on: !screenOff)
     }
 
-    public func releaseAllHeldKeys() {
-        for keyCode in heldKeyCodes {
-            sendKeycode(action: 1, keycode: Int32(keyCode))
+    public func injectText(_ text: String) {
+        guard !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        let rc = data.withUnsafeBytes { raw -> Int32 in
+            var ev = amirror_input_event_t(
+                session_id: client.sessionId,
+                kind: AMIRROR_INPUT_TEXT_COMMIT.rawValue,
+                action: 0,
+                arg0: 0,
+                arg1: 0,
+                x: 0,
+                y: 0,
+                data: raw.bindMemory(to: UInt8.self).baseAddress,
+                len: raw.count
+            )
+            return client.sendInput(&ev)
         }
-        heldKeyCodes.removeAll()
+        if rc != 0 {
+            _ = client.injectText(text)
+        }
+    }
+
+    public func sendDisplayAction(_ action: UInt32) {
+        var ev = amirror_input_event_t(
+            session_id: client.sessionId,
+            kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
+            action: action,
+            arg0: 0,
+            arg1: 0,
+            x: 0,
+            y: 0,
+            data: nil,
+            len: 0
+        )
+        _ = client.sendInput(&ev)
+    }
+
+    public func releaseAllHeldKeys() {
+        if client.sessionKeyboardMode() == 0 {
+            hidState.clear()
+            sendUhidReport(hidState.toReportBytes())
+        } else {
+            for macCode in heldMacKeys {
+                if let akey = KeyMap.androidKeyCode(forMacKeyCode: macCode) {
+                    sendKeycode(action: 1, keycode: akey, metaState: 0)
+                }
+            }
+        }
+        heldMacKeys.removeAll()
         cmdHeld = false
     }
 
     private func handleFlagsChanged(_ event: NSEvent) {
         cmdHeld = event.modifierFlags.contains(.command)
-        // CapsLock on macOS fires only via flagsChanged (keyCode 57) -> emit toggle down+up.
-        if event.keyCode == 57 {
-            sendKeycode(action: 0, keycode: MirrorMetrics.controlKeycodeCapsLock)
-            sendKeycode(action: 1, keycode: MirrorMetrics.controlKeycodeCapsLock)
+        let useUhid = client.sessionKeyboardMode() == 0
+        // CapsLock on macOS fires only via flagsChanged -> emit toggle down+up.
+        if event.keyCode == KeyMap.capsLockMacKeyCode {
+            if useUhid {
+                var down = hidState
+                down.press(KeyMap.capsLockHidUsage)
+                sendUhidReport(down.toReportBytes())
+                sendUhidReport(hidState.toReportBytes())
+            } else {
+                sendKeycode(action: 0, keycode: KeyMap.capsLockAndroidKeyCode, metaState: 0)
+                sendKeycode(action: 1, keycode: KeyMap.capsLockAndroidKeyCode, metaState: 0)
+            }
+            return
+        }
+        if useUhid {
+            hidState.modifiers = KeyMap.hidModifierMask(from: event.modifierFlags, mapCommandToControl: true)
+            sendUhidReport(hidState.toReportBytes())
         }
     }
 
     private func forwardKey(_ event: NSEvent, isDown: Bool) {
-        let code = Int32(event.keyCode)
-        if isDown {
-            if cmdHeld {
-                // Cmd+key emits immediate synthetic key-up to prevent stuck keys.
-                sendKeycode(action: 0, keycode: code)
-                sendKeycode(action: 1, keycode: code)
+        let useUhid = client.sessionKeyboardMode() == 0
+        let mods = event.modifierFlags
+        let cmdIsDown = mods.contains(.command) || cmdHeld
+
+        if useUhid, let usage = KeyMap.hidUsage(forMacKeyCode: event.keyCode) {
+            hidState.modifiers = KeyMap.hidModifierMask(from: mods, mapCommandToControl: true)
+            if isDown {
+                if cmdIsDown {
+                    // Cmd+key emits immediate synthetic key-up to prevent stuck keys.
+                    hidState.press(usage)
+                    sendUhidReport(hidState.toReportBytes())
+                    hidState.release(usage)
+                    sendUhidReport(hidState.toReportBytes())
+                } else {
+                    heldMacKeys.insert(event.keyCode)
+                    hidState.press(usage)
+                    sendUhidReport(hidState.toReportBytes())
+                }
             } else {
-                heldKeyCodes.insert(event.keyCode)
-                sendKeycode(action: 0, keycode: code)
+                heldMacKeys.remove(event.keyCode)
+                hidState.release(usage)
+                sendUhidReport(hidState.toReportBytes())
+            }
+            return
+        }
+
+        // SDK INJECT_KEYCODE fallback using mapped Android AKEYCODE (never raw Darwin keyCode!).
+        guard let akey = KeyMap.androidKeyCode(forMacKeyCode: event.keyCode) else { return }
+        let meta = KeyMap.androidMetaState(from: mods, mapCommandToControl: true)
+        if isDown {
+            if cmdIsDown {
+                sendKeycode(action: 0, keycode: akey, metaState: meta)
+                sendKeycode(action: 1, keycode: akey, metaState: meta)
+            } else {
+                heldMacKeys.insert(event.keyCode)
+                sendKeycode(action: 0, keycode: akey, metaState: meta)
             }
         } else {
-            heldKeyCodes.remove(event.keyCode)
-            sendKeycode(action: 1, keycode: code)
+            heldMacKeys.remove(event.keyCode)
+            sendKeycode(action: 1, keycode: akey, metaState: meta)
+        }
+    }
+
+    private func sendUhidReport(_ bytes: [UInt8]) {
+        bytes.withUnsafeBufferPointer { ptr in
+            var ev = amirror_input_event_t(
+                session_id: client.sessionId,
+                kind: AMIRROR_INPUT_UHID.rawValue,
+                action: 0,
+                arg0: 1, // DEFAULT_UHID_KEYBOARD_ID
+                arg1: 0,
+                x: 0,
+                y: 0,
+                data: ptr.baseAddress,
+                len: ptr.count
+            )
+            _ = client.sendInput(&ev)
         }
     }
 
@@ -199,28 +493,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         _ = client.sendInput(&ev)
     }
 
-    private func sendKeycode(action: UInt32, keycode: Int32) {
+    private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {
         var ev = amirror_input_event_t(
             session_id: client.sessionId,
             kind: AMIRROR_INPUT_KEYCODE.rawValue,
             action: action,
             arg0: keycode,
-            arg1: 0,
-            x: 0,
-            y: 0,
-            data: nil,
-            len: 0
-        )
-        _ = client.sendInput(&ev)
-    }
-
-    private func sendDisplayAction(_ action: UInt32) {
-        var ev = amirror_input_event_t(
-            session_id: client.sessionId,
-            kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
-            action: action,
-            arg0: 0,
-            arg1: 0,
+            arg1: metaState,
             x: 0,
             y: 0,
             data: nil,
@@ -290,9 +569,56 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func windowWillClose(_ notification: Notification) {
         releaseAllHeldKeys()
+        if sessionActive {
+            sessionActive = false
+            relay.clear()
+            _ = client.setVideoCallback(nil, userData: nil)
+            _ = client.setStatusCallback(nil, userData: nil)
+            _ = client.stopSession()
+        }
         audio.stop()
         videoView.flushTextureCache()
         decoder.reset()
         onClose?()
+    }
+
+    private nonisolated static let cVideoCallback: amirror_video_callback_t = { pktPtr, userData in
+        guard let pktPtr, let userData else { return }
+        let pkt = pktPtr.pointee
+        let copy: Data
+        if let base = pkt.data, pkt.len > 0 {
+            copy = Data(bytes: base, count: pkt.len)
+        } else {
+            copy = Data()
+        }
+        let meta = VideoPacketMeta(
+            sessionId: pkt.session_id,
+            ptsUs: pkt.pts_us,
+            frameSeq: pkt.frame_seq,
+            width: Int(pkt.width),
+            height: Int(pkt.height),
+            cropLeft: Int(pkt.crop_left),
+            cropTop: Int(pkt.crop_top),
+            cropRight: Int(pkt.crop_right),
+            cropBottom: Int(pkt.crop_bottom),
+            codec: pkt.codec,
+            flags: pkt.flags,
+            colorSpace: VideoColorSpaceTag(rawMatrix: pkt.color_matrix, rawRange: pkt.color_range)
+        )
+        let relay = Unmanaged<MirrorCallbackRelay>.fromOpaque(userData).takeUnretainedValue()
+        relay.handleVideo(meta: meta, data: copy)
+    }
+
+    private nonisolated static let cStatusCallback: amirror_status_callback_t = {
+        _, eventKind, code, msgPtr, msgLen, userData in
+        guard let userData else { return }
+        let message: String
+        if let msgPtr, msgLen > 0 {
+            message = String(decoding: UnsafeBufferPointer(start: msgPtr, count: msgLen), as: UTF8.self)
+        } else {
+            message = ""
+        }
+        let relay = Unmanaged<MirrorCallbackRelay>.fromOpaque(userData).takeUnretainedValue()
+        relay.handleStatus(event: eventKind, code: code, message: message)
     }
 }

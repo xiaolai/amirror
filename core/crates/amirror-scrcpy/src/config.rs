@@ -7,6 +7,7 @@
 //! prefixes such as `am_`). `amirror-scrcpy` therefore tracks its own live 31-bit `scid`s in
 //! `LiveScidSet` and tears down only tunnels it owns.
 
+use crate::audio::{active_audio_codec, AudioCodecKind};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +50,7 @@ pub struct ServerLaunchConfig {
     pub scid: u32,
     pub remote_jar_path: String,
     pub video_codec: VideoCodecArg,
+    pub audio_codec: AudioCodecKind,
     pub max_size: u32,
     pub max_fps: u32,
     pub video_bit_rate: u32,
@@ -68,6 +70,7 @@ impl ServerLaunchConfig {
             scid: masked_scid,
             remote_jar_path: format!("/data/local/tmp/amirror-scrcpy-{masked_scid:08x}.jar"),
             video_codec: VideoCodecArg::H264,
+            audio_codec: active_audio_codec(),
             max_size: 1920,
             max_fps: 60,
             video_bit_rate: 8_000_000,
@@ -139,7 +142,7 @@ impl ServerLaunchConfig {
             format!("max_size={}", self.max_size),
             format!("max_fps={}", self.max_fps),
             format!("audio={}", self.audio_enabled),
-            "audio_codec=opus".to_string(),
+            format!("audio_codec={}", self.audio_codec.as_str()),
             format!("control={}", self.control_enabled),
             "clipboard_autosync=false".to_string(),
             "send_device_meta=false".to_string(),
@@ -274,24 +277,42 @@ pub fn build_am_start_args(serial: &str, component_or_pkg: &str, display_id: u32
     ])
 }
 
+fn extract_display_id(text: &str) -> Option<u32> {
+    for needle in ["displayId=", "displayId "] {
+        if let Some(pos) = text.find(needle) {
+            let digits: String = text[pos + needle.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                if let Ok(id) = digits.parse::<u32>() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Parses `dumpsys display` output to locate the active built-in display (for foldable followers).
+/// Supports both `DisplayDeviceInfo{...displayId=N...}` and
+/// `mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, ..., type INTERNAL, state ON}`.
 pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
     let mut current_id: Option<u32> = None;
     let mut is_builtin = false;
     let mut is_on = false;
     for line in dumpsys.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("DisplayDeviceInfo{") {
+        let entry = trimmed
+            .strip_prefix("DisplayDeviceInfo{")
+            .or_else(|| trimmed.strip_prefix("mBaseDisplayInfo=DisplayInfo{"));
+        if let Some(rest) = entry {
             if let (Some(id), true, true) = (current_id, is_builtin, is_on) {
                 return Some(id);
             }
             is_builtin = rest.contains("type INTERNAL") || rest.contains("Built-in");
             is_on = rest.contains("state ON");
-            current_id = rest
-                .split("displayId=")
-                .nth(1)
-                .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
-                .and_then(|d| d.parse::<u32>().ok());
+            current_id = extract_display_id(rest);
         } else if let Some(rest) = trimmed.strip_prefix("mDisplayId=") {
             if current_id.is_none() {
                 current_id = rest.trim().parse::<u32>().ok();
@@ -309,6 +330,22 @@ pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foldable_base_display_info_parses_active_builtin_id() {
+        // Matches tests/macos/FoldScaleSmoke.swift:12-14
+        let dumpsys = r#"
+  Display: mDisplayId=7
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, real 1080 x 1272, uniqueId "local:456", type INTERNAL, state ON}
+"#;
+        assert_eq!(parse_active_builtin_display(dumpsys), Some(7));
+
+        let off_then_on = r#"
+    mBaseDisplayInfo=DisplayInfo{"Cover Screen", displayId 0, real 1080 x 2400, uniqueId "local:123", type INTERNAL, state OFF}
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, real 1080 x 1272, uniqueId "local:456", type INTERNAL, state ON}
+"#;
+        assert_eq!(parse_active_builtin_display(off_then_on), Some(7));
+    }
 
     #[test]
     fn launch_config_validates_bounds_and_avoids_shell_interp() {

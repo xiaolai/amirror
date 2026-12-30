@@ -1,4 +1,4 @@
-// aMirror v2 Phase 2 Core Deterministic Contracts (Task #3709, T2_FORMAL)
+// aMirror v2 Phase 2 Core Deterministic Contracts (Task #3709, T2_FORMAL Rev 2)
 //
 // 1. scrcpy-server 5.0.1 device-message framer (NO 256 KB buffer wipe!)
 //    Msg types:    0 = CLIPBOARD (4B BE len, max 262130 = (1 << 18) - 14)
@@ -28,15 +28,17 @@
 //                       2 = CONNECTED_RESET, 3 = RETRY_UHID_FALLBACK, 4 = WAIT
 //    ColorSpaceTag:     matrix * 2 + full_range (matrix: 0=BT601, 1=BT709, 2=BT2020;
 //                       full_range: 0=LIMITED, 1=FULL) -> codes 0..5
-//    Video hdr status:  0 = INCOMPLETE, 1 = CONFIG_PACKET (bit63),
-//                       2 = KEYFRAME_PACKET (bit62), 3 = DELTA_FRAME_PACKET,
-//                       4 = INVALID_SIZE (0 or > 4_000_000)
+//    scrcpy 5.0.1 Streamer.java 12B video hdr status:
+//                       0 = INCOMPLETE, 1 = SESSION_META (bit63),
+//                       2 = CONFIG_PACKET (bit62), 3 = KEYFRAME_PACKET (bit61),
+//                       4 = DELTA_FRAME_PACKET, 5 = INVALID_SIZE (0 or > 4_000_000)
 //    Watchdog codes:    0 = DECODED_OK, 1 = WAITING, 2 = NO_DATA, 3 = UNDECODABLE
 //
 // 4. mp4_recording_verify: ISO BMFF / fMP4 box integrity & fragment recovery
 //    Box status:        0 = OK_BOX, 1 = TRUNCATED_HEADER,
 //                       2 = INVALID_SIZE, 3 = OVERFLOW_OR_TRUNCATED_BODY
-//    Recording class:   0 = EMPTY, 1 = COMPLETE, 2 = PARTIAL_RECOVERABLE, 3 = CORRUPT
+//    Recording class:   0 = EMPTY, 1 = COMPLETE (requires pending_moof == 0),
+//                       2 = PARTIAL_RECOVERABLE, 3 = CORRUPT
 
 // ---------------------------------------------------------------------------
 // Contract 1: scrcpy_device_msg_parse
@@ -463,29 +465,36 @@ pub fn vui_color_tag(matrix_coeffs: u64, height: u64, full_range_flag: u64) -> u
     matrix * 2 + range
 }
 
+// Exact production scrcpy-server 5.0.1 Streamer.java 12B video header layout:
+//   bit63 (0x8000_0000_0000_0000) = SESSION_META (inline flags/width/height)
+//   bit62 (0x4000_0000_0000_0000) = CONFIG_PACKET
+//   bit61 (0x2000_0000_0000_0000) = KEY_FRAME
 #[total]
-pub fn scrcpy_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64) -> u64
-    ensures { result ≤ 4 }
+pub fn scrcpy_v5_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64) -> u64
+    ensures { result ≤ 5 }
     ensures { buf_len < 12 → result ≡ 0 }
-    ensures { (12 ≤ buf_len) × (pkt_size ≡ 0) → result ≡ 4 }
-    ensures { (12 ≤ buf_len) × (4000000 < pkt_size) → result ≡ 4 }
-    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (buf_len - 12 < pkt_size) → result ≡ 0 }
-    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (9223372036854775808 ≤ pts_and_flags) → result ≡ 1 }
-    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (4611686018427387904 ≤ pts_and_flags) × (pts_and_flags < 9223372036854775808) → result ≡ 2 }
-    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (pts_and_flags < 4611686018427387904) → result ≡ 3 }
+    ensures { (12 ≤ buf_len) × (9223372036854775808 ≤ pts_and_flags) → result ≡ 1 }
+    ensures { (12 ≤ buf_len) × (pts_and_flags < 9223372036854775808) × (pkt_size ≡ 0) → result ≡ 5 }
+    ensures { (12 ≤ buf_len) × (pts_and_flags < 9223372036854775808) × (4000000 < pkt_size) → result ≡ 5 }
+    ensures { (12 ≤ buf_len) × (pts_and_flags < 9223372036854775808) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (buf_len - 12 < pkt_size) → result ≡ 0 }
+    ensures { (12 ≤ buf_len) × (4611686018427387904 ≤ pts_and_flags) × (pts_and_flags < 9223372036854775808) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) → result ≡ 2 }
+    ensures { (12 ≤ buf_len) × (2305843009213693952 ≤ pts_and_flags) × (pts_and_flags < 4611686018427387904) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) → result ≡ 3 }
+    ensures { (12 ≤ buf_len) × (pts_and_flags < 2305843009213693952) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) → result ≡ 4 }
 {
     if buf_len < 12 {
         0
-    } else if (pkt_size == 0) | (4000000 < pkt_size) {
-        4
-    } else if buf_len - 12 < pkt_size {
-        0
     } else if 9223372036854775808 <= pts_and_flags {
         1
+    } else if (pkt_size == 0) | (4000000 < pkt_size) {
+        5
+    } else if buf_len - 12 < pkt_size {
+        0
     } else if 4611686018427387904 <= pts_and_flags {
         2
-    } else {
+    } else if 2305843009213693952 <= pts_and_flags {
         3
+    } else {
+        4
     }
 }
 
@@ -622,6 +631,8 @@ pub fn mp4_box_header_len(remaining: u64, size32: u64, size64: u64) -> u64
     }
 }
 
+// Truncated fMP4 ending after `moof` with no trailing `mdat` (pending_moof != 0)
+// MUST NEVER classify as COMPLETE even when hit_parse_error == 0.
 #[total]
 pub fn mp4_classify_recording(
     file_len: u64,
@@ -629,24 +640,28 @@ pub fn mp4_classify_recording(
     has_moov: u64,
     has_mdat: u64,
     complete_fragments: u64,
+    pending_moof: u64,
     hit_parse_error: u64
 ) -> u64
     ensures { result ≤ 3 }
     ensures { file_len ≡ 0 → result ≡ 0 }
-    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) → result ≡ 1 }
+    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (pending_moof ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) → result ≡ 1 }
+    ensures { (0 < file_len) × (¬ (pending_moof ≡ 0)) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (0 < complete_fragments) → result ≡ 2 }
     ensures { (0 < file_len) × (¬ (hit_parse_error ≡ 0)) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (0 < complete_fragments) → result ≡ 2 }
-    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (has_mdat ≡ 0) × (0 < complete_fragments) → result ≡ 2 }
+    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (pending_moof ≡ 0) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (has_mdat ≡ 0) × (0 < complete_fragments) → result ≡ 2 }
     ensures { (0 < file_len) × (¬ (has_moov ≡ 1)) → result ≡ 3 }
+    ensures { (0 < file_len) × (¬ (has_ftyp ≡ 1)) × (¬ (pending_moof ≡ 0)) → result ≡ 3 }
     ensures { (0 < file_len) × (¬ (has_ftyp ≡ 1)) × (¬ (hit_parse_error ≡ 0)) → result ≡ 3 }
     ensures { (0 < file_len) × (¬ (has_ftyp ≡ 1)) × (¬ (has_mdat ≡ 1)) → result ≡ 3 }
+    ensures { (0 < file_len) × (complete_fragments ≡ 0) × (¬ (pending_moof ≡ 0)) → result ≡ 3 }
     ensures { (0 < file_len) × (complete_fragments ≡ 0) × (¬ (hit_parse_error ≡ 0)) → result ≡ 3 }
     ensures { (0 < file_len) × (complete_fragments ≡ 0) × (¬ (has_mdat ≡ 1)) → result ≡ 3 }
-    ensures { result ≡ 1 → (0 < file_len) × (hit_parse_error ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) }
+    ensures { result ≡ 1 → (0 < file_len) × (hit_parse_error ≡ 0) × (pending_moof ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) }
     ensures { result ≡ 2 → (0 < file_len) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (0 < complete_fragments) }
 {
     if file_len == 0 {
         0
-    } else if (hit_parse_error == 0) & (has_moov == 1) & (has_mdat == 1) {
+    } else if (hit_parse_error == 0) & (pending_moof == 0) & (has_moov == 1) & (has_mdat == 1) {
         1
     } else if (has_ftyp == 1) & (has_moov == 1) & (0 < complete_fragments) {
         2
@@ -727,7 +742,7 @@ fn main() {
             let a: u64 = fields.next().unwrap().parse().unwrap();
             let b: u64 = fields.next().unwrap().parse().unwrap();
             let c: u64 = fields.next().unwrap().parse().unwrap();
-            println!("{}", scrcpy_video_hdr_classify(a, b, c));
+            println!("{}", scrcpy_v5_video_hdr_classify(a, b, c));
         } else if tag == 16 {
             let a: u64 = fields.next().unwrap().parse().unwrap();
             let b: u64 = fields.next().unwrap().parse().unwrap();
@@ -755,7 +770,8 @@ fn main() {
             let d: u64 = fields.next().unwrap().parse().unwrap();
             let e: u64 = fields.next().unwrap().parse().unwrap();
             let f: u64 = fields.next().unwrap().parse().unwrap();
-            println!("{}", mp4_classify_recording(a, b, c, d, e, f));
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", mp4_classify_recording(a, b, c, d, e, f, g));
         }
     }
 }

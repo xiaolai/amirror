@@ -5,7 +5,8 @@ use amirror_proto::{
     kb_next_mode, kb_release_all, kb_schedule_uhid_reconnect, mp4_box_consumed,
     mp4_box_header_len, mp4_box_parse_status, mp4_classify_recording, reconnect_backoff_secs,
     reconnect_decision, reconnect_next_attempts, scrcpy_device_msg_action,
-    scrcpy_device_msg_consumed, scrcpy_device_msg_status, scrcpy_video_hdr_classify, vui_color_tag,
+    scrcpy_device_msg_consumed, scrcpy_device_msg_status, scrcpy_v5_video_hdr_classify,
+    vui_color_tag,
 };
 use std::io::{self, BufRead, Write};
 
@@ -38,12 +39,12 @@ fn main() {
             12 => reconnect_next_attempts(args[0], args[1]),
             13 => reconnect_decision(args[0], args[1]),
             14 => vui_color_tag(args[0], args[1], args[2]),
-            15 => scrcpy_video_hdr_classify(args[0], args[1], args[2]),
+            15 => scrcpy_v5_video_hdr_classify(args[0], args[1], args[2]),
             16 => first_frame_watchdog(args[0], args[1], args[2]),
             17 => mp4_box_parse_status(args[0], args[1], args[2]),
             18 => mp4_box_consumed(args[0], args[1], args[2]),
             19 => mp4_box_header_len(args[0], args[1], args[2]),
-            20 => mp4_classify_recording(args[0], args[1], args[2], args[3], args[4], args[5]),
+            20 => mp4_classify_recording(args[0], args[1], args[2], args[3], args[4], args[5], args[6]),
             other => panic!("unknown tag: {other}"),
         };
         writeln!(out, "{result}").expect("write stdout");

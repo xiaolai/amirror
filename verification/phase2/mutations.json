@@ -6,10 +6,10 @@
     "planned_file": "core/crates/amirror-proto/src/scrcpy_msg.rs",
     "function": "scrcpy_device_msg_status",
     "mutation_kind": "drop_unknown_type_fail_closed",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "DeviceMsgStatus::UnknownType",
     "new": "DeviceMsgStatus::Incomplete",
-    "note": "Returns Incomplete instead of UnknownType, masking protocol desync instead of tearing down."
+    "note": "Returns Incomplete instead of UnknownType, masking protocol desync."
   },
   {
     "id": "m02_msg_drop_262130_clipboard_cap",
@@ -18,10 +18,10 @@
     "planned_file": "core/crates/amirror-proto/src/scrcpy_msg.rs",
     "function": "scrcpy_device_msg_status",
     "mutation_kind": "relax_clipboard_length_cap",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if len_field > 262_130 {",
     "new": "if len_field > 1_048_576 {",
-    "note": "Drops scrcpy 5.0.1 262130-byte ((1<<18)-14) clipboard payload cap."
+    "note": "Drops scrcpy 5.0.1 262130-byte clipboard payload cap."
   },
   {
     "id": "m03_msg_drop_4096_uhid_output_cap",
@@ -30,7 +30,7 @@
     "planned_file": "core/crates/amirror-proto/src/scrcpy_msg.rs",
     "function": "scrcpy_device_msg_status",
     "mutation_kind": "relax_uhid_output_cap",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if len_field > 4_096 {",
     "new": "if len_field > 65_535 {",
     "note": "Drops 4096-byte bound on UHID_OUTPUT messages."
@@ -42,7 +42,7 @@
     "planned_file": "core/crates/amirror-proto/src/scrcpy_msg.rs",
     "function": "scrcpy_device_msg_action",
     "mutation_kind": "suppress_fail_closed_teardown",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "DeviceMsgAction::TeardownFailClosed",
     "new": "DeviceMsgAction::WaitMore",
     "note": "Refuses to tear down stream on INVALID_LENGTH or UNKNOWN_TYPE."
@@ -54,10 +54,10 @@
     "planned_file": "core/crates/amirror-proto/src/keyboard.rs",
     "function": "kb_release_all",
     "mutation_kind": "skip_release_all_on_disconnect",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "matches!(event, 2 | 3 | 9 | 10 | 11)",
     "new": "matches!(event, 2 | 3 | 10 | 11)",
-    "note": "Skips release_all on DISCONNECT (event 9), leaving stuck keys on Android."
+    "note": "Skips release_all on DISCONNECT (event 9)."
   },
   {
     "id": "m06_kb_cache_late_probe_overwrite",
@@ -66,10 +66,10 @@
     "planned_file": "core/crates/amirror-proto/src/keyboard.rs",
     "function": "kb_next_cached_uhid",
     "mutation_kind": "overwrite_sticky_unsupported",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if cached_uhid == 2 { return 2; }",
     "new": "if false && cached_uhid == 2 { return 2; }",
-    "note": "Allows late PROBE_OK to overwrite sticky per-device UNSUPPORTED cache."
+    "note": "Allows late PROBE_OK to overwrite sticky UNSUPPORTED cache."
   },
   {
     "id": "m07_kb_cmd_key_missing_synth_up",
@@ -78,10 +78,10 @@
     "planned_file": "core/crates/amirror-proto/src/keyboard.rs",
     "function": "kb_key_emit",
     "mutation_kind": "drop_cmd_key_synthetic_up",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if cmd_held == 0 { 1 } else { 3 }",
     "new": "1",
-    "note": "Emits plain key-down for Cmd+key instead of synthetic down+up, causing stuck keys."
+    "note": "Emits plain key-down for Cmd+key instead of synthetic down+up."
   },
   {
     "id": "m08_kb_uhid_reconnect_loop",
@@ -90,10 +90,10 @@
     "planned_file": "core/crates/amirror-proto/src/keyboard.rs",
     "function": "kb_schedule_uhid_reconnect",
     "mutation_kind": "drop_cached_unsupported_guard",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "(event == 2 || event == 3) && mode == 0 && cached_uhid != 2",
     "new": "(event == 2 || event == 3) && mode == 0",
-    "note": "Schedules repeated reconnects even after UNSUPPORTED is cached."
+    "note": "Schedules repeated reconnects after UNSUPPORTED is cached."
   },
   {
     "id": "m09_reconnect_increment_on_uhid_fallback",
@@ -102,10 +102,10 @@
     "planned_file": "core/crates/amirror-proto/src/reconnect.rs",
     "function": "reconnect_next_attempts",
     "mutation_kind": "penalize_uhid_fallback",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if event == 0 {",
     "new": "if event == 0 || event == 2 {",
-    "note": "Increments exponential backoff failure counter on non-penalty UHID fallback retry."
+    "note": "Increments exponential backoff failure counter on UHID fallback retry."
   },
   {
     "id": "m10_reconnect_backoff_drop_15s_cap",
@@ -114,7 +114,7 @@
     "planned_file": "core/crates/amirror-proto/src/reconnect.rs",
     "function": "reconnect_backoff_secs",
     "mutation_kind": "drop_backoff_cap_15s",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "15u64.min(1u64 << attempts.min(4))",
     "new": "1u64 << attempts.min(4)",
     "note": "Returns 16s instead of capping reconnect backoff at 15s."
@@ -126,22 +126,22 @@
     "planned_file": "core/crates/amirror-proto/src/vui.rs",
     "function": "vui_color_tag",
     "mutation_kind": "hardcode_bt601_1080p",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if height >= 720 { 1 } else { 0 }",
     "new": "0",
-    "note": "Hardcodes BT.601 for unspecified 720p/1080p streams (Porthole M7 bug)."
+    "note": "Hardcodes BT.601 for unspecified 720p/1080p streams."
   },
   {
-    "id": "m12_vhdr_drop_4mb_packet_guard",
+    "id": "m12_v5_hdr_drop_4mb_packet_guard",
     "contract": "reconnect_and_vui_color",
     "tag": 15,
     "planned_file": "core/crates/amirror-proto/src/reconnect.rs",
-    "function": "scrcpy_video_hdr_classify",
+    "function": "scrcpy_v5_video_hdr_classify",
     "mutation_kind": "drop_4mb_size_guard",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if pkt_size == 0 || pkt_size > 4_000_000 {",
     "new": "if pkt_size == 0 {",
-    "note": "Accepts unbounded >4_000_000-byte scrcpy video packet headers."
+    "note": "Accepts unbounded >4_000_000-byte scrcpy 5.0.1 video packet headers."
   },
   {
     "id": "m13_mp4_skip_size_lt_8_check",
@@ -150,21 +150,33 @@
     "planned_file": "core/crates/amirror-proto/src/mp4.rs",
     "function": "mp4_box_parse_status",
     "mutation_kind": "skip_box_size_lt_8_check",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if size32 < 8 {",
     "new": "if size32 < 4 {",
-    "note": "Accepts malformed ISO BMFF boxes with size < header_len (8B)."
+    "note": "Accepts malformed ISO BMFF boxes with size < 8."
   },
   {
-    "id": "m14_mp4_partial_missing_ftyp",
+    "id": "m14_mp4_pending_moof_classified_complete",
+    "contract": "mp4_recording_verify",
+    "tag": 20,
+    "planned_file": "core/crates/amirror-proto/src/mp4.rs",
+    "function": "mp4_classify_recording",
+    "mutation_kind": "ignore_pending_moof_at_eof",
+    "status": "stage2_active",
+    "old": "hit_parse_error == 0 && pending_moof == 0 && has_moov == 1 && has_mdat == 1",
+    "new": "hit_parse_error == 0 && has_moov == 1 && has_mdat == 1",
+    "note": "Misclassifies truncated fMP4 ending after moof without mdat as COMPLETE."
+  },
+  {
+    "id": "m15_mp4_partial_missing_ftyp",
     "contract": "mp4_recording_verify",
     "tag": 20,
     "planned_file": "core/crates/amirror-proto/src/mp4.rs",
     "function": "mp4_classify_recording",
     "mutation_kind": "allow_partial_without_ftyp",
-    "status": "planned_stage2",
+    "status": "stage2_active",
     "old": "if has_ftyp == 1 && has_moov == 1 && complete_fragments > 0 {",
     "new": "if has_moov == 1 && complete_fragments > 0 {",
-    "note": "Classifies truncated recording missing ftyp as PARTIAL_RECOVERABLE instead of CORRUPT."
+    "note": "Classifies truncated recording missing ftyp as PARTIAL_RECOVERABLE."
   }
 ]

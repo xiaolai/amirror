@@ -16,11 +16,11 @@ pub mod vui;
 
 pub mod scrcpy_wire {
     pub use crate::reconnect::{
-        parse_scrcpy_v5_video_header, scrcpy_video_hdr_classify, ScrcpyV5VideoHeader,
+        parse_scrcpy_v5_video_header, scrcpy_v5_video_hdr_classify, ScrcpyV5VideoHeader,
         MAX_VIDEO_PACKET_BYTES, SCRCPY_V5_FLAG_CONFIG_BIT62, SCRCPY_V5_FLAG_KEYFRAME_BIT61,
-        SCRCPY_V5_FLAG_SESSION_BIT63, VIDEO_FLAG_CONFIG_BIT63, VIDEO_FLAG_KEYFRAME_BIT62,
-        VIDEO_HDR_CONFIG_PACKET, VIDEO_HDR_DELTA_FRAME_PACKET, VIDEO_HDR_INCOMPLETE,
-        VIDEO_HDR_INVALID_SIZE, VIDEO_HDR_KEYFRAME_PACKET,
+        SCRCPY_V5_FLAG_SESSION_BIT63, VIDEO_HDR_CONFIG_PACKET, VIDEO_HDR_DELTA_FRAME_PACKET,
+        VIDEO_HDR_INCOMPLETE, VIDEO_HDR_INVALID_SIZE, VIDEO_HDR_KEYFRAME_PACKET,
+        VIDEO_HDR_SESSION_META,
     };
     pub use crate::scrcpy_msg::*;
 }
@@ -52,12 +52,14 @@ pub use mp4::{
 };
 pub use reconnect::{
     first_frame_watchdog, parse_scrcpy_v5_video_header, reconnect_backoff_secs,
-    reconnect_decision, reconnect_next_attempts, scrcpy_video_hdr_classify, ScrcpyV5VideoHeader,
+    reconnect_decision, reconnect_next_attempts, scrcpy_v5_video_hdr_classify, ScrcpyV5VideoHeader,
     MAX_VIDEO_PACKET_BYTES, RECONNECT_CONNECTED_RESET, RECONNECT_DEADLINE_SECS,
     RECONNECT_EVENT_FIRST_DECODED_FRAME, RECONNECT_EVENT_RETRY_FAILED,
     RECONNECT_EVENT_UHID_FALLBACK_RETRY, RECONNECT_EVENT_WAIT_TICK, RECONNECT_RETRY_UHID_FALLBACK,
     RECONNECT_RETRY_WITH_BACKOFF, RECONNECT_STOP_DEADLINE_EXCEEDED, RECONNECT_WAIT,
-    WATCHDOG_DECODED_OK, WATCHDOG_NO_DATA, WATCHDOG_UNDECODABLE, WATCHDOG_WAITING,
+    VIDEO_HDR_CONFIG_PACKET, VIDEO_HDR_DELTA_FRAME_PACKET, VIDEO_HDR_INCOMPLETE,
+    VIDEO_HDR_INVALID_SIZE, VIDEO_HDR_KEYFRAME_PACKET, VIDEO_HDR_SESSION_META, WATCHDOG_DECODED_OK,
+    WATCHDOG_NO_DATA, WATCHDOG_UNDECODABLE, WATCHDOG_WAITING,
 };
 pub use reverse::{
     reverse_cleanup_decision, stale_am_reverses, REV_DELETE_STALE_OWN, REV_KEEP_EXTERNAL_SCRCPY,

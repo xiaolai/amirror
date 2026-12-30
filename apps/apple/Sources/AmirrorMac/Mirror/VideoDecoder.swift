@@ -22,7 +22,14 @@ public final class VideoDecoder: @unchecked Sendable {
     private var pps: Data?
     private var vps: Data?
     private var currentIsHevc = false
+    private var currentFullRange = false
     private let onFrame: @Sendable (DecodedVideoFrame) -> Void
+
+    public static func preferredPixelFormat(fullRange: Bool) -> OSType {
+        fullRange
+            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    }
 
     public init(onFrame: @escaping @Sendable (DecodedVideoFrame) -> Void) {
         self.onFrame = onFrame
@@ -59,6 +66,7 @@ public final class VideoDecoder: @unchecked Sendable {
         let nalus = Self.splitAnnexB(data)
         if meta.isConfig {
             currentIsHevc = meta.isHevc
+            currentFullRange = meta.colorSpace.fullRange
             for nalu in nalus where !nalu.isEmpty {
                 if meta.isHevc {
                     let type = (nalu[nalu.startIndex] >> 1) & 0x3F
@@ -77,8 +85,12 @@ public final class VideoDecoder: @unchecked Sendable {
                     }
                 }
             }
-            rebuildSessionIfReady(isHevc: meta.isHevc)
+            rebuildSessionIfReady(isHevc: meta.isHevc, fullRange: currentFullRange)
             return
+        }
+        if meta.colorSpace.fullRange != currentFullRange {
+            currentFullRange = meta.colorSpace.fullRange
+            rebuildSessionIfReady(isHevc: currentIsHevc, fullRange: currentFullRange)
         }
 
         guard let session, let formatDesc else { return }
@@ -156,7 +168,7 @@ public final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    private func rebuildSessionIfReady(isHevc: Bool) {
+    private func rebuildSessionIfReady(isHevc: Bool, fullRange: Bool) {
         guard let sps, let pps else { return }
         var newDesc: CMVideoFormatDescription?
         let descStatus: OSStatus
@@ -209,7 +221,7 @@ public final class VideoDecoder: @unchecked Sendable {
         formatDesc = newDesc
 
         let pixelAttrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: Self.preferredPixelFormat(fullRange: fullRange),
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
         var outputRecord = VTDecompressionOutputCallbackRecord(
