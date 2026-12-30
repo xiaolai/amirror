@@ -29,14 +29,25 @@ dependencies = [
  "amirror-adb",
  "amirror-core",
  "amirror-proto",
+ "amirror-scrcpy",
  "core-rt",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "amirror-proto"
 version = "2.0.0-alpha.0"
+
+[[package]]
+name = "amirror-scrcpy"
+version = "2.0.0-alpha.0"
+dependencies = [
+ "amirror-proto",
+ "core-rt",
+ "tokio",
+]
 
 [[package]]
 name = "bytes"

@@ -1,6 +1,6 @@
 /dist/
 /target/
-/.build/
+.build/
 .DS_Store
 .env
 .wt/
