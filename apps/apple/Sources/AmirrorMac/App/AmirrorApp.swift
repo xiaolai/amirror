@@ -149,16 +149,17 @@ struct AmirrorApp: App {
         let env = ProcessInfo.processInfo.environment
         guard let route = env["AMIRROR_INITIAL_VIEW"], !route.isEmpty else { return }
         switch route {
-        case "hub_no_inspector":
-            state.showInspector = false
-        case "hub_inspector":
-            state.showInspector = true
+        case "hub_no_inspector", "hub_inspector":
+            NSApp.activate()
         case "apps":
-            state.showAppsSheet = true
+            state.activeSheet = .apps
+            NSApp.activate()
         case "files":
-            state.showFilesSheet = true
+            state.activeSheet = .files
+            NSApp.activate()
         case "cast":
-            state.showCastSheet = true
+            state.activeSheet = .cast
+            NSApp.activate()
         case "mirror_cast":
             if let client = state.coreClient {
                 let win = MirrorWindowController(title: "Pixel 10a", deviceSerial: "preview", displayId: 0, client: client)

@@ -94,6 +94,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
+    public private(set) var isRecording = false
     public var castControlsActive = false
     public var castScreenLocked = false
     public var clipboardLocallyDisabled = false
@@ -132,6 +133,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             width: MirrorMetrics.initialVideoWidth,
             height: MirrorMetrics.initialVideoHeight
         )
+        // faber-allow: chrome-native Aspect-locked Metal video mirror window requires AppKit NSWindow contentAspectRatio and direct HID responder
         let win = NSWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],

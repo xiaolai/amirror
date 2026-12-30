@@ -28,6 +28,7 @@ struct FilesTransferSheet: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help("Go to parent folder")
                     .accessibilityLabel("Parent Folder")
                 }
                 Button {
@@ -45,6 +46,7 @@ struct FilesTransferSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .help("Refresh folder")
                 .accessibilityLabel("Refresh Files")
             }
             List(state.remoteFiles) { item in
@@ -88,32 +90,33 @@ struct FilesTransferSheet: View {
                 }
             }
             if !state.fileTransferQueue.isEmpty {
-                Divider()
-                Text("Transfers")
-                    .font(.headline)
-                VStack(spacing: AppleDesignTokens.space6) {
-                    ForEach(state.fileTransferQueue) { row in
-                        HStack(spacing: AppleDesignTokens.space10) {
-                            Image(systemName: row.direction == "push" ? "arrow.up.circle" : "arrow.down.circle")
-                                .foregroundStyle(row.isActive ? Color.accentColor : Color.secondary)
-                            Text(row.name)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            ProgressView(value: Double(row.transferredBytes), total: Double(max(1, row.totalBytes)))
-                                .frame(width: AppleDesignTokens.progressBarWidth)
-                            Text("\(Self.formatSize(Int64(row.transferredBytes))) / \(Self.formatSize(Int64(row.totalBytes)))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            Text(row.stateLabel)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if row.isActive {
-                                Button("Cancel") {
-                                    state.cancelTransfer(id: row.id)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
+                    Text("Transfers")
+                        .font(.headline)
+                    VStack(spacing: AppleDesignTokens.space6) {
+                        ForEach(state.fileTransferQueue) { row in
+                            HStack(spacing: AppleDesignTokens.space10) {
+                                Image(systemName: row.direction == "push" ? "arrow.up.circle" : "arrow.down.circle")
+                                    .foregroundStyle(row.isActive ? Color.accentColor : Color.secondary)
+                                Text(row.name)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                ProgressView(value: Double(row.transferredBytes), total: Double(max(1, row.totalBytes)))
+                                    .frame(width: AppleDesignTokens.progressBarWidth)
+                                Text("\(Self.formatSize(Int64(row.transferredBytes))) / \(Self.formatSize(Int64(row.totalBytes)))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Text(row.stateLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if row.isActive {
+                                    Button("Cancel") {
+                                        state.cancelTransfer(id: row.id)
+                                    }
+                                    .buttonStyle(.borderless)
                                 }
-                                .buttonStyle(.borderless)
                             }
                         }
                     }

@@ -28,6 +28,7 @@ struct CastPairingSheet: View {
                     Text("Pins a real P-256 rustls certificate over your private LAN IPv4 address. Remote controls stay locked off until JPEG-25fps unlocked mode.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !state.castAdvertiseIP.isEmpty {
                         LabeledContent("LAN Address", value: state.castListenerPort > 0 ? "\(state.castAdvertiseIP):\(state.castListenerPort)" : state.castAdvertiseIP)
                             .font(.caption)
@@ -56,27 +57,28 @@ struct CastPairingSheet: View {
                     }
                 }
             }
-            Divider()
-            Text("Trusted Helpers")
-                .font(.headline)
-            List {
-                if state.trustedCastDevices.isEmpty {
-                    Text("No paired Helper devices yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.trustedCastDevices) { entry in
-                        HStack {
-                            VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
-                                Text(entry.name)
-                                Text(entry.boundAdbDeviceId.map { "Bound to \($0)" } ?? "Unbound")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
+                Text("Trusted Helpers")
+                    .font(.headline)
+                List {
+                    if state.trustedCastDevices.isEmpty {
+                        Text("No paired Helper devices yet.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(state.trustedCastDevices) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
+                                    Text(entry.name)
+                                    Text(entry.boundAdbDeviceId.map { "Bound to \($0)" } ?? "Unbound")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Forget", role: .destructive) {
+                                    state.forgetHelperDevice(deviceId: entry.deviceId)
+                                }
+                                .buttonStyle(.borderless)
                             }
-                            Spacer()
-                            Button("Forget", role: .destructive) {
-                                state.forgetHelperDevice(deviceId: entry.deviceId)
-                            }
-                            .buttonStyle(.borderless)
                         }
                     }
                 }

@@ -1,0 +1,54 @@
+version: 1
+project:
+  id: "amirror"
+  name: "aMirror"
+platforms:
+  macos: {minOS: "14.0", targetOS: "26.0"}
+  android: {minSdk: 34, targetSdk: 36, compileSdk: 36, material: "1.4"}
+  windows: {minOS: "10.0.19041", targetOS: "10.0.26100", winAppSDK: "1.8"}
+  linux: {gtk: "4.16", libadwaita: "1.7"}
+token_prefixes:
+  - "AppleDesignTokens."
+  - "AmirrorTokens."
+  - "MirrorMetrics."
+  - "DeviceLibraryMetrics."
+  - "--amirror-"
+audit:
+  max_suppressions: 1
+targets:
+  macos:
+    platform: macos
+    app: "local.adbmirror.mac"
+    sourcePaths: ["apps/apple/Sources"]
+    posture: desktop
+  android:
+    platform: android
+    app: "app.amirror.helper"
+    sourcePaths: ["android"]
+    posture: phone
+  windows:
+    platform: windows
+    app: "Amirror.Windows.Core.exe"
+    sourcePaths: ["apps/windows"]
+    posture: desktop
+  linux:
+    platform: linux
+    app: "amirror-gnome"
+    sourcePaths: ["apps/linux"]
+    posture: desktop
+routes:
+  home:
+    title: "Device Library"
+    macos:
+      open: "amirrormac://home"
+    android:
+      open: "amirrormac://home"
+    windows:
+      open: "amirrormac://home"
+    linux:
+      open: "amirrormac://home"
+matrix:
+  default:
+    target: "macos"
+    route: "home"
+    theme: light

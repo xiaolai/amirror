@@ -56,6 +56,7 @@ struct AppLauncherSheet: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help(isFav ? "Remove from Favorites" : "Add to Favorites")
                     .accessibilityLabel(isFav ? "Remove favorite" : "Favorite")
                 }
                 .padding(.vertical, AppleDesignTokens.space4)

@@ -36,22 +36,17 @@ enum AppleDesignTokens {
     static let sizeColumnMinWidth: CGFloat = 68
 
     // Window and panel sizing
-    static let hubMinWidth: CGFloat = 860
-    static let hubIdealWidth: CGFloat = 1080
-    static let hubMinHeight: CGFloat = 560
-    static let hubIdealHeight: CGFloat = 680
-    static let sidebarMinWidth: CGFloat = 220
-    static let sidebarIdealWidth: CGFloat = 240
-    static let sidebarMaxWidth: CGFloat = 300
-    static let inspectorMinWidth: CGFloat = 240
-    static let inspectorIdealWidth: CGFloat = 270
-    static let inspectorMaxWidth: CGFloat = 340
+    static let hubMinWidth: CGFloat = 360
+    static let hubIdealWidth: CGFloat = 400
+    static let hubMinHeight: CGFloat = 380
+    static let hubIdealHeight: CGFloat = 560
+    static let rowVerticalPadding: CGFloat = 6
     static let sheetMinWidth: CGFloat = 560
     static let sheetIdealWidth: CGFloat = 680
     static let sheetMinHeight: CGFloat = 440
     static let sheetIdealHeight: CGFloat = 520
     static let settingsWidth: CGFloat = 580
-    static let settingsHeight: CGFloat = 880
+    static let settingsHeight: CGFloat = 930
     static let menuBarPanelWidth: CGFloat = 280
 
     // Semantic adaptive surfaces

@@ -16,35 +16,36 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            Divider()
             if state.devices.isEmpty {
                 Text(state.statusMessage)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(state.devices) { device in
-                    Button {
-                        state.startMirroring(device)
-                    } label: {
-                        HStack {
-                            Image(systemName: "smartphone")
-                            Text(device.displayName)
-                            Spacer()
-                            Text(device.transportLabel)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
+                    ForEach(state.devices) { device in
+                        Button {
+                            state.startMirroring(device)
+                        } label: {
+                            HStack {
+                                Image(systemName: "smartphone")
+                                Text(device.displayName)
+                                Spacer()
+                                Text(device.transportLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .buttonStyle(.borderless)
+                        .disabled(!device.online)
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(!device.online)
-                }
-                if state.statusMessage.localizedCaseInsensitiveContains("fail")
-                    || state.statusMessage.localizedCaseInsensitiveContains("cannot")
-                    || state.statusMessage.localizedCaseInsensitiveContains("unavailable")
-                    || state.statusMessage.localizedCaseInsensitiveContains("error") {
-                    Text(state.statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    if state.statusMessage.localizedCaseInsensitiveContains("fail")
+                        || state.statusMessage.localizedCaseInsensitiveContains("cannot")
+                        || state.statusMessage.localizedCaseInsensitiveContains("unavailable")
+                        || state.statusMessage.localizedCaseInsensitiveContains("error") {
+                        Text(state.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             if !state.updateStatusSummary.isEmpty {
@@ -53,7 +54,6 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            Divider()
             HStack {
                 Button("Open Hub") {
                     openWindow(id: "hub")

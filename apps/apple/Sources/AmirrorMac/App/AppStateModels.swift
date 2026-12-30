@@ -12,6 +12,14 @@ public struct AmirrorMessageError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? { message }
 }
 
+public enum ActiveHubSheet: String, Identifiable, Sendable {
+    case cast
+    case files
+    case apps
+
+    public var id: String { rawValue }
+}
+
 public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
     public let id: String
     public let serial: String
@@ -19,6 +27,10 @@ public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
     public let transportLabel: String
     public let online: Bool
     public let resolution: String
+
+    public var isEmulator: Bool {
+        serial.hasPrefix("emulator-")
+    }
 
     public init(id: String, serial: String, displayName: String, transportLabel: String, online: Bool, resolution: String) {
         self.id = id

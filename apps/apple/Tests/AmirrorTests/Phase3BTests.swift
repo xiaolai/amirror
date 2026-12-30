@@ -384,4 +384,32 @@ final class Phase3BTests: XCTestCase {
         let stopObj = try XCTUnwrap(JSONSerialization.jsonObject(with: stopData) as? [String: Any])
         XCTAssertEqual(stopObj["ok"] as? Bool, true)
     }
+
+    @MainActor
+    func testHubSheetBindingAndActionableNoticeFilter() throws {
+        let suite = "local.adbmirror.hub.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertNil(state.activeSheet)
+        state.showCastSheet = true
+        XCTAssertEqual(state.activeSheet, .cast)
+        XCTAssertTrue(state.showCastSheet)
+        XCTAssertFalse(state.showFilesSheet)
+
+        state.showFilesSheet = true
+        XCTAssertEqual(state.activeSheet, .files)
+        XCTAssertFalse(state.showCastSheet)
+        state.showFilesSheet = false
+        XCTAssertNil(state.activeSheet)
+
+        // Routine idle/ready copy stays off the floating notice banner; real errors surface.
+        state.statusMessage = "1 device ready"
+        XCTAssertNil(state.noticeBannerMessage)
+        state.statusMessage = "Screenshot failed: invalid or incomplete PNG"
+        XCTAssertEqual(state.noticeBannerMessage, "Screenshot failed: invalid or incomplete PNG")
+        state.dismissNoticeBanner()
+        XCTAssertNil(state.noticeBannerMessage)
+    }
 }
