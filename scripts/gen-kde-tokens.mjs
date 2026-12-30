@@ -6,7 +6,6 @@
  *   - SpinaTokens.generated.qml (pragma Singleton, unversioned Qt 6 / Kirigami imports)
  *   - qmldir
  *   - spina_tokens.generated.hpp
- *   - spina_adaptive.generated.hpp
  */
 
 import crypto from 'node:crypto';
@@ -71,7 +70,6 @@ function sortedEntries(group) {
 
 function main() {
   const tokensFile = readJson('contracts/tokens.json');
-  const adaptiveFile = readJson('contracts/adaptive.json');
   const enFile = readJson('contracts/i18n/en.json');
   const zhFile = readJson('contracts/i18n/zh-Hans.json');
 
@@ -84,8 +82,6 @@ function main() {
   const digest = crypto
     .createHash('sha256')
     .update(tokensFile.raw)
-    .update('\0')
-    .update(adaptiveFile.raw)
     .update('\0')
     .update(enFile.raw)
     .update('\0')
@@ -166,54 +162,11 @@ function main() {
     '',
   ];
 
-  const adaptive = adaptiveFile.data;
-  const tiers = adaptive.tiers;
-  const adaptiveHppLines = [
-    banner,
-    '#pragma once',
-    '',
-    '#include <array>',
-    '#include <cstdint>',
-    '',
-    'namespace amirror::adaptive {',
-    '',
-    `inline constexpr std::int32_t kCompactHeightMax = ${adaptive.compact_height_max};`,
-    '',
-    'enum class SizeClass : std::uint8_t {',
-    ...tiers.map((t, i) => `    k${toPascal(t.id)} = ${i},`),
-    '};',
-    '',
-    'struct TierSpec {',
-    '    SizeClass id;',
-    '    std::int32_t min_width;',
-    '    std::int32_t pane_count;',
-    '    std::int32_t gutter;',
-    '    std::int32_t min_touch_target;',
-    '};',
-    '',
-    `inline constexpr std::array<TierSpec, ${tiers.length}> kTiers = {{`,
-    ...tiers.map((t) =>
-      `    {SizeClass::k${toPascal(t.id)}, ${t.min_width}, ${t.pane_count}, ${t.gutter}, ${t.min_touch_target}},`
-    ),
-    '}};',
-    '',
-    'constexpr SizeClass classifyWidth(std::int32_t width_px) noexcept {',
-    ...tiers.slice(1).map((t, idx) =>
-      `    if (width_px < ${t.min_width}) return SizeClass::k${toPascal(tiers[idx].id)};`
-    ),
-    `    return SizeClass::k${toPascal(tiers[tiers.length - 1].id)};`,
-    '}',
-    '',
-    '}  // namespace amirror::adaptive',
-    '',
-  ];
-
   fs.mkdirSync(outDir, { recursive: true });
   const outputs = [
     ['SpinaTokens.generated.qml', qmlLines.join('\n')],
     ['qmldir', qmldirLines.join('\n')],
     ['spina_tokens.generated.hpp', tokensHppLines.join('\n')],
-    ['spina_adaptive.generated.hpp', adaptiveHppLines.join('\n')],
   ];
   for (const [name, content] of outputs) {
     fs.writeFileSync(path.join(outDir, name), content, 'utf8');

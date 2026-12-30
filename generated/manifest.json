@@ -2,10 +2,6 @@
   "schema_version": 1,
   "outputs": [
     {
-      "path": "android/generated/SpinaAdaptive.generated.kt",
-      "domain": "adaptive"
-    },
-    {
       "path": "android/generated/SpinaDefaults.generated.kt",
       "domain": "schema"
     },
@@ -34,24 +30,12 @@
       "domain": "i18n"
     },
     {
-      "path": "apps/linux/generated/spina-adaptive.generated.css",
-      "domain": "adaptive"
-    },
-    {
       "path": "apps/linux/generated/spina-tokens.generated.css",
       "domain": "tokens"
     },
     {
-      "path": "apps/linux/generated/spina_adaptive.rs",
-      "domain": "adaptive"
-    },
-    {
       "path": "apps/linux/generated/spina_defaults.rs",
       "domain": "schema"
-    },
-    {
-      "path": "apps/windows/Generated/SpinaAdaptive.generated.cs",
-      "domain": "adaptive"
     },
     {
       "path": "apps/windows/Generated/SpinaDefaults.g.cs",
@@ -96,10 +80,6 @@
     {
       "path": "macos/Generated/Localizable.xcstrings",
       "domain": "i18n"
-    },
-    {
-      "path": "macos/Generated/SpinaAdaptive.generated.swift",
-      "domain": "adaptive"
     },
     {
       "path": "macos/Generated/SpinaDefaults.generated.swift",

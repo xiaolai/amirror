@@ -13,12 +13,10 @@ timeline_diff = "none"
 tokens = "dtcg-extended"
 i18n = "json"
 schema = "json-lossless"
-include = ["contracts/adaptive.json", "contracts/surfaces.json", "contracts/brand.json", "contracts/variances.json", "contracts/abi.json", "contracts/coverage.json"]
+include = ["contracts/surfaces.json", "contracts/brand.json", "contracts/variances.json", "contracts/abi.json", "contracts/coverage.json"]
 
 [adaptive]
-enabled = true
-contract = "contracts/adaptive.json"
-compact_height_max = 480
+enabled = false
 
 [guards]
 ratchet_file = "spina.ratchet.json"
@@ -57,8 +55,8 @@ dir = "contracts/ui-spec"
 [ui_spec.compilers.linux_kde]
 entry = "scripts/gen-kde-tokens.mjs"
 command = "node scripts/gen-kde-tokens.mjs"
-inputs = ["contracts/tokens.json", "contracts/adaptive.json", "contracts/i18n/en.json", "contracts/i18n/zh-Hans.json"]
-outputs = ["apps/linux/kde/generated/SpinaTokens.generated.qml", "apps/linux/kde/generated/qmldir", "apps/linux/kde/generated/spina_tokens.generated.hpp", "apps/linux/kde/generated/spina_adaptive.generated.hpp"]
+inputs = ["contracts/tokens.json", "contracts/i18n/en.json", "contracts/i18n/zh-Hans.json"]
+outputs = ["apps/linux/kde/generated/SpinaTokens.generated.qml", "apps/linux/kde/generated/qmldir", "apps/linux/kde/generated/spina_tokens.generated.hpp"]
 
 [evidence]
 strict = false
@@ -102,7 +100,7 @@ platform = "linux"
 variant = "kde"
 scope = "native"
 os = ["linux"]
-tool_probes = ["cmake", "ninja", "cargo"]
+tool_probes = ["cmake", "make", "cargo"]
 require_abi = false
 result_mode = "exit"
 timeout_sec = 600
