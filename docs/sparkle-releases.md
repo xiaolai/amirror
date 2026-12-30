@@ -17,7 +17,7 @@ updates. Leave the private key in Keychain.
    `CFBundleVersion` in `apps/apple/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
 2. Run `scripts/package-macos.sh` with the PANDO Developer ID Application identity
-   for team `Y53RSUA3SM` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
+   for team `G5AR6VCNMA` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
    Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. `scripts/package-macos.sh`
    embeds `Sparkle.framework` conditionally (from `SPARKLE_FRAMEWORK_PATH` or
    `packaging/sparkle-distribution.sh`): ad-hoc local builds warn and continue

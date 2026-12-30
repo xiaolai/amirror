@@ -387,10 +387,50 @@ public final class AppState {
                         : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
                     self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
                 case let .failure(err):
-                    self.statusMessage = "Device scan failed: \(err.localizedDescription)"
+                    self.statusMessage = Self.friendlyDeviceScanError(err)
                 }
             }
         }
+    }
+
+    public static func friendlyDeviceScanError(_ error: Error) -> String {
+        friendlyDeviceScanMessage(error.localizedDescription)
+    }
+
+    public static func friendlyDeviceScanMessage(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("5037")
+            || lower.contains("connection refused")
+            || lower.contains("cannot connect to daemon")
+            || lower.contains("cannot start server") {
+            return "ADB daemon is not running. Connect an Android device via USB or run 'adb start-server', then click Refresh."
+        }
+        if lower.contains("no such file")
+            || lower.contains("not found")
+            || lower.contains("executable") {
+            return "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
+        }
+        let cleaned = raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .first(where: { line in
+                !line.contains(".cpp:") && !line.contains(".cc:") && !line.contains(".h:")
+            }) ?? ""
+        if cleaned.isEmpty {
+            return "Could not scan Android devices. Click Refresh to try again."
+        }
+        let sanitized = cleaned
+            .replacingOccurrences(
+                of: #"\b\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[A-Z]\s+adb\s*:\s*"#,
+                with: "",
+                options: .regularExpression
+            )
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitized.isEmpty {
+            return "Could not scan Android devices. Click Refresh to try again."
+        }
+        return "Could not scan Android devices: \(sanitized)"
     }
 
     public func startTrackingDevices() {

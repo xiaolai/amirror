@@ -334,6 +334,36 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertTrue(titles.contains("Show Toolbar"))
     }
 
+    @MainActor
+    func testFriendlyDeviceScanMessageRedactsRawAdbErrors() {
+        let daemonMsg = AppState.friendlyDeviceScanMessage(
+            "12-30 18:34:39.721 70197 11404095 W adb : network.cpp:149 failed to connect to '127.0.0.1:5037': Connection refused"
+        )
+        XCTAssertEqual(
+            daemonMsg,
+            "ADB daemon is not running. Connect an Android device via USB or run 'adb start-server', then click Refresh."
+        )
+        XCTAssertFalse(daemonMsg.contains("network.cpp"))
+        XCTAssertFalse(daemonMsg.contains("127.0.0.1:5037"))
+
+        let missingMsg = AppState.friendlyDeviceScanMessage("adb: No such file or directory")
+        XCTAssertEqual(
+            missingMsg,
+            "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
+        )
+
+        let genericCpp = AppState.friendlyDeviceScanMessage(
+            "12-30 18:34:39.721 70197 11404095 E adb : transport.cpp:42 internal failure"
+        )
+        XCTAssertEqual(genericCpp, "Could not scan Android devices. Click Refresh to try again.")
+        XCTAssertFalse(genericCpp.contains("transport.cpp"))
+
+        let plainError = AppState.friendlyDeviceScanError(
+            NSError(domain: "local.adbmirror.adb", code: 1, userInfo: [NSLocalizedDescriptionKey: "timed out"])
+        )
+        XCTAssertEqual(plainError, "Could not scan Android devices: timed out")
+    }
+
     func testLiveCoreLibraryLoadsWhenConfigured() throws {
         guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
               FileManager.default.fileExists(atPath: env) else {
