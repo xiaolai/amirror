@@ -68,7 +68,7 @@ public sealed class InteropLayoutTests
     }
 
     [Fact]
-    public void LiveCoreDll_WhenPresent_OpensAndDispatchesPing()
+    public void LiveCoreDll_OpensAndDispatchesPing()
     {
         var candidates = new[]
         {
@@ -77,10 +77,7 @@ public sealed class InteropLayoutTests
             Path.Combine(AppContext.BaseDirectory, "native", "amirror_core.dll"),
         }.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).ToArray();
 
-        if (candidates.Length == 0)
-        {
-            return;
-        }
+        Assert.True(candidates.Length > 0, "amirror_core.dll not found (set AMIRROR_CORE_LIB or stage native/amirror_core.dll).");
 
         Environment.SetEnvironmentVariable("AMIRROR_CORE_LIB", candidates[0]);
         Assert.True(AmirrorCoreSession.TryOpen(out var session, out var status), status);

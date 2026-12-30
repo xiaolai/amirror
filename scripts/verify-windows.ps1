@@ -50,6 +50,7 @@ $ExpectedExports = @(
     "amirror_parse_active_display"
 )
 
+$BuiltDll = $null
 if (-not $SkipCoreBuild) {
     $Target = if ($Platform -eq "ARM64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
     Write-Host "[verify-windows] Building amirror_core.dll ($Target, static CRT)..."
@@ -57,14 +58,17 @@ if (-not $SkipCoreBuild) {
     cargo build --release --target $Target -p amirror-ffi --no-default-features
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     $BuiltDll = Join-Path $RepoRoot "target\$Target\release\amirror_core.dll"
-    if (Test-Path $BuiltDll) {
-        $NativeDir = Join-Path $WinRoot "native"
-        New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
-        Copy-Item -Force $BuiltDll (Join-Path $NativeDir "amirror_core.dll")
+    if (-not (Test-Path $BuiltDll)) {
+        throw "Freshly built amirror_core.dll missing at $BuiltDll"
     }
+    $NativeDir = Join-Path $WinRoot "native"
+    New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
+    Copy-Item -Force $BuiltDll (Join-Path $NativeDir "amirror_core.dll")
 }
 
-$StagedDll = if ($env:AMIRROR_CORE_DLL -and (Test-Path $env:AMIRROR_CORE_DLL)) {
+$StagedDll = if (-not $SkipCoreBuild) {
+    $BuiltDll
+} elseif ($env:AMIRROR_CORE_DLL -and (Test-Path $env:AMIRROR_CORE_DLL)) {
     $env:AMIRROR_CORE_DLL
 } elseif (Test-Path (Join-Path $WinRoot "native\amirror_core.dll")) {
     Join-Path $WinRoot "native\amirror_core.dll"
@@ -72,8 +76,11 @@ $StagedDll = if ($env:AMIRROR_CORE_DLL -and (Test-Path $env:AMIRROR_CORE_DLL)) {
     $null
 }
 
-if ($StagedDll) {
-    Write-Host "[verify-windows] Checking PE exports on $StagedDll ..."
+if (-not $StagedDll) {
+    throw "[verify-windows] amirror_core.dll is required (run without -SkipCoreBuild, or set AMIRROR_CORE_DLL / stage apps\windows\native\amirror_core.dll)."
+}
+
+Write-Host "[verify-windows] Checking PE exports on $StagedDll ..."
     $bytes = [System.IO.File]::ReadAllBytes($StagedDll)
     $peOff = [System.BitConverter]::ToUInt32($bytes, 0x3C)
     if ([System.Text.Encoding]::ASCII.GetString($bytes, $peOff, 4) -ne "PE`0`0") {
@@ -131,12 +138,9 @@ if ($StagedDll) {
         Copy-Item -Force $StagedDll $TargetCopy
     }
     $env:AMIRROR_CORE_LIB = $TargetCopy
-} else {
-    Write-Warning "[verify-windows] amirror_core.dll not staged; live FFI test will skip."
-}
 
 $RestoreSourceArgs = @()
-if (Test-Path $NugetCache) {
+if ($env:AMIRROR_OFFLINE_NUGET -eq "1" -and (Test-Path $NugetCache)) {
     $RestoreSourceArgs = @("--source", $NugetCache)
 }
 

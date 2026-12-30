@@ -59,21 +59,21 @@ public static class CapabilityCatalog
         new(
             "clipboard.privacy",
             "Clipboard Privacy Gate",
-            CapabilitySupportStatus.Supported,
-            "SUPPORTED",
-            "Enforces CanIncludeInHistory / ExcludeClipboardContentFromMonitorProcessing and pauses auto-sync when ClipboardAgent is absent."),
-        new(
-            "files.file_promise",
-            "IStream Virtual Drag Promise",
             CapabilitySupportStatus.Phase2,
             "PHASE-2",
-            "Uses explicit folder picker / staged temp transfer rather than zero-upfront Explorer virtual streams."),
+            "Policy & Windows exclusion markers (CanIncludeInClipboardHistory, CanUploadToCloudClipboard, ExcludeClipboardContentFromMonitorProcessing) implemented; live clipboard listener pending."),
+        new(
+            "files.file_promise",
+            "Files Transfer & Drag Promise",
+            CapabilitySupportStatus.Phase2,
+            "PHASE-2",
+            "Async /sdcard directory listing wired; push/pull transfer queue actions and IStream virtual drag-to-Explorer remain PHASE-2."),
         new(
             "notify.toast",
             "Windows App Notifications",
-            CapabilitySupportStatus.Supported,
-            "SUPPORTED",
-            "Uses AppNotificationManager with privacy-safe body ('Open the device to view it.')."),
+            CapabilitySupportStatus.Phase2,
+            "PHASE-2",
+            "AppNotificationManager adapter registers cleanly with privacy-safe body helper; BridgeProvider v2 polling and inline replies remain disabled in Settings."),
         new(
             "updates.winget",
             "Updates (WinGet / MSIX)",

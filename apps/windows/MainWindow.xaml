@@ -13,6 +13,7 @@
             <KeyboardAccelerator Key="F5" Invoked="OnRefreshAccelerator" />
             <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="OnSearchAccelerator" />
             <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="OnBackAccelerator" />
+            <KeyboardAccelerator Key="I" Modifiers="Control" Invoked="OnToggleInspectorAccelerator" />
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnNavDevicesAccelerator" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="OnNavAppsAccelerator" />
             <KeyboardAccelerator Key="Number3" Modifiers="Control" Invoked="OnNavFilesAccelerator" />
@@ -35,11 +36,12 @@
                 <AutoSuggestBox
                     x:Name="SearchBox"
                     Width="280"
-                    PlaceholderText="Search devices, apps, or files"
+                    PlaceholderText="Filter devices"
                     QueryIcon="Find"
                     Text="{x:Bind ViewModel.SearchQuery, Mode=TwoWay}"
+                    TextChanged="SearchBox_TextChanged"
                     AutomationProperties.AutomationId="TitleBarSearchBox"
-                    AutomationProperties.Name="Search devices, apps, or files" />
+                    AutomationProperties.Name="Filter devices by name, serial, or transport" />
             </TitleBar.Content>
         </TitleBar>
 
@@ -52,6 +54,7 @@
             IsSettingsVisible="False"
             OpenPaneLength="216"
             SelectionChanged="NavView_SelectionChanged"
+            ItemInvoked="NavView_ItemInvoked"
             AutomationProperties.AutomationId="MainNavigationView">
             <NavigationView.MenuItems>
                 <NavigationViewItem
@@ -95,8 +98,8 @@
                     Tag="inspector"
                     Content="Inspector"
                     SelectsOnInvoked="False"
-                    Tapped="OnInspectorNavTapped"
                     AccessKey="I"
+                    ToolTipService.ToolTip="Toggle Inspector (Ctrl+I)"
                     AutomationProperties.AutomationId="ToggleInspectorNavItem"
                     AutomationProperties.Name="Toggle Inspector panel">
                     <NavigationViewItem.Icon>

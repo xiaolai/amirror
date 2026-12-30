@@ -70,14 +70,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(NavSection section, bool recordHistory = true)
     {
-        if (recordHistory)
-        {
-            ViewModel.Navigation.Navigate(section);
-        }
-        else
-        {
-            ViewModel.Navigation.Navigate(section);
-        }
+        ViewModel.Navigation.Navigate(section, recordHistory);
 
         _suppressNavEvent = true;
         NavView.SelectedItem = section switch
@@ -101,9 +94,21 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
             ContentFrame.Navigate(pageType, ViewModel);
+            if (!recordHistory)
+            {
+                ContentFrame.BackStack.Clear();
+            }
         }
 
         ViewModel.SyncNavFlags();
+    }
+
+    public void ApplyForwardedLaunchArgs(LaunchOptions forwarded)
+    {
+        ApplyRequestedTheme(forwarded.ThemeOverride);
+        ViewModel.Navigation.IsInspectorOpen = forwarded.OpenInspector;
+        InspectorPanel.Visibility = forwarded.OpenInspector ? Visibility.Visible : Visibility.Collapsed;
+        NavigateTo(forwarded.InitialSection, recordHistory: true);
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -113,16 +118,32 @@ public sealed partial class MainWindow : Window
         var tag = (args.SelectedItem as NavigationViewItem)?.Tag?.ToString();
         if (string.Equals(tag, "inspector", StringComparison.OrdinalIgnoreCase))
         {
-            ToggleInspector();
             return;
         }
         NavigateTo(NavigationState.ParseSection(tag));
     }
 
-    private void OnInspectorNavTapped(object sender, TappedRoutedEventArgs e)
+    private void NavView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer is NavigationViewItem item &&
+            string.Equals(item.Tag?.ToString(), "inspector", StringComparison.OrdinalIgnoreCase))
+        {
+            ToggleInspector();
+        }
+    }
+
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput || args.Reason == AutoSuggestionBoxTextChangeReason.ProgrammaticChange)
+        {
+            ViewModel.SearchQuery = sender.Text;
+        }
+    }
+
+    private void OnToggleInspectorAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         ToggleInspector();
-        e.Handled = true;
+        args.Handled = true;
     }
 
     private void ToggleInspector()
@@ -170,7 +191,7 @@ public sealed partial class MainWindow : Window
 
     private void OnRefreshAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        ViewModel.RefreshDevices();
+        _ = ViewModel.RefreshDevicesAsync();
         args.Handled = true;
     }
 
@@ -218,7 +239,12 @@ public sealed partial class MainWindow : Window
         timer.Tick += (_, _) =>
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            WindowCaptureHelper.CaptureWindowToPng(hwnd, outputPath);
+            var ok = WindowCaptureHelper.CaptureWindowToPng(hwnd, outputPath);
+            if (!ok)
+            {
+                Console.Error.WriteLine($"ERROR: Screenshot capture failed for '{outputPath}'.");
+                Environment.ExitCode = 1;
+            }
             Application.Current.Exit();
         };
         timer.Start();

@@ -23,14 +23,17 @@ public sealed class NavigationState
     public string SearchQuery { get; set; } = string.Empty;
     public bool CanGoBack => _backStack.Count > 0;
 
-    public bool Navigate(NavSection target)
+    public bool Navigate(NavSection target, bool recordHistory = true)
     {
         if (target == CurrentSection)
         {
             return false;
         }
 
-        _backStack.Push(CurrentSection);
+        if (recordHistory)
+        {
+            _backStack.Push(CurrentSection);
+        }
         CurrentSection = target;
         return true;
     }

@@ -9,18 +9,6 @@ public sealed partial class DevicesPage : Page
 {
     public AppViewModel ViewModel { get; private set; } = App.ViewModel;
 
-    public InfoBarSeverity BannerSeverity => ViewModel.IsPreviewFixtureMode
-        ? InfoBarSeverity.Informational
-        : ViewModel.CoreAvailable
-            ? (ViewModel.HasSelectedOnlineDevice ? InfoBarSeverity.Success : InfoBarSeverity.Informational)
-            : InfoBarSeverity.Warning;
-
-    public string BannerTitle => ViewModel.IsPreviewFixtureMode
-        ? "Preview Fixture"
-        : ViewModel.CoreAvailable
-            ? (ViewModel.HasSelectedOnlineDevice ? "Device Ready" : "Waiting for Device")
-            : "Core Unavailable";
-
     public DevicesPage()
     {
         InitializeComponent();
@@ -36,10 +24,9 @@ public sealed partial class DevicesPage : Page
         }
     }
 
-    private void OnRefreshClick(object sender, RoutedEventArgs e)
+    private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
-        ViewModel.RefreshDevices();
-        Bindings.Update();
+        await ViewModel.RefreshDevicesAsync();
     }
 
     private async void OnPairHelperClick(object sender, RoutedEventArgs e)

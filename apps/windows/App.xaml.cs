@@ -50,8 +50,20 @@ public partial class App : Application
 
     private void OnPrimaryInstanceActivated(object? sender, AppActivationArguments e)
     {
+        LaunchOptions? forwarded = null;
+        if (e.Data is global::Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launchArgs &&
+            !string.IsNullOrWhiteSpace(launchArgs.Arguments))
+        {
+            var tokens = launchArgs.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            forwarded = NavigationState.ParseLaunchArgs(tokens);
+        }
+
         _window?.DispatcherQueue.TryEnqueue(() =>
         {
+            if (forwarded is not null)
+            {
+                _window?.ApplyForwardedLaunchArgs(forwarded);
+            }
             _window?.Activate();
         });
     }

@@ -48,8 +48,8 @@
             Grid.Row="1"
             IsOpen="True"
             IsClosable="False"
-            Severity="{x:Bind BannerSeverity, Mode=OneTime}"
-            Title="{x:Bind BannerTitle, Mode=OneTime}"
+            Severity="{x:Bind ViewModel.BannerSeverity, Mode=OneWay}"
+            Title="{x:Bind ViewModel.BannerTitle, Mode=OneWay}"
             Message="{x:Bind ViewModel.DeviceBannerMessage, Mode=OneWay}" />
 
         <Border Grid.Row="2" Style="{StaticResource SectionCardStyle}" Padding="0">

@@ -24,9 +24,8 @@ public sealed partial class FilesPage : Page
         }
     }
 
-    private void OnRefreshFilesClick(object sender, RoutedEventArgs e)
+    private async void OnRefreshFilesClick(object sender, RoutedEventArgs e)
     {
-        ViewModel.RefreshRemoteFiles();
-        Bindings.Update();
+        await ViewModel.RefreshRemoteFilesAsync();
     }
 }

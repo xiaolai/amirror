@@ -17,10 +17,11 @@ Native Windows 11 Fluent 2 desktop shell for `aMirror` v2 targeting `net9.0-wind
    env -u CPPFLAGS -u CFLAGS -u LDFLAGS RUSTFLAGS="-C target-feature=+crt-static" PATH="/opt/homebrew/opt/llvm/bin:$PATH" \
      cargo xwin build --release --cross-compiler clang --target aarch64-pc-windows-msvc -p amirror-ffi --no-default-features
    ```
-2. Run verification script on Windows ARM64:
+2. Run verification script on Windows ARM64 (builds/stages `amirror_core.dll`, checks PE exports, runs xUnit tests, builds WinUI 3, and audits XAML):
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-windows.ps1 -Platform ARM64 -SkipCoreBuild
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-windows.ps1 -Platform ARM64
    ```
+   When cross-compiling `amirror_core.dll` on macOS first, stage it at `apps\windows\native\amirror_core.dll` (or set `$env:AMIRROR_CORE_DLL`) before running with `-SkipCoreBuild`.
 3. Run static Windows UI auditor:
    ```bash
    python3 "$HOME/Legion-13/skills/windows-ui-ux/scripts/audit_windows.py" apps/windows

@@ -9,6 +9,8 @@ namespace Amirror.Windows.Services;
 public sealed partial class AppViewModel : ObservableObject, IDisposable
 {
     private AmirrorCoreSession? _core;
+    private readonly List<AndroidDeviceRow> _allDevices = [];
+    private bool _hasLoadedRemoteFiles;
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
@@ -28,6 +30,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _statusMessage = "No Android device connected";
     [ObservableProperty] private string _deviceBannerMessage = "Connect an Android device via USB or Wi-Fi ADB to begin mirroring.";
     [ObservableProperty] private bool _isPreviewFixtureMode;
+    [ObservableProperty] private bool _hasScanError;
+    [ObservableProperty] private string _bannerTitle = "Waiting for Device";
+    [ObservableProperty] private Microsoft.UI.Xaml.Controls.InfoBarSeverity _bannerSeverity =
+        Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
     [ObservableProperty] private AndroidDeviceRow? _selectedDevice;
     [ObservableProperty] private bool _isInspectorOpen = true;
     [ObservableProperty] private bool _canGoBack;
@@ -65,6 +71,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
         TransferQueue.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string FilesEmptyTitle => _hasLoadedRemoteFiles ? "Folder is empty" : "No remote directory loaded";
+    public string FilesEmptyDetail => _hasLoadedRemoteFiles
+        ? "No entries were returned for this /sdcard folder."
+        : "Select an online Android device (with adb.exe) and press Refresh.";
 
     public void Initialize(LaunchOptions options)
     {
@@ -78,18 +88,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         if (options.EnableSettingsToggles)
         {
+            AudioEnabled = true;
+            AutoReconnect = true;
             KeepScreenAwake = true;
             DirectHidKeyMode = true;
-            NotificationsEnabled = true;
-            NotificationRepliesEnabled = true;
-            KeepRunningInTray = true;
-            NotificationAllowedApps = "org.mozilla.firefox, com.slack";
         }
 
         CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg);
         CoreStatus = msg;
         AudioStatus = AudioBridge.StatusSummary;
-        NotificationStatus = App.Notifications.StatusSummary;
+        NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
 
         if (!string.IsNullOrWhiteSpace(options.PreviewAdbDevicesFile) && File.Exists(options.PreviewAdbDevicesFile))
@@ -98,7 +106,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         else
         {
-            RefreshDevices();
+            _ = RefreshDevicesAsync();
         }
     }
 
@@ -114,6 +122,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("F5", "Refresh ADB device list", "Global"));
         Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
         Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
+        Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
         Shortcuts.Add(new("Ctrl+1", "Devices Hub", "Navigation"));
         Shortcuts.Add(new("Ctrl+2", "Apps Launcher", "Navigation"));
         Shortcuts.Add(new("Ctrl+3", "Files Transfer", "Navigation"));
@@ -159,8 +168,21 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             : ClipboardPrivacyPolicy.AgentAbsentWarning;
     }
 
+    partial void OnSearchQueryChanged(string value)
+    {
+        Navigation.SearchQuery = value;
+        ApplyDeviceFilter();
+    }
+
     partial void OnSelectedDeviceChanged(AndroidDeviceRow? value)
     {
+        RemoteFiles.Clear();
+        _hasLoadedRemoteFiles = false;
+        OnPropertyChanged(nameof(FilesEmptyTitle));
+        OnPropertyChanged(nameof(FilesEmptyDetail));
+        FilesStatus = value?.Online == true
+            ? $"Ready to browse /sdcard on {value.DisplayName}. Press Refresh."
+            : "Ready — connect an online Android device to browse /sdcard.";
         OnPropertyChanged(nameof(HasSelectedOnlineDevice));
         if (value is null)
         {
@@ -176,6 +198,36 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             MirrorStageTitle = $"{value.DisplayName} — Ready";
             MirrorStageDetail = "SwapChainPanel initialized (H.264/HEVC). Hardware D3D11VA NV12 decode completes in live session Phase 2.";
+        }
+        UpdateBannerState();
+    }
+
+    private void UpdateBannerState()
+    {
+        if (IsPreviewFixtureMode)
+        {
+            BannerTitle = "Preview Fixture";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
+        }
+        else if (!CoreAvailable)
+        {
+            BannerTitle = "Core Unavailable";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning;
+        }
+        else if (HasScanError)
+        {
+            BannerTitle = "Device Scan Failed";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error;
+        }
+        else if (HasSelectedOnlineDevice)
+        {
+            BannerTitle = "Device Ready";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
+        }
+        else
+        {
+            BannerTitle = "Waiting for Device";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
         }
     }
 
@@ -216,43 +268,50 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         var content = File.ReadAllText(fixturePath, Encoding.UTF8);
         var parsed = AdbDeviceListParser.Parse(content);
-        ReplaceDevices(parsed);
+        HasScanError = false;
         IsPreviewFixtureMode = true;
+        ReplaceDevices(parsed);
         DeviceBannerMessage = "Layout preview fixture loaded via --preview-adb-devices-file (no live hardware device attached).";
         StatusMessage = $"{parsed.Count} preview fixture rows loaded";
+        UpdateBannerState();
     }
 
-    public void RefreshDevices()
+    public async Task RefreshDevicesAsync()
     {
         IsPreviewFixtureMode = false;
-        if (_core is null)
+        HasScanError = false;
+        var core = _core;
+        if (core is null)
         {
-            Devices.Clear();
-            SelectedDevice = null;
-            OnPropertyChanged(nameof(DeviceCountLabel));
+            ReplaceDevices([]);
             StatusMessage = "Core library unavailable";
             DeviceBannerMessage = "Place amirror_core.dll alongside Amirror.Windows.exe to enable ADB discovery and mirroring.";
+            UpdateBannerState();
             return;
         }
 
         var adbPath = LocateAdbPath();
         if (adbPath is null)
         {
-            Devices.Clear();
-            SelectedDevice = null;
-            OnPropertyChanged(nameof(DeviceCountLabel));
+            ReplaceDevices([]);
             StatusMessage = "No Android device connected (adb.exe not found)";
             DeviceBannerMessage = "adb.exe was not found on PATH or beside the app. Install Android Platform-Tools or set ADB env var.";
+            UpdateBannerState();
             return;
         }
 
         try
         {
-            var res = _core.AdbExec(adbPath, ["devices", "-l"], timeoutMs: 5000);
+            var res = await Task.Run(() => core.AdbExec(adbPath, ["devices", "-l"], timeoutMs: 5000));
             if (!res.Ok || res.Status != 0)
             {
                 var err = res.Error ?? Encoding.UTF8.GetString(res.Stderr).Trim();
-                StatusMessage = string.IsNullOrEmpty(err) ? $"adb devices exited {res.Status}" : err;
+                var message = string.IsNullOrEmpty(err) ? $"adb devices exited {res.Status}" : err;
+                HasScanError = true;
+                ReplaceDevices([]);
+                StatusMessage = message;
+                DeviceBannerMessage = $"ADB scan failed: {message}";
+                UpdateBannerState();
                 return;
             }
 
@@ -264,18 +323,38 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             DeviceBannerMessage = online == 0
                 ? "No online Android device detected. Enable USB debugging or pair via Wi-Fi Cast."
                 : "Select a device to inspect capabilities, browse files, or open the mirror stage.";
+            UpdateBannerState();
         }
         catch (Exception ex)
         {
+            HasScanError = true;
+            ReplaceDevices([]);
             StatusMessage = $"Device scan failed: {ex.Message}";
+            DeviceBannerMessage = $"ADB scan failed: {ex.Message}";
+            UpdateBannerState();
         }
     }
 
     private void ReplaceDevices(IReadOnlyList<AndroidDeviceRow> rows)
     {
+        _allDevices.Clear();
+        _allDevices.AddRange(rows);
+        ApplyDeviceFilter();
+    }
+
+    private void ApplyDeviceFilter()
+    {
         var previousSerial = SelectedDevice?.Serial;
+        var q = SearchQuery.Trim();
+        var filtered = string.IsNullOrEmpty(q)
+            ? _allDevices
+            : _allDevices.Where(d =>
+                d.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.Serial.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.TransportLabel.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
         Devices.Clear();
-        foreach (var row in rows)
+        foreach (var row in filtered)
         {
             Devices.Add(row);
         }
@@ -312,31 +391,46 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void RefreshRemoteFiles()
+    public async Task RefreshRemoteFilesAsync()
     {
+        var core = _core;
         var dev = SelectedDevice;
         var adb = LocateAdbPath();
-        if (_core is null || dev is null || !dev.Online || adb is null)
+        if (core is null || dev is null || !dev.Online || adb is null)
         {
+            RemoteFiles.Clear();
+            _hasLoadedRemoteFiles = false;
+            OnPropertyChanged(nameof(FilesEmptyTitle));
+            OnPropertyChanged(nameof(FilesEmptyDetail));
             FilesStatus = "Connect an online Android device (with adb.exe) to browse /sdcard.";
             return;
         }
 
+        var serial = dev.Serial;
         var folderRel = string.Join('/', RemoteFolderSegments.Skip(1));
+        FilesStatus = $"Listing /sdcard/{folderRel}...";
         try
         {
-            var raw = _core.DispatchJson(new
+            var raw = await Task.Run(() => core.DispatchJson(new
             {
                 op = "files_list",
                 adb_path = adb,
                 port = 5037,
-                serial = dev.Serial,
+                serial,
                 folder = folderRel,
-            });
+            }));
+            if (SelectedDevice?.Serial != serial)
+            {
+                return;
+            }
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
             if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()))
             {
+                RemoteFiles.Clear();
+                _hasLoadedRemoteFiles = false;
+                OnPropertyChanged(nameof(FilesEmptyTitle));
+                OnPropertyChanged(nameof(FilesEmptyDetail));
                 FilesStatus = root.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "List failed" : "List failed";
                 return;
             }
@@ -351,10 +445,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     RemoteFiles.Add(new RemoteFileEntry(name, isDir));
                 }
             }
+            _hasLoadedRemoteFiles = true;
+            OnPropertyChanged(nameof(FilesEmptyTitle));
+            OnPropertyChanged(nameof(FilesEmptyDetail));
             FilesStatus = $"{RemoteFiles.Count} items in /sdcard/{folderRel}";
         }
         catch (Exception ex)
         {
+            RemoteFiles.Clear();
+            _hasLoadedRemoteFiles = false;
+            OnPropertyChanged(nameof(FilesEmptyTitle));
+            OnPropertyChanged(nameof(FilesEmptyDetail));
             FilesStatus = $"File list error: {ex.Message}";
         }
     }

@@ -77,6 +77,10 @@ public static partial class WindowCaptureHelper
                 return false;
             }
 
+            // Win32 GDI contract: bitmap must not be selected into any DC during GetDIBits.
+            SelectObject(memDc, old);
+            old = IntPtr.Zero;
+
             var bi = new BITMAPINFO
             {
                 bmiHeader = new BITMAPINFOHEADER
@@ -102,7 +106,12 @@ public static partial class WindowCaptureHelper
                 Directory.CreateDirectory(dir);
             }
             WritePngFromBgra(outputPath, w, h, bgra);
-            return true;
+            return File.Exists(outputPath);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR: WindowCaptureHelper failed: {ex.Message}");
+            return false;
         }
         finally
         {

@@ -43,7 +43,7 @@
                     TextWrapping="Wrap" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,0">
                     <Border Style="{StaticResource BadgePillStyle}">
-                        <TextBlock Text="H.264 / HEVC Negotiated" Style="{StaticResource CaptionTextBlockStyle}" />
+                        <TextBlock Text="Awaiting Stream (H.264 / HEVC)" Style="{StaticResource CaptionTextBlockStyle}" />
                     </Border>
                     <Border Style="{StaticResource BadgePillStyle}">
                         <TextBlock Text="AV1: PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

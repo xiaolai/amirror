@@ -23,12 +23,4 @@ public sealed partial class AppsPage : Page
             Bindings.Update();
         }
     }
-
-    private void OnQueryAppsClick(object sender, RoutedEventArgs e)
-    {
-        ViewModel.AppsStatus = ViewModel.HasSelectedOnlineDevice
-            ? "App query requires live adb.exe shell access on an attached handset."
-            : "Connect an online Android device to query installed apps.";
-        Bindings.Update();
-    }
 }

@@ -21,7 +21,7 @@ public sealed class ClipboardPrivacyBridge
         {
             var content = Clipboard.GetContent();
             var props = content.Properties;
-            if (props.TryGetValue("CanIncludeInHistory", out var canHistory) && canHistory is bool h && !h)
+            if (props.TryGetValue("CanIncludeInClipboardHistory", out var canHistory) && canHistory is bool h && !h)
             {
                 excluded = true;
             }

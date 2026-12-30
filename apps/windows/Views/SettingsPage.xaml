@@ -122,32 +122,33 @@
 
             <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
 
-            <controls:SettingsCard Header="Show alerts while mirror is closed" Description="{x:Bind ViewModel.NotificationStatus, Mode=OneWay}">
+            <controls:SettingsCard Header="Show alerts while mirror is closed" Description="PHASE-2: BridgeProvider v2 polling is not wired on Windows yet.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xEA8F;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.NotificationsEnabled, Mode=TwoWay}"
+                    IsEnabled="False"
                     OnContent="On"
                     OffContent="Off"
                     AutomationProperties.AutomationId="NotificationsToggle"
-                    AutomationProperties.Name="Show alerts while mirror is closed" />
+                    AutomationProperties.Name="Show alerts while mirror is closed (PHASE-2)" />
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Allow inline replies" Description="Uses 120s scoped reply tokens from BridgeProvider v2.">
+            <controls:SettingsCard Header="Allow inline replies" Description="PHASE-2: Requires BridgeProvider v2 notification polling.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE8BD;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.NotificationRepliesEnabled, Mode=TwoWay}"
-                    IsEnabled="{x:Bind ViewModel.NotificationsEnabled, Mode=OneWay}"
+                    IsEnabled="False"
                     OnContent="On"
                     OffContent="Off"
                     AutomationProperties.AutomationId="RepliesToggle"
-                    AutomationProperties.Name="Allow inline replies" />
+                    AutomationProperties.Name="Allow inline replies (PHASE-2)" />
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Allowed packages" Description="Comma-separated Android package IDs permitted for BridgeProvider polling.">
+            <controls:SettingsCard Header="Allowed packages" Description="PHASE-2: Package allowlist applies once BridgeProvider v2 polling is wired.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE71C;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -155,9 +156,9 @@
                     Width="280"
                     PlaceholderText="e.g. com.slack, org.mozilla.firefox"
                     Text="{x:Bind ViewModel.NotificationAllowedApps, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                    IsEnabled="{x:Bind ViewModel.NotificationsEnabled, Mode=OneWay}"
+                    IsEnabled="False"
                     AutomationProperties.AutomationId="AllowedPackagesBox"
-                    AutomationProperties.Name="Allowed Android packages" />
+                    AutomationProperties.Name="Allowed Android packages (PHASE-2)" />
             </controls:SettingsCard>
 
             <TextBlock Text="Updates &amp; General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
@@ -171,16 +172,17 @@
                 </Border>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Keep running in background" Description="Preserve single-instance state after closing main Hub.">
+            <controls:SettingsCard Header="Keep running in background" Description="PHASE-2: System-tray hide/restore lifecycle is not implemented yet.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7E8;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.KeepRunningInTray, Mode=TwoWay}"
+                    IsEnabled="False"
                     OnContent="On"
                     OffContent="Off"
                     AutomationProperties.AutomationId="TrayToggle"
-                    AutomationProperties.Name="Keep running in background" />
+                    AutomationProperties.Name="Keep running in background (PHASE-2)" />
             </controls:SettingsCard>
         </StackPanel>
     </ScrollViewer>

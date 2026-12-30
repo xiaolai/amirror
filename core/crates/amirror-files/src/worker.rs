@@ -109,6 +109,14 @@ fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     Ok(total)
 }
 
+#[cfg(any(windows, test))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+#[cfg(any(windows, test))]
+fn is_reparse_point_attr(attrs: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
 #[cfg(windows)]
 fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     use std::fs::OpenOptions;
@@ -116,7 +124,6 @@ fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
     let mut reader = OpenOptions::new()
         .read(true)
@@ -124,7 +131,7 @@ fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
         .open(src)
         .map_err(|e| format!("open failed: {e}"))?;
     let meta = reader.metadata().map_err(|e| format!("stat failed: {e}"))?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if is_reparse_point_attr(meta.file_attributes()) {
         return Err("refusing to push symlink or reparse point source".into());
     }
     if !meta.is_file() {
@@ -1011,5 +1018,26 @@ esac
         assert!(!dl.join("dir_bad").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_reparse_point_attr_check_and_symlink_rejection() {
+        assert!(is_reparse_point_attr(FILE_ATTRIBUTE_REPARSE_POINT));
+        assert!(is_reparse_point_attr(0x0000_0420));
+        assert!(!is_reparse_point_attr(0x0000_0080));
+        #[cfg(windows)]
+        {
+            let tmp = std::env::temp_dir().join(format!("amirror-rp-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let target = tmp.join("real.txt");
+            let link = tmp.join("link.txt");
+            let dst = tmp.join("out.txt");
+            std::fs::write(&target, b"secret").unwrap();
+            if std::os::windows::fs::symlink_file(&target, &link).is_ok() {
+                let err = copy_verified_regular_file(&link, &dst).unwrap_err();
+                assert!(err.contains("reparse point") || err.contains("symlink"), "got: {err}");
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 }

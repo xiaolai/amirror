@@ -31,8 +31,9 @@
                 </Button>
                 <Button
                     IsEnabled="False"
+                    ToolTipService.ToolTip="Push/pull transfer queue actions are PHASE-2"
                     AutomationProperties.AutomationId="UploadFileButton"
-                    AutomationProperties.Name="Upload file (requires online device)">
+                    AutomationProperties.Name="Push file (PHASE-2)">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE898;" FontSize="14" />
                         <TextBlock Text="Push File" />
@@ -94,8 +95,8 @@
                         Visibility="{x:Bind ViewModel.EmptyFilesVisibility, Mode=OneWay}"
                         IsHitTestVisible="False">
                         <FontIcon Glyph="&#xE8B7;" FontSize="26" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
-                        <TextBlock Text="No remote directory loaded" Style="{StaticResource BodyStrongTextBlockStyle}" HorizontalAlignment="Center" />
-                        <TextBlock Text="Connect an online Android device (with adb.exe) and press Refresh." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{x:Bind ViewModel.FilesEmptyTitle, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{x:Bind ViewModel.FilesEmptyDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
                     </StackPanel>
                 </Grid>
             </Grid>
