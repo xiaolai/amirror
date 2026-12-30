@@ -27,10 +27,12 @@ public enum MenuBarRepair {
 
     public static func apply(to main: NSMenu, hasActiveMirror: Bool, hasOnlineSelection: Bool = false) {
         removeFormatMenu(from: main)
+        deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
         ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
         ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection)
         ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
         removeFormatMenu(from: main)
+        deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
     }
 
     private static func removeFormatMenu(from main: NSMenu) {
@@ -40,9 +42,22 @@ public enum MenuBarRepair {
         main.update()
     }
 
+    private static func deduplicateMenu(titled title: String, in main: NSMenu) {
+        let extras = main.items.filter { $0.title == title || $0.submenu?.title == title }.dropFirst()
+        for item in extras {
+            main.removeItem(item)
+        }
+        main.update()
+    }
+
     private static func submenu(_ title: String, in main: NSMenu) -> NSMenu {
-        if let existing = main.items.first(where: { $0.title == title })?.submenu {
-            return existing
+        if let existingItem = main.items.first(where: { $0.title == title || $0.submenu?.title == title }) {
+            if let existing = existingItem.submenu {
+                return existing
+            }
+            let menu = NSMenu(title: title)
+            existingItem.submenu = menu
+            return menu
         }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let menu = NSMenu(title: title)

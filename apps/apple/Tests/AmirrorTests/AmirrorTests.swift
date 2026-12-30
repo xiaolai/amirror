@@ -303,6 +303,37 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertNotNil(main.items.first { $0.title == "Device" })
     }
 
+    @MainActor
+    func testMenuBarRepairDeduplicatesViewMenuAndRetainsCommands() {
+        let main = NSMenu(title: "Main")
+        main.addItem(NSMenuItem(title: "File", action: nil, keyEquivalent: ""))
+        let nativeViewItem = NSMenuItem(title: MenuCommandCatalog.viewMenu, action: nil, keyEquivalent: "")
+        let nativeViewMenu = NSMenu(title: MenuCommandCatalog.viewMenu)
+        nativeViewMenu.addItem(NSMenuItem(title: "Show Toolbar", action: nil, keyEquivalent: ""))
+        nativeViewItem.submenu = nativeViewMenu
+        main.addItem(nativeViewItem)
+        let dupViewItem = NSMenuItem(title: MenuCommandCatalog.viewMenu, action: nil, keyEquivalent: "")
+        let dupViewMenu = NSMenu(title: MenuCommandCatalog.viewMenu)
+        dupViewMenu.addItem(NSMenuItem(title: MenuCommandCatalog.title(.zoomIn), action: nil, keyEquivalent: ""))
+        dupViewItem.submenu = dupViewMenu
+        main.addItem(dupViewItem)
+        main.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))
+        main.items.last?.submenu = NSMenu(title: MenuCommandCatalog.viewMenu)
+        main.addItem(NSMenuItem(title: "Window", action: nil, keyEquivalent: ""))
+
+        MenuBarRepair.apply(to: main, hasActiveMirror: true)
+
+        let viewMenus = main.items.filter {
+            $0.title == MenuCommandCatalog.viewMenu || $0.submenu?.title == MenuCommandCatalog.viewMenu
+        }
+        XCTAssertEqual(viewMenus.count, 1)
+        let titles = viewMenus.first?.submenu?.items.map(\.title) ?? []
+        for cmd in MenuBarRepair.viewCommands {
+            XCTAssertTrue(titles.contains(MenuCommandCatalog.title(cmd)), "Missing \(cmd)")
+        }
+        XCTAssertTrue(titles.contains("Show Toolbar"))
+    }
+
     func testLiveCoreLibraryLoadsWhenConfigured() throws {
         guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
               FileManager.default.fileExists(atPath: env) else {

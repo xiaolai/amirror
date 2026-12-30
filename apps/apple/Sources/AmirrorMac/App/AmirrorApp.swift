@@ -97,7 +97,7 @@ struct AmirrorApp: App {
                     state.handleMenuCommand(.disconnectDevice)
                 }
             }
-            CommandMenu(MenuCommandCatalog.viewMenu) {
+            CommandGroup(after: .toolbar) {
                 Button(MenuCommandCatalog.title(.zoomIn)) { state.handleMenuCommand(.zoomIn) }
                     .keyboardShortcut("=", modifiers: .command)
                 Button(MenuCommandCatalog.title(.zoomOut)) { state.handleMenuCommand(.zoomOut) }
