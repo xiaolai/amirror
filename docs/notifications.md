@@ -22,8 +22,16 @@ flag. Notification titles and bodies stay out of the poll. Opening the reply com
 requires separate consent to share the conversation title and Android-side validation of the
 active notification and reply action.
 
-Run the host delivery fixtures with
-[NotificationDelivery.swift](../macos/Host/Notifications/NotificationDelivery.swift) and
-[NotificationDeliverySmoke.swift](../tests/macos/NotificationDeliverySmoke.swift) compiled together
-using `swiftc`. The [Android fixture](../tests/android/notifications/smoke.py) exercises the
-listener on a dedicated emulator.
+On macOS, notification policy, `BridgeProvider` v2 URI construction, `15s` poll leases, `120s`
+reply TTLs, future-timestamp rejection, and control/bidi format-character filtering live in
+[`core/crates/amirror-notify`](../core/crates/amirror-notify/src/lib.rs). The SwiftPM host client
+[`NotificationBridgeClient.swift`](../apps/apple/Sources/AmirrorMac/App/NotificationBridgeClient.swift)
+persists per-device allowed package IDs in `UserDefaults` (under
+`amirror.notifyAllowedApps.v1.<deviceKey>`), pauses polling while a mirror window is open or
+disabled, displays a privacy-safe generic macOS notification body (`New notification on Android`
+with the app name), and validates inline replies before forwarding them through `amirror-core`.
+
+Run the notification unit tests with `cargo test -p amirror-notify` and
+`scripts/verify-apple.sh` (or `swift test --package-path apps/apple` with `AMIRROR_CORE_LIB` set).
+The [Android fixture](../tests/android/notifications/smoke.py) exercises the listener on a
+dedicated emulator.

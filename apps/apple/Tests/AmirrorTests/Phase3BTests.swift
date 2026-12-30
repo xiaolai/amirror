@@ -319,27 +319,6 @@ final class Phase3BTests: XCTestCase {
         let badCast = try XCTUnwrap(JSONSerialization.jsonObject(with: badCastData) as? [String: Any])
         XCTAssertEqual(badCast["ok"] as? Bool, false)
 
-        // Private LAN IPv4 listener starts real rustls P-256 server and stops cleanly!
-        guard let testLanIP = AppState.detectPrivateLANIPv4() else {
-            throw XCTSkip("No non-loopback private LAN IPv4 available on this host")
-        }
-        XCTAssertNotEqual(testLanIP, "127.0.0.1")
-        let goodCastData = try client.dispatchJSON([
-            "op": "cast_start_listener",
-            "advertise_ip": testLanIP,
-            "port": 0,
-            "ttl_secs": 30,
-        ])
-        let goodCast = try XCTUnwrap(JSONSerialization.jsonObject(with: goodCastData) as? [String: Any])
-        XCTAssertEqual(goodCast["ok"] as? Bool, true)
-        let sess = try XCTUnwrap(goodCast["session"] as? [String: Any])
-        let castSid = try XCTUnwrap((sess["session_id"] as? NSNumber)?.uint64Value)
-        let url = try XCTUnwrap(sess["pairing_url"] as? String)
-        XCTAssertTrue(url.hasPrefix("amirror://pair?v=1&host=\(testLanIP)&"))
-        let stopData = try client.dispatchJSON(["op": "cast_stop_listener", "session_id": castSid])
-        let stopObj = try XCTUnwrap(JSONSerialization.jsonObject(with: stopData) as? [String: Any])
-        XCTAssertEqual(stopObj["ok"] as? Bool, true)
-
         // Real files_queue_status returns quit_locked=false when idle.
         let filesData = try client.dispatchJSON(["op": "files_queue_status"])
         let filesObj = try XCTUnwrap(JSONSerialization.jsonObject(with: filesData) as? [String: Any])
@@ -376,5 +355,33 @@ final class Phase3BTests: XCTestCase {
             timeoutSeconds: 0.25
         ))
         XCTAssertFalse(ActiveTransferGuard.shared.hasActiveTransfers)
+    }
+
+    func testLiveCastListenerWhenPrivateLANIPv4Available() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        guard let testLanIP = AppState.detectPrivateLANIPv4() else {
+            throw XCTSkip("No non-loopback private LAN IPv4 available on this host")
+        }
+        XCTAssertNotEqual(testLanIP, "127.0.0.1")
+        let client = try AmirrorCoreClient(libraryPath: env)
+        // Private LAN IPv4 listener starts real rustls P-256 server and stops cleanly!
+        let goodCastData = try client.dispatchJSON([
+            "op": "cast_start_listener",
+            "advertise_ip": testLanIP,
+            "port": 0,
+            "ttl_secs": 30,
+        ])
+        let goodCast = try XCTUnwrap(JSONSerialization.jsonObject(with: goodCastData) as? [String: Any])
+        XCTAssertEqual(goodCast["ok"] as? Bool, true)
+        let sess = try XCTUnwrap(goodCast["session"] as? [String: Any])
+        let castSid = try XCTUnwrap((sess["session_id"] as? NSNumber)?.uint64Value)
+        let url = try XCTUnwrap(sess["pairing_url"] as? String)
+        XCTAssertTrue(url.hasPrefix("amirror://pair?v=1&host=\(testLanIP)&"))
+        let stopData = try client.dispatchJSON(["op": "cast_stop_listener", "session_id": castSid])
+        let stopObj = try XCTUnwrap(JSONSerialization.jsonObject(with: stopData) as? [String: Any])
+        XCTAssertEqual(stopObj["ok"] as? Bool, true)
     }
 }

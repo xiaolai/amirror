@@ -30,6 +30,7 @@ let package = Package(
             path: ".",
             exclude: [
                 "Package.swift",
+                "Resources",
                 "Sources/CAmirrorCore",
                 "Sources/AmirrorCoreFFI",
                 "Tests",

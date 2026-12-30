@@ -21,7 +21,7 @@ trap 'rm -rf "$stage"' EXIT
 
 bundle="$stage/amirror.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
-resources="macos/Resources"
+resources="apps/apple/Resources"
 cp "$resources/Info.plist" "$bundle/Contents/"
 
 # Build universal libamirror_core.dylib (cabi-bytes v1 + amirror_media v1)

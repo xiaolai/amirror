@@ -2,7 +2,7 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Default gradient from macos/Resources/AppIcon.icon/icon.json. -->
+    <!-- Default gradient from apps/apple/Resources/AppIcon.icon/icon.json. -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"

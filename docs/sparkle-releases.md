@@ -6,7 +6,7 @@ path. It contains `Sparkle.framework`, `bin/generate_keys`, and `bin/sign_update
 
 The publisher's macOS login Keychain holds the EdDSA key under account
 `amirror-updates`. The matching public key is committed as `SUPublicEDKey` in
-`macos/Resources/Info.plist`. On the signing Mac, use
+`apps/apple/Resources/Info.plist`. On the signing Mac, use
 `bin/generate_keys --account amirror-updates -p` from the cached distribution
 to look up the public key. Keep using this Keychain identity for subsequent
 updates. Leave the private key in Keychain.
@@ -14,11 +14,16 @@ updates. Leave the private key in Keychain.
 ## Prepare a release
 
 1. Update `CFBundleShortVersionString` and increment the integer
-   `CFBundleVersion` in `macos/Resources/Info.plist`. Sparkle compares the
+   `CFBundleVersion` in `apps/apple/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
 2. Run `scripts/package-macos.sh` with the PANDO Developer ID Application identity
    for team `Y53RSUA3SM` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
-   Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. The build creates a
+   Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. `scripts/package-macos.sh`
+   embeds `Sparkle.framework` conditionally (from `SPARKLE_FRAMEWORK_PATH` or
+   `packaging/sparkle-distribution.sh`): ad-hoc local builds warn and continue
+   without Sparkle if unavailable, while `AMIRROR_REQUIRE_SPARKLE=1` fails
+   closed and is set automatically whenever `ADB_MIRROR_SIGN_IDENTITY` or
+   notarization flags are supplied. The build creates a
    universal app, signs Sparkle's nested code, submits the archive for
    notarization, staples the app, and creates the final `dist/amirror.zip`.
 3. Stage the final ZIP under the asset name `amirror-VERSION.zip` and generate

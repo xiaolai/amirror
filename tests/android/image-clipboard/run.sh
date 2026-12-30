@@ -36,7 +36,8 @@ jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/zipalign" -f 4 "$stage/fixture.apk" "$stage/fixture-aligned.apk"
 "$tools/apksigner" sign "${signing[@]}" --out "$stage/Recipient.apk" "$stage/fixture-aligned.apk"
 "$tools/apksigner" verify "$stage/Recipient.apk"
-xcrun swiftc -swift-version 6 macos/Host/Clipboard/ImageClipboard.swift tests/macos/ImageClipboardSmoke.swift -o "$stage/Smoke"
+echo "RETIRED: macos/Host/Clipboard/ImageClipboard.swift was removed in Phase 3C; use cargo test -p amirror-clipboard and scripts/verify-apple.sh." >&2
+exit 2
 smoke() { "$stage/Smoke" "$1" "$adb" "$port" "$serial" "${@:2}"; }
 
 probe() {

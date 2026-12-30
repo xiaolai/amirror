@@ -56,13 +56,27 @@ struct SettingsView: View {
                 Toggle("Show Alerts While Mirror Is Closed", isOn: $state.notificationsEnabled)
                 Toggle("Allow Inline Replies", isOn: $state.notificationRepliesEnabled)
                     .disabled(!state.notificationsEnabled)
-                TextField("Allowed Packages (comma-separated)", text: $state.notificationAllowedAppsText)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
+                    Text("Allowed Packages (comma-separated)")
+                        .foregroundStyle(
+                            (!state.notificationsEnabled || state.selectedDevice == nil)
+                                ? .secondary
+                                : .primary
+                        )
+                    TextField(
+                        "Allowed Packages (comma-separated)",
+                        text: $state.notificationAllowedAppsText,
+                        prompt: Text("e.g. com.slack, org.mozilla.firefox")
+                    )
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity)
                     .disabled(!state.notificationsEnabled || state.selectedDevice == nil)
                     .onSubmit { state.saveNotificationAllowedAppsFromText(normalizeField: true) }
                     .onChange(of: state.notificationAllowedAppsText) { _, _ in
                         state.saveNotificationAllowedAppsFromText(normalizeField: false)
                     }
+                }
                 Text(state.notificationStatusSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
