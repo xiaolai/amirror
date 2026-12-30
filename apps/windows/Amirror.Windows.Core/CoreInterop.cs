@@ -237,6 +237,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 {
     private IntPtr _handle;
     private readonly ReaderWriterLockSlim _rwLock = new(LockRecursionPolicy.NoRecursion);
+    private int _disposeStarted;
     private bool _disposed;
 
     public uint KernelAbiVersion { get; }
@@ -441,13 +442,13 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
         _rwLock.EnterWriteLock();
         try
         {
-            if (_disposed)
-            {
-                return;
-            }
             _disposed = true;
             if (_handle != IntPtr.Zero)
             {

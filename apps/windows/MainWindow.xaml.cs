@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        ApplyRequestedTheme(launchOptions.ThemeOverride);
+        ApplyRequestedTheme(launchOptions.ThemeOverride, launchOptions.ScreenshotOutputPath);
 
         var dipW = launchOptions.WindowDipWidth ?? 1220;
         var dipH = launchOptions.WindowDipHeight ?? 780;
@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ApplyRequestedTheme(string? themeOverride)
+    private void ApplyRequestedTheme(string? themeOverride, string? screenshotOutputPath = null)
     {
         if (string.IsNullOrWhiteSpace(themeOverride)) return;
 
@@ -50,6 +50,12 @@ public sealed partial class MainWindow : Window
             var a11y = new global::Windows.UI.ViewManagement.AccessibilitySettings();
             if (!a11y.HighContrast)
             {
+                if (!string.IsNullOrWhiteSpace(screenshotOutputPath))
+                {
+                    Console.Error.WriteLine("ERROR: --theme highcontrast/hc with --screenshot requires OS High Contrast mode to be enabled.");
+                    Console.Error.Flush();
+                    Environment.Exit(2);
+                }
                 Console.Error.WriteLine("WARN: OS High Contrast mode is off; falling back to Dark theme (not OS High Contrast proof).");
                 ViewModel.StatusMessage = "Dark theme fallback (OS High Contrast is off)";
             }

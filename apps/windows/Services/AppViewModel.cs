@@ -12,6 +12,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private readonly List<AndroidDeviceRow> _allDevices = [];
     private bool _hasLoadedRemoteFiles;
     private long _scanGeneration;
+    private long _filesScanGeneration;
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
@@ -176,6 +177,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDeviceChanged(AndroidDeviceRow? value)
     {
+        Interlocked.Increment(ref _filesScanGeneration);
         RemoteFiles.Clear();
         _hasLoadedRemoteFiles = false;
         OnPropertyChanged(nameof(FilesEmptyTitle));
@@ -404,6 +406,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task RefreshRemoteFilesAsync()
     {
+        var filesGen = Interlocked.Increment(ref _filesScanGeneration);
         var core = _core;
         var dev = SelectedDevice;
         var adb = LocateAdbPath();
@@ -430,7 +433,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 serial,
                 folder = folderRel,
             }));
-            if (SelectedDevice?.Serial != serial)
+            if (filesGen != Volatile.Read(ref _filesScanGeneration) || SelectedDevice?.Serial != serial)
             {
                 return;
             }
@@ -466,6 +469,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
+            if (filesGen != Volatile.Read(ref _filesScanGeneration) || SelectedDevice?.Serial != serial)
+            {
+                return;
+            }
             RemoteFiles.Clear();
             _hasLoadedRemoteFiles = false;
             OnPropertyChanged(nameof(FilesEmptyTitle));

@@ -185,10 +185,13 @@ if ($LASTEXITCODE -ne 0) { throw "WinUI build failed" }
 
 if (-not $SkipAudit) {
     $AuditorCandidates = @("$env:USERPROFILE\.gemini\config\plugins\legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
-    if ($env:HOME) {
-        $AuditorCandidates += (Join-Path $env:HOME ".gemini\config\plugins\legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
-        $AuditorCandidates += (Join-Path $env:HOME "Legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
+    foreach ($homeRoot in @($env:HOME, $HOME)) {
+        if ($homeRoot) {
+            $AuditorCandidates += (Join-Path $homeRoot ".gemini\config\plugins\legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
+            $AuditorCandidates += (Join-Path $homeRoot "Legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
+        }
     }
+    $AuditorCandidates = $AuditorCandidates | Select-Object -Unique
     $Auditor = $AuditorCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $Auditor) {
         throw "audit_windows.py not found (pass -SkipAudit only when running without Legion skills)"

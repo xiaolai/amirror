@@ -38,7 +38,10 @@ public partial class App : Application
                 var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
                 try
                 {
-                    primary.RedirectActivationToAsync(activationArgs).AsTask().GetAwaiter().GetResult();
+                    if (!primary.RedirectActivationToAsync(activationArgs).AsTask().Wait(TimeSpan.FromSeconds(5)))
+                    {
+                        System.Diagnostics.Debug.WriteLine("Activation redirect timed out after 5s.");
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -54,15 +57,14 @@ public partial class App : Application
         ViewModel.Initialize(LaunchOptions);
 
         var window = new MainWindow(ViewModel, LaunchOptions);
-        _window = window;
-        window.Activate();
-
         List<LaunchOptions> buffered;
         lock (_activationLock)
         {
+            _window = window;
             buffered = [.. _pendingActivations];
             _pendingActivations.Clear();
         }
+        window.Activate();
         foreach (var pending in buffered)
         {
             window.ApplyForwardedLaunchArgs(pending);
@@ -79,17 +81,18 @@ public partial class App : Application
             forwarded = NavigationState.ParseLaunchArgs(tokens);
         }
 
-        var win = _window;
-        if (win is null)
+        MainWindow? win;
+        lock (_activationLock)
         {
-            if (forwarded is not null)
+            win = _window;
+            if (win is null)
             {
-                lock (_activationLock)
+                if (forwarded is not null)
                 {
                     _pendingActivations.Enqueue(forwarded);
                 }
+                return;
             }
-            return;
         }
 
         win.DispatcherQueue.TryEnqueue(() =>
