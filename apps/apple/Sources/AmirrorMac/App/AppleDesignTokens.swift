@@ -25,6 +25,7 @@ enum AppleDesignTokens {
     static let rowIconTintOpacity: Double = 0.12
     static let glassSpacing: CGFloat = AmirrorTokens.Space.sm
     static let hairlineStroke: CGFloat = 0.5
+    static let cardBorderWidth: CGFloat = 1
     static let heroIconSize: CGFloat = 44
     static let qrCodeSize: CGFloat = 180
     static let qrCodePadding: CGFloat = 12
@@ -38,16 +39,16 @@ enum AppleDesignTokens {
     // Window and panel sizing
     static let hubMinWidth: CGFloat = 520
     static let hubIdealWidth: CGFloat = 600
-    static let hubMinHeight: CGFloat = 320
-    static let hubIdealHeight: CGFloat = 380
+    static let hubMinHeight: CGFloat = 260
+    static let hubIdealHeight: CGFloat = 320
     static let hubCardMinWidth: CGFloat = 240
     static let hubCardMaxWidth: CGFloat = 340
-    static let hubCardPadding: CGFloat = 12
+    static let hubCardPadding: CGFloat = 14
     static let rowVerticalPadding: CGFloat = 6
     static let sheetMinWidth: CGFloat = 560
     static let sheetIdealWidth: CGFloat = 680
-    static let sheetMinHeight: CGFloat = 440
-    static let sheetIdealHeight: CGFloat = 520
+    static let sheetMinHeight: CGFloat = 380
+    static let sheetIdealHeight: CGFloat = 420
     static let settingsWidth: CGFloat = 580
     static let settingsHeight: CGFloat = 930
     static let menuBarPanelWidth: CGFloat = 280

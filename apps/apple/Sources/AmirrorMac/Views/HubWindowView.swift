@@ -187,7 +187,7 @@ struct HubWindowView: View {
                     }
                 }
             }
-            .padding(AppleDesignTokens.space12)
+            .padding(AppleDesignTokens.space16)
         }
         .background(AppleDesignTokens.windowBackground)
         .focusable()
@@ -331,7 +331,7 @@ struct HubWindowView: View {
             RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium, style: .continuous)
                 .strokeBorder(
                     isSelected ? Color.accentColor : AppleDesignTokens.separatorColor,
-                    lineWidth: isSelected ? 1 : AppleDesignTokens.hairlineStroke
+                    lineWidth: AppleDesignTokens.cardBorderWidth
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium, style: .continuous))
