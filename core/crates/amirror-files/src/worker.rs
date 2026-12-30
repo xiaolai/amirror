@@ -57,6 +57,7 @@ fn try_begin_commit(phase: &AtomicU8) -> bool {
         .is_ok()
 }
 
+#[cfg(unix)]
 fn strip_trailing_slashes(p: &Path) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     let s = p.as_os_str().as_bytes();
@@ -65,6 +66,20 @@ fn strip_trailing_slashes(p: &Path) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(&s[..end]))
 }
 
+#[cfg(not(unix))]
+fn strip_trailing_slashes(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let trimmed = s.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        p.to_path_buf()
+    } else if trimmed.len() == 2 && trimmed.ends_with(':') {
+        PathBuf::from(format!("{trimmed}\\"))
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+#[cfg(unix)]
 fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     use std::ffi::CString;
     use std::fs::OpenOptions;
@@ -94,6 +109,50 @@ fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     Ok(total)
 }
 
+#[cfg(any(windows, test))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+#[cfg(any(windows, test))]
+fn is_reparse_point_attr(attrs: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(windows)]
+fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    let mut reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(src)
+        .map_err(|e| format!("open failed: {e}"))?;
+    let meta = reader.metadata().map_err(|e| format!("stat failed: {e}"))?;
+    if is_reparse_point_attr(meta.file_attributes()) {
+        return Err("refusing to push symlink or reparse point source".into());
+    }
+    if !meta.is_file() {
+        return Err("local source is not a regular file".into());
+    }
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)
+        .map_err(|e| format!("stage create failed: {e}"))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 { break; }
+        io::Write::write_all(&mut writer, &buf[..n]).map_err(|e| format!("write failed: {e}"))?;
+        total = total.saturating_add(n as u64);
+    }
+    Ok(total)
+}
+
 fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
     let stage = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
     match copy_verified_regular_file(src, &stage) {
@@ -108,12 +167,18 @@ fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
 fn stage_dir_recursive(
     src: &Path, dst: &Path, rel: &str, total: &mut u64, empty_dirs: &mut Vec<String>,
 ) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
     let meta = std::fs::symlink_metadata(src).map_err(|e| format!("inspect dir failed: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("refusing to push symlink or non-directory".to_string());
     }
-    std::fs::DirBuilder::new().mode(0o700).create(dst)
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dst)
         .map_err(|e| format!("create staging dir failed: {e}"))?;
     let mut had_child = false;
     for entry in std::fs::read_dir(src).map_err(|e| format!("read dir failed: {e}"))? {
@@ -953,5 +1018,26 @@ esac
         assert!(!dl.join("dir_bad").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_reparse_point_attr_check_and_symlink_rejection() {
+        assert!(is_reparse_point_attr(FILE_ATTRIBUTE_REPARSE_POINT));
+        assert!(is_reparse_point_attr(0x0000_0420));
+        assert!(!is_reparse_point_attr(0x0000_0080));
+        #[cfg(windows)]
+        {
+            let tmp = std::env::temp_dir().join(format!("amirror-rp-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let target = tmp.join("real.txt");
+            let link = tmp.join("link.txt");
+            let dst = tmp.join("out.txt");
+            std::fs::write(&target, b"secret").unwrap();
+            if std::os::windows::fs::symlink_file(&target, &link).is_ok() {
+                let err = copy_verified_regular_file(&link, &dst).unwrap_err();
+                assert!(err.contains("reparse point") || err.contains("symlink"), "got: {err}");
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 }

@@ -1,0 +1,99 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Generated\SpinaKernelBridge.props" />
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Amirror.Windows</RootNamespace>
+    <AssemblyName>Amirror.Windows</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>ARM64;x64</Platforms>
+    <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">ARM64</Platform>
+    <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <EnableMsixTooling>false</EnableMsixTooling>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.250402" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="Amirror.Windows.Core\Amirror.Windows.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Page Include="MainWindow.xaml" />
+    <Page Include="Controls\MirrorSurface.xaml" />
+    <Page Include="Views\DevicesPage.xaml" />
+    <Page Include="Views\AppsPage.xaml" />
+    <Page Include="Views\FilesPage.xaml" />
+    <Page Include="Views\SettingsPage.xaml" />
+    <Page Include="Views\HelpPage.xaml" />
+    <Page Include="Views\CastPairingDialog.xaml" />
+    <Page Include="Generated\SpinaTokens.generated.xaml" Link="Generated\SpinaTokens.generated.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="App.xaml.cs">
+      <DependentUpon>App.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="MainWindow.xaml.cs">
+      <DependentUpon>MainWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Controls\MirrorSurface.xaml.cs">
+      <DependentUpon>Controls\MirrorSurface.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\DevicesPage.xaml.cs">
+      <DependentUpon>Views\DevicesPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\AppsPage.xaml.cs">
+      <DependentUpon>Views\AppsPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\FilesPage.xaml.cs">
+      <DependentUpon>Views\FilesPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\SettingsPage.xaml.cs">
+      <DependentUpon>Views\SettingsPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\HelpPage.xaml.cs">
+      <DependentUpon>Views\HelpPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\CastPairingDialog.xaml.cs">
+      <DependentUpon>Views\CastPairingDialog.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Services\DisplayInterop.cs" />
+    <Compile Include="Services\WasapiAudioBridge.cs" />
+    <Compile Include="Services\ClipboardPrivacyBridge.cs" />
+    <Compile Include="Services\NotificationBridge.cs" />
+    <Compile Include="Services\AppViewModel.cs" />
+    <Compile Include="Services\WindowCaptureHelper.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PRIResource Include="Generated\Strings\en-US\Resources.resw" Link="Strings\en-US\Resources.resw" />
+    <PRIResource Include="Generated\Strings\zh-Hans\Resources.resw" Link="Strings\zh-Hans\Resources.resw" />
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('native\amirror_core.dll')">
+    <Content Include="native\amirror_core.dll">
+      <Link>amirror_core.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

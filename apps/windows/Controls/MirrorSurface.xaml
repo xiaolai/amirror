@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Amirror.Windows.Controls.MirrorSurface"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border
+        Style="{StaticResource SectionCardStyle}"
+        Background="{ThemeResource LayerFillColorAltBrush}"
+        MinHeight="170"
+        Padding="12">
+        <Grid>
+            <!-- Real SwapChainPanel reserved for D3D11VA NV12 presentation -->
+            <SwapChainPanel
+                x:Name="VideoSwapChainPanel"
+                AutomationProperties.AutomationId="MirrorSwapChainPanel"
+                AutomationProperties.Name="Mirror video presentation surface" />
+
+            <!-- Honest empty/connecting overlay (never renders fake frames) -->
+            <StackPanel
+                x:Name="EmptyOverlay"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="6"
+                MaxWidth="460">
+                <FontIcon
+                    Glyph="&#xE8EA;"
+                    FontSize="30"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    HorizontalAlignment="Center" />
+                <TextBlock
+                    x:Name="TitleText"
+                    Text="{x:Bind StageTitle, Mode=OneWay}"
+                    Style="{StaticResource SubtitleTextBlockStyle}"
+                    HorizontalAlignment="Center"
+                    TextAlignment="Center" />
+                <TextBlock
+                    x:Name="DetailText"
+                    Text="{x:Bind StageDetail, Mode=OneWay}"
+                    Style="{StaticResource BodyTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    HorizontalAlignment="Center"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,0">
+                    <Border Style="{StaticResource BadgePillStyle}">
+                        <TextBlock Text="Awaiting Stream (H.264 / HEVC)" Style="{StaticResource CaptionTextBlockStyle}" />
+                    </Border>
+                    <Border Style="{StaticResource BadgePillStyle}">
+                        <TextBlock Text="AV1: PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

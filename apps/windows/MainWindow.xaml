@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Amirror.Windows.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="amirror">
+    <Window.SystemBackdrop>
+        <MicaBackdrop Kind="BaseAlt" />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="RootGrid" RowDefinitions="Auto,*">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="F5" Invoked="OnRefreshAccelerator" />
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="OnSearchAccelerator" />
+            <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="OnBackAccelerator" />
+            <KeyboardAccelerator Key="I" Modifiers="Control" Invoked="OnToggleInspectorAccelerator" />
+            <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnNavDevicesAccelerator" />
+            <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="OnNavAppsAccelerator" />
+            <KeyboardAccelerator Key="Number3" Modifiers="Control" Invoked="OnNavFilesAccelerator" />
+            <KeyboardAccelerator Key="Number4" Modifiers="Control" Invoked="OnNavSettingsAccelerator" />
+        </Grid.KeyboardAccelerators>
+
+        <TitleBar
+            x:Name="AppTitleBar"
+            Title="amirror"
+            Subtitle="Windows ARM64"
+            IsBackButtonVisible="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
+            IsPaneToggleButtonVisible="True"
+            BackRequested="AppTitleBar_BackRequested"
+            PaneToggleRequested="AppTitleBar_PaneToggleRequested"
+            AutomationProperties.AutomationId="AppTitleBar">
+            <TitleBar.IconSource>
+                <FontIconSource Glyph="&#xE8EA;" />
+            </TitleBar.IconSource>
+            <TitleBar.Content>
+                <AutoSuggestBox
+                    x:Name="SearchBox"
+                    Width="280"
+                    PlaceholderText="Filter devices"
+                    QueryIcon="Find"
+                    Text="{x:Bind ViewModel.SearchQuery, Mode=TwoWay}"
+                    TextChanged="SearchBox_TextChanged"
+                    AutomationProperties.AutomationId="TitleBarSearchBox"
+                    AutomationProperties.Name="Filter devices by name, serial, or transport" />
+            </TitleBar.Content>
+        </TitleBar>
+
+        <NavigationView
+            x:Name="NavView"
+            Grid.Row="1"
+            PaneDisplayMode="Auto"
+            IsPaneToggleButtonVisible="False"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            OpenPaneLength="216"
+            SelectionChanged="NavView_SelectionChanged"
+            ItemInvoked="NavView_ItemInvoked"
+            AutomationProperties.AutomationId="MainNavigationView">
+            <NavigationView.MenuItems>
+                <NavigationViewItem
+                    x:Name="NavDevicesItem"
+                    Tag="devices"
+                    Content="Devices"
+                    AccessKey="D"
+                    AutomationProperties.AutomationId="NavDevicesItem"
+                    AutomationProperties.Name="Devices">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8EA;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="NavAppsItem"
+                    Tag="apps"
+                    Content="Apps"
+                    AccessKey="A"
+                    AutomationProperties.AutomationId="NavAppsItem"
+                    AutomationProperties.Name="Apps">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE71D;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="NavFilesItem"
+                    Tag="files"
+                    Content="Files"
+                    AccessKey="F"
+                    AutomationProperties.AutomationId="NavFilesItem"
+                    AutomationProperties.Name="Files">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8B7;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem
+                    x:Name="NavInspectorItem"
+                    Tag="inspector"
+                    Content="Inspector"
+                    SelectsOnInvoked="False"
+                    AccessKey="I"
+                    ToolTipService.ToolTip="Toggle Inspector (Ctrl+I)"
+                    AutomationProperties.AutomationId="ToggleInspectorNavItem"
+                    AutomationProperties.Name="Toggle Inspector panel">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE946;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="NavHelpItem"
+                    Tag="help"
+                    Content="Help &amp; Matrix"
+                    AccessKey="H"
+                    AutomationProperties.AutomationId="NavHelpItem"
+                    AutomationProperties.Name="Help and Capability Matrix">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE897;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="NavSettingsItem"
+                    Tag="settings"
+                    Content="Settings"
+                    AccessKey="S"
+                    AutomationProperties.AutomationId="NavSettingsItem"
+                    AutomationProperties.Name="Settings">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
+            <Grid ColumnDefinitions="*,Auto" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                <Frame x:Name="ContentFrame" Grid.Column="0" />
+
+                <Border
+                    x:Name="InspectorPanel"
+                    Grid.Column="1"
+                    Width="272"
+                    Visibility="Visible"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1,0,0,0">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Padding="16" Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="Inspector" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <Button
+                                    Grid.Column="1"
+                                    Click="OnInspectorToggleClick"
+                                    Padding="6"
+                                    AutomationProperties.AutomationId="CloseInspectorButton"
+                                    AutomationProperties.Name="Close Inspector"
+                                    ToolTipService.ToolTip="Close Inspector">
+                                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                                </Button>
+                            </Grid>
+
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Runtime" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.CoreStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{x:Bind ViewModel.AudioStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{x:Bind ViewModel.NotificationStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Defaults (Spina)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Quality" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.VideoQuality, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Frame Rate" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.TargetFps, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Clipboard" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.ClipboardDisplayLabel, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Direct HID" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.DirectHidKeyMode, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <InfoBar
+                                IsOpen="{x:Bind ViewModel.ShowClipboardAgentWarning, Mode=OneWay}"
+                                IsClosable="False"
+                                Severity="Warning"
+                                Title="Privacy Guard"
+                                Message="ClipboardAgent absent: stock scrcpy auto-sync stays paused." />
+
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Updates" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

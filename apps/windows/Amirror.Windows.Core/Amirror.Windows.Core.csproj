@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\Generated\SpinaKernelBridge.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>ARM64;x64;AnyCPU</Platforms>
+    <RootNamespace>Amirror.Windows.Core</RootNamespace>
+    <AssemblyName>Amirror.Windows.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Generated\SpinaDefaults.g.cs" Link="Generated\SpinaDefaults.g.cs" />
+    <Compile Include="..\Generated\SpinaKernelBridge.g.cs" Link="Generated\SpinaKernelBridge.g.cs" />
+  </ItemGroup>
+</Project>
