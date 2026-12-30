@@ -67,6 +67,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private let client: AmirrorCoreClient
     public let mirrorSessionId: UInt64
+    private let inputQueue: DispatchQueue
     public let deviceSerial: String
     public let currentDisplayId: Int
     public let allocationFailed: Bool
@@ -105,6 +106,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let allocated = mirrorSessionId ?? client.allocMirrorSession()
         // Fail closed when session slots are exhausted — NEVER substitute `client.sessionId`.
         self.mirrorSessionId = allocated
+        self.inputQueue = DispatchQueue(label: "amirror.input.\(allocated)")
         self.allocationFailed = (allocated == 0)
         let sid = allocated
 
@@ -270,13 +272,26 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
         guard shouldStop || shouldRelease else { return }
         let rawRelAddr = rel.map { UInt(bitPattern: $0.toOpaque()) } ?? 0
+        let inQ = inputQueue
         let teardownWork: @Sendable () -> Void = {
+            // Drain serialized inputQueue first so any final key-up / text precedes session stop.
+            inQ.sync {}
             if shouldStop {
                 _ = core.stopSession(sessionId: sid)
-                // Unregister drains all in-flight Rust callbacks before releasing retainedRelay!
-                _ = core.setVideoCallback(sessionId: sid, nil, userData: nil)
-                _ = core.setStatusCallback(sessionId: sid, nil, userData: nil)
-                if rawRelAddr != 0, let ptr = UnsafeMutableRawPointer(bitPattern: rawRelAddr) {
+                // Unregister drains all in-flight Rust callbacks; NEVER release retainedRelay
+                // unless both unregister calls return OK (0) off-callback.
+                let vRc = core.setVideoCallback(sessionId: sid, nil, userData: nil)
+                let sRc = core.setStatusCallback(sessionId: sid, nil, userData: nil)
+                if vRc != 0 || sRc != 0 {
+                    DispatchQueue.global(qos: .utility).async {
+                        let vRetry = vRc == 0 ? 0 : core.setVideoCallback(sessionId: sid, nil, userData: nil)
+                        let sRetry = sRc == 0 ? 0 : core.setStatusCallback(sessionId: sid, nil, userData: nil)
+                        if vRetry == 0 && sRetry == 0 && rawRelAddr != 0,
+                           let ptr = UnsafeMutableRawPointer(bitPattern: rawRelAddr) {
+                            Unmanaged<MirrorCallbackRelay>.fromOpaque(ptr).release()
+                        }
+                    }
+                } else if rawRelAddr != 0, let ptr = UnsafeMutableRawPointer(bitPattern: rawRelAddr) {
                     Unmanaged<MirrorCallbackRelay>.fromOpaque(ptr).release()
                 }
             }
@@ -450,7 +465,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard !text.isEmpty else { return }
         let core = client
         let sid = mirrorSessionId
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // Serialize text commit and key dispatch onto per-window inputQueue (strict text/Return order).
+        inputQueue.async { [weak self] in
             let data = Data(text.utf8)
             let rc = data.withUnsafeBytes { raw -> Int32 in
                 var ev = amirror_input_event_t(
@@ -468,7 +484,6 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             }
             if rc != 0 {
                 Task { @MainActor in
-                    // Preserve the failure without issuing a duplicate GET_CLIPBOARD retry.
                     self?.onStatusMessage?("Text commit failed (err \(rc))")
                 }
             }
@@ -565,7 +580,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 sendKeycode(action: 0, keycode: akey, metaState: meta)
             }
         } else {
-            heldMacKeys.remove(event.keyCode)
+            // Avoid duplicate SDK ACTION_UP for keys not tracked as held down.
+            guard heldMacKeys.remove(event.keyCode) != nil else { return }
             sendKeycode(action: 1, keycode: akey, metaState: meta)
         }
     }
@@ -573,19 +589,23 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func sendUhidSynthPair(down: [UInt8], up: [UInt8]) {
         guard down.count == up.count, !down.isEmpty else { return }
         let paired = down + up
-        paired.withUnsafeBufferPointer { ptr in
-            var ev = amirror_input_event_t(
-                session_id: mirrorSessionId,
-                kind: AMIRROR_INPUT_UHID.rawValue,
-                action: 1,
-                arg0: 1,
-                arg1: 0,
-                x: 0,
-                y: 0,
-                data: ptr.baseAddress,
-                len: ptr.count
-            )
-            _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        let core = client
+        let sid = mirrorSessionId
+        inputQueue.async {
+            paired.withUnsafeBufferPointer { ptr in
+                var ev = amirror_input_event_t(
+                    session_id: sid,
+                    kind: AMIRROR_INPUT_UHID.rawValue,
+                    action: 1,
+                    arg0: 1,
+                    arg1: 0,
+                    x: 0,
+                    y: 0,
+                    data: ptr.baseAddress,
+                    len: ptr.count
+                )
+                _ = core.sendInput(sessionId: sid, &ev)
+            }
         }
     }
 
@@ -594,19 +614,23 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func sendUhidReport(_ bytes: [UInt8]) {
-        bytes.withUnsafeBufferPointer { ptr in
-            var ev = amirror_input_event_t(
-                session_id: mirrorSessionId,
-                kind: AMIRROR_INPUT_UHID.rawValue,
-                action: 0,
-                arg0: 1,
-                arg1: 0,
-                x: 0,
-                y: 0,
-                data: ptr.baseAddress,
-                len: ptr.count
-            )
-            _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        let core = client
+        let sid = mirrorSessionId
+        inputQueue.async {
+            bytes.withUnsafeBufferPointer { ptr in
+                var ev = amirror_input_event_t(
+                    session_id: sid,
+                    kind: AMIRROR_INPUT_UHID.rawValue,
+                    action: 0,
+                    arg0: 1,
+                    arg1: 0,
+                    x: 0,
+                    y: 0,
+                    data: ptr.baseAddress,
+                    len: ptr.count
+                )
+                _ = core.sendInput(sessionId: sid, &ev)
+            }
         }
     }
 
@@ -663,18 +687,22 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {
-        var ev = amirror_input_event_t(
-            session_id: mirrorSessionId,
-            kind: AMIRROR_INPUT_KEYCODE.rawValue,
-            action: action,
-            arg0: keycode,
-            arg1: metaState,
-            x: 0,
-            y: 0,
-            data: nil,
-            len: 0
-        )
-        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        let core = client
+        let sid = mirrorSessionId
+        inputQueue.async {
+            var ev = amirror_input_event_t(
+                session_id: sid,
+                kind: AMIRROR_INPUT_KEYCODE.rawValue,
+                action: action,
+                arg0: keycode,
+                arg1: metaState,
+                x: 0,
+                y: 0,
+                data: nil,
+                len: 0
+            )
+            _ = core.sendInput(sessionId: sid, &ev)
+        }
     }
 
     @objc private func toolbarBack() { sendDisplayAction(0) }

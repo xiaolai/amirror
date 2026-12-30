@@ -117,7 +117,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     }
                     c.clone()
                 });
-                let mut finish_reconfigured: Option<(PathBuf, PathBuf, RecordingSink<BufWriter<File>>)> =
+                let mut finish_reconfigured: Option<(PathBuf, PathBuf, RecordingSink<BufWriter<File>>, &'static str)> =
                     None;
                 let mut write_failed = false;
                 if let Ok(mut g) = rec_for_video.lock() {
@@ -152,27 +152,32 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                                     sink,
                                 }) = g.entry.take()
                                 {
-                                    finish_reconfigured = Some((path, temp_path, *sink));
+                                    finish_reconfigured = Some((path, temp_path, *sink, " (stopped on config change)"));
                                 }
                             }
                             Err(_) => {
-                                if let Some(RecordingEntry::Active { temp_path, .. }) =
-                                    g.entry.take()
+                                if let Some(RecordingEntry::Active {
+                                    path,
+                                    temp_path,
+                                    sink,
+                                }) = g.entry.take()
                                 {
-                                    let _ = std::fs::remove_file(&temp_path);
+                                    // Preserve already-flushed fragments via verify_mp4_reader instead of blind delete.
+                                    finish_reconfigured = Some((path, temp_path, *sink, " (stopped on write error)"));
+                                } else {
+                                    write_failed = true;
                                 }
-                                write_failed = true;
                             }
                         }
                     }
                 }
-                if let Some((path, temp_path, mut sink)) = finish_reconfigured {
+                if let Some((path, temp_path, mut sink, suffix)) = finish_reconfigured {
                     let _ = finalize_recording_owned(
                         path,
                         temp_path,
                         &mut sink,
                         session_id,
-                        " (stopped on config change)",
+                        suffix,
                     );
                 }
                 if write_failed {
@@ -230,8 +235,10 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                 let _ = finalize_recording_arc(&rec_c, session_id, "", true);
                 remove_reverse_tunnel(&adb_c, &ap, port, &serial, scid);
                 remove_remote_jar(&adb_c, &ap, port, &serial, &jar_path);
-                // Guard shared session_id mutations against a newer restarted session!
-                if !is_token_live(session_id, token) {
+                // Guard shared session_id mutations against a newer restarted session, while
+                // preserving any one-shot UHID-fallback retry scheduled on this session token.
+                let is_uhid_fb = uhid_fb_for_video.swap(false, Ordering::AcqRel);
+                if !is_token_live(session_id, token) && !(is_uhid_fb && !cancelled_for_video.load(Ordering::Acquire)) {
                     return;
                 }
                 clear_rt_audio_ring(session_id);
@@ -241,7 +248,6 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     0,
                     &format!("video_exit:{exit:?}"),
                 );
-                let is_uhid_fb = uhid_fb_for_video.swap(false, Ordering::AcqRel);
                 spawn_reconnect_loop(ReconnectContext {
                     session_id,
                     cfg: cfg_for_video,

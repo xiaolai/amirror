@@ -18,6 +18,7 @@ public final class VideoDecoder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "local.adbmirror.mac.vtdecode", qos: .userInteractive)
     private let backlogLock = NSLock()
     private var pendingPackets = 0
+    private var awaitingKeyframe = false
     private static let maxPendingPackets = 8
     private var formatDesc: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
@@ -45,9 +46,15 @@ public final class VideoDecoder: @unchecked Sendable {
 
     public func submitAnnexB(meta: VideoPacketMeta, data: Data) {
         backlogLock.lock()
-        if !meta.isConfig && !meta.isKeyframe && pendingPackets >= Self.maxPendingPackets {
-            backlogLock.unlock()
-            return
+        if !meta.isConfig {
+            if meta.isKeyframe {
+                awaitingKeyframe = false
+            } else if awaitingKeyframe || pendingPackets >= Self.maxPendingPackets {
+                // Flush delta frames and await the next IDR/keyframe when backlog exceeds cap.
+                awaitingKeyframe = true
+                backlogLock.unlock()
+                return
+            }
         }
         pendingPackets += 1
         backlogLock.unlock()

@@ -792,7 +792,7 @@ public final class AppState {
     }
 
     private func promptSendText() {
-        let activeWindow = focusedMirrorWindow
+        let activeWindow = isHubKey ? nil : focusedMirrorWindow
         let fallbackDevice = selectedDevice
         guard activeWindow != nil || (fallbackDevice?.online == true) else {
             statusMessage = "Connect an Android device before sending text"
@@ -854,14 +854,22 @@ public final class AppState {
         let targetMirror: MirrorWindowController? = isHubKey ? nil : focusedMirrorWindow
         switch id {
         case .reconnectDevice:
+            // Never synthesize online: true or tear down an active mirror when offline/unauthorized.
             let preferred = isHubKey ? (selectedDevice?.serial ?? activeMirrorSerial) : (activeMirrorSerial ?? selectedDevice?.serial)
-            if let serial = preferred {
-                let dev = devices.first(where: { $0.serial == serial && $0.online })
-                    ?? AndroidDeviceRow(id: serial, serial: serial, displayName: serial, transportLabel: serial.contains(":") ? "Wi-Fi" : "USB", online: true, resolution: "Auto")
-                startMirroring(dev)
-            } else { refreshDevices() }
+            if let serial = preferred, let dev = devices.first(where: { $0.serial == serial }) {
+                if dev.online {
+                    startMirroring(dev)
+                } else {
+                    statusMessage = "\(dev.displayName) is \(dev.transportLabel)"
+                    refreshDevices()
+                }
+            } else {
+                refreshDevices()
+            }
         case .disconnectDevice:
-            if let win = targetMirror {
+            if isHubKey, let serial = selectedDevice?.serial {
+                closeExistingMirrors(forSerial: serial)
+            } else if let win = targetMirror {
                 pendingStartTokens.removeValue(forKey: win.deviceSerial); win.close()
             } else if let serial = selectedDevice?.serial ?? activeMirrorSerial {
                 pendingStartTokens.removeValue(forKey: serial)

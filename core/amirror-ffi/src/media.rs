@@ -362,6 +362,7 @@ fn default_bitrate() -> u32 {
 
 fn teardown_session_owned(mut sess: ActiveSession, session_id: u64, emit_disconnected: bool) {
     let rt = sess.adb.runtime();
+    crate::media_input::flush_pending_paste_restore(&sess.clip_sync, &sess.writer, rt);
     rt.block_on(sess.writer.shutdown());
     for task in sess.tasks.drain(..) {
         task.abort();

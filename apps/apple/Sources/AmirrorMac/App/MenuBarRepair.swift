@@ -68,6 +68,7 @@ public enum MenuBarRepair {
                 menu.addItem(keeper)
             }
             keeper.representedObject = id.rawValue
+            keeper.isHidden = false
             keeper.isEnabled = enabled || id == .reconnectDevice
             applyShortcut(id, to: keeper)
             keepers.append(keeper)
@@ -76,6 +77,8 @@ public enum MenuBarRepair {
             menu.removeItem(item)
             menu.insertItem(item, at: min(idx, menu.items.count))
         }
+        menu.autoenablesItems = false
+        menu.update()
     }
 
     private static func ensureDeviceMenu(in menu: NSMenu, enabled: Bool) {

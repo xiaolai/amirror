@@ -123,23 +123,31 @@ pub(crate) fn finalize_recording_owned(
         ERR_IO
     };
     let finish_res = sink.finish();
-    if sink.had_io_error() || finish_res.is_err() {
-        return fail(&finish_res.err().map(|e| e.to_string()).unwrap_or_else(|| "recording write failed".into()));
-    }
+    let finish_err = finish_res.as_ref().err().map(|e| e.to_string());
+    let had_err = sink.had_io_error() || finish_res.is_err();
+    // Always inspect temp_path even after a write error so already-flushed fragments can be
+    // recovered as PARTIAL_RECOVERABLE (never overwriting dest_path if corrupt/empty).
     let mut file = match File::open(&temp_path) {
         Ok(f) => f,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fail(&finish_err.unwrap_or_else(|| e.to_string())),
     };
     let label = format!("{}{suffix}", dest_path.to_string_lossy());
     let rep = match amirror_proto::mp4::verify_mp4_reader(&mut file) {
         Ok(r) => r,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fail(&finish_err.unwrap_or_else(|| e.to_string())),
     };
     let (ev, code) = match rep.class {
-        amirror_proto::mp4::RecordingClass::Complete => (AMIRROR_STATUS_RECORDING_SAVED, 0),
-        amirror_proto::mp4::RecordingClass::PartialRecoverable => (AMIRROR_STATUS_RECORDING_PARTIAL, 1),
-        amirror_proto::mp4::RecordingClass::Empty => return fail("empty recording"),
-        _ => return fail(&label),
+        amirror_proto::mp4::RecordingClass::Complete if !had_err => {
+            (AMIRROR_STATUS_RECORDING_SAVED, 0)
+        }
+        amirror_proto::mp4::RecordingClass::PartialRecoverable
+        | amirror_proto::mp4::RecordingClass::Complete => {
+            (AMIRROR_STATUS_RECORDING_PARTIAL, 1)
+        }
+        amirror_proto::mp4::RecordingClass::Empty => {
+            return fail(&finish_err.unwrap_or_else(|| "empty recording".into()));
+        }
+        _ => return fail(&finish_err.unwrap_or(label)),
     };
     if let Err(e) = std::fs::rename(&temp_path, &dest_path) {
         return fail(&e.to_string());

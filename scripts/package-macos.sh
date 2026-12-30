@@ -37,9 +37,11 @@ has_static_opus() {
   return 1
 }
 
+audio_opus_enabled=0
 arm_opus_flags=()
 if has_static_opus arm64; then
   echo "==> arm64: static libopus.a verified (audio-opus ON)"
+  audio_opus_enabled=1
 elif [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
   echo "AMIRROR_REQUIRE_OPUS=1 but no static libopus.a for arm64" >&2
   exit 1
@@ -51,6 +53,7 @@ fi
 x86_opus_flags=()
 if has_static_opus x86_64; then
   echo "==> x86_64: static libopus.a verified (audio-opus ON)"
+  audio_opus_enabled=1
 elif [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
   echo "AMIRROR_REQUIRE_OPUS=1 but no static libopus.a for x86_64" >&2
   exit 1
@@ -74,7 +77,7 @@ cp "$bin_dir/AmirrorMac" "$bundle/Contents/MacOS/amirror"
 install_name_tool -add_rpath @executable_path/../Frameworks "$bundle/Contents/MacOS/amirror" 2>/dev/null || true
 
 # Bundle verified adb + scrcpy-server v5.0.1 (no scrcpy-hosted, no SDL3/dav1d/FFmpeg)
-if [[ -f /opt/homebrew/lib/libopus.a || -f /usr/local/lib/libopus.a || -n "${OPUS_STATIC_LIB:-}" || -n "${OPUS_LIB_DIR:-}" ]]; then
+if [[ "$audio_opus_enabled" == "1" ]]; then
   AMIRROR_REQUIRE_OPUS_COPYING=1 packaging/third-party/package.sh "$bundle" "$stage/tools"
 else
   packaging/third-party/package.sh "$bundle" "$stage/tools"

@@ -174,13 +174,12 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option])
-        let inUhid = isSdkKeyboardMode?() == false
-        if !hasMarkedText() && (inUhid || !mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
-            if !inUhid || KeyMap.hidUsage(forMacKeyCode: event.keyCode) != nil {
-                locallyForwardedDownKeys.insert(event.keyCode)
-                onKeyEvent?(event, true)
-                return
-            }
+        // Always route unmodified printable keys through interpretKeyEvents first so macOS IME
+        // (Pinyin/Shuangpin) works on UHID-capable devices as well as SDK fallback.
+        if !hasMarkedText() && (!mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
+            locallyForwardedDownKeys.insert(event.keyCode)
+            onKeyEvent?(event, true)
+            return
         }
         currentKeyEvent = event
         interpretKeyEvents([event])

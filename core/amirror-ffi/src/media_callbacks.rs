@@ -131,12 +131,8 @@ impl<T: Copy> CallbackSlot<T> {
         Some(CallbackGuard { session_id, kind, slot: self })
     }
 
-    fn unregister_and_drain(&self, session_id: u64, kind: u8) {
+    fn unregister_and_drain(&self) {
         self.unregistered.store(true, Ordering::Release);
-        let reentrant = ACTIVE_CALLBACK_SIDS.with(|sids| sids.borrow().contains(&(session_id, kind)));
-        if reentrant {
-            return;
-        }
         let Ok(mut guard) = self.wait_mu.lock() else {
             return;
         };
@@ -149,19 +145,28 @@ impl<T: Copy> CallbackSlot<T> {
     }
 }
 
+fn in_any_callback() -> bool {
+    ACTIVE_CALLBACK_SIDS.with(|sids| !sids.borrow().is_empty())
+}
+
 fn replace_callback_slot<T: Copy>(
     map_mu: &Mutex<BTreeMap<u64, Arc<CallbackSlot<T>>>>,
     session_id: u64,
-    kind: u8,
     next: Option<T>,
-) {
+) -> Result<(), i32> {
+    // Reject unregister/replace from inside ANY callback on this thread before touching map_mu
+    // or waiting (eliminates reciprocal video<->status ABBA deadlock and premature user_data free).
+    if in_any_callback() {
+        return Err(crate::media::ERR_INVALID_ARG);
+    }
     let old = map_mu.lock().ok().and_then(|mut m| match next {
         Some(entry) => m.insert(session_id, Arc::new(CallbackSlot::new(entry))),
         None => m.remove(&session_id),
     });
     if let Some(slot) = old {
-        slot.unregister_and_drain(session_id, kind);
+        slot.unregister_and_drain();
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +263,7 @@ pub fn release_rt_audio_slot(slot_idx: usize, session_id: u64) {
     if let Some(slot) = RT_AUDIO_SLOTS.get(slot_idx) {
         if slot.session_id.load(Ordering::Acquire) == session_id {
             slot.generation.fetch_add(1, Ordering::AcqRel);
+            slot.ring_ptr.store(ptr::null_mut(), Ordering::Release);
             if let Some(ring) = slot.storage.get() {
                 ring.clear();
             }
@@ -371,8 +377,8 @@ pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
 
 
 pub(crate) fn clear_session_callbacks(session_id: u64) {
-    replace_callback_slot(video_cbs(), session_id, CB_VIDEO, None);
-    replace_callback_slot(status_cbs(), session_id, CB_STATUS, None);
+    let _ = replace_callback_slot(video_cbs(), session_id, None);
+    let _ = replace_callback_slot(status_cbs(), session_id, None);
 }
 
 pub(crate) fn rt_audio_ring_for_session(session_id: u64) -> Option<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>> {
@@ -396,8 +402,10 @@ pub extern "C" fn amirror_set_video_callback(
             cb,
             user_data: user_data as usize,
         });
-        replace_callback_slot(video_cbs(), session_id, CB_VIDEO, entry);
-        OK
+        match replace_callback_slot(video_cbs(), session_id, entry) {
+            Ok(()) => OK,
+            Err(code) => code,
+        }
     }))
     .unwrap_or(ERR_PANIC)
 }
@@ -413,8 +421,10 @@ pub extern "C" fn amirror_set_status_callback(
             cb,
             user_data: user_data as usize,
         });
-        replace_callback_slot(status_cbs(), session_id, CB_STATUS, entry);
-        OK
+        match replace_callback_slot(status_cbs(), session_id, entry) {
+            Ok(()) => OK,
+            Err(code) => code,
+        }
     }))
     .unwrap_or(ERR_PANIC)
 }
@@ -448,60 +458,59 @@ mod tests {
     }
 
     #[test]
-    fn callback_drain_waits_for_in_flight_and_allows_reentrant_unregister() {
+    fn callback_drain_and_reciprocal_unregister_never_deadlock() {
+        use std::sync::atomic::AtomicI32;
         let sid = 880_001u64;
-        let entered = Arc::new(Barrier::new(2));
-        let cb_exited = Arc::new(AtomicBool::new(false));
-        let drain_done = Arc::new(AtomicBool::new(false));
+        // (a) Reciprocal video <-> status unregister returns ERR_INVALID_ARG with zero deadlock.
+        let sync_bar = Arc::new(Barrier::new(2));
+        let video_rc = Arc::new(AtomicI32::new(99));
+        let status_rc = Arc::new(AtomicI32::new(99));
 
-        unsafe extern "C" fn blocking_cb(
-            sid: u64,
-            _ev: u32,
-            _code: i32,
-            _msg: *const u8,
-            _len: usize,
-            ud: *mut core::ffi::c_void,
-        ) {
-            let state = &*(ud as *const (Arc<Barrier>, Arc<AtomicBool>, bool));
-            state.0.wait();
-            if state.2 {
-                // Re-entrant unregister inside callback MUST NOT deadlock!
-                amirror_set_status_callback(sid, None, ptr::null_mut());
-            } else {
-                std::thread::sleep(Duration::from_millis(80));
-            }
-            state.1.store(true, Ordering::Release);
+        unsafe extern "C" fn recip_video_cb(pkt: *const AmirrorVideoPacket, ud: *mut core::ffi::c_void) {
+            let st = &*(ud as *const (Arc<Barrier>, Arc<AtomicI32>));
+            st.0.wait();
+            st.1.store(amirror_set_status_callback((*pkt).session_id, None, ptr::null_mut()), Ordering::Release);
         }
+        unsafe extern "C" fn recip_status_cb(sid: u64, _ev: u32, _c: i32, _m: *const u8, _l: usize, ud: *mut core::ffi::c_void) {
+            let st = &*(ud as *const (Arc<Barrier>, Arc<AtomicI32>));
+            st.0.wait();
+            st.1.store(amirror_set_video_callback(sid, None, ptr::null_mut()), Ordering::Release);
+        }
+        let v_st = Box::new((Arc::clone(&sync_bar), Arc::clone(&video_rc)));
+        let s_st = Box::new((Arc::clone(&sync_bar), Arc::clone(&status_rc)));
+        assert_eq!(amirror_set_video_callback(sid, Some(recip_video_cb), &*v_st as *const _ as *mut _), OK);
+        assert_eq!(amirror_set_status_callback(sid, Some(recip_status_cb), &*s_st as *const _ as *mut _), OK);
+        let meta = VideoFrameMeta {
+            session_id: sid, pts_us: 0, frame_seq: 0, width: 16, height: 16,
+            crop_left: 0, crop_top: 0, crop_right: 0, crop_bottom: 0,
+            codec: StreamCodec::H264, flags: 0, color_space: Default::default(),
+        };
+        let tv = std::thread::spawn(move || emit_video_frame(meta, &[1, 2]));
+        let ts = std::thread::spawn(move || emit_status(sid, 1, 0, "x"));
+        tv.join().expect("video join");
+        ts.join().expect("status join");
+        assert_eq!(video_rc.load(Ordering::Acquire), crate::media::ERR_INVALID_ARG);
+        assert_eq!(status_rc.load(Ordering::Acquire), crate::media::ERR_INVALID_ARG);
+        assert_eq!(amirror_set_video_callback(sid, None, ptr::null_mut()), OK);
+        assert_eq!(amirror_set_status_callback(sid, None, ptr::null_mut()), OK);
 
-        // Case A: unregister waits until in-flight callback exits
-        let state_a = Box::new((Arc::clone(&entered), Arc::clone(&cb_exited), false));
-        let ud_a = &*state_a as *const _ as *mut core::ffi::c_void;
-        assert_eq!(amirror_set_status_callback(sid, Some(blocking_cb), ud_a), OK);
-        let t = std::thread::spawn(move || emit_status(sid, 1, 0, "hi"));
+        // (b) Off-callback thread unregistering video drains in-flight video callback to completion.
+        let entered = Arc::new(Barrier::new(2));
+        let exited = Arc::new(AtomicBool::new(false));
+        unsafe extern "C" fn slow_video_cb(_pkt: *const AmirrorVideoPacket, ud: *mut core::ffi::c_void) {
+            let st = &*(ud as *const (Arc<Barrier>, Arc<AtomicBool>));
+            st.0.wait();
+            std::thread::sleep(Duration::from_millis(80));
+            st.1.store(true, Ordering::Release);
+        }
+        let slow_st = Box::new((Arc::clone(&entered), Arc::clone(&exited)));
+        assert_eq!(amirror_set_video_callback(sid, Some(slow_video_cb), &*slow_st as *const _ as *mut _), OK);
+        let t_emit = std::thread::spawn(move || emit_video_frame(meta, &[3, 4]));
         entered.wait();
-        let d_flag = Arc::clone(&drain_done);
-        let u = std::thread::spawn(move || {
-            amirror_set_status_callback(sid, None, ptr::null_mut());
-            d_flag.store(true, Ordering::Release);
-        });
-        u.join().expect("unregister join");
-        assert!(
-            cb_exited.load(Ordering::Acquire),
-            "unregister MUST wait for in-flight callback exit"
-        );
-        assert!(drain_done.load(Ordering::Acquire));
-        t.join().expect("emitter join");
-
-        // Case B: re-entrant unregister inside callback returns immediately without deadlock
-        let entered_b = Arc::new(Barrier::new(2));
-        let exited_b = Arc::new(AtomicBool::new(false));
-        let state_b = Box::new((Arc::clone(&entered_b), Arc::clone(&exited_b), true));
-        let ud_b = &*state_b as *const _ as *mut core::ffi::c_void;
-        assert_eq!(amirror_set_status_callback(sid, Some(blocking_cb), ud_b), OK);
-        let t2 = std::thread::spawn(move || emit_status(sid, 1, 0, "reenter"));
-        entered_b.wait();
-        t2.join().expect("reentrant callback must not deadlock");
-        assert!(exited_b.load(Ordering::Acquire));
+        let t_unreg = std::thread::spawn(move || amirror_set_video_callback(sid, None, ptr::null_mut()));
+        assert_eq!(t_unreg.join().expect("unreg join"), OK);
+        assert!(exited.load(Ordering::Acquire), "unregister MUST drain in-flight video callback");
+        t_emit.join().expect("emit join");
     }
 
 }

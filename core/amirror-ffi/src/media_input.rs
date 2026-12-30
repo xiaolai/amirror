@@ -44,6 +44,7 @@ pub(crate) struct ClipboardSyncState {
     pub(crate) pending_internal_reply: Option<String>,
     pub(crate) active_paste_original: Option<(String, u64, Instant)>,
     pub(crate) active_paste_batch_id: u64,
+    pub(crate) pending_restore: Option<(u64, u64, Vec<u8>)>,
 }
 
 impl ClipboardSyncState {
@@ -81,6 +82,7 @@ pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -
         return true;
     }
     g.active_paste_original = None;
+    g.pending_restore = None;
     g.generation = g.generation.wrapping_add(1);
     true
 }
@@ -96,9 +98,32 @@ pub(crate) fn should_execute_batch_restore(
     };
     if g.active_paste_batch_id == batch_id && g.generation == gen_before_paste {
         g.active_paste_original = None;
+        g.pending_restore = None;
         true
     } else {
         false
+    }
+}
+
+/// Immediately sends any still-pending Unicode paste restore before closing the control socket.
+pub(crate) fn flush_pending_paste_restore(
+    clip_sync: &ClipboardSync,
+    writer: &ControlWriterHandle,
+    rt: &tokio::runtime::Runtime,
+) {
+    let frame = clip_sync.0.lock().ok().and_then(|mut g| {
+        let (gen, bid, f) = g.pending_restore.take()?;
+        if g.active_paste_batch_id == bid && g.generation == gen {
+            g.active_paste_original = None;
+            Some(f)
+        } else {
+            None
+        }
+    });
+    if let Some(f) = frame {
+        let _ = rt.block_on(async {
+            tokio::time::timeout(Duration::from_millis(80), writer.send(f)).await
+        });
     }
 }
 
@@ -176,32 +201,38 @@ pub extern "C" fn amirror_session_keyboard_mode(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-/// Returns `(Option<prior>, gen, batch_id, created_new)`; autosync reuses `last_known_clipboard`.
+/// Returns `(prior_text, gen, batch_id, prev_orig_snapshot)` for Unicode paste.
+/// Under `clipboard_autosync == true`, returns `None` when `last_known_clipboard` is unknown
+/// (refusing to silently overwrite phone clipboard) since scrcpy 5.0.1 ignores `GET_CLIPBOARD(NONE)`.
+type PrevPasteSnap = (Option<(String, u64, Instant)>, u64);
+
 fn fetch_or_reuse_batch_snapshot(
     writer: &ControlWriterHandle,
     clip_sync: &ClipboardSync,
     timeout: Duration,
-) -> Option<(Option<String>, u64, u64, bool)> {
+) -> Option<(String, u64, u64, PrevPasteSnap)> {
     let (mu, cv) = &**clip_sync;
     let now = Instant::now();
+    let prev_snap: PrevPasteSnap;
     {
         let mut g = mu.lock().ok()?;
+        prev_snap = (g.active_paste_original.clone(), g.active_paste_batch_id);
         if let Some((ref orig, orig_gen, expires_at)) = g.active_paste_original {
             if g.generation == orig_gen && now < expires_at {
                 let orig_copy = orig.clone();
+                // Extend TTL on chained rapid Unicode bursts (0/100/200ms).
+                g.active_paste_original = Some((orig_copy.clone(), orig_gen, now + CLIPBOARD_RESTORE_DELAY));
                 g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-                return Some((Some(orig_copy), orig_gen, g.active_paste_batch_id, false));
+                return Some((orig_copy, orig_gen, g.active_paste_batch_id, prev_snap));
             }
             g.active_paste_original = None;
         }
         if g.clipboard_autosync {
+            let known = g.last_known_clipboard.clone()?;
             let gen = g.generation;
-            let known = g.last_known_clipboard.clone();
-            if let Some(ref k) = known {
-                g.active_paste_original = Some((k.clone(), gen, now + CLIPBOARD_RESTORE_DELAY));
-            }
+            g.active_paste_original = Some((known.clone(), gen, now + CLIPBOARD_RESTORE_DELAY));
             g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-            return Some((known, gen, g.active_paste_batch_id, true));
+            return Some((known, gen, g.active_paste_batch_id, prev_snap));
         }
         g.pending_internal_reply = None;
         g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_add(1);
@@ -212,6 +243,8 @@ fn fetch_or_reuse_batch_snapshot(
     {
         if let Ok(mut g) = mu.lock() {
             g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
+            g.active_paste_original = prev_snap.0;
+            g.active_paste_batch_id = prev_snap.1;
         }
         return None;
     }
@@ -236,7 +269,7 @@ fn fetch_or_reuse_batch_snapshot(
     let gen = g.generation;
     g.active_paste_original = Some((text.clone(), gen, Instant::now() + CLIPBOARD_RESTORE_DELAY));
     g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-    Some((Some(text), gen, g.active_paste_batch_id, true))
+    Some((text, gen, g.active_paste_batch_id, prev_snap))
 }
 
 fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
@@ -247,43 +280,57 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
     let Some((writer, clip_sync, adb)) = entry else {
         return ERR_NOT_FOUND;
     };
-    let (prior, gen_before_paste, batch_id, created_new) = if is_direct_inject_text_safe(text) {
-        (None, None, 0, false)
+    let (prior, gen_before_paste, batch_id, prev_snap) = if is_direct_inject_text_safe(text) {
+        (None, None, 0, (None, 0))
     } else {
         match fetch_or_reuse_batch_snapshot(&writer, &clip_sync, CLIPBOARD_FETCH_TIMEOUT) {
-            Some((p, gen, bid, created)) => (p, Some(gen), bid, created),
+            Some((p, gen, bid, prev)) => (Some(p), Some(gen), bid, prev),
             None => {
                 emit_status(
                     session_id,
                     AMIRROR_STATUS_TEARDOWN_ERROR,
                     ERR_IO,
-                    "Cannot safely paste Unicode text: failed to snapshot existing device clipboard",
+                    "Cannot safely paste Unicode text: existing device clipboard is unknown",
                 );
                 return ERR_IO;
             }
         }
     };
-    let clear_batch = |clear_any: bool| {
-        if clear_any {
-            if let Ok(mut g) = clip_sync.0.lock() {
-                if g.active_paste_batch_id == batch_id {
-                    g.active_paste_original = None;
-                }
+    let rollback_batch = || {
+        if let Ok(mut g) = clip_sync.0.lock() {
+            if g.active_paste_batch_id == batch_id {
+                g.active_paste_original = prev_snap.0.clone();
+                g.active_paste_batch_id = prev_snap.1;
             }
         }
     };
     let seq = NEXT_CLIP_SEQ.fetch_add(2, Ordering::Relaxed);
     let Ok((primary, restore)) = encode_text_commit_frames(text, seq, prior.as_deref()) else {
-        clear_batch(created_new);
+        if gen_before_paste.is_some() {
+            rollback_batch();
+        }
         return ERR_INVALID_ARG;
     };
-    // Clear TTL slot immediately on equal text (restore == None) or rejected new commit.
-    clear_batch(restore.is_none());
     if writer.try_send(primary).is_err() {
-        clear_batch(created_new);
+        if gen_before_paste.is_some() {
+            rollback_batch();
+        }
         return ERR_RESOURCE_EXHAUSTED;
     }
+    if restore.is_none() && gen_before_paste.is_some() {
+        if let Ok(mut g) = clip_sync.0.lock() {
+            if g.active_paste_batch_id == batch_id {
+                g.active_paste_original = None;
+                g.pending_restore = None;
+            }
+        }
+    }
     if let (Some(restore_frame), Some(gen)) = (restore, gen_before_paste) {
+        if let Ok(mut g) = clip_sync.0.lock() {
+            if g.active_paste_batch_id == batch_id && g.generation == gen {
+                g.pending_restore = Some((gen, batch_id, restore_frame.clone()));
+            }
+        }
         let clip_c = Arc::clone(&clip_sync);
         let _rt_guard = adb.runtime().enter();
         adb.runtime().spawn(async move {
@@ -629,15 +676,25 @@ pub extern "C" fn amirror_session_get_clipboard(session_id: u64, copy_key: u8) -
         let Some((writer, clip_sync)) = entry else {
             return ERR_NOT_FOUND;
         };
-        if let Ok(mut g) = clip_sync.0.lock() {
-            g.explicit_get_pending = g.explicit_get_pending.saturating_add(1);
-        }
+        let track_explicit = if let Ok(mut g) = clip_sync.0.lock() {
+            // scrcpy 5.0.1 ignores GET_CLIPBOARD(COPY_KEY_NONE) when clipboard_autosync is enabled.
+            if !(g.clipboard_autosync && copy_key == COPY_KEY_NONE) {
+                g.explicit_get_pending = g.explicit_get_pending.saturating_add(1);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let frame = encode_get_clipboard(copy_key).to_vec();
         if writer.try_send(frame).is_ok() {
             OK
         } else {
-            if let Ok(mut g) = clip_sync.0.lock() {
-                g.explicit_get_pending = g.explicit_get_pending.saturating_sub(1);
+            if track_explicit {
+                if let Ok(mut g) = clip_sync.0.lock() {
+                    g.explicit_get_pending = g.explicit_get_pending.saturating_sub(1);
+                }
             }
             ERR_RESOURCE_EXHAUSTED
         }
@@ -735,28 +792,36 @@ mod tests {
         let (txt_1, gen_1, bid_1, _) =
             fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
                 .expect("fresh A");
-        let (txt_2, gen_2, bid_2, _) =
+        std::thread::sleep(Duration::from_millis(100));
+        let (txt_2, gen_2, bid_2, prev_2) =
             fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-                .expect("reused A");
-        assert_eq!(txt_1.as_deref(), Some("orig-A"));
-        assert_eq!(txt_2.as_deref(), Some("orig-A"));
+                .expect("reused A extended TTL");
+        std::thread::sleep(Duration::from_millis(100));
+        let (txt_3, gen_3_chain, bid_3_chain, _) =
+            fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
+                .expect("chained 0/100/200ms burst MUST preserve orig-A");
+        assert_eq!(txt_1, "orig-A");
+        assert_eq!(txt_2, "orig-A");
+        assert_eq!(txt_3, "orig-A");
         assert_eq!(gen_1, gen_2);
-        assert!(bid_2 > bid_1);
+        assert_eq!(gen_2, gen_3_chain);
+        assert!(bid_2 > bid_1 && bid_3_chain > bid_2);
+        assert!(prev_2.1 == bid_1);
         assert!(!should_execute_batch_restore(&sync2, gen_1, bid_1));
-        assert!(should_execute_batch_restore(&sync2, gen_2, bid_2));
+        assert!(should_execute_batch_restore(&sync2, gen_3_chain, bid_3_chain));
 
-        // Autosync mode NEVER sends GET_CLIPBOARD(COPY_KEY_NONE) (scrcpy 5.0.1 ignores it).
+        // Autosync mode NEVER sends GET_CLIPBOARD(COPY_KEY_NONE) and refuses paste when unknown.
         let auto_sync: ClipboardSync =
             Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));
-        let (auto_none, _, _, _) =
-            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
-                .expect("autosync commits immediately even with None");
-        assert!(auto_none.is_none());
+        assert!(
+            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40)).is_none(),
+            "autosync with unknown clipboard MUST fail closed (ERR_IO)"
+        );
         assert!(handle_incoming_clipboard(&auto_sync, "live-auto"));
         let (auto_some, _, _, _) =
             fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
                 .expect("autosync reuses last_known_clipboard");
-        assert_eq!(auto_some.as_deref(), Some("live-auto"));
+        assert_eq!(auto_some, "live-auto");
 
         // External clipboard change B emits status and cancels pending restore.
         let sync_reply2 = Arc::clone(&sync2);
