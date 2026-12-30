@@ -2,7 +2,8 @@ import Foundation
 
 /// Transitional Phase 3 surface retained until `UniversalClipboardHub` completes cutover
 /// to `amirror-clipboard`. The legacy `ScrcpyClipboardCodec` and Perl `send-text.pl` runner
-/// were retired in Phase 2 in favor of `amirror-scrcpy`'s in-process control socket.
+/// were retired in Phase 2 in favor of `amirror-scrcpy`'s in-process control socket and the
+/// standalone `send_clipboard_text` op in `amirror-ffi`.
 enum PhoneClipboard {
     static let maxBytes = 262_130
 

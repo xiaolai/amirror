@@ -416,58 +416,72 @@ SCENARIOS: list[tuple[str, int, tuple[int, ...], int]] = [
 ]
 
 
-def run_distinguishing_traces() -> list[str]:
+def run_distinguishing_traces(eval_batch=None) -> list[str]:
     errors: list[str] = []
+    if eval_batch is None:
+        def eval_batch(queries: list[tuple[int, tuple[int, ...]]]) -> list[int]:
+            return [DISPATCH[tag](*inp) for tag, inp in queries]
 
-    if not (
-        ref_scrcpy_device_msg_status(262135, 0, 262130) == 1
-        and ref_scrcpy_device_msg_consumed(262135, 0, 262130) == 262135
-        and ref_scrcpy_device_msg_status(262136, 0, 262131) == 4
-        and ref_scrcpy_device_msg_consumed(262136, 0, 262131) == 0
-        and ref_scrcpy_device_msg_status(128, 7, 10) == 5
-        and ref_scrcpy_device_msg_action(5) == 2
-    ):
+    trace_queries: list[tuple[int, tuple[int, ...]]] = [
+        # trace 1
+        (1, (262135, 0, 262130)),
+        (2, (262135, 0, 262130)),
+        (1, (262136, 0, 262131)),
+        (2, (262136, 0, 262131)),
+        (1, (128, 7, 10)),
+        (3, (5,)),
+        # trace 2
+        (10, (1, 4)),
+        (7, (2, 1, 4)),
+        (9, (0, 1, 3)),
+        (4, (0, 1, 3)),
+        (5, (1, 3)),
+        (9, (1, 2, 3)),
+        # trace 3
+        (11, (0,)), (11, (1,)), (11, (2,)), (11, (3,)), (11, (4,)), (11, (5,)),
+        (12, (2, 2)),
+        (13, (600, 0)),
+        # trace 4
+        (15, (12, BIT63, 2400)),
+        (15, (100, BIT62, 64)),
+        (15, (100, BIT61, 64)),
+        (15, (100, 12345, 64)),
+        (15, (5_000_000, BIT61, 4_000_001)),
+        (16, (0, 0, 1)),
+        (16, (4, 0, 1)),
+        # trace 5
+        (20, (8192, 1, 1, 1, 1, 1, 0)),
+        (20, (8192, 1, 1, 0, 0, 1, 0)),
+        (20, (8192, 1, 1, 1, 1, 0, 0)),
+    ]
+    try:
+        vals = eval_batch(trace_queries)
+    except Exception as exc:
+        return [f"trace1..5 execution error: {exc}"] * 5
+    if len(vals) != len(trace_queries):
+        return [f"trace count mismatch: expected {len(trace_queries)}, got {len(vals)}"] * 5
+
+    if vals[0:6] != [1, 262135, 4, 0, 5, 2]:
         errors.append("trace1 failed: device msg fail-closed")
-
-    mode, cached, held, cmd = 0, 1, 2, 1
-    if ref_kb_key_emit(cmd, 4) != 3 or ref_kb_next_held_keys(held, cmd, 4) != 2:
-        errors.append("trace2 stepA failed")
-    sched = ref_kb_schedule_uhid_reconnect(mode, cached, 3)
-    mode = ref_kb_next_mode(mode, cached, 3)
-    cached = ref_kb_next_cached_uhid(cached, 3)
-    if not (sched == 1 and mode == 1 and cached == 2 and ref_kb_schedule_uhid_reconnect(mode, cached, 3) == 0):
-        errors.append("trace2 stepB failed")
-
-    if [ref_reconnect_backoff_secs(a) for a in (0, 1, 2, 3, 4, 5)] != [1, 2, 4, 8, 15, 15]:
-        errors.append("trace3 stepA failed")
-    if ref_reconnect_next_attempts(2, 2) != 2 or ref_reconnect_decision(600, 0) != 0:
-        errors.append("trace3 stepB failed")
-
-    if not (
-        ref_scrcpy_v5_video_hdr_classify(12, BIT63, 2400) == 1
-        and ref_scrcpy_v5_video_hdr_classify(100, BIT62, 64) == 2
-        and ref_scrcpy_v5_video_hdr_classify(100, BIT61, 64) == 3
-        and ref_scrcpy_v5_video_hdr_classify(100, 12345, 64) == 4
-        and ref_scrcpy_v5_video_hdr_classify(5_000_000, BIT61, 4_000_001) == 5
-        and ref_first_frame_watchdog(0, 0, 1) == 2
-        and ref_first_frame_watchdog(4, 0, 1) == 3
-    ):
+    if vals[6:12] != [3, 2, 1, 1, 2, 0]:
+        errors.append("trace2 failed: uhid fallback hygiene")
+    if vals[12:20] != [1, 2, 4, 8, 15, 15, 2, 0]:
+        errors.append("trace3 failed: reconnect backoff/deadline")
+    if vals[20:27] != [1, 2, 3, 4, 5, 2, 3]:
         errors.append("trace4 failed: scrcpy v5 video hdr / watchdog")
-
-    if not (
-        ref_mp4_classify_recording(8192, 1, 1, 1, 1, 1, 0) == 2  # EOF right after moof -> PARTIAL_RECOVERABLE!
-        and ref_mp4_classify_recording(8192, 1, 1, 0, 0, 1, 0) == 3  # moof only -> CORRUPT
-        and ref_mp4_classify_recording(8192, 1, 1, 1, 1, 0, 0) == 1  # finalized -> COMPLETE
-    ):
+    if vals[27:30] != [2, 3, 1]:
         errors.append("trace5 failed: pending_moof EOF classification")
-
     return errors
 
 
-def run_binary(binary: Path) -> list[int]:
-    payload = "\n".join(f"{tag} " + " ".join(str(x) for x in inp) for _, tag, inp, _ in SCENARIOS) + "\n"
+def run_queries_binary(binary: Path, queries: list[tuple[int, tuple[int, ...]]]) -> list[int]:
+    payload = "\n".join(f"{tag} " + " ".join(str(x) for x in inp) for tag, inp in queries) + "\n"
     proc = subprocess.run([str(binary)], input=payload, capture_output=True, text=True, check=True, timeout=60)
     return [int(ln.strip()) for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def run_binary(binary: Path) -> list[int]:
+    return run_queries_binary(binary, [(tag, inp) for _, tag, inp, _ in SCENARIOS])
 
 
 def main() -> int:
@@ -478,15 +492,24 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    trace_errors = run_distinguishing_traces()
+    if args.binary:
+        trace_errors = run_distinguishing_traces(lambda qs: run_queries_binary(args.binary, qs))
+    else:
+        trace_errors = run_distinguishing_traces()
     failures = [{"scenario": "trace", "error": e} for e in trace_errors]
     passed = 0
 
     if args.binary:
-        got = run_binary(args.binary)
-        if len(got) != len(SCENARIOS):
+        try:
+            got = run_binary(args.binary)
+        except Exception as exc:
+            got = []
+            failures.append({"scenario": "binary_exec", "error": str(exc)})
+        if not got and not failures:
+            failures.append({"scenario": "count_mismatch", "expected": len(SCENARIOS), "got": 0})
+        elif got and len(got) != len(SCENARIOS):
             failures.append({"scenario": "count_mismatch", "expected": len(SCENARIOS), "got": len(got)})
-        else:
+        elif got:
             for (name, tag, inp, exp), actual in zip(SCENARIOS, got):
                 if actual == exp:
                     passed += 1

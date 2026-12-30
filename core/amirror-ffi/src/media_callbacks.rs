@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AmirrorVideoPacket {
     pub session_id: u64,
@@ -414,6 +415,28 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
     use std::time::Duration;
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn video_packet_c_abi_layout_matches_header() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(AmirrorVideoPacket, session_id), 0);
+        assert_eq!(offset_of!(AmirrorVideoPacket, pts_us), 8);
+        assert_eq!(offset_of!(AmirrorVideoPacket, frame_seq), 16);
+        assert_eq!(offset_of!(AmirrorVideoPacket, width), 24);
+        assert_eq!(offset_of!(AmirrorVideoPacket, height), 28);
+        assert_eq!(offset_of!(AmirrorVideoPacket, crop_left), 32);
+        assert_eq!(offset_of!(AmirrorVideoPacket, crop_top), 36);
+        assert_eq!(offset_of!(AmirrorVideoPacket, crop_right), 40);
+        assert_eq!(offset_of!(AmirrorVideoPacket, crop_bottom), 44);
+        assert_eq!(offset_of!(AmirrorVideoPacket, codec), 48);
+        assert_eq!(offset_of!(AmirrorVideoPacket, flags), 49);
+        assert_eq!(offset_of!(AmirrorVideoPacket, color_matrix), 50);
+        assert_eq!(offset_of!(AmirrorVideoPacket, color_range), 51);
+        assert_eq!(offset_of!(AmirrorVideoPacket, data), 56);
+        assert_eq!(offset_of!(AmirrorVideoPacket, len), 64);
+        assert_eq!(size_of::<AmirrorVideoPacket>(), 72);
+    }
 
     #[test]
     fn callback_drain_waits_for_in_flight_and_allows_reentrant_unregister() {

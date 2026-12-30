@@ -92,21 +92,35 @@ pub struct VideoFrameMeta {
     pub color_space: ColorSpaceTag,
 }
 
+#[derive(Clone, Debug)]
+enum ControlCmd {
+    Frame(Vec<u8>),
+    Batch(Vec<Vec<u8>>),
+}
+
 /// Single-writer handle owning the send side of the `scrcpy` control socket.
 #[derive(Clone)]
 pub struct ControlWriterHandle {
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::Sender<ControlCmd>,
     shutdown_tx: Arc<tokio::sync::Mutex<Option<oneshot::Sender<()>>>>,
     killer: Arc<Mutex<Option<std::net::TcpStream>>>,
 }
 
 impl ControlWriterHandle {
     pub fn spawn(writer: OwnedWriteHalf) -> Self {
-        Self::spawn_with_killer(writer, None)
+        Self::spawn_with_killer_and_cap(writer, None, 256)
     }
 
-    fn spawn_with_killer(mut writer: OwnedWriteHalf, killer: Option<std::net::TcpStream>) -> Self {
-        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
+    fn spawn_with_killer(writer: OwnedWriteHalf, killer: Option<std::net::TcpStream>) -> Self {
+        Self::spawn_with_killer_and_cap(writer, killer, 256)
+    }
+
+    fn spawn_with_killer_and_cap(
+        mut writer: OwnedWriteHalf,
+        killer: Option<std::net::TcpStream>,
+        cap: usize,
+    ) -> Self {
+        let (tx, mut rx) = mpsc::channel::<ControlCmd>(cap);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let killer_arc = Arc::new(Mutex::new(killer));
         let killer_for_task = Arc::clone(&killer_arc);
@@ -118,14 +132,21 @@ impl ControlWriterHandle {
                     _ = &mut shutdown_rx => break,
                     m = rx.recv() => m,
                 };
-                let Some(bytes) = maybe_msg else {
+                let Some(cmd) = maybe_msg else {
                     break;
                 };
                 let write_res = tokio::select! {
                     biased;
                     _ = &mut shutdown_rx => break,
                     res = async {
-                        writer.write_all(&bytes).await?;
+                        match cmd {
+                            ControlCmd::Frame(bytes) => writer.write_all(&bytes).await?,
+                            ControlCmd::Batch(frames) => {
+                                for bytes in frames {
+                                    writer.write_all(&bytes).await?;
+                                }
+                            }
+                        }
                         writer.flush().await
                     } => res,
                 };
@@ -149,12 +170,23 @@ impl ControlWriterHandle {
     }
 
     pub async fn send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
-        self.tx.send(bytes).await.map_err(|_| "control channel closed")
+        self.tx
+            .send(ControlCmd::Frame(bytes))
+            .await
+            .map_err(|_| "control channel closed")
     }
 
     pub fn try_send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
         self.tx
-            .try_send(bytes)
+            .try_send(ControlCmd::Frame(bytes))
+            .map_err(|_| "control channel full or closed")
+    }
+
+    /// Atomically reserves a single channel slot for an ordered multi-frame control batch
+    /// (e.g. navigation `ACTION_DOWN` + `ACTION_UP`), so `DOWN` can never enqueue without `UP`.
+    pub fn try_send_batch(&self, frames: Vec<Vec<u8>>) -> Result<(), &'static str> {
+        self.tx
+            .try_send(ControlCmd::Batch(frames))
             .map_err(|_| "control channel full or closed")
     }
 
@@ -196,7 +228,7 @@ impl ControlWriterHandle {
                 if !restore_delay.is_zero() {
                     tokio::time::sleep(restore_delay).await;
                 }
-                let _ = tx.send(restore_frame).await;
+                let _ = tx.send(ControlCmd::Frame(restore_frame)).await;
             });
         }
         Ok(())
@@ -430,11 +462,14 @@ impl<W: Write> RecordingSink<W> {
         if let Some((prev_data, prev_pts, prev_sync)) =
             self.pending_sample.replace((annexb.to_vec(), pts_us, keyframe))
         {
-            let duration_ticks = if pts_us > prev_pts {
-                let delta_us = pts_us - prev_pts;
-                (delta_us.saturating_mul(90_000) / 1_000_000).clamp(1, 90_000 * 5) as u32
+            // Cumulative 90 kHz tick subtraction eliminates per-frame truncation drift (e.g. 0.8s/hr at 60fps).
+            let prev_tick = ((prev_pts as u128) * 90_000) / 1_000_000;
+            let curr_tick = ((pts_us as u128) * 90_000) / 1_000_000;
+            let duration_ticks = if curr_tick > prev_tick {
+                let delta = curr_tick - prev_tick;
+                delta.min(u32::MAX as u128) as u32
             } else {
-                self.last_duration
+                self.last_duration.max(1)
             };
             self.last_duration = duration_ticks;
             self.commit_sample(&prev_data, duration_ticks, prev_sync)?;
@@ -504,6 +539,42 @@ where
     run_video_reader_with_watchdog(session_id, reader, decoded, None, on_packet).await
 }
 
+/// Reads `buf[filled..]` up to `buf.len()`, preserving any already-received bytes across
+/// first-frame watchdog deadline checks so cancelling a timeout wait never corrupts framing.
+async fn read_exact_with_deadline<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut [u8],
+    deadline: Option<tokio::time::Instant>,
+    decoded_frames: &AtomicU64,
+    packets_received: u64,
+) -> Result<(), VideoReaderExit> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let step = match (deadline, decoded_frames.load(Ordering::Acquire)) {
+            (Some(dl), 0) => {
+                match tokio::time::timeout_at(dl, reader.read(&mut buf[filled..])).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let live_decoded = decoded_frames.load(Ordering::Acquire);
+                        match first_frame_watchdog(packets_received, live_decoded, 1) {
+                            WATCHDOG_NO_DATA => return Err(VideoReaderExit::NoData),
+                            WATCHDOG_UNDECODABLE => return Err(VideoReaderExit::Undecodable),
+                            _ => continue,
+                        }
+                    }
+                }
+            }
+            _ => reader.read(&mut buf[filled..]).await,
+        };
+        match step {
+            Ok(0) => return Err(VideoReaderExit::Eof),
+            Ok(n) => filled += n,
+            Err(e) => return Err(VideoReaderExit::IoError(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
 /// Reads the `scrcpy-server` 5.0.1 video stream with an active first-frame watchdog
 /// distinguishing `VideoReaderExit::NoData` (0 packets) vs `VideoReaderExit::Undecodable`
 /// (>0 packets received, 0 decoded frames before timeout). Always reads live `decoded_frames`.
@@ -521,20 +592,13 @@ where
     let deadline = first_frame_timeout.map(|d| tokio::time::Instant::now() + d);
 
     let mut codec_buf = [0u8; 4];
-    let codec_read = match deadline {
-        Some(dl) => match tokio::time::timeout_at(dl, reader.read_exact(&mut codec_buf)).await {
-            Ok(r) => r,
-            Err(_) => {
-                return match first_frame_watchdog(0, decoded_frames.load(Ordering::Acquire), 1) {
-                    WATCHDOG_UNDECODABLE => VideoReaderExit::Undecodable,
-                    _ => VideoReaderExit::NoData,
-                };
-            }
-        },
-        None => reader.read_exact(&mut codec_buf).await,
-    };
-    if let Err(e) = codec_read {
-        return VideoReaderExit::IoError(e.to_string());
+    if let Err(exit) =
+        read_exact_with_deadline(&mut reader, &mut codec_buf, deadline, &decoded_frames, 0).await
+    {
+        return match exit {
+            VideoReaderExit::Eof => VideoReaderExit::IoError("unexpected eof".to_string()),
+            other => other,
+        };
     }
     let codec_id = u32::from_be_bytes(codec_buf);
     let codec = match codec_id {
@@ -554,24 +618,16 @@ where
     let mut packets_received = 0u64;
 
     loop {
-        let hdr_res = match (deadline, decoded_frames.load(Ordering::Acquire)) {
-            (Some(dl), 0) => match tokio::time::timeout_at(dl, reader.read_exact(&mut hdr)).await {
-                Ok(r) => r,
-                Err(_) => {
-                    let live_decoded = decoded_frames.load(Ordering::Acquire);
-                    return match first_frame_watchdog(packets_received, live_decoded, 1) {
-                        WATCHDOG_NO_DATA => VideoReaderExit::NoData,
-                        WATCHDOG_UNDECODABLE => VideoReaderExit::Undecodable,
-                        _ => continue,
-                    };
-                }
-            },
-            _ => reader.read_exact(&mut hdr).await,
-        };
-        match hdr_res {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return VideoReaderExit::Eof,
-            Err(e) => return VideoReaderExit::IoError(e.to_string()),
+        if let Err(exit) = read_exact_with_deadline(
+            &mut reader,
+            &mut hdr,
+            deadline,
+            &decoded_frames,
+            packets_received,
+        )
+        .await
+        {
+            return exit;
         }
         match parse_scrcpy_v5_video_header(hdr) {
             ScrcpyV5VideoHeader::SessionMeta {
@@ -595,31 +651,16 @@ where
                     return VideoReaderExit::InvalidPacketSize(size);
                 }
                 payload.resize(size as usize, 0);
-                let body_res = match (deadline, decoded_frames.load(Ordering::Acquire)) {
-                    (Some(dl), 0) => {
-                        match tokio::time::timeout_at(dl, reader.read_exact(&mut payload)).await {
-                            Ok(r) => r,
-                            Err(_) => {
-                                let live_decoded = decoded_frames.load(Ordering::Acquire);
-                                match first_frame_watchdog(packets_received, live_decoded, 1) {
-                                    WATCHDOG_NO_DATA => return VideoReaderExit::NoData,
-                                    WATCHDOG_UNDECODABLE => return VideoReaderExit::Undecodable,
-                                    _ => {
-                                        // Frame finished decoding right at deadline; finish reading body without timeout.
-                                        reader.read_exact(&mut payload).await
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => reader.read_exact(&mut payload).await,
-                };
-                if let Err(e) = body_res {
-                    return if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                        VideoReaderExit::Eof
-                    } else {
-                        VideoReaderExit::IoError(e.to_string())
-                    };
+                if let Err(exit) = read_exact_with_deadline(
+                    &mut reader,
+                    &mut payload,
+                    deadline,
+                    &decoded_frames,
+                    packets_received,
+                )
+                .await
+                {
+                    return exit;
                 }
                 packets_received = packets_received.saturating_add(1);
                 if config {
@@ -862,5 +903,109 @@ mod tests {
         assert_eq!(d0, 90_000, "sample 0 MUST get 1.0s duration (90_000 ticks), not 16.7ms");
         assert_eq!(d1, 1_500, "sample 1 MUST get 16.7ms duration (1_500 ticks)");
         assert_eq!(d2, 1_500, "trailing sample inherits last valid duration");
+    }
+
+    #[test]
+    fn recording_sink_cumulative_90khz_ticks_zero_one_hour_drift() {
+        let mut buf = Vec::new();
+        {
+            let mut sink = RecordingSink::new(StreamCodec::H264, 1280, 720, 60, &mut buf);
+            let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+            sink.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+            // 216,000 frames at exact 60fps over 3600s (1 hour) -> exact 324,000,000 ticks at 90kHz.
+            // (Per-delta truncation would lose ~0.8s!)
+            for i in 0..=216_000u64 {
+                let pts_us = (i * 1_000_000) / 60;
+                sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x65, 0x88], pts_us, false, i == 0)
+                    .expect("push");
+            }
+            // Test >5s gap isn't silently clamped (10.0s = 900_000 ticks).
+            let after_10s = 3_600_000_000u64 + 10_000_000u64;
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x02], after_10s, false, false)
+                .expect("10s gap");
+            sink.finish().expect("finish");
+        }
+        // Sum all durations in trun across all samples except the trailing synthetic duplicate.
+        let trun_pos = buf.windows(4).position(|w| w == b"trun").expect("trun");
+        let count = u32::from_be_bytes(buf[trun_pos + 8..trun_pos + 12].try_into().unwrap()) as usize;
+        assert_eq!(count, 216_002);
+        let mut total_one_hour_ticks = 0u64;
+        for i in 0..216_000usize {
+            let off = trun_pos + 16 + i * 12;
+            total_one_hour_ticks += u32::from_be_bytes(buf[off..off + 4].try_into().unwrap()) as u64;
+        }
+        assert_eq!(total_one_hour_ticks, 324_000_000, "zero 1-hour drift at 90 kHz");
+        let gap_off = trun_pos + 16 + 216_000 * 12;
+        let gap_ticks = u32::from_be_bytes(buf[gap_off..gap_off + 4].try_into().unwrap());
+        assert_eq!(gap_ticks, 900_000, "10s gap must NOT be silently clamped to 5s");
+    }
+
+    #[tokio::test]
+    async fn nav_pair_batch_atomic_under_backpressure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut got = Vec::new();
+            let _ = sock.read_to_end(&mut got).await;
+            got
+        });
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let (_, w) = client.into_split();
+        // Capacity = 1 slot: batch of [DOWN, UP] fits atomically in 1 slot, and second batch is
+        // rejected completely before either frame enters the channel!
+        let handle = ControlWriterHandle::spawn_with_killer_and_cap(w, None, 1);
+        let down = vec![0u8, 0, 0, 0, 3];
+        let up = vec![0u8, 1, 0, 0, 3];
+        assert!(handle.try_send_batch(vec![down.clone(), up.clone()]).is_ok());
+        // Channel has 0 free slots right now (or writer already drained); verify we never get half a pair.
+        let mut received_ok = 1usize;
+        for _ in 0..8 {
+            if handle.try_send_batch(vec![down.clone(), up.clone()]).is_ok() {
+                received_ok += 1;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.shutdown().await;
+        let got = server.await.expect("server");
+        assert_eq!(got.len(), received_ok * 10, "every accepted nav pair must emit both DOWN and UP");
+    }
+
+    #[tokio::test]
+    async fn watchdog_partial_read_preserves_bytes_across_deadline() {
+        let (r, mut w) = tokio::io::duplex(256);
+        let decoded = Arc::new(AtomicU64::new(0));
+        let dec_clone = Arc::clone(&decoded);
+        let writer = tokio::spawn(async move {
+            // Send codec header split across deadline boundary while decoded flips 0 -> 1 before
+            // the 30ms deadline fires (so timeout handler sees decoded==1 and preserves filled=2!).
+            w.write_all(&CODEC_ID_H264.to_be_bytes()[..2]).await.expect("part1");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            dec_clone.store(1, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            w.write_all(&CODEC_ID_H264.to_be_bytes()[2..]).await.expect("part2");
+            let cfg = [0u8, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F];
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
+            pkt.extend_from_slice(&(cfg.len() as u32).to_be_bytes());
+            pkt.extend_from_slice(&cfg);
+            w.write_all(&pkt[..5]).await.expect("hdr part1");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            w.write_all(&pkt[5..]).await.expect("hdr part2");
+            drop(w);
+        });
+        let mut seen = Vec::new();
+        let ex = run_video_reader_with_watchdog(
+            77,
+            r,
+            decoded,
+            Some(Duration::from_millis(30)),
+            |meta, data| seen.push((meta, data.to_vec())),
+        )
+        .await;
+        writer.await.expect("writer");
+        assert_eq!(ex, VideoReaderExit::Eof);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, vec![0u8, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F]);
     }
 }

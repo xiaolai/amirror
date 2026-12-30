@@ -54,6 +54,7 @@ pub struct ServerLaunchConfig {
     pub max_size: u32,
     pub max_fps: u32,
     pub video_bit_rate: u32,
+    pub video_enabled: bool,
     pub audio_enabled: bool,
     pub control_enabled: bool,
     pub clipboard_autosync: bool,
@@ -75,6 +76,7 @@ impl ServerLaunchConfig {
             max_size: 1920,
             max_fps: 60,
             video_bit_rate: 8_000_000,
+            video_enabled: true,
             audio_enabled: true,
             control_enabled: true,
             clipboard_autosync: false,
@@ -145,7 +147,7 @@ impl ServerLaunchConfig {
             PINNED_SCRCPY_SERVER_VERSION.to_string(),
             format!("scid={}", self.scid_hex()),
             "log_level=info".to_string(),
-            "video=true".to_string(),
+            format!("video={}", self.video_enabled),
             format!("video_codec={}", self.video_codec.as_str()),
             format!("video_bit_rate={}", self.video_bit_rate),
             format!("max_size={}", self.max_size),
@@ -442,7 +444,25 @@ pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
                     return Some(*id);
                 }
             }
-            PhonePosture::Unfolded | PhonePosture::HalfOpen => {
+            PhonePosture::Unfolded => {
+                if let Some((id, _, _)) = base_panels
+                    .iter()
+                    .find(|(_, uid, _)| uid_is_cli.get(uid) == Some(&false))
+                {
+                    return Some(*id);
+                }
+            }
+            PhonePosture::HalfOpen => {
+                // In tent / half-open posture, prefer the unique awake/ON panel (e.g., cover screen 7)
+                // before falling back to the inner non-CLI panel.
+                let on_panels: Vec<u32> = base_panels
+                    .iter()
+                    .filter(|(_, _, is_on)| *is_on)
+                    .map(|(id, _, _)| *id)
+                    .collect();
+                if on_panels.len() == 1 {
+                    return Some(on_panels[0]);
+                }
                 if let Some((id, _, _)) = base_panels
                     .iter()
                     .find(|(_, uid, _)| uid_is_cli.get(uid) == Some(&false))
@@ -599,6 +619,9 @@ mod tests {
         assert_eq!(parse_active_builtin_display(panels), None);
         let lit_cover = panels.replace("displayId 7, state OFF", "displayId 7, state ON");
         assert_eq!(parse_active_builtin_display(&lit_cover), Some(7));
+        let half_open = "\nCommitted state: DeviceState{identifier=12, name='HALF_OPENED_QVD'}";
+        assert_eq!(parse_active_builtin_display(&format!("{lit_cover}{half_open}")), Some(7));
+        assert_eq!(parse_active_builtin_display(&format!("{panels}{half_open}")), Some(0));
 
         // Matches tests/macos/FoldScaleSmoke.swift:12-14
         let fold_scale = r#"

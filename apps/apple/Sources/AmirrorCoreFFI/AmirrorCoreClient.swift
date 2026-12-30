@@ -99,7 +99,27 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let status: Int32?
         public let stdout: Data
         public let stderr: Data
+        public let stdoutTruncated: Bool
+        public let stderrTruncated: Bool
         public let error: String?
+
+        public init(
+            ok: Bool,
+            status: Int32?,
+            stdout: Data,
+            stderr: Data,
+            stdoutTruncated: Bool = false,
+            stderrTruncated: Bool = false,
+            error: String? = nil
+        ) {
+            self.ok = ok
+            self.status = status
+            self.stdout = stdout
+            self.stderr = stderr
+            self.stdoutTruncated = stdoutTruncated
+            self.stderrTruncated = stderrTruncated
+            self.error = error
+        }
     }
 
     private typealias AbiVersionFn = @convention(c) () -> UInt32
@@ -418,8 +438,18 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         let stderrB64 = obj["stderr_b64"] as? String ?? ""
         let stdout = Data(base64Encoded: stdoutB64) ?? Data()
         let stderr = Data(base64Encoded: stderrB64) ?? Data()
+        let stdoutTruncated = obj["stdout_truncated"] as? Bool ?? false
+        let stderrTruncated = obj["stderr_truncated"] as? Bool ?? false
         let err = obj["error"] as? String
-        return AdbExecResult(ok: ok, status: status, stdout: stdout, stderr: stderr, error: err)
+        return AdbExecResult(
+            ok: ok,
+            status: status,
+            stdout: stdout,
+            stderr: stderr,
+            stdoutTruncated: stdoutTruncated,
+            stderrTruncated: stderrTruncated,
+            error: err
+        )
     }
 
     public nonisolated static func staticAudioPull(

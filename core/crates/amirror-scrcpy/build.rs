@@ -53,12 +53,9 @@ fn main() {
         push_unique_dir(&mut dirs, Path::new(fallback).to_path_buf());
     }
 
-    for dir in &dirs {
-        println!("cargo:rustc-link-search=native={}", dir.display());
-    }
-
     if target_os == "macos" {
-        // Strictly require a matching static libopus.a on macOS; NEVER link unbundled Homebrew libopus.dylib.
+        // Emit ONLY the single arch-verified directory containing matching static libopus.a;
+        // never emit unverified Homebrew search dirs (prevents accidentally linking libopus.dylib).
         if let Some(static_dir) = dirs.iter().find(|d| {
             let archive = d.join("libopus.a");
             archive.is_file() && static_archive_matches_arch(&archive, &target_arch)
@@ -74,5 +71,8 @@ fn main() {
         );
     }
 
+    for dir in &dirs {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+    }
     println!("cargo:rustc-link-lib=opus");
 }

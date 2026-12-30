@@ -27,7 +27,7 @@
 | `elapsed_secs >= 600` (without `FIRST_DECODED_FRAME`) | `STOP_DEADLINE_EXCEEDED (0)` | Reconnect loop stops cleanly at 600s |
 | `FIRST_DECODED_FRAME (1)` (even at `>= 600s`) | `CONNECTED_RESET (2)`, `attempts = 0` | Resets backoff state cleanly once real frames decode |
 | VUI `matrix_coeffs` explicit `1` / `5\|6` / `9\|10` | `BT709` / `BT601` / `BT2020`, preserving `full_range` (`0` or `1`) | Overrides height heuristic; `0\|2\|other` selects `BT709` at `height >= 720` else `BT601` |
-| Video 12B hdr `pkt_size == 0` or `pkt_size > 4_000_000` | `INVALID_SIZE (4)` | Rejects zero-length spin packets and oversized headers before reading payload |
+| Video 12B hdr `pkt_size == 0` or `pkt_size > 4_000_000` | `INVALID_SIZE (5)` | Rejects zero-length spin packets and oversized headers before reading payload |
 | First-frame watchdog timeout with `decoded_frames == 0` | `packets_received == 0 → NO_DATA (2)`; `>0 → UNDECODABLE (3)` | Distinguishes dead server/tunnel from decoder codec mismatch |
 | MP4 `size32 == 1` with `size64 < 16`, or `size32` in `2..=7` | `INVALID_SIZE (2)`, `consumed = 0`, `header_len = 0` | Rejects malformed headers below `header_len` |
 | MP4 `size > remaining` (incl. `size64 == u64::MAX`) | `OVERFLOW_OR_TRUNCATED_BODY (3)`, `consumed = 0`, `header_len = 0` | Overflow-free bounds check (`remaining < size`, zero `offset + size` wrap) |
@@ -40,7 +40,7 @@
 | **S1: Oversized / Unknown Control Message** | `CLIPBOARD(262130)` → `CLIPBOARD(262131)` → `msg_type=7` | First dispatches (`consumed=262135`, action `1`); next two fail closed (`consumed=0`, action `2` teardown — zero `buffer.clear()`) |
 | **S2: UHID Failure & Key Hygiene** | `Cmd+C` → `CapsLock flagsChanged` → `RUNTIME_UHID_ERR` → duplicate `RUNTIME_UHID_ERR` → late `PROBE_OK` | `Cmd+C` emits `3` (held unchanged); CapsLock emits `4`; first error schedules single retry (`1`), sets `SDK` + `UNSUPPORTED` + `release_all=1`; second error & late `PROBE_OK` stay `SDK` with `sched=0` |
 | **S3: Reconnect Backoff & 600s Deadline** | `attempts=2` + `UHID_FALLBACK_RETRY` → normal `RETRY_FAILED` → `elapsed=600` → `FIRST_DECODED_FRAME` | UHID keeps `attempts=2` (`4s`); normal failure bumps to `3` (`8s`); `600s` returns `STOP_DEADLINE_EXCEEDED (0)`; decoded frame resets to `0` |
-| **S4: VUI Color + Video Watchdog** | `(matrix=5, 1080p, 0)` · `(matrix=0, 1080p, 1)` · `(matrix=9, 2160p, 0)` · `hdr(bit63/bit62/delta/>4MB)` · timeout `(0 vs 4 pkts)` | `BT601_LIMITED (0)` · `BT709_FULL (3)` · `BT2020_LIMITED (4)` · `CONFIG (1) / KEYFRAME (2) / DELTA (3) / INVALID_SIZE (4)` · `NO_DATA (2)` vs `UNDECODABLE (3)` |
+| **S4: VUI Color + Video Watchdog** | `(matrix=5, 1080p, 0)` · `(matrix=0, 1080p, 1)` · `(matrix=9, 2160p, 0)` · `hdr(bit63/bit62/bit61/delta/>4MB)` · timeout `(0 vs 4 pkts)` | `BT601_LIMITED (0)` · `BT709_FULL (3)` · `BT2020_LIMITED (4)` · `SESSION_META (1) / CONFIG (2) / KEYFRAME (3) / DELTA (4) / INVALID_SIZE (5)` · `NO_DATA (2)` vs `UNDECODABLE (3)` |
 | **S5: fMP4 Crash Recovery** | `ext(size64=12)` · `ext(u64::MAX)` · `ftyp+moov+2 frags+err` · `no ftyp+err` · `no moov` · `clean ftyp+moov+mdat` | `INVALID_SIZE (2)` · `OVERFLOW (3)` · `PARTIAL_RECOVERABLE (2)` · `CORRUPT (3)` · `CORRUPT (3)` · `COMPLETE (1)` |
 
 ## 4. Negative Controls & Planned Stage 3 Mutants

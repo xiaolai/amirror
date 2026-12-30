@@ -241,6 +241,13 @@ public enum MirrorWindowZoom {
             content = chosenContent
 
         case .zoomOut:
+            if currentContent.width <= limits.minContent.width + boundaryTolerancePoints
+                && currentContent.height <= limits.minContent.height + boundaryTolerancePoints {
+                // Already at minimum size — never enlarge on Zoom Out.
+                requested = limits.minContent.width / nativePoints.width
+                content = currentContent
+                break
+            }
             var chosenFactor = zoomOut(from: currentFactor)
             var chosenContent = contentForFactor(chosenFactor, bumpMinimum: true)
             for step in steps.reversed() where step < currentFactor - 0.005 {
@@ -262,6 +269,11 @@ public enum MirrorWindowZoom {
                || currentContent.height > limits.minContent.height + boundaryTolerancePoints {
                 chosenContent = limits.minContent
                 chosenFactor = limits.minContent.width / nativePoints.width
+            }
+            if chosenContent.width > currentContent.width + boundaryTolerancePoints
+                || chosenContent.height > currentContent.height + boundaryTolerancePoints {
+                chosenContent = currentContent
+                chosenFactor = currentFactor
             }
             requested = chosenFactor
             content = chosenContent

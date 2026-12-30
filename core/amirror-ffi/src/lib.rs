@@ -449,6 +449,23 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
             h.adb.prop_close_blocking(p.handle);
             Ok(serde_json::json!({ "ok": true }))
         }
+        "send_clipboard_text" => {
+            let adb_path = raw.get("adb_path").and_then(|v| v.as_str()).ok_or(ERR_INVALID_ARG)?;
+            let port = raw.get("port").and_then(|v| v.as_u64()).unwrap_or(5037) as u16;
+            let serial = raw.get("serial").and_then(|v| v.as_str()).ok_or(ERR_INVALID_ARG)?;
+            let jar_path = raw
+                .get("server_jar_path")
+                .and_then(|v| v.as_str())
+                .ok_or(ERR_INVALID_ARG)?;
+            let text = raw.get("text").and_then(|v| v.as_str()).ok_or(ERR_INVALID_ARG)?;
+            let paste = raw.get("paste").and_then(|v| v.as_bool()).unwrap_or(true);
+            match media_input::send_clipboard_text_standalone(
+                &h.adb, adb_path, port, serial, jar_path, text, paste,
+            ) {
+                Ok(()) => Ok(serde_json::json!({ "ok": true })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
         _ => {
             let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
             let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;

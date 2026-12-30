@@ -328,4 +328,90 @@ final class AmirrorMacTests: XCTestCase {
         """
         XCTAssertEqual(client.parseActiveDisplay(from: foldDumpsys), 7)
     }
+
+    func testFocusedMirrorRouterHandlesABRefocusAndClose() {
+        var router = MirrorSessionRouter()
+        router.register(sessionId: 10, serial: "SER_A", displayId: 0)
+        router.register(sessionId: 20, serial: "SER_B", displayId: 0)
+        XCTAssertEqual(router.focusedSessionId, 20)
+        XCTAssertEqual(router.activeSerial, "SER_B")
+
+        // User clicks mirror A -> windowDidBecomeKey refocuses A and updates activeMirrorSerial.
+        router.becomeKey(sessionId: 10)
+        XCTAssertEqual(router.focusedSessionId, 10)
+        XCTAssertEqual(router.activeSerial, "SER_A")
+
+        // Closing focused mirror A falls back to remaining key mirror B.
+        router.close(sessionId: 10, keyWindowSessionId: 20)
+        XCTAssertEqual(router.focusedSessionId, 20)
+        XCTAssertEqual(router.activeSerial, "SER_B")
+        XCTAssertEqual(router.sessionIds(forSerial: "SER_B"), [20])
+    }
+
+    @MainActor
+    func testLegacyClipboardOffPreferencePreservedOnUpgrade() throws {
+        let suite = "local.adbmirror.legacy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set("off", forKey: "amirror.defaults.clipboardSyncMode")
+        let upgraded = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertEqual(upgraded.clipboardSyncMode, "off")
+        let cfg = try upgraded.buildSessionConfigJSON(
+            adbPath: "/usr/bin/adb",
+            serial: "DEV1",
+            serverJarPath: "/tmp/scrcpy-server"
+        )
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: cfg) as? [String: Any])
+        XCTAssertEqual(obj["clipboard_autosync"] as? Bool, false)
+
+        // Per-device legacy profile JSON overrides global setting
+        let devProfile = try JSONSerialization.data(withJSONObject: ["clipboardSyncMode": "text_and_images"])
+        defaults.set(devProfile, forKey: "mirror.profile.DEV2")
+        XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV2"), "textOnly")
+    }
+
+    func testZoomOutAtMinSizeNeverEnlarges() {
+        let wide = CGSize(width: 1920, height: 864)
+        let visible = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let chrome = CGSize(width: 0, height: 38)
+        let minSize = CGSize(width: 400, height: 180)
+        let frame = CGRect(x: 100, y: 100, width: 400, height: 218)
+        let plan = MirrorWindowZoom.plan(
+            nativePixels: wide,
+            backingScale: 1,
+            chrome: chrome,
+            frame: frame,
+            visible: visible,
+            currentContent: minSize,
+            action: .zoomOut
+        )
+        XCTAssertNotNil(plan)
+        XCTAssertLessThanOrEqual(plan?.content.width ?? 9999, minSize.width + 0.5)
+        XCTAssertLessThanOrEqual(plan?.content.height ?? 9999, minSize.height + 0.5)
+    }
+
+    func testDisplayCaptureTargetsPhysicalDisplayAndRejectsTruncatedPng() throws {
+        let primary = DisplayCaptureHelper.DisplayTarget(logicalId: 0, physicalId: "1111")
+        let secondary = DisplayCaptureHelper.DisplayTarget(logicalId: 2, physicalId: "2222")
+        let multi = try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 2, available: [primary, secondary])
+        XCTAssertEqual(multi, ["exec-out", "screencap", "-p", "-d", "2222"])
+        let single = try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 0, available: [primary])
+        XCTAssertEqual(single, ["exec-out", "screencap", "-p"])
+        XCTAssertThrowsError(
+            try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 1, available: [primary, secondary])
+        )
+
+        let dumpsys = """
+            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, type INTERNAL, uniqueId "local:1111", state ON}
+            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 2, type INTERNAL, uniqueId "local:2222", state ON}
+        """
+        let parsed = DisplayCaptureHelper.parsePhysicalDisplays(from: dumpsys)
+        XCTAssertEqual(parsed, [primary, secondary])
+
+        let validPng = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC"))
+        XCTAssertTrue(DisplayCaptureHelper.validatePNG(validPng))
+        XCTAssertFalse(DisplayCaptureHelper.validatePNG(validPng.prefix(16)))
+        XCTAssertFalse(DisplayCaptureHelper.validatePNG(Data("not a png".utf8)))
+    }
 }

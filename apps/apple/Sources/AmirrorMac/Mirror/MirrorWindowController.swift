@@ -55,6 +55,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private let client: AmirrorCoreClient
     public let mirrorSessionId: UInt64
+    public let deviceSerial: String
+    public let currentDisplayId: Int
+    public let allocationFailed: Bool
     private let videoView: MetalVideoView
     private let statusLabel: NSTextField
     private let decoder: VideoDecoder
@@ -72,13 +75,24 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var audioWanted = false
 
     public var onClose: ((UInt64) -> Void)?
+    public var onBecomeKey: ((UInt64) -> Void)?
     public var onStatusMessage: ((String) -> Void)?
 
-    public init(title: String, client: AmirrorCoreClient, mirrorSessionId: UInt64? = nil) {
+    public init(
+        title: String,
+        deviceSerial: String = "",
+        displayId: Int = 0,
+        client: AmirrorCoreClient,
+        mirrorSessionId: UInt64? = nil
+    ) {
         self.client = client
+        self.deviceSerial = deviceSerial
+        self.currentDisplayId = displayId
         let allocated = mirrorSessionId ?? client.allocMirrorSession()
-        let sid = allocated != 0 ? allocated : client.sessionId
-        self.mirrorSessionId = sid
+        // Fail closed when session slots are exhausted — NEVER substitute `client.sessionId`.
+        self.mirrorSessionId = allocated
+        self.allocationFailed = (allocated == 0)
+        let sid = allocated
 
         let initialRect = NSRect(
             x: 0,
@@ -170,7 +184,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func startMirrorSession(configJSON: Data, audioEnabled: Bool) {
-        guard !sessionReleased else { return }
+        guard !sessionReleased, !allocationFailed, mirrorSessionId != 0 else {
+            showOverlay("No free mirror session slot")
+            onStatusMessage?("Cannot mirror: all session slots are busy")
+            return
+        }
         audioWanted = audioEnabled
         showOverlay("Connecting…")
         relay.configure(
@@ -221,7 +239,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             retainedRelay?.release()
             retainedRelay = nil
         }
-        if !sessionReleased && mirrorSessionId != client.sessionId {
+        if !sessionReleased && mirrorSessionId != 0 && mirrorSessionId != client.sessionId {
             sessionReleased = true
             _ = client.releaseMirrorSession(mirrorSessionId)
         }
@@ -405,16 +423,19 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func releaseAllHeldKeys() {
-        if client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0 {
+        let mode = client.sessionKeyboardMode(sessionId: mirrorSessionId)
+        if mode == 0 {
             hidState.clear()
             sendUhidReport(hidState.toReportBytes())
-        } else {
+        } else if mode == 1 {
             for macCode in heldMacKeys {
                 if let akey = KeyMap.androidKeyCode(forMacKeyCode: macCode) {
                     sendKeycode(action: 1, keycode: akey, metaState: 0)
                 }
             }
         }
+        // Always clear local held state even when sessionKeyboardMode returns ERR_NOT_FOUND.
+        hidState.clear()
         heldMacKeys.removeAll()
         cmdHeld = false
     }
@@ -617,6 +638,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         item.isBordered = true
         item.toolTip = item.label
         return item
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        onBecomeKey?(mirrorSessionId)
     }
 
     public func windowDidResignKey(_ notification: Notification) {

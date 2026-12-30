@@ -219,6 +219,14 @@ def main() -> int:
                 print(f"FAIL-CLOSED: {rep['error']}", file=sys.stderr)
             return 2
 
+        receipt = json.loads((HERE / "proof_receipt.json").read_text(encoding="utf-8"))
+        model_sha = receipt.get("binary_sha256")
+        real_sha = hashlib.sha256(real_bin.read_bytes()).hexdigest()
+        if isinstance(model_sha, str) and real_sha == model_sha:
+            raise RuntimeError(
+                "MODEL_BINARY_REJECTED: refusing to certify Stage 1 model binary as REAL_IMPL"
+            )
+
         ok, data = replay_vectors(real_bin, vec_doc)
         rep = {
             "target": "amirror_p2",

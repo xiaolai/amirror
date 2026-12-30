@@ -1,15 +1,20 @@
 //! Async `scrcpy-server` 5.0.1 video, audio, and control reader tasks.
 
 use crate::media::{
-    active_sessions, remove_reverse_tunnel, spawn_reconnect_loop, ReconnectContext,
-    SessionStartConfig, AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD,
-    AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT,
-    AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
+    active_sessions, record_runtime_uhid_failure, remove_remote_jar, remove_reverse_tunnel,
+    spawn_reconnect_loop, ReconnectContext, SessionStartConfig, AMIRROR_STATUS_AUDIO_UNSUPPORTED,
+    AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA,
+    AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE,
+    ERR_IO, FIRST_FRAME_TIMEOUT,
 };
 use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_ring_for_session};
-use crate::media_input::ClipboardSync;
-use crate::media_recording::{finalize_recording_arc, finalize_recording_owned, RecordingSlot, StreamCache};
+use crate::media_input::{handle_incoming_clipboard, probe_device_uhid, ClipboardSync};
+use crate::media_recording::{
+    activate_pending_recording, finalize_recording_arc, finalize_recording_owned, RecordingEntry,
+    RecordingSlot, StreamCache,
+};
 use amirror_adb::AdbClient;
+use amirror_proto::keyboard::{KeyboardModeFsm, KB_MODE_UHID};
 use amirror_proto::scrcpy_msg::ScrcpyDeviceMessage;
 use amirror_scrcpy::{
     push_raw_pcm_i16le, run_device_msg_reader, run_video_reader_with_watchdog, AudioCodecKind,
@@ -39,9 +44,11 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) writer: ControlWriterHandle,
     pub(crate) rec_arc: RecordingSlot,
     pub(crate) stream_cache: Arc<Mutex<StreamCache>>,
+    pub(crate) keyboard_fsm: Arc<Mutex<KeyboardModeFsm>>,
     pub(crate) clip_sync: ClipboardSync,
     pub(crate) decoded_frames: Arc<AtomicU64>,
     pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) remote_jar_path: String,
     pub(crate) cfg: SessionStartConfig,
     pub(crate) reconnect_attempts: u64,
     pub(crate) reconnect_started_at: Instant,
@@ -60,9 +67,11 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         writer,
         rec_arc,
         stream_cache,
+        keyboard_fsm,
         clip_sync,
         decoded_frames,
         cancelled,
+        remote_jar_path,
         cfg,
         reconnect_attempts,
         reconnect_started_at,
@@ -71,6 +80,11 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
     let cache_for_video = Arc::clone(&stream_cache);
     let decoded_for_video = Arc::clone(&decoded_frames);
     let cancelled_for_video = Arc::clone(&cancelled);
+    let kb_for_ctrl = Arc::clone(&keyboard_fsm);
+    let adb_for_ctrl = Arc::clone(&adb);
+    let cfg_for_ctrl = cfg.clone();
+    let decoded_for_ctrl = Arc::clone(&decoded_frames);
+    let cancelled_for_ctrl = Arc::clone(&cancelled);
     let cfg_for_video = cfg;
     let mut tasks = Vec::new();
     let video_task = adb.runtime().spawn(async move {
@@ -83,7 +97,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             |meta, data| {
                 let is_config = (meta.flags & VIDEO_FLAG_CONFIG) != 0;
                 let is_key = (meta.flags & VIDEO_FLAG_KEYFRAME) != 0;
-                if let Ok(mut c) = cache_for_video.lock() {
+                let cache_snap = cache_for_video.lock().ok().map(|mut c| {
                     c.codec = meta.codec;
                     if meta.width > 0 {
                         c.width = meta.width;
@@ -96,17 +110,39 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     } else {
                         c.last_pts_us = meta.pts_us;
                     }
-                }
+                    c.clone()
+                });
                 let mut finish_reconfigured: Option<(PathBuf, RecordingSink<BufWriter<File>>)> =
                     None;
                 let mut write_failed = false;
                 if let Ok(mut g) = rec_for_video.lock() {
-                    if let Some((_, sink)) = g.as_mut() {
+                    if let Some(RecordingEntry::Pending { path }) = g.as_ref() {
+                        if let Some(ref snap) = cache_snap {
+                            if snap.width > 0 && snap.height > 0 {
+                                let p = path.clone();
+                                match activate_pending_recording(p.clone(), snap, !is_config) {
+                                    Ok(sink) => {
+                                        *g = Some(RecordingEntry::Active {
+                                            path: p,
+                                            sink: Box::new(sink),
+                                        });
+                                    }
+                                    Err(_) => {
+                                        *g = None;
+                                        write_failed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(RecordingEntry::Active { sink, .. }) = g.as_mut() {
                         match sink.push_packet_ext(meta.codec, data, meta.pts_us, is_config, is_key)
                         {
                             Ok(RecordingEvent::Continue) => {}
                             Ok(RecordingEvent::ConfigChanged) => {
-                                finish_reconfigured = g.take();
+                                if let Some(RecordingEntry::Active { path, sink }) = g.take() {
+                                    finish_reconfigured = Some((path, *sink));
+                                }
                             }
                             Err(_) => {
                                 write_failed = true;
@@ -171,10 +207,12 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             let port = sess.port;
             let serial = sess.serial.clone();
             let scid = sess.scid;
+            let jar_path = remote_jar_path;
             std::thread::spawn(move || {
                 adb_c.stop_background_blocking(bg_id);
                 let _ = finalize_recording_arc(&rec_c, session_id, "");
                 remove_reverse_tunnel(&adb_c, &ap, port, &serial, scid);
+                remove_remote_jar(&adb_c, &ap, port, &serial, &jar_path);
                 clear_rt_audio_ring(session_id);
                 emit_status(
                     session_id,
@@ -291,18 +329,41 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
     let ctrl_writer_for_teardown = writer.clone();
     let clip_for_ctrl = Arc::clone(&clip_sync);
     let ctrl_task = adb.runtime().spawn(async move {
-        let exit = run_device_msg_reader(ctrl_reader, |msg| {
-            if let ScrcpyDeviceMessage::Clipboard(text) = msg {
-                let (mu, cv) = &*clip_for_ctrl;
-                if let Ok(mut g) = mu.lock() {
-                    g.0 = g.0.wrapping_add(1);
-                    g.1 = Some(text.clone());
-                    cv.notify_all();
+        let mut saw_uhid_output = false;
+        let exit = run_device_msg_reader(ctrl_reader, |msg| match msg {
+            ScrcpyDeviceMessage::Clipboard(text) => {
+                if handle_incoming_clipboard(&clip_for_ctrl, &text) {
+                    emit_status(session_id, AMIRROR_STATUS_CLIPBOARD, 0, &text);
                 }
-                emit_status(session_id, AMIRROR_STATUS_CLIPBOARD, 0, &text);
             }
+            ScrcpyDeviceMessage::UhidOutput { .. } => {
+                saw_uhid_output = true;
+            }
+            ScrcpyDeviceMessage::AckClipboard { .. } => {}
         })
         .await;
+        if !cancelled_for_ctrl.load(Ordering::Acquire)
+            && !saw_uhid_output
+            && decoded_for_ctrl.load(Ordering::Acquire) == 0
+            && kb_for_ctrl.lock().map(|g| g.mode == KB_MODE_UHID).unwrap_or(false)
+        {
+            // Control socket dropped before any UHID output or decoded frame: re-probe `/dev/uhid`
+            // off the async worker before deciding whether to cache UNSUPPORTED and fall back to SDK.
+            let adb_p = cfg_for_ctrl.adb_path.clone();
+            let port = cfg_for_ctrl.port;
+            let serial = cfg_for_ctrl.serial.clone();
+            let adb_c = Arc::clone(&adb_for_ctrl);
+            let kb_c = Arc::clone(&kb_for_ctrl);
+            let can_uhid = tokio::task::spawn_blocking(move || {
+                probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial)
+            })
+            .await
+            .unwrap_or(true);
+            if !can_uhid {
+                let _ = record_runtime_uhid_failure(&cfg_for_ctrl.serial, &kb_c);
+                ctrl_writer_for_teardown.shutdown().await;
+            }
+        }
         if !matches!(exit, DeviceReaderExit::Eof) {
             emit_status(
                 session_id,

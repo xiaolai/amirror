@@ -488,33 +488,127 @@ mod tests {
     #[test]
     fn fmp4_muxer_roundtrips_complete_and_partial_recovery() {
         let mut mux = Fmp4Muxer::new(MuxVideoCodec::H264, 1280, 720, 90_000);
-        let mut stream = mux.init_segment(&[0x67, 0x42, 0xC0, 0x1F], &[0x68, 0xCE], None);
-        mux.push_annexb_sample(&[0, 0, 0, 1, 0x65, 0x88, 0x84], 1500, true);
-        mux.push_annexb_sample(&[0, 0, 0, 1, 0x41, 0x9A], 1500, false);
-        stream.extend_from_slice(&mux.flush_fragment().expect("frag1"));
+        let init = mux.init_segment(&[0x67, 0x42, 0xC0, 0x1F], &[0x68, 0xCE], None);
+        let f1_s0 = [0, 0, 0, 1, 0x65, 0x88, 0x84];
+        let f1_s1 = [0, 0, 0, 1, 0x41, 0x9A];
+        mux.push_annexb_sample(&f1_s0, 1500, true);
+        mux.push_annexb_sample(&f1_s1, 1500, false);
+        let frag1 = mux.flush_fragment().expect("frag1");
+
+        let f2_s0 = [0, 0, 0, 1, 0x65, 0x77, 0x11, 0x22];
+        let f2_s1 = [0, 0, 0, 1, 0x41, 0xBC, 0xDE];
+        mux.push_annexb_sample(&f2_s0, 3000, true);
+        mux.push_annexb_sample(&f2_s1, 1500, false);
+        let frag2 = mux.flush_fragment().expect("frag2");
+
+        let mut stream = init;
+        stream.extend_from_slice(&frag1);
+        stream.extend_from_slice(&frag2);
 
         let complete = verify_mp4_bytes(&stream);
         assert_eq!(complete.class, RecordingClass::Complete);
-        assert_eq!(complete.complete_fragments, 1);
+        assert_eq!(complete.complete_fragments, 2);
 
-        // Append truncated second fragment header -> PARTIAL_RECOVERABLE
+        // Independently parse top-level boxes and validate `trun` `data_offset` + sample sizes
+        // against actual emitted `mdat` payloads across BOTH fragments.
+        let expected_frags: Vec<(Vec<u32>, Vec<Vec<u8>>)> = vec![
+            (
+                vec![1500, 1500],
+                vec![
+                    annexb_to_length_prefixed(&f1_s0),
+                    annexb_to_length_prefixed(&f1_s1),
+                ],
+            ),
+            (
+                vec![3000, 1500],
+                vec![
+                    annexb_to_length_prefixed(&f2_s0),
+                    annexb_to_length_prefixed(&f2_s1),
+                ],
+            ),
+        ];
+        let mut cursor = 0usize;
+        let mut frag_idx = 0usize;
+        let mut last_moof_offset: Option<usize> = None;
+        let mut parsed_trun: Option<(i32, Vec<(u32, u32)>)> = None;
+        while cursor + 8 <= stream.len() {
+            let sz = u32::from_be_bytes(stream[cursor..cursor + 4].try_into().unwrap()) as usize;
+            let ty = &stream[cursor + 4..cursor + 8];
+            let body = &stream[cursor + 8..cursor + sz];
+            if ty == b"moof" {
+                last_moof_offset = Some(cursor);
+                let mut mcur = 0usize;
+                while mcur + 8 <= body.len() {
+                    let msz = u32::from_be_bytes(body[mcur..mcur + 4].try_into().unwrap()) as usize;
+                    if &body[mcur + 4..mcur + 8] == b"traf" {
+                        let t_body = &body[mcur + 8..mcur + msz];
+                        let mut tcur = 0usize;
+                        while tcur + 8 <= t_body.len() {
+                            let tsz =
+                                u32::from_be_bytes(t_body[tcur..tcur + 4].try_into().unwrap())
+                                    as usize;
+                            if &t_body[tcur + 4..tcur + 8] == b"trun" {
+                                let trun = &t_body[tcur + 8..tcur + tsz];
+                                let count = u32::from_be_bytes(trun[4..8].try_into().unwrap())
+                                    as usize;
+                                let data_off =
+                                    i32::from_be_bytes(trun[8..12].try_into().unwrap());
+                                let mut entries = Vec::with_capacity(count);
+                                for i in 0..count {
+                                    let e = &trun[12 + i * 12..12 + (i + 1) * 12];
+                                    let dur = u32::from_be_bytes(e[0..4].try_into().unwrap());
+                                    let len = u32::from_be_bytes(e[4..8].try_into().unwrap());
+                                    entries.push((dur, len));
+                                }
+                                parsed_trun = Some((data_off, entries));
+                            }
+                            tcur += tsz;
+                        }
+                    }
+                    mcur += msz;
+                }
+            } else if ty == b"mdat" {
+                let moof_off = last_moof_offset.take().expect("mdat after moof");
+                let (data_off, entries) = parsed_trun.take().expect("trun before mdat");
+                let payload_start = (moof_off as isize + data_off as isize) as usize;
+                assert_eq!(payload_start, cursor + 8, "data_offset must point to mdat payload");
+                let (exp_durs, exp_samples) = &expected_frags[frag_idx];
+                assert_eq!(entries.len(), exp_samples.len());
+                let mut pcur = payload_start;
+                for (si, ((dur, len), exp_bytes)) in
+                    entries.iter().zip(exp_samples.iter()).enumerate()
+                {
+                    assert_eq!(*dur, exp_durs[si]);
+                    assert_eq!(*len as usize, exp_bytes.len());
+                    assert_eq!(&stream[pcur..pcur + exp_bytes.len()], exp_bytes.as_slice());
+                    pcur += exp_bytes.len();
+                }
+                assert_eq!(pcur, cursor + sz);
+                frag_idx += 1;
+            }
+            cursor += sz;
+        }
+        assert_eq!(frag_idx, 2);
+
+        // Append truncated third fragment header -> PARTIAL_RECOVERABLE
         let mut partial = stream.clone();
         partial.extend_from_slice(&[0, 0, 0, 64, b'm', b'o', b'o', b'f', 1, 2]);
         let rep = verify_mp4_bytes(&partial);
         assert_eq!(rep.class, RecordingClass::PartialRecoverable);
         assert!(rep.hit_parse_error);
-        assert_eq!(rep.complete_fragments, 1);
+        assert_eq!(rep.complete_fragments, 2);
 
         // Strip ftyp -> CORRUPT on truncated recording
-        let ftyp_size = u32::from_be_bytes([partial[0], partial[1], partial[2], partial[3]]) as usize;
+        let ftyp_size =
+            u32::from_be_bytes([partial[0], partial[1], partial[2], partial[3]]) as usize;
         assert_eq!(verify_mp4_bytes(&partial[ftyp_size..]).class, RecordingClass::Corrupt);
 
-        // Slice real muxer output exactly at the end of a second `moof` box (no `mdat`, clean box EOF).
+        // Slice real muxer output exactly at the end of a third `moof` box (no `mdat`, clean box EOF).
         mux.push_annexb_sample(&[0, 0, 0, 1, 0x65, 0x77], 1500, true);
-        let frag2 = mux.flush_fragment().expect("frag2");
-        let moof2_len = u32::from_be_bytes([frag2[0], frag2[1], frag2[2], frag2[3]]) as usize;
+        let frag3 = mux.flush_fragment().expect("frag3");
+        let moof3_len = u32::from_be_bytes([frag3[0], frag3[1], frag3[2], frag3[3]]) as usize;
         let mut moof_eof = stream.clone();
-        moof_eof.extend_from_slice(&frag2[..moof2_len]);
+        moof_eof.extend_from_slice(&frag3[..moof3_len]);
         let moof_rep = verify_mp4_bytes(&moof_eof);
         assert!(!moof_rep.hit_parse_error);
         assert!(moof_rep.pending_moof);

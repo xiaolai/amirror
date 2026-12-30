@@ -76,11 +76,7 @@ install_name_tool -add_rpath @executable_path/../Frameworks "$bundle/Contents/Ma
 # Bundle verified adb + scrcpy-server v5.0.1 (no scrcpy-hosted, no SDL3/dav1d/FFmpeg)
 packaging/third-party/package.sh "$bundle" "$stage/tools"
 
-# Optional Sparkle 2 framework inside-out signing
-sparkle="$(bash packaging/sparkle-distribution.sh)"
-framework="$bundle/Contents/Frameworks/Sparkle.framework"
-ditto "$sparkle/Sparkle.framework" "$framework"
-cp "$sparkle/LICENSE" "$bundle/Contents/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
+# Sparkle 2 re-wired in Phase 3 (Updates.swift) — do not ship dead framework in Phase 2 bundle.
 
 # Optional Android helper APK bundle
 if [[ -f android/build-helpers.sh ]]; then
@@ -99,14 +95,7 @@ fi
 
 codesign --verify --strict "$bundle/Contents/Helpers/adb"
 codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/libamirror_core.dylib"
-
-sparkle_version="$framework/Versions/Current"
-codesign "${sign_args[@]}" --preserve-metadata=entitlements "$sparkle_version/XPCServices/Downloader.xpc"
-for component in XPCServices/Installer.xpc Autoupdate Updater.app; do
-  codesign "${sign_args[@]}" "$sparkle_version/$component"
-done
-codesign "${sign_args[@]}" "$framework"
-codesign --verify --deep --strict --all-architectures "$framework"
+# Sparkle 2 framework signing re-enabled in Phase 3 (Updates.swift).
 codesign "${sign_args[@]}" "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 

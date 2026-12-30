@@ -13,20 +13,61 @@ use amirror_proto::keyboard::KB_MODE_SDK;
 use amirror_proto::scrcpy_msg::{
     encode_back_or_screen_on, encode_collapse_panels, encode_expand_notification_panel,
     encode_get_clipboard, encode_inject_keycode, encode_inject_scroll, encode_inject_touch,
-    encode_rotate_device, encode_set_display_power, encode_uhid_input, COPY_KEY_NONE,
+    encode_rotate_device, encode_set_clipboard, encode_set_display_power, encode_uhid_input,
+    ScrcpyDeviceMessage, COPY_KEY_NONE, MAX_CLIPBOARD_BYTES,
 };
-use amirror_scrcpy::{encode_text_commit_frames, is_direct_inject_text_safe, ControlWriterHandle};
+use amirror_scrcpy::{
+    encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader,
+    split_control_stream, verify_file_sha256, ControlWriterHandle, ServerLaunchConfig,
+    PINNED_SCRCPY_SERVER_SHA256,
+};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
 
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(150);
 const CLIPBOARD_FETCH_TIMEOUT: Duration = Duration::from_millis(250);
 static NEXT_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) type ClipboardSync = Arc<(Mutex<(u64, Option<String>)>, Condvar)>;
+#[derive(Default)]
+pub(crate) struct ClipboardSyncState {
+    pub(crate) seq: u64,
+    pub(crate) generation: u64,
+    pub(crate) awaiting_internal_snapshot: usize,
+    pub(crate) pending_internal_reply: Option<String>,
+}
+
+pub(crate) type ClipboardSync = Arc<(Mutex<ClipboardSyncState>, Condvar)>;
+
+/// Routes an incoming `DEVICE_MSG_TYPE_CLIPBOARD` message.
+/// Returns `false` when consumed by an internal IME CJK snapshot waiter (must NOT emit
+/// `AMIRROR_STATUS_CLIPBOARD` or touch `NSPasteboard.general`), and `true` for external updates
+/// (incrementing monotonic `generation` so stale delayed restores are skipped).
+pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
+    let (mu, cv) = &**clip_sync;
+    let Ok(mut g) = mu.lock() else {
+        return true;
+    };
+    g.seq = g.seq.wrapping_add(1);
+    if g.awaiting_internal_snapshot > 0 {
+        g.awaiting_internal_snapshot -= 1;
+        g.pending_internal_reply = Some(text.to_string());
+        cv.notify_all();
+        return false;
+    }
+    g.generation = g.generation.wrapping_add(1);
+    true
+}
+
+pub(crate) fn should_restore_clipboard(clip_sync: &ClipboardSync, gen_before_paste: u64) -> bool {
+    let (mu, _) = &**clip_sync;
+    mu.lock()
+        .map(|g| g.generation == gen_before_paste)
+        .unwrap_or(false)
+}
 
 pub(crate) fn probe_device_uhid(adb: &AdbClient, adb_path: &Path, port: u16, serial: &str) -> bool {
     let req = AdbRequest {
@@ -40,6 +81,9 @@ pub(crate) fn probe_device_uhid(adb: &AdbClient, adb_path: &Path, port: u16, ser
             "shell".to_string(),
             "test".to_string(),
             "-c".to_string(),
+            "/dev/uhid".to_string(),
+            "-a".to_string(),
+            "-w".to_string(),
             "/dev/uhid".to_string(),
         ],
         stdin_data: None,
@@ -88,39 +132,45 @@ pub extern "C" fn amirror_session_keyboard_mode(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-fn fetch_or_snapshot_clipboard(
+/// Always fetches a fresh `GET_CLIPBOARD` snapshot (never reuses stale cached text when
+/// `clipboard_autosync` is off). Returns `(prior_text, generation_before_paste)`.
+fn fetch_fresh_clipboard_snapshot(
     writer: &ControlWriterHandle,
     clip_sync: &ClipboardSync,
     timeout: Duration,
-) -> Option<String> {
+) -> Option<(String, u64)> {
     let (mu, cv) = &**clip_sync;
-    let start_seq = {
-        let g = mu.lock().ok()?;
-        if let Some(ref existing) = g.1 {
-            return Some(existing.clone());
-        }
-        g.0
-    };
+    {
+        let mut g = mu.lock().ok()?;
+        g.pending_internal_reply = None;
+        g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_add(1);
+    }
     if writer
         .try_send(encode_get_clipboard(COPY_KEY_NONE).to_vec())
         .is_err()
     {
+        if let Ok(mut g) = mu.lock() {
+            g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
+        }
         return None;
     }
     let deadline = Instant::now() + timeout;
     let mut g = mu.lock().ok()?;
-    while g.0 == start_seq {
+    while g.pending_internal_reply.is_none() {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
+            g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
             return None;
         }
         let (next_g, timed_out) = cv.wait_timeout(g, rem).ok()?;
         g = next_g;
-        if timed_out.timed_out() && g.0 == start_seq {
+        if timed_out.timed_out() && g.pending_internal_reply.is_none() {
+            g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
             return None;
         }
     }
-    g.1.clone()
+    let text = g.pending_internal_reply.take()?;
+    Some((text, g.generation))
 }
 
 fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
@@ -131,12 +181,13 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
     let Some((writer, clip_sync, adb)) = entry else {
         return ERR_NOT_FOUND;
     };
-    // For non-ASCII/CJK/>300B, refuse to overwrite an unknown phone clipboard; fetch with 250ms wait.
-    let prior = if is_direct_inject_text_safe(text) {
-        None
+    // For non-ASCII/CJK/>300B, always take a fresh internal snapshot (never overwrite unknown or
+    // stale phone clipboard) and guard delayed restore via monotonic `generation`.
+    let (prior, gen_before_paste) = if is_direct_inject_text_safe(text) {
+        (None, None)
     } else {
-        match fetch_or_snapshot_clipboard(&writer, &clip_sync, CLIPBOARD_FETCH_TIMEOUT) {
-            Some(p) => Some(p),
+        match fetch_fresh_clipboard_snapshot(&writer, &clip_sync, CLIPBOARD_FETCH_TIMEOUT) {
+            Some((p, gen)) => (Some(p), Some(gen)),
             None => {
                 emit_status(
                     session_id,
@@ -155,14 +206,144 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
     if writer.try_send(primary).is_err() {
         return ERR_RESOURCE_EXHAUSTED;
     }
-    if let Some(restore_frame) = restore {
+    if let (Some(restore_frame), Some(gen)) = (restore, gen_before_paste) {
+        let clip_c = Arc::clone(&clip_sync);
         let _rt_guard = adb.runtime().enter();
         adb.runtime().spawn(async move {
             tokio::time::sleep(CLIPBOARD_RESTORE_DELAY).await;
-            let _ = writer.send(restore_frame).await;
+            if should_restore_clipboard(&clip_c, gen) {
+                let _ = writer.send(restore_frame).await;
+            }
         });
     }
     OK
+}
+
+/// Sends clipboard text (and optional paste) over a transient control-only `scrcpy-server` 5.0.1
+/// session so Send Text works cleanly even without an open mirror window.
+pub(crate) fn send_clipboard_text_standalone(
+    adb: &AdbClient,
+    adb_path: &str,
+    port: u16,
+    serial: &str,
+    server_jar_path: &str,
+    text: &str,
+    paste: bool,
+) -> Result<(), String> {
+    if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES as usize {
+        return Err("text length out of range (1..=262130 bytes)".to_string());
+    }
+    verify_file_sha256(Path::new(server_jar_path), PINNED_SCRCPY_SERVER_SHA256)?;
+    let scid = crate::media::alloc_next_scid();
+    let mut launch = ServerLaunchConfig::new(scid);
+    launch.video_enabled = false;
+    launch.audio_enabled = false;
+    launch.control_enabled = true;
+    launch.clipboard_autosync = false;
+    let shell_args = launch
+        .to_adb_shell_args(serial)
+        .map_err(|e| e.to_string())?;
+    let ap = PathBuf::from(adb_path);
+    let push_req = AdbRequest {
+        adb_path: ap.clone(),
+        host: "127.0.0.1".to_string(),
+        port,
+        pin_host: true,
+        args: vec![
+            "-s".to_string(),
+            serial.to_string(),
+            "push".to_string(),
+            server_jar_path.to_string(),
+            launch.remote_jar_path.clone(),
+        ],
+        stdin_data: None,
+        timeout: Duration::from_secs(15),
+        max_output_bytes: 32 * 1024,
+    };
+    let push = adb.exec_blocking(&push_req);
+    if push.status != Some(0) {
+        return Err(push.combined_lossy());
+    }
+    let result = (|| -> Result<(), String> {
+        let listener = adb
+            .runtime()
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .map_err(|e| e.to_string())?;
+        let local_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let rev_req = AdbRequest {
+            adb_path: ap.clone(),
+            host: "127.0.0.1".to_string(),
+            port,
+            pin_host: true,
+            args: vec![
+                "-s".to_string(),
+                serial.to_string(),
+                "reverse".to_string(),
+                launch.socket_abstract_name(),
+                format!("tcp:{local_port}"),
+            ],
+            stdin_data: None,
+            timeout: Duration::from_secs(10),
+            max_output_bytes: 16 * 1024,
+        };
+        if adb.exec_blocking(&rev_req).status != Some(0) {
+            return Err("adb reverse failed".to_string());
+        }
+        let svr_req = AdbRequest {
+            adb_path: ap.clone(),
+            host: "127.0.0.1".to_string(),
+            port,
+            pin_host: true,
+            args: shell_args,
+            stdin_data: None,
+            timeout: Duration::from_secs(20),
+            max_output_bytes: 32 * 1024,
+        };
+        let bg_id = adb.spawn_background_blocking(&svr_req)?;
+        let send_res = adb.runtime().block_on(async {
+            let (ctrl_sock, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                .await
+                .map_err(|_| "control connect timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            let (writer, reader) = split_control_stream(ctrl_sock);
+            let seq = NEXT_CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let frame = encode_set_clipboard(seq, paste, text).map_err(|e| e.to_string())?;
+            writer.send(frame).await.map_err(|e| e.to_string())?;
+            let (tx_ack, rx_ack) = tokio::sync::oneshot::channel::<bool>();
+            let tx_ack = std::sync::Mutex::new(Some(tx_ack));
+            let reader_task = tokio::spawn(async move {
+                let _ = run_device_msg_reader(reader, |msg| {
+                    if let ScrcpyDeviceMessage::AckClipboard { sequence: ack_seq } = msg {
+                        if ack_seq == seq {
+                            if let Ok(mut g) = tx_ack.lock() {
+                                if let Some(ch) = g.take() {
+                                    let _ = ch.send(true);
+                                }
+                            }
+                        }
+                    }
+                })
+                .await;
+            });
+            let acked = tokio::time::timeout(Duration::from_secs(3), rx_ack)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(false);
+            reader_task.abort();
+            writer.shutdown().await;
+            if acked {
+                Ok(())
+            } else {
+                Err("device did not acknowledge clipboard update".to_string())
+            }
+        });
+        adb.stop_background_blocking(bg_id);
+        crate::media::remove_reverse_tunnel(adb, &ap, port, serial, scid);
+        send_res
+    })();
+    crate::media::remove_remote_jar(adb, &ap, port, serial, &launch.remote_jar_path);
+    result
 }
 
 /// Submits a POD input event to the session's single-writer control socket.
@@ -197,12 +378,11 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
             let Ok(frames) = build_nav_display_action_frames(e.action) else {
                 return ERR_INVALID_ARG;
             };
-            for frame in frames {
-                if writer.try_send(frame).is_err() {
-                    return ERR_RESOURCE_EXHAUSTED;
-                }
-            }
-            return OK;
+            return if writer.try_send_batch(frames).is_ok() {
+                OK
+            } else {
+                ERR_RESOURCE_EXHAUSTED
+            };
         }
         let frame = match e.kind {
             AMIRROR_INPUT_TOUCH => {
@@ -415,25 +595,38 @@ mod tests {
         });
         let client = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("connect");
         let (writer, _reader) = split_control_stream(client);
-        let clip_sync: ClipboardSync = Arc::new((Mutex::new((0u64, None)), Condvar::new()));
+        let clip_sync: ClipboardSync = Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
         // Timeout -> returns None (must NOT overwrite device clipboard silently!)
-        assert!(fetch_or_snapshot_clipboard(&writer, &clip_sync, Duration::from_millis(80)).is_none());
+        assert!(fetch_fresh_clipboard_snapshot(&writer, &clip_sync, Duration::from_millis(80)).is_none());
 
-        // When device replies promptly -> returns exact prior clipboard!
-        let sync2: ClipboardSync = Arc::new((Mutex::new((0u64, None)), Condvar::new()));
+        // Internal snapshot reply suppresses emit and returns fresh text B (never stale A).
+        let sync2: ClipboardSync = Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
         let sync_reply = Arc::clone(&sync2);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            let (mu, cv) = &*sync_reply;
-            let mut g = mu.lock().unwrap();
-            g.0 += 1;
-            g.1 = Some("existing-clip".to_string());
-            cv.notify_all();
+            assert!(!handle_incoming_clipboard(&sync_reply, "clip-A"));
         });
-        assert_eq!(
-            fetch_or_snapshot_clipboard(&writer, &sync2, Duration::from_millis(250)).as_deref(),
-            Some("existing-clip")
-        );
+        let (txt_a, gen_a) =
+            fetch_fresh_clipboard_snapshot(&writer, &sync2, Duration::from_millis(250))
+                .expect("fresh A");
+        assert_eq!(txt_a, "clip-A");
+        assert!(should_restore_clipboard(&sync2, gen_a));
+
+        // External clipboard change B emits status and advances generation (skips stale restore).
+        assert!(handle_incoming_clipboard(&sync2, "clip-B"));
+        assert!(!should_restore_clipboard(&sync2, gen_a));
+
+        // Subsequent CJK commit fetches FRESH B instead of reusing stale A.
+        let sync_reply2 = Arc::clone(&sync2);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(!handle_incoming_clipboard(&sync_reply2, "clip-B"));
+        });
+        let (txt_b, gen_b) =
+            fetch_fresh_clipboard_snapshot(&writer, &sync2, Duration::from_millis(250))
+                .expect("fresh B");
+        assert_eq!(txt_b, "clip-B");
+        assert!(gen_b > gen_a);
         rt.block_on(writer.shutdown());
         server.abort();
     }

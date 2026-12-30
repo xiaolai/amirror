@@ -1,9 +1,9 @@
 //! Streaming fMP4 recording cache, finalization, and `amirror_session_*_recording` C-ABI.
 
 use crate::media::{
-    active_sessions, ERR_INVALID_ARG, ERR_IO, ERR_NOT_FOUND, ERR_NULL_PTR, ERR_PANIC, OK,
-    AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_RECORDING_PARTIAL,
-    AMIRROR_STATUS_RECORDING_SAVED,
+    active_sessions, ERR_INVALID_ARG, ERR_IO, ERR_NOT_FOUND, ERR_NULL_PTR, ERR_PANIC,
+    ERR_RESOURCE_EXHAUSTED, OK, AMIRROR_STATUS_RECORDING_CORRUPT,
+    AMIRROR_STATUS_RECORDING_PARTIAL, AMIRROR_STATUS_RECORDING_SAVED,
 };
 use crate::media_callbacks::emit_status;
 use amirror_scrcpy::{RecordingSink, StreamCodec};
@@ -23,14 +23,53 @@ pub(crate) struct StreamCache {
     pub(crate) last_pts_us: u64,
 }
 
-pub(crate) type RecordingSlot = Arc<Mutex<Option<(PathBuf, RecordingSink<BufWriter<File>>)>>>;
+pub(crate) enum RecordingEntry {
+    Pending {
+        path: PathBuf,
+    },
+    Active {
+        path: PathBuf,
+        sink: Box<RecordingSink<BufWriter<File>>>,
+    },
+}
+
+pub(crate) type RecordingSlot = Arc<Mutex<Option<RecordingEntry>>>;
+
+pub(crate) fn activate_pending_recording(
+    path: PathBuf,
+    cache: &StreamCache,
+    seed_cached_config: bool,
+) -> Result<RecordingSink<BufWriter<File>>, String> {
+    let w = cache.width.min(u16::MAX as u32) as u16;
+    let h = cache.height.min(u16::MAX as u32) as u16;
+    let file = File::create(&path).map_err(|e| e.to_string())?;
+    let mut sink = RecordingSink::new(cache.codec, w, h, cache.fps, BufWriter::new(file));
+    if seed_cached_config {
+        if let Some(cfg_bytes) = cache.last_config.as_deref() {
+            sink.seed_config(cache.codec, cfg_bytes)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(sink)
+}
 
 pub(crate) fn finalize_recording_arc(rec_arc: &RecordingSlot, session_id: u64, suffix: &str) -> i32 {
     let taken = rec_arc.lock().ok().and_then(|mut g| g.take());
-    let Some((path, mut sink)) = taken else {
-        return OK;
-    };
-    finalize_recording_owned(path, &mut sink, session_id, suffix)
+    match taken {
+        None => OK,
+        Some(RecordingEntry::Pending { .. }) => {
+            emit_status(
+                session_id,
+                AMIRROR_STATUS_RECORDING_CORRUPT,
+                ERR_IO,
+                "recording ended before video dimensions were known",
+            );
+            ERR_IO
+        }
+        Some(RecordingEntry::Active { path, mut sink }) => {
+            finalize_recording_owned(path, &mut sink, session_id, suffix)
+        }
+    }
 }
 
 pub(crate) fn finalize_recording_owned(
@@ -99,9 +138,10 @@ pub(crate) fn finalize_recording_owned(
     }
 }
 
-
 /// Starts streaming fMP4 recording to the UTF-8 path at `(path_utf8, path_len)`.
-/// Verifies active session existence BEFORE opening/truncating the destination file.
+/// Verifies active session existence and unoccupied recording slot BEFORE opening/truncating
+/// the destination file, and defers `RecordingSink` creation until real non-zero video
+/// dimensions arrive (never hardcoding `1920x1080`).
 ///
 /// # Safety
 /// `path_utf8` must be valid for reading `path_len` bytes when `path_len > 0`.
@@ -127,44 +167,29 @@ pub unsafe extern "C" fn amirror_session_start_recording(
             return ERR_NOT_FOUND;
         };
         let path = PathBuf::from(path_str);
-        let file = match File::create(&path) {
-            Ok(f) => f,
+        let cache = cache_arc.lock().ok().map(|g| g.clone());
+        let Some(cache) = cache else {
+            return ERR_PANIC;
+        };
+        let Ok(mut slot) = rec_arc.lock() else {
+            return ERR_PANIC;
+        };
+        if slot.is_some() {
+            return ERR_RESOURCE_EXHAUSTED;
+        }
+        if cache.width == 0 || cache.height == 0 {
+            *slot = Some(RecordingEntry::Pending { path });
+            return OK;
+        }
+        let sink = match activate_pending_recording(path.clone(), &cache, true) {
+            Ok(s) => s,
             Err(_) => return ERR_IO,
         };
-        let cache = cache_arc
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or(StreamCache {
-                codec: StreamCodec::H264,
-                width: 1920,
-                height: 1080,
-                fps: 60,
-                last_config: None,
-                last_pts_us: 0,
-            });
-        let w = if cache.width > 0 {
-            cache.width.min(u16::MAX as u32) as u16
-        } else {
-            1920
-        };
-        let h = if cache.height > 0 {
-            cache.height.min(u16::MAX as u32) as u16
-        } else {
-            1080
-        };
-        let mut sink = RecordingSink::new(cache.codec, w, h, cache.fps, BufWriter::new(file));
-        if let Some(cfg_bytes) = cache.last_config.as_deref() {
-            if sink.seed_config(cache.codec, cfg_bytes).is_err() {
-                return ERR_IO;
-            }
-        }
-        let rc = if let Ok(mut g) = rec_arc.lock() {
-            *g = Some((path, sink));
-            OK
-        } else {
-            ERR_PANIC
-        };
-        rc
+        *slot = Some(RecordingEntry::Active {
+            path,
+            sink: Box::new(sink),
+        });
+        OK
     }))
     .unwrap_or(ERR_PANIC)
 }
@@ -184,7 +209,6 @@ pub extern "C" fn amirror_session_stop_recording(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +227,19 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    #[test]
+    fn occupied_recording_slot_and_unknown_dims_preserve_existing_file() {
+        let tmp =
+            std::env::temp_dir().join(format!("amirror-rec-busy-{}.mp4", std::process::id()));
+        std::fs::write(&tmp, b"do-not-truncate").expect("seed");
+        let slot: RecordingSlot = Arc::new(Mutex::new(Some(RecordingEntry::Pending {
+            path: tmp.clone(),
+        })));
+        assert!(slot.lock().unwrap().is_some());
+        assert_eq!(finalize_recording_arc(&slot, 999_999_992, ""), ERR_IO);
+        assert_eq!(std::fs::read(&tmp).expect("read"), b"do-not-truncate");
+        let _ = std::fs::remove_file(&tmp);
+    }
 
     #[test]
     fn finalize_recording_reports_corrupt_on_io_error_never_saved() {
@@ -227,5 +264,4 @@ mod tests {
         assert!(sink.had_io_error());
         assert!(sink.finish().is_err());
     }
-
 }

@@ -50,10 +50,138 @@ public enum AdbDeviceListParser {
     }
 }
 
+/// Pure deterministic focus router for multi-mirror windows (refocus, close re-resolve, replace).
+public struct MirrorSessionRouter: Sendable, Equatable {
+    public struct Entry: Sendable, Equatable {
+        public let sessionId: UInt64
+        public let serial: String
+        public let displayId: Int
+    }
+
+    public private(set) var entries: [Entry] = []
+    public private(set) var focusedSessionId: UInt64?
+
+    public init() {}
+
+    public mutating func register(sessionId: UInt64, serial: String, displayId: Int) {
+        entries.removeAll { $0.sessionId == sessionId }
+        entries.append(Entry(sessionId: sessionId, serial: serial, displayId: displayId))
+        focusedSessionId = sessionId
+    }
+
+    public mutating func becomeKey(sessionId: UInt64) {
+        if entries.contains(where: { $0.sessionId == sessionId }) {
+            focusedSessionId = sessionId
+        }
+    }
+
+    public mutating func close(sessionId: UInt64, keyWindowSessionId: UInt64?) {
+        entries.removeAll { $0.sessionId == sessionId }
+        if let keyId = keyWindowSessionId, entries.contains(where: { $0.sessionId == keyId }) {
+            focusedSessionId = keyId
+        } else if focusedSessionId == sessionId || focusedSessionId == nil {
+            focusedSessionId = entries.last?.sessionId
+        }
+    }
+
+    public func sessionIds(forSerial serial: String) -> [UInt64] {
+        entries.filter { $0.serial == serial }.map(\.sessionId)
+    }
+
+    public var activeSerial: String? {
+        guard let fid = focusedSessionId else { return entries.last?.serial }
+        return entries.first { $0.sessionId == fid }?.serial ?? entries.last?.serial
+    }
+}
+
+/// Physical display targeting & PNG integrity checks (mirrors `tests/macos/CaptureSmoke.swift`).
+public enum DisplayCaptureHelper {
+    public struct DisplayTarget: Equatable, Sendable {
+        public let logicalId: Int
+        public let physicalId: String
+
+        public init(logicalId: Int, physicalId: String) {
+            self.logicalId = logicalId
+            self.physicalId = physicalId
+        }
+    }
+
+    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    private static let pngIendChunk: [UInt8] = [
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+
+    public static func validatePNG(_ data: Data) -> Bool {
+        let minLen = pngSignature.count + pngIendChunk.count
+        guard data.count >= minLen else { return false }
+        return data.prefix(pngSignature.count).elementsEqual(pngSignature)
+            && data.suffix(pngIendChunk.count).elementsEqual(pngIendChunk)
+    }
+
+    public static func parsePhysicalDisplays(from dumpsys: String) -> [DisplayTarget] {
+        var targets: [DisplayTarget] = []
+        for rawLine in dumpsys.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("mBaseDisplayInfo=DisplayInfo{") || line.hasPrefix("DisplayDeviceInfo{") else {
+                continue
+            }
+            guard line.contains("type INTERNAL") || line.contains("uniqueId=\"local:") || line.contains("uniqueId \"local:") else {
+                continue
+            }
+            guard let logicalId = extractInt(after: ["displayId ", "displayId="], in: line),
+                  let uniqueId = extractQuoted(after: ["uniqueId=\"", "uniqueId \""], in: line),
+                  uniqueId.hasPrefix("local:") else {
+                continue
+            }
+            let physical = String(uniqueId.dropFirst("local:".count))
+            guard !physical.isEmpty else { continue }
+            if !targets.contains(where: { $0.logicalId == logicalId }) {
+                targets.append(DisplayTarget(logicalId: logicalId, physicalId: physical))
+            }
+        }
+        return targets
+    }
+
+    public static func screenshotCommand(logicalDisplayId: Int, available: [DisplayTarget]) throws -> [String] {
+        if available.count <= 1 && logicalDisplayId == 0 {
+            return ["exec-out", "screencap", "-p"]
+        }
+        guard let target = available.first(where: { $0.logicalId == logicalDisplayId }),
+              !target.physicalId.isEmpty else {
+            throw AmirrorCoreError.invalidResponse
+        }
+        return ["exec-out", "screencap", "-p", "-d", target.physicalId]
+    }
+
+    private static func extractInt(after needles: [String], in line: String) -> Int? {
+        for needle in needles {
+            if let r = line.range(of: needle) {
+                let digits = line[r.upperBound...].prefix { $0.isASCII && $0.isNumber }
+                if let val = Int(digits) { return val }
+            }
+        }
+        return nil
+    }
+
+    private static func extractQuoted(after needles: [String], in line: String) -> String? {
+        for needle in needles {
+            if let r = line.range(of: needle) {
+                let rest = line[r.upperBound...]
+                if let end = rest.firstIndex(of: "\"") {
+                    return String(rest[..<end])
+                }
+            }
+        }
+        return nil
+    }
+}
+
 @Observable
 @MainActor
 public final class AppState {
     private static let suiteName = "local.adbmirror.mac"
+    private static let legacyClipboardKey = "amirror.defaults.clipboardSyncMode"
+    private static let legacyProfilePrefix = "mirror.profile."
     private static var screenshotCounter: UInt64 = 0
     private enum Keys {
         static let videoQuality = "mirrorVideoQuality"
@@ -74,8 +202,9 @@ public final class AppState {
 
     private let defaults: UserDefaults
     private var isRefreshing = false
+    private var pendingStartTokens: [String: UUID] = [:]
 
-    // Persisted settings seeded from SpinaDefaults
+    // Persisted settings seeded from SpinaDefaults (with legacy v1.8.2 migration)
     public var videoQuality: String {
         didSet { defaults.set(videoQuality, forKey: Keys.videoQuality) }
     }
@@ -103,7 +232,39 @@ public final class AppState {
 
     public let coreClient: AmirrorCoreClient?
     private var mirrorWindows: [UInt64: MirrorWindowController] = [:]
-    private var focusedMirrorSessionId: UInt64?
+    private var sessionRouter = MirrorSessionRouter()
+
+    private static func normalizeClipboardMode(_ raw: String) -> String {
+        // Migrate legacy image-sync defaults honestly to textOnly until Phase 3 (#3732).
+        (raw == "textAndImages" || raw == "text_and_images") ? "textOnly" : raw
+    }
+
+    /// Reads per-device legacy JSON profile, current setting, or legacy v1.8.2 global default
+    /// before falling back to `SpinaDefaults` so an existing `"off"` choice stays `"off"`.
+    public static func resolveInitialClipboardSyncMode(
+        defaults: UserDefaults,
+        deviceId: String? = nil
+    ) -> String {
+        if let deviceId,
+           let rawData = defaults.data(forKey: "\(legacyProfilePrefix)\(deviceId)"),
+           let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+           let devMode = obj["clipboardSyncMode"] as? String {
+            return normalizeClipboardMode(devMode)
+        }
+        if let current = defaults.string(forKey: Keys.clipboardSyncMode) {
+            let norm = normalizeClipboardMode(current)
+            if norm != current {
+                defaults.set(norm, forKey: Keys.clipboardSyncMode)
+            }
+            return norm
+        }
+        if let legacy = defaults.string(forKey: legacyClipboardKey) {
+            let norm = normalizeClipboardMode(legacy)
+            defaults.set(norm, forKey: Keys.clipboardSyncMode)
+            return norm
+        }
+        return normalizeClipboardMode(SpinaDefaults.mirrorClipboardSyncMode)
+    }
 
     public init(
         coreClient: AmirrorCoreClient? = nil,
@@ -123,12 +284,7 @@ public final class AppState {
         let awake = defaults.object(forKey: Keys.keepScreenAwake) != nil
             ? defaults.bool(forKey: Keys.keepScreenAwake)
             : SpinaDefaults.mirrorKeepPhoneScreenAwake
-        let rawClip = defaults.string(forKey: Keys.clipboardSyncMode) ?? SpinaDefaults.mirrorClipboardSyncMode
-        // Migrate legacy image-sync defaults honestly to textOnly until Phase 3 (#3732).
-        let clip: String = (rawClip == "textAndImages" || rawClip == "text_and_images") ? "textOnly" : rawClip
-        if clip != rawClip {
-            defaults.set(clip, forKey: Keys.clipboardSyncMode)
-        }
+        let clip = Self.resolveInitialClipboardSyncMode(defaults: defaults)
         let tray = defaults.object(forKey: Keys.keepRunningInTray) != nil
             ? defaults.bool(forKey: Keys.keepRunningInTray)
             : SpinaDefaults.appKeepRunningInTray
@@ -162,7 +318,7 @@ public final class AppState {
     }
 
     private var focusedMirrorWindow: MirrorWindowController? {
-        if let id = focusedMirrorSessionId, let win = mirrorWindows[id] {
+        if let id = sessionRouter.focusedSessionId, let win = mirrorWindows[id] {
             return win
         }
         return mirrorWindows.values.first
@@ -258,8 +414,36 @@ public final class AppState {
                     self.statusMessage = rows.isEmpty
                         ? "No Android device connected"
                         : "\(rows.count) device(s) ready"
+                    self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
                 case let .failure(err):
                     self.statusMessage = "Device scan failed: \(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func followFoldablePostureChanges(adbPath: String, rows: [AndroidDeviceRow]) {
+        guard let client = coreClient else { return }
+        for win in mirrorWindows.values {
+            let serial = win.deviceSerial
+            guard pendingStartTokens[serial] == nil,
+                  let dev = rows.first(where: { $0.serial == serial && $0.online }) else {
+                continue
+            }
+            let currentDisplay = win.currentDisplayId
+            let sid = win.mirrorSessionId
+            Task.detached { [weak self] in
+                let nextDisplay = Self.resolveActiveDisplayId(
+                    client: client,
+                    adbPath: adbPath,
+                    serial: serial
+                )
+                guard nextDisplay != currentDisplay else { return }
+                await MainActor.run {
+                    guard let self,
+                          self.mirrorWindows[sid] != nil,
+                          self.pendingStartTokens[serial] == nil else { return }
+                    self.startMirroring(dev)
                 }
             }
         }
@@ -273,8 +457,11 @@ public final class AppState {
         }
     }
 
-    public func resolveActiveDisplayId(adbPath: String, serial: String) -> Int {
-        guard let client = coreClient else { return 0 }
+    public nonisolated static func resolveActiveDisplayId(
+        client: AmirrorCoreClient,
+        adbPath: String,
+        serial: String
+    ) -> Int {
         let disp = try? client.adbExec(
             adbPath: adbPath,
             args: ["-s", serial, "shell", "dumpsys", "display"],
@@ -303,6 +490,7 @@ public final class AppState {
         displayId: Int = 0
     ) throws -> Data {
         let preset = qualityPreset()
+        let effectiveClipMode = Self.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: serial)
         let dict: [String: Any] = [
             "adb_path": adbPath,
             "port": 5037,
@@ -313,13 +501,28 @@ public final class AppState {
             "max_fps": max(1, targetFps),
             "video_bit_rate": preset.bitRate,
             "audio_enabled": audioEnabled,
-            "clipboard_autosync": clipboardSyncMode != "off",
+            "clipboard_autosync": effectiveClipMode != "off",
             "display_id": max(0, displayId),
             "stay_awake": keepScreenAwake,
             "power_off_on_close": false,
             "auto_reconnect": autoReconnect,
         ]
         return try JSONSerialization.data(withJSONObject: dict)
+    }
+
+    private func closeExistingMirrors(forSerial serial: String) {
+        let existingIds = sessionRouter.sessionIds(forSerial: serial)
+        for id in existingIds {
+            if let old = mirrorWindows.removeValue(forKey: id) {
+                old.onClose = nil
+                old.onBecomeKey = nil
+                old.stopAndDrain()
+                old.close()
+            }
+            let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
+            sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
+        }
+        activeMirrorSerial = sessionRouter.activeSerial
     }
 
     public func startMirroring(_ device: AndroidDeviceRow) {
@@ -341,7 +544,37 @@ public final class AppState {
             return
         }
 
-        let displayId = resolveActiveDisplayId(adbPath: adbPath, serial: device.serial)
+        // Resolve foldable active display asynchronously off @MainActor so UI never stalls.
+        let token = UUID()
+        pendingStartTokens[device.serial] = token
+        statusMessage = "Preparing \(device.displayName)…"
+        Task.detached { [weak self] in
+            let displayId = Self.resolveActiveDisplayId(
+                client: client,
+                adbPath: adbPath,
+                serial: device.serial
+            )
+            await MainActor.run {
+                guard let self, self.pendingStartTokens[device.serial] == token else { return }
+                self.pendingStartTokens.removeValue(forKey: device.serial)
+                self.openMirrorWindow(
+                    device: device,
+                    client: client,
+                    adbPath: adbPath,
+                    jarPath: jarPath,
+                    displayId: displayId
+                )
+            }
+        }
+    }
+
+    private func openMirrorWindow(
+        device: AndroidDeviceRow,
+        client: AmirrorCoreClient,
+        adbPath: String,
+        jarPath: String,
+        displayId: Int
+    ) {
         guard let cfgJSON = try? buildSessionConfigJSON(
             adbPath: adbPath,
             serial: device.serial,
@@ -351,36 +584,52 @@ public final class AppState {
             statusMessage = "Cannot mirror: invalid session configuration."
             return
         }
+        // Reconnect / re-mirror replaces the existing session for this serial (zero duplicates).
+        closeExistingMirrors(forSerial: device.serial)
 
-        let controller = MirrorWindowController(title: device.displayName, client: client)
+        let controller = MirrorWindowController(
+            title: device.displayName,
+            deviceSerial: device.serial,
+            displayId: displayId,
+            client: client
+        )
+        guard !controller.allocationFailed, controller.mirrorSessionId != 0 else {
+            statusMessage = "Cannot mirror: all mirror session slots are occupied."
+            return
+        }
         let sid = controller.mirrorSessionId
         controller.onStatusMessage = { [weak self] msg in
             self?.statusMessage = msg
         }
+        controller.onBecomeKey = { [weak self] keySid in
+            guard let self else { return }
+            self.sessionRouter.becomeKey(sessionId: keySid)
+            self.activeMirrorSerial = self.sessionRouter.activeSerial
+        }
         controller.onClose = { [weak self] closedId in
             guard let self else { return }
             self.mirrorWindows.removeValue(forKey: closedId)
-            if self.focusedMirrorSessionId == closedId {
-                self.focusedMirrorSessionId = self.mirrorWindows.keys.first
-            }
-            if self.mirrorWindows.isEmpty {
-                self.activeMirrorSerial = nil
-            }
+            let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
+            self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
+            self.activeMirrorSerial = self.sessionRouter.activeSerial
         }
         mirrorWindows[sid] = controller
-        focusedMirrorSessionId = sid
-        activeMirrorSerial = device.serial
+        sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
+        activeMirrorSerial = sessionRouter.activeSerial
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
     }
 
     public func shutdownAllSessions() {
+        pendingStartTokens.removeAll()
         let active = Array(mirrorWindows.values)
         mirrorWindows.removeAll()
-        focusedMirrorSessionId = nil
+        sessionRouter = MirrorSessionRouter()
         activeMirrorSerial = nil
         for win in active {
+            win.onClose = nil
+            win.onBecomeKey = nil
             win.stopAndDrain()
             win.close()
         }
@@ -393,18 +642,42 @@ public final class AppState {
             statusMessage = "No active device for screenshot"
             return
         }
+        let logicalDisplay = focusedMirrorWindow?.deviceSerial == serial
+            ? (focusedMirrorWindow?.currentDisplayId ?? 0)
+            : 0
         let filename = Self.nextScreenshotFilename()
         statusMessage = "Capturing screenshot…"
         Task.detached { [weak self] in
             do {
+                let dispRes = try client.adbExec(
+                    adbPath: adbPath,
+                    args: ["-s", serial, "shell", "dumpsys", "display"],
+                    timeoutMs: 3_000,
+                    maxBytes: 1024 * 1024
+                )
+                guard dispRes.ok, dispRes.status == 0, !dispRes.stdoutTruncated else {
+                    await MainActor.run { self?.statusMessage = "Screenshot failed: display query error" }
+                    return
+                }
+                let dispText = String(decoding: dispRes.stdout, as: UTF8.self)
+                let targets = DisplayCaptureHelper.parsePhysicalDisplays(from: dispText)
+                let cmdArgs = try DisplayCaptureHelper.screenshotCommand(
+                    logicalDisplayId: logicalDisplay,
+                    available: targets
+                )
                 let res = try client.adbExec(
                     adbPath: adbPath,
-                    args: ["-s", serial, "exec-out", "screencap", "-p"],
+                    args: ["-s", serial] + cmdArgs,
                     timeoutMs: 10_000,
                     maxBytes: 24 * 1024 * 1024
                 )
-                guard res.ok, res.status == 0, !res.stdout.isEmpty else {
-                    await MainActor.run { self?.statusMessage = "Screenshot failed" }
+                guard res.ok, res.status == 0, !res.stdoutTruncated,
+                      DisplayCaptureHelper.validatePNG(res.stdout) else {
+                    await MainActor.run {
+                        self?.statusMessage = res.stdoutTruncated
+                            ? "Screenshot failed: output truncated"
+                            : "Screenshot failed: invalid or incomplete PNG"
+                    }
                     return
                 }
                 let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
@@ -423,22 +696,60 @@ public final class AppState {
     }
 
     private func promptSendText() {
-        guard let mirrorWindow = focusedMirrorWindow else {
-            statusMessage = "Open a mirror window before sending text"
+        let activeWindow = focusedMirrorWindow
+        let fallbackDevice = selectedDevice
+        guard activeWindow != nil || (fallbackDevice?.online == true) else {
+            statusMessage = "Connect an Android device before sending text"
             return
         }
         let alert = NSAlert()
         alert.messageText = "Send Text to Device"
-        alert.informativeText = "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
+        alert.informativeText = activeWindow != nil
+            ? "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
+            : "Sends text via a transient scrcpy control connection."
         alert.addButton(withTitle: "Send")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: AppleDesignTokens.menuBarPanelWidth, height: AppleDesignTokens.controlHeight))
         field.placeholderString = "Text to send"
         alert.accessoryView = field
-        if alert.runModal() == .alertFirstButtonReturn {
-            let text = field.stringValue
-            if !text.isEmpty {
-                mirrorWindow.injectText(text)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = field.stringValue
+        guard !text.isEmpty else { return }
+        if let activeWindow {
+            activeWindow.injectText(text)
+            return
+        }
+        guard let dev = fallbackDevice,
+              let client = coreClient,
+              let adbPath = Self.locateAdbPath(),
+              let jarPath = Self.locateServerJarPath() else {
+            statusMessage = "Cannot send text: adb or bundled scrcpy-server unavailable"
+            return
+        }
+        statusMessage = "Sending text to \(dev.displayName)…"
+        Task.detached { [weak self] in
+            do {
+                let data = try client.dispatchJSON([
+                    "op": "send_clipboard_text",
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": dev.serial,
+                    "server_jar_path": jarPath,
+                    "text": text,
+                    "paste": true,
+                ])
+                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let ok = obj?["ok"] as? Bool ?? false
+                let err = obj?["error"] as? String ?? "send failed"
+                await MainActor.run {
+                    self?.statusMessage = ok
+                        ? "Sent text to \(dev.displayName)"
+                        : "Send text failed: \(err)"
+                }
+            } catch {
+                await MainActor.run {
+                    self?.statusMessage = "Send text failed: \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -446,8 +757,8 @@ public final class AppState {
     public func handleMenuCommand(_ id: MenuCommandID) {
         switch id {
         case .reconnectDevice:
-            if let serial = activeMirrorSerial,
-               let dev = devices.first(where: { $0.serial == serial }) {
+            if let serial = activeMirrorSerial ?? selectedDevice?.serial,
+               let dev = devices.first(where: { $0.serial == serial && $0.online }) {
                 startMirroring(dev)
             } else {
                 refreshDevices()
