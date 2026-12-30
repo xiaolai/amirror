@@ -56,7 +56,7 @@ struct HubWindowView: View {
                     state.refreshDevices()
                 }
                 .labelStyle(.iconOnly)
-                .help("Refresh devices (⌘R)")
+                .help("Refresh devices")
                 .accessibilityLabel("Refresh")
 
                 Menu("Commands", systemImage: "ellipsis") {
@@ -175,7 +175,7 @@ struct HubWindowView: View {
                   device.online || state.isDeviceMirroring(device) else {
                 return .ignored
             }
-            state.startMirroring(device)
+            state.showOrStartMirroring(device)
             return .handled
         }
     }
@@ -238,7 +238,7 @@ struct HubWindowView: View {
                 if isActive || device.online {
                     Button(isActive ? "Show" : "Mirror") {
                         state.selectedDeviceId = device.id
-                        state.startMirroring(device)
+                        state.showOrStartMirroring(device)
                     }
                     .adaptiveGlassButton(prominent: !isActive)
                     .controlSize(.small)

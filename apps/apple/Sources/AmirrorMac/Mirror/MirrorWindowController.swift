@@ -439,6 +439,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         statusLabel.isHidden = text.isEmpty
     }
 
+    func setSessionConnectedForTesting(_ connected: Bool) {
+        isSessionConnected = connected
+    }
+
     public func enterCastMode(title: String) {
         isCastMode = true
         isSessionConnected = true

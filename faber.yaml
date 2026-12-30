@@ -4,7 +4,7 @@ project:
   name: "aMirror"
 platforms:
   macos: {minOS: "14.0", targetOS: "26.0"}
-  android: {minSdk: 34, targetSdk: 36, compileSdk: 36, material: "1.4"}
+  android: {minSdk: 29, targetSdk: 35, compileSdk: 35, material: "1.4"}
   windows: {minOS: "10.0.19041", targetOS: "10.0.26100", winAppSDK: "1.8"}
   linux: {gtk: "4.16", libadwaita: "1.7"}
 token_prefixes:
@@ -28,7 +28,7 @@ targets:
     posture: phone
   windows:
     platform: windows
-    app: "Amirror.Windows.Core.exe"
+    app: "Amirror.Windows.exe"
     sourcePaths: ["apps/windows"]
     posture: desktop
   linux:
@@ -36,19 +36,3 @@ targets:
     app: "amirror-gnome"
     sourcePaths: ["apps/linux"]
     posture: desktop
-routes:
-  home:
-    title: "Device Library"
-    macos:
-      open: "amirrormac://home"
-    android:
-      open: "amirrormac://home"
-    windows:
-      open: "amirrormac://home"
-    linux:
-      open: "amirrormac://home"
-matrix:
-  default:
-    target: "macos"
-    route: "home"
-    theme: light

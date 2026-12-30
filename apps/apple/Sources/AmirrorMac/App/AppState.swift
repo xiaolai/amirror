@@ -412,7 +412,21 @@ public final class AppState {
     }
 
     public func isDeviceMirroring(_ device: AndroidDeviceRow) -> Bool {
-        mirrorWindows.values.contains { $0.deviceSerial == device.serial && !$0.isCastMode }
+        mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+        }
+    }
+
+    public func showOrStartMirroring(_ device: AndroidDeviceRow) {
+        if let win = mirrorWindows.values.first(where: {
+            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+        }) {
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        startMirroring(device)
     }
 
     public func isDeviceRecording(_ device: AndroidDeviceRow) -> Bool {
