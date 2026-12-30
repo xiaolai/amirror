@@ -14,6 +14,15 @@ public sealed partial class CastPairingDialog : ContentDialog
         InitializeComponent();
     }
 
+    private void OnPairingUrlTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ResultBar.IsOpen)
+        {
+            ResultBar.IsOpen = false;
+            ResultBar.Message = string.Empty;
+        }
+    }
+
     private void OnValidateClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;

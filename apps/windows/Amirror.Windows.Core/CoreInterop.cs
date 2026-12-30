@@ -236,7 +236,8 @@ public sealed record AdbExecResult(
 public sealed unsafe class AmirrorCoreSession : IDisposable
 {
     private IntPtr _handle;
-    private readonly object _gate = new();
+    private readonly ReaderWriterLockSlim _rwLock = new(LockRecursionPolicy.NoRecursion);
+    private bool _disposed;
 
     public uint KernelAbiVersion { get; }
     public uint MediaAbiVersion { get; }
@@ -312,9 +313,10 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public string DispatchJson(object payload)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-        lock (_gate)
+        _rwLock.EnterReadLock();
+        try
         {
-            ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
+            ObjectDisposedException.ThrowIf(_disposed || _handle == IntPtr.Zero, this);
             fixed (byte* ptr = bytes)
             {
                 var rc = SpinaKernelBridge.spina_kernel_dispatch(_handle, (IntPtr)ptr, (nuint)bytes.Length, out var outBuf);
@@ -326,13 +328,18 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 return resp;
             }
         }
+        finally
+        {
+            _rwLock.ExitReadLock();
+        }
     }
 
     public string SnapshotJson()
     {
-        lock (_gate)
+        _rwLock.EnterReadLock();
+        try
         {
-            ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
+            ObjectDisposedException.ThrowIf(_disposed || _handle == IntPtr.Zero, this);
             var rc = SpinaKernelBridge.spina_kernel_snapshot(_handle, out var outBuf);
             var resp = ConsumeSpinaBuf(outBuf);
             if (rc != 0)
@@ -340,6 +347,10 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 throw new InvalidOperationException($"spina_kernel_snapshot failed with code {rc}");
             }
             return resp;
+        }
+        finally
+        {
+            _rwLock.ExitReadLock();
         }
     }
 
@@ -430,8 +441,14 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        _rwLock.EnterWriteLock();
+        try
         {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
             if (_handle != IntPtr.Zero)
             {
                 var h = _handle;
@@ -439,5 +456,10 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 SpinaKernelBridge.spina_kernel_close(h);
             }
         }
+        finally
+        {
+            _rwLock.ExitWriteLock();
+        }
+        _rwLock.Dispose();
     }
 }

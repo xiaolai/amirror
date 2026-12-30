@@ -47,16 +47,17 @@
                 </ComboBox>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Forward device audio" Description="{x:Bind ViewModel.AudioStatus, Mode=OneWay}">
+            <controls:SettingsCard Header="Forward device audio" Description="Unavailable in this Windows build (Opus disabled / WASAPI playback pending)">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE767;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
-                    IsOn="{x:Bind ViewModel.AudioEnabled, Mode=TwoWay}"
+                    IsOn="False"
+                    IsEnabled="False"
                     OnContent="On"
                     OffContent="Off"
                     AutomationProperties.AutomationId="AudioToggle"
-                    AutomationProperties.Name="Forward device audio" />
+                    AutomationProperties.Name="Forward device audio (unavailable in this Windows build)" />
             </controls:SettingsCard>
 
             <controls:SettingsCard Header="Reconnect automatically" Description="Retry dropped ADB or Wi-Fi Cast connections with backoff.">

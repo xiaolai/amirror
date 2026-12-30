@@ -124,9 +124,30 @@ Write-Host "[verify-windows] Checking PE exports on $StagedDll ..."
         [void]$exports.Add([System.Text.Encoding]::ASCII.GetString($bytes, $no, $end - $no))
     }
     $missing = @($ExpectedExports | Where-Object { -not $exports.Contains($_) })
-    Write-Host "[verify-windows] PE machine=0x$($machine.ToString('X4')), exports=$($exports.Count), missing=$($missing.Count)"
-    if ($Platform -eq "ARM64" -and $machine -ne 0xAA64) {
-        throw "Expected ARM64 PE machine (0xAA64), got 0x$($machine.ToString('X4'))"
+    $expectedMachine = if ($Platform -eq "ARM64") { 0xAA64 } else { 0x8664 }
+    $impRva = [System.BitConverter]::ToUInt32($bytes, $ddOff + 8)
+    $imports = New-Object 'System.Collections.Generic.List[string]'
+    if ($impRva -ne 0) {
+        $io = Convert-RvaToOffset $impRva
+        while ($true) {
+            $ot = [System.BitConverter]::ToUInt32($bytes, $io)
+            $nr = [System.BitConverter]::ToUInt32($bytes, $io + 12)
+            if ($ot -eq 0 -and $nr -eq 0) { break }
+            $no = Convert-RvaToOffset $nr
+            $end = $no
+            while ($bytes[$end] -ne 0) { $end++ }
+            $imports.Add([System.Text.Encoding]::ASCII.GetString($bytes, $no, $end - $no))
+            $io += 20
+        }
+    }
+    $forbidden = @("VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll")
+    $badImports = @($imports | Where-Object { $imp = $_; $forbidden | Where-Object { $_ -ieq $imp } })
+    Write-Host "[verify-windows] PE machine=0x$($machine.ToString('X4')) (expected 0x$($expectedMachine.ToString('X4'))), exports=$($exports.Count), missing=$($missing.Count), imports=$($imports.Count), badCrt=$($badImports.Count)"
+    if ($machine -ne $expectedMachine) {
+        throw "Expected $Platform PE machine (0x$($expectedMachine.ToString('X4'))), got 0x$($machine.ToString('X4'))"
+    }
+    if ($badImports.Count -gt 0) {
+        throw "Forbidden dynamic CRT imports detected (rebuild with +crt-static): $($badImports -join ', ')"
     }
     if ($missing.Count -gt 0) {
         throw "Missing required C-ABI exports: $($missing -join ', ')"
@@ -166,17 +187,20 @@ if (-not $SkipAudit) {
     $AuditorCandidates = @("$env:USERPROFILE\.gemini\config\plugins\legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
     if ($env:HOME) {
         $AuditorCandidates += (Join-Path $env:HOME ".gemini\config\plugins\legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
+        $AuditorCandidates += (Join-Path $env:HOME "Legion-13\skills\windows-ui-ux\scripts\audit_windows.py")
     }
     $Auditor = $AuditorCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($Auditor) {
-        $PyCmd = Get-Command python3 -ErrorAction SilentlyContinue
-        if (-not $PyCmd) { $PyCmd = Get-Command python -ErrorAction SilentlyContinue }
-        if ($PyCmd) {
-            Write-Host "[verify-windows] Running audit_windows.py..."
-            & $PyCmd.Source $Auditor $WinRoot
-            if ($LASTEXITCODE -ne 0) { throw "audit_windows.py failed" }
-        }
+    if (-not $Auditor) {
+        throw "audit_windows.py not found (pass -SkipAudit only when running without Legion skills)"
     }
+    $PyCmd = Get-Command python3 -ErrorAction SilentlyContinue
+    if (-not $PyCmd) { $PyCmd = Get-Command python -ErrorAction SilentlyContinue }
+    if (-not $PyCmd) {
+        throw "Python interpreter not found for audit_windows.py"
+    }
+    Write-Host "[verify-windows] Running audit_windows.py..."
+    & $PyCmd.Source $Auditor $WinRoot
+    if ($LASTEXITCODE -ne 0) { throw "audit_windows.py failed" }
 }
 
 Write-Host "[verify-windows] PASS"

@@ -704,8 +704,10 @@ fn execute_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn wait_terminal(worker: &FileTransferWorker, id: &str) -> FileTransferItem {
         for _ in 0..200 {
             let item = worker.status(id).expect("job exists");
@@ -717,6 +719,7 @@ mod tests {
         panic!("job {id} did not reach terminal state");
     }
 
+    #[cfg(unix)]
     fn write_fake_adb(dir: &Path, sdcard: &Path) -> PathBuf {
         // Shim Android toybox `mv -nT` so the fake-adb shell test runs identically on macOS BSD mv.
         let shim_dir = dir.join("android-bin");
@@ -784,6 +787,7 @@ esac
         p
     }
 
+    #[cfg(unix)]
     #[test]
     fn worker_executes_pull_push_no_overwrite_and_rejects_symlink_escape() {
         let root = std::env::temp_dir().join(format!("amirror-files-worker-{}", Uuid::new_v4()));
@@ -1021,23 +1025,26 @@ esac
     }
 
     #[test]
-    fn windows_reparse_point_attr_check_and_symlink_rejection() {
+    fn windows_reparse_point_attr_check() {
         assert!(is_reparse_point_attr(FILE_ATTRIBUTE_REPARSE_POINT));
         assert!(is_reparse_point_attr(0x0000_0420));
         assert!(!is_reparse_point_attr(0x0000_0080));
-        #[cfg(windows)]
-        {
-            let tmp = std::env::temp_dir().join(format!("amirror-rp-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&tmp).unwrap();
-            let target = tmp.join("real.txt");
-            let link = tmp.join("link.txt");
-            let dst = tmp.join("out.txt");
-            std::fs::write(&target, b"secret").unwrap();
-            if std::os::windows::fs::symlink_file(&target, &link).is_ok() {
-                let err = copy_verified_regular_file(&link, &dst).unwrap_err();
-                assert!(err.contains("reparse point") || err.contains("symlink"), "got: {err}");
-            }
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Windows symlink privilege (Developer Mode or elevated shell)"]
+    fn windows_rejects_symlink_file_via_open_reparse_point() {
+        let tmp = std::env::temp_dir().join(format!("amirror-rp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let target = tmp.join("real.txt");
+        let link = tmp.join("link.txt");
+        let dst = tmp.join("out.txt");
+        std::fs::write(&target, b"secret").unwrap();
+        std::os::windows::fs::symlink_file(&target, &link)
+            .expect("create symlink_file (enable Developer Mode or run elevated)");
+        let err = copy_verified_regular_file(&link, &dst).unwrap_err();
+        assert!(err.contains("reparse point") || err.contains("symlink"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

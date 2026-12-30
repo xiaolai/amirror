@@ -43,19 +43,19 @@ public static class CapabilityCatalog
             "D3D11VA SwapChainPanel",
             CapabilitySupportStatus.Phase2,
             "PHASE-2",
-            "SwapChainPanel stage and ColorSpaceTag metadata wired; full MF/D3D11VA NV12 decode follows live device validation."),
+            "SwapChainPanel stage present; amirror_set_video_callback, ColorSpaceTag wiring, and MF/D3D11VA NV12 decode are PHASE-2."),
         new(
             "audio.opus_wasapi",
             "Audio (Opus -> WASAPI)",
             CapabilitySupportStatus.UnsupportedFailClosed,
             "UNSUPPORTED",
-            "Windows MSVC cross-build compiles with --no-default-features (no bundled libopus.a); reports raw PCM silence fallback."),
+            "Windows MSVC cross-build compiles with --no-default-features (no bundled libopus.a); audio forwarding disabled in Settings."),
         new(
             "video.av1",
             "AV1 Hardware Decode",
             CapabilitySupportStatus.Phase2,
             "PHASE-2",
-            "Negotiates H.264/HEVC only; no silent software dav1d bundle."),
+            "H.264/HEVC session negotiation is PHASE-2; AV1 is not bundled (no silent software dav1d fallback)."),
         new(
             "clipboard.privacy",
             "Clipboard Privacy Gate",

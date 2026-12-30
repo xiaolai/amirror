@@ -19,6 +19,7 @@
             Header="Pairing URL"
             PlaceholderText="amirror://pair?v=1&amp;host=...&amp;port=...&amp;pin=...&amp;token=..."
             Text="{x:Bind PairingUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            TextChanged="OnPairingUrlTextChanged"
             AutomationProperties.AutomationId="CastPairingUrlBox"
             AutomationProperties.Name="Helper Cast pairing URL" />
         <InfoBar

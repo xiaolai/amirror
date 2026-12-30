@@ -11,6 +11,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private AmirrorCoreSession? _core;
     private readonly List<AndroidDeviceRow> _allDevices = [];
     private bool _hasLoadedRemoteFiles;
+    private long _scanGeneration;
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
@@ -88,7 +89,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         if (options.EnableSettingsToggles)
         {
-            AudioEnabled = true;
             AutoReconnect = true;
             KeepScreenAwake = true;
             DirectHidKeyMode = true;
@@ -278,11 +278,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task RefreshDevicesAsync()
     {
+        var gen = Interlocked.Increment(ref _scanGeneration);
         IsPreviewFixtureMode = false;
-        HasScanError = false;
         var core = _core;
         if (core is null)
         {
+            HasScanError = false;
             ReplaceDevices([]);
             StatusMessage = "Core library unavailable";
             DeviceBannerMessage = "Place amirror_core.dll alongside Amirror.Windows.exe to enable ADB discovery and mirroring.";
@@ -293,6 +294,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var adbPath = LocateAdbPath();
         if (adbPath is null)
         {
+            HasScanError = false;
             ReplaceDevices([]);
             StatusMessage = "No Android device connected (adb.exe not found)";
             DeviceBannerMessage = "adb.exe was not found on PATH or beside the app. Install Android Platform-Tools or set ADB env var.";
@@ -303,10 +305,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         try
         {
             var res = await Task.Run(() => core.AdbExec(adbPath, ["devices", "-l"], timeoutMs: 5000));
+            if (gen != Volatile.Read(ref _scanGeneration))
+            {
+                return;
+            }
             if (!res.Ok || res.Status != 0)
             {
                 var err = res.Error ?? Encoding.UTF8.GetString(res.Stderr).Trim();
-                var message = string.IsNullOrEmpty(err) ? $"adb devices exited {res.Status}" : err;
+                var message = string.IsNullOrWhiteSpace(err) ? $"adb devices exited {res.Status}" : err;
                 HasScanError = true;
                 ReplaceDevices([]);
                 StatusMessage = message;
@@ -315,6 +321,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            HasScanError = false;
             var text = Encoding.UTF8.GetString(res.Stdout);
             var parsed = AdbDeviceListParser.Parse(text);
             ReplaceDevices(parsed);
@@ -327,6 +334,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
+            if (gen != Volatile.Read(ref _scanGeneration))
+            {
+                return;
+            }
             HasScanError = true;
             ReplaceDevices([]);
             StatusMessage = $"Device scan failed: {ex.Message}";
@@ -431,7 +442,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 _hasLoadedRemoteFiles = false;
                 OnPropertyChanged(nameof(FilesEmptyTitle));
                 OnPropertyChanged(nameof(FilesEmptyDetail));
-                FilesStatus = root.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "List failed" : "List failed";
+                var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null;
+                FilesStatus = string.IsNullOrWhiteSpace(err)
+                    ? "ADB command timed out or returned no output"
+                    : err;
                 return;
             }
 

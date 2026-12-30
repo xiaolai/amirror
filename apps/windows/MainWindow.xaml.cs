@@ -32,7 +32,7 @@ public sealed partial class MainWindow : Window
         InspectorPanel.Visibility = ViewModel.IsInspectorOpen ? Visibility.Visible : Visibility.Collapsed;
         NavigateTo(launchOptions.InitialSection, recordHistory: false);
 
-        Closed += (_, _) => ViewModel.Dispose();
+        Closed += (_, _) => _ = Task.Run(ViewModel.Dispose);
 
         if (!string.IsNullOrWhiteSpace(launchOptions.ScreenshotOutputPath))
         {
@@ -44,7 +44,17 @@ public sealed partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(themeOverride)) return;
 
-        var isDark = themeOverride.Trim().ToLowerInvariant() is "dark" or "highcontrast" or "hc";
+        var normalized = themeOverride.Trim().ToLowerInvariant();
+        if (normalized is "highcontrast" or "hc")
+        {
+            var a11y = new global::Windows.UI.ViewManagement.AccessibilitySettings();
+            if (!a11y.HighContrast)
+            {
+                Console.Error.WriteLine("WARN: OS High Contrast mode is off; falling back to Dark theme (not OS High Contrast proof).");
+                ViewModel.StatusMessage = "Dark theme fallback (OS High Contrast is off)";
+            }
+        }
+        var isDark = normalized is "dark" or "highcontrast" or "hc";
         RootGrid.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
 
         var tb = AppWindow.TitleBar;

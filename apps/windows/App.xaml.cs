@@ -9,6 +9,8 @@ public partial class App : Application
 {
     private const string InstanceKey = "local.adbmirror.windows";
     private MainWindow? _window;
+    private readonly Queue<LaunchOptions> _pendingActivations = new();
+    private readonly object _activationLock = new();
 
     public static AppViewModel ViewModel { get; } = new();
     public static NotificationBridge Notifications { get; } = new();
@@ -34,7 +36,14 @@ public partial class App : Application
             if (!primary.IsCurrent)
             {
                 var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
-                _ = primary.RedirectActivationToAsync(activationArgs);
+                try
+                {
+                    primary.RedirectActivationToAsync(activationArgs).AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Activation redirect failed: {ex.Message}");
+                }
                 Exit();
                 return;
             }
@@ -44,8 +53,20 @@ public partial class App : Application
         Notifications.TryRegister();
         ViewModel.Initialize(LaunchOptions);
 
-        _window = new MainWindow(ViewModel, LaunchOptions);
-        _window.Activate();
+        var window = new MainWindow(ViewModel, LaunchOptions);
+        _window = window;
+        window.Activate();
+
+        List<LaunchOptions> buffered;
+        lock (_activationLock)
+        {
+            buffered = [.. _pendingActivations];
+            _pendingActivations.Clear();
+        }
+        foreach (var pending in buffered)
+        {
+            window.ApplyForwardedLaunchArgs(pending);
+        }
     }
 
     private void OnPrimaryInstanceActivated(object? sender, AppActivationArguments e)
@@ -58,13 +79,26 @@ public partial class App : Application
             forwarded = NavigationState.ParseLaunchArgs(tokens);
         }
 
-        _window?.DispatcherQueue.TryEnqueue(() =>
+        var win = _window;
+        if (win is null)
         {
             if (forwarded is not null)
             {
-                _window?.ApplyForwardedLaunchArgs(forwarded);
+                lock (_activationLock)
+                {
+                    _pendingActivations.Enqueue(forwarded);
+                }
             }
-            _window?.Activate();
+            return;
+        }
+
+        win.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (forwarded is not null)
+            {
+                win.ApplyForwardedLaunchArgs(forwarded);
+            }
+            win.Activate();
         });
     }
 
