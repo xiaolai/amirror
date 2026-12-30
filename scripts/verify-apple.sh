@@ -65,7 +65,31 @@ done
 
 echo "==> Running SwiftPM test & release build (apps/apple)"
 AMIRROR_CORE_LIB="$dylib" swift test --package-path apps/apple
-swift build -c release --package-path apps/apple
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  deployment_target="14.0"
+  sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+  sdk_major="${sdk_version%%.*}"
+  if [[ -z "$sdk_major" || ! "$sdk_major" =~ ^[0-9]+$ || "$sdk_major" -lt 26 ]]; then
+    echo "FAIL: macOS SDK version '$sdk_version' must be >= 26.0 for Liquid Glass compatibility" >&2
+    exit 1
+  fi
+  platform_linker_flags=(-Xlinker -platform_version -Xlinker macos -Xlinker "$deployment_target" -Xlinker "$sdk_version")
+  swift build -c release "${platform_linker_flags[@]}" --package-path apps/apple
+  bin_dir="$(swift build -c release "${platform_linker_flags[@]}" --show-bin-path --package-path apps/apple)"
+  vtool_out="$(xcrun vtool -arch "$host_arch" -show-build "$bin_dir/AmirrorMac")"
+  awk -v minimum="$deployment_target" -v sdk="$sdk_version" -v arch="$host_arch" '
+    $1 == "minos" && $2 == minimum { minimum_matches = 1 }
+    $1 == "sdk" && $2 == sdk { sdk_matches = 1 }
+    END {
+      if (!(minimum_matches && sdk_matches)) {
+        printf("FAIL: %s slice expected minos %s and sdk %s\n", arch, minimum, sdk) > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' <<<"$vtool_out" || { echo "$vtool_out" >&2; exit 1; }
+else
+  swift build -c release --package-path apps/apple
+fi
 
 if [[ -n "${LEGION13_ROOT:-}" && -f "$LEGION13_ROOT/skills/apple-ui-ux/scripts/audit_apple.py" ]]; then
   echo "==> Running audit_apple.py --strict-tokens"

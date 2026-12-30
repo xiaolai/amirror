@@ -70,11 +70,40 @@ xcrun lipo -create \
   -output "$bundle/Contents/Frameworks/libamirror_core.dylib"
 install_name_tool -id @rpath/libamirror_core.dylib "$bundle/Contents/Frameworks/libamirror_core.dylib"
 
-# Build universal SwiftPM AmirrorMac binary
-swift build -c release --arch arm64 --arch x86_64 --package-path apps/apple
-bin_dir="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path --package-path apps/apple)"
+# Build universal SwiftPM AmirrorMac binary stamped with the current macOS SDK
+# so macOS 26+ enables Liquid Glass chrome and avoids legacy sdk 14.0 compat traps.
+deployment_target="14.0"
+sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+sdk_major="${sdk_version%%.*}"
+if [[ -z "$sdk_major" || ! "$sdk_major" =~ ^[0-9]+$ || "$sdk_major" -lt 26 ]]; then
+  echo "FAIL: macOS SDK version '$sdk_version' must be >= 26.0 for Liquid Glass compatibility" >&2
+  exit 1
+fi
+platform_linker_flags=(-Xlinker -platform_version -Xlinker macos -Xlinker "$deployment_target" -Xlinker "$sdk_version")
+
+assert_macos_build_version() {
+  local bin="$1"
+  local arch="$2"
+  local out
+  out="$(xcrun vtool -arch "$arch" -show-build "$bin")"
+  awk -v minimum="$deployment_target" -v sdk="$sdk_version" -v arch="$arch" '
+    $1 == "minos" && $2 == minimum { minimum_matches = 1 }
+    $1 == "sdk" && $2 == sdk { sdk_matches = 1 }
+    END {
+      if (!(minimum_matches && sdk_matches)) {
+        printf("FAIL: %s slice expected minos %s and sdk %s\n", arch, minimum, sdk) > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' <<<"$out" || { echo "$out" >&2; exit 1; }
+}
+
+swift build -c release --arch arm64 --arch x86_64 "${platform_linker_flags[@]}" --package-path apps/apple
+bin_dir="$(swift build -c release --arch arm64 --arch x86_64 "${platform_linker_flags[@]}" --show-bin-path --package-path apps/apple)"
 cp "$bin_dir/AmirrorMac" "$bundle/Contents/MacOS/amirror"
 install_name_tool -add_rpath @executable_path/../Frameworks "$bundle/Contents/MacOS/amirror" 2>/dev/null || true
+assert_macos_build_version "$bundle/Contents/MacOS/amirror" arm64
+assert_macos_build_version "$bundle/Contents/MacOS/amirror" x86_64
 
 # Bundle verified adb + scrcpy-server v5.0.1 (no scrcpy-hosted, no SDL3/dav1d/FFmpeg)
 if [[ "$audio_opus_enabled" == "1" ]]; then
