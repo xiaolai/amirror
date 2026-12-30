@@ -588,6 +588,17 @@ public final class AppState {
         onWindowVisibilityChanged?()
     }
 
+    static func shouldRetargetSelectionForTrayAction(activeSheet: ActiveHubSheet?) -> Bool {
+        activeSheet == nil
+    }
+
+    public func handleMenuBarMirrorTap(_ device: AndroidDeviceRow) {
+        if Self.shouldRetargetSelectionForTrayAction(activeSheet: activeSheet) {
+            selectedDeviceId = device.id
+        }
+        showOrStartMirroring(device)
+    }
+
     public func showOrStartMirroring(_ device: AndroidDeviceRow) {
         if let win = mirrorWindows.values.first(where: {
             $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected

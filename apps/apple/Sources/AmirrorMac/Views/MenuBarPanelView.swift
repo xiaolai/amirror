@@ -115,7 +115,7 @@ struct MenuBarPanelView: View {
         }
 
         return Button {
-            state.showOrStartMirroring(device)
+            state.handleMenuBarMirrorTap(device)
         } label: {
             HStack(spacing: AppleDesignTokens.space8) {
                 Image(systemName: symbol)

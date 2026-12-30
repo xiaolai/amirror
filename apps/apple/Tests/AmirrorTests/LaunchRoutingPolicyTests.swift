@@ -207,6 +207,31 @@ final class LaunchRoutingPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testTrayMirrorTapRetargetsSelectionOnlyWhenNoSheetIsOpen() throws {
+        XCTAssertTrue(AppState.shouldRetargetSelectionForTrayAction(activeSheet: nil))
+        XCTAssertFalse(AppState.shouldRetargetSelectionForTrayAction(activeSheet: .files))
+        XCTAssertFalse(AppState.shouldRetargetSelectionForTrayAction(activeSheet: .apps))
+        XCTAssertFalse(AppState.shouldRetargetSelectionForTrayAction(activeSheet: .cast))
+
+        let suite = "local.adbmirror.test.tray.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = AppState(coreClient: nil, defaults: defaults)
+        state.selectedDeviceId = pixel.id
+
+        for sheet: ActiveHubSheet in [.files, .apps, .cast] {
+            state.activeSheet = sheet
+            state.handleMenuBarMirrorTap(offlineDevice)
+            XCTAssertEqual(state.selectedDeviceId, pixel.id)
+        }
+
+        state.activeSheet = nil
+        state.handleMenuBarMirrorTap(offlineDevice)
+        XCTAssertEqual(state.selectedDeviceId, offlineDevice.id)
+    }
+
+    @MainActor
     func testPreviewDevicesModesAndKeepRunningInTrayDefault() throws {
         let one = AppState.previewDevices(mode: "1")
         XCTAssertEqual(one.filter(\.online).count, 1)
