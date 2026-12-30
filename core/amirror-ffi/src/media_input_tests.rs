@@ -155,7 +155,7 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
     let block_sync: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
     let bs_reply = Arc::clone(&block_sync);
-    std::thread::spawn(move || {
+    let j1 = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
         assert!(!handle_incoming_clipboard_with_meta(
             &bs_reply, "secret", "dev1", &[], None, true
@@ -163,6 +163,7 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
     });
     let t0 = Instant::now();
     assert!(fetch_or_reuse_batch_snapshot(&w_priv, &block_sync, Duration::from_secs(2)).is_none());
+    j1.join().unwrap();
     assert!(t0.elapsed() < Duration::from_millis(500), "privacy-blocked reply MUST wake waiter promptly");
 
     // Lost reply A (real timeout) followed by active request B: B receives timely reply,
@@ -172,13 +173,14 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
     assert!(fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(40)).is_none());
     assert_eq!(seq_sync.0.lock().unwrap().timed_out_internal_snapshots, 1);
     let seq_reply = Arc::clone(&seq_sync);
-    std::thread::spawn(move || {
+    let j2 = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
         assert!(!handle_incoming_clipboard(&seq_reply, "reply-for-B"));
     });
     let (got_b, _, _, _) =
         fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(250))
             .expect("B MUST succeed even after A timed out");
+    j2.join().unwrap();
     assert_eq!(got_b, "reply-for-B");
     assert!(!handle_incoming_clipboard(&seq_sync, "late-straggler"));
     rt.block_on(w_priv.shutdown());

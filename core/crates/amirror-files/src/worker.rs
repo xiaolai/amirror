@@ -15,7 +15,7 @@ use amirror_adb::{AdbClient, AdbRequest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -41,26 +41,98 @@ pub struct PushJobSpec {
     pub local_path: PathBuf,
 }
 
+const PHASE_ACTIVE: u8 = 0;
+const PHASE_COMMITTING: u8 = 1;
+const PHASE_CANCELLED: u8 = 2;
+
+fn try_cancel_phase(phase: &AtomicU8) -> bool {
+    phase
+        .compare_exchange(PHASE_ACTIVE, PHASE_CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+fn try_begin_commit(phase: &AtomicU8) -> bool {
+    phase
+        .compare_exchange(PHASE_ACTIVE, PHASE_COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
+    use std::ffi::CString;
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::FromRawFd;
+
+    let c_path = CString::new(src.as_os_str().as_bytes())
+        .map_err(|_| "NUL byte in local source path".to_string())?;
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = io::Error::last_os_error();
+        return Err(if err.raw_os_error() == Some(libc::ELOOP) {
+            "refusing to push symlink source".to_string()
+        } else {
+            format!("cannot open local source safely: {err}")
+        });
+    }
+    let mut reader = unsafe { std::fs::File::from_raw_fd(fd) };
+    let meta = reader
+        .metadata()
+        .map_err(|e| format!("cannot fstat local source: {e}"))?;
+    if !meta.is_file() {
+        return Err("local source is not a regular file".to_string());
+    }
+    let stage_path = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&stage_path)
+        .map_err(|e| format!("cannot create push staging file: {e}"))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&stage_path);
+                return Err(format!("read local source failed: {e}"));
+            }
+        };
+        if let Err(e) = io::Write::write_all(&mut writer, &buf[..n]) {
+            let _ = std::fs::remove_file(&stage_path);
+            return Err(format!("write push staging file failed: {e}"));
+        }
+        total = total.saturating_add(n as u64);
+    }
+    Ok((stage_path, total))
+}
+
 enum WorkItem {
     Pull {
         id: String,
         spec: PullJobSpec,
-        cancel: Arc<AtomicBool>,
+        phase: Arc<AtomicU8>,
         active_req_id: Arc<AtomicU64>,
     },
     Push {
         id: String,
         spec: PushJobSpec,
-        cancel: Arc<AtomicBool>,
+        phase: Arc<AtomicU8>,
         active_req_id: Arc<AtomicU64>,
-        committed: Arc<AtomicBool>,
     },
 }
 
 struct JobControl {
-    cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
     active_req_id: Arc<AtomicU64>,
-    committed: Arc<AtomicBool>,
 }
 
 struct SharedState {
@@ -97,16 +169,15 @@ impl FileTransferWorker {
                         WorkItem::Pull {
                             id,
                             spec,
-                            cancel,
+                            phase,
                             active_req_id,
-                        } => execute_pull(&adb_w, &shared_w, &id, spec, cancel, active_req_id),
+                        } => execute_pull(&adb_w, &shared_w, &id, spec, phase, active_req_id),
                         WorkItem::Push {
                             id,
                             spec,
-                            cancel,
+                            phase,
                             active_req_id,
-                            committed,
-                        } => execute_push(&adb_w, &shared_w, &id, spec, cancel, active_req_id, committed),
+                        } => execute_push(&adb_w, &shared_w, &id, spec, phase, active_req_id),
                     }
                 }
             })
@@ -134,9 +205,8 @@ impl FileTransferWorker {
             return Err("destination parent directory does not exist".to_string());
         }
         let id = Uuid::new_v4().to_string();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let phase = Arc::new(AtomicU8::new(PHASE_ACTIVE));
         let active_req_id = Arc::new(AtomicU64::new(0));
-        let committed = Arc::new(AtomicBool::new(false));
         let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
         active_req_id.store(req_seed, Ordering::Release);
         {
@@ -153,9 +223,8 @@ impl FileTransferWorker {
             st.controls.insert(
                 id.clone(),
                 JobControl {
-                    cancel: Arc::clone(&cancel),
+                    phase: Arc::clone(&phase),
                     active_req_id: Arc::clone(&active_req_id),
-                    committed,
                 },
             );
         }
@@ -164,7 +233,7 @@ impl FileTransferWorker {
             .send(WorkItem::Pull {
                 id: id.clone(),
                 spec,
-                cancel,
+                phase,
                 active_req_id,
             })
             .is_err()
@@ -195,9 +264,8 @@ impl FileTransferWorker {
         }
         let total_bytes = if meta.is_file() { meta.len() } else { 0 };
         let id = Uuid::new_v4().to_string();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let phase = Arc::new(AtomicU8::new(PHASE_ACTIVE));
         let active_req_id = Arc::new(AtomicU64::new(0));
-        let committed = Arc::new(AtomicBool::new(false));
         let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
         active_req_id.store(req_seed, Ordering::Release);
         {
@@ -214,9 +282,8 @@ impl FileTransferWorker {
             st.controls.insert(
                 id.clone(),
                 JobControl {
-                    cancel: Arc::clone(&cancel),
+                    phase: Arc::clone(&phase),
                     active_req_id: Arc::clone(&active_req_id),
-                    committed: Arc::clone(&committed),
                 },
             );
         }
@@ -225,9 +292,8 @@ impl FileTransferWorker {
             .send(WorkItem::Push {
                 id: id.clone(),
                 spec,
-                cancel,
+                phase,
                 active_req_id,
-                committed,
             })
             .is_err()
         {
@@ -240,10 +306,9 @@ impl FileTransferWorker {
     pub fn cancel(&self, id: &str) -> bool {
         let ctrl = self.shared.lock().ok().and_then(|mut st| {
             let c = st.controls.get(id)?;
-            if c.committed.load(Ordering::Acquire) {
+            if !try_cancel_phase(&c.phase) {
                 return None;
             }
-            c.cancel.store(true, Ordering::Release);
             let rid = c.active_req_id.load(Ordering::Acquire);
             let cancelled = st.queue.cancel(id);
             Some((cancelled, rid))
@@ -287,10 +352,9 @@ impl Drop for FileTransferWorker {
         self.tx.take();
         if let Ok(st) = self.shared.lock() {
             for ctrl in st.controls.values() {
-                if ctrl.committed.load(Ordering::Acquire) {
+                if !try_cancel_phase(&ctrl.phase) {
                     continue;
                 }
-                ctrl.cancel.store(true, Ordering::Release);
                 let rid = ctrl.active_req_id.load(Ordering::Acquire);
                 if rid > 0 {
                     let _ = self.adb.cancel_request(rid);
@@ -378,10 +442,10 @@ fn execute_pull(
     shared: &Arc<Mutex<SharedState>>,
     id: &str,
     spec: PullJobSpec,
-    cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
     active_req_id: Arc<AtomicU64>,
 ) {
-    if cancel.load(Ordering::Acquire) {
+    if phase.load(Ordering::Acquire) == PHASE_CANCELLED {
         finish_job(shared, id, TransferStatus::Cancelled);
         return;
     }
@@ -411,7 +475,7 @@ fn execute_pull(
         let verify_args = contained_shell_args(&spec.folder, &verify_script)?;
         let manifest = run_tracked_adb_step(&target, base_req, verify_args, Duration::from_secs(30))?;
         validate_download_manifest(&manifest, &spec.remote_name, spec.case_sensitive_dest)?;
-        if cancel.load(Ordering::Acquire) {
+        if phase.load(Ordering::Acquire) == PHASE_CANCELLED {
             return Err("cancelled".to_string());
         }
 
@@ -434,7 +498,7 @@ fn execute_pull(
             .parent()
             .ok_or_else(|| "destination has no parent".to_string())?;
         let stage = parent.join(stage_dir_name(None));
-        if cancel.load(Ordering::Acquire) {
+        if phase.load(Ordering::Acquire) == PHASE_CANCELLED {
             return Err("cancelled".to_string());
         }
         let remote_full = format!("{}/{}", spec.folder.path(), spec.remote_name);
@@ -449,7 +513,8 @@ fn execute_pull(
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
         }
-        if cancel.load(Ordering::Acquire) {
+        // Atomically transition Active -> Committing; if cancel() won, never rename!
+        if !try_begin_commit(&phase) {
             let _ = std::fs::remove_file(&stage);
             let _ = std::fs::remove_dir_all(&stage);
             return Err("cancelled".to_string());
@@ -472,7 +537,9 @@ fn execute_pull(
 
     match res {
         Ok(()) => finish_job(shared, id, TransferStatus::Completed),
-        Err(reason) if cancel.load(Ordering::Acquire) || reason == "cancelled" => {
+        Err(reason)
+            if phase.load(Ordering::Acquire) == PHASE_CANCELLED || reason == "cancelled" =>
+        {
             finish_job(shared, id, TransferStatus::Cancelled);
         }
         Err(reason) => finish_job(shared, id, TransferStatus::Failed { reason }),
@@ -484,11 +551,10 @@ fn execute_push(
     shared: &Arc<Mutex<SharedState>>,
     id: &str,
     spec: PushJobSpec,
-    cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
     active_req_id: Arc<AtomicU64>,
-    committed: Arc<AtomicBool>,
 ) {
-    if cancel.load(Ordering::Acquire) {
+    if phase.load(Ordering::Acquire) == PHASE_CANCELLED {
         finish_job(shared, id, TransferStatus::Cancelled);
         return;
     }
@@ -505,6 +571,35 @@ fn execute_push(
         active_req_id: &active_req_id,
     };
     let res = (|| -> Result<(), String> {
+        // Re-verify local source with O_NOFOLLOW + fstat immediately before push and upload
+        // from a private temp staging copy so swapping a symlink after enqueue cannot escape.
+        let src_meta = std::fs::symlink_metadata(&spec.local_path)
+            .map_err(|e| format!("cannot inspect local source: {e}"))?;
+        if src_meta.file_type().is_symlink() {
+            return Err("refusing to push symlink source".to_string());
+        }
+        let staged_local = if src_meta.is_file() {
+            let (tmp, bytes) = stage_verified_regular_file(&spec.local_path)?;
+            if let Ok(mut st) = shared.lock() {
+                st.queue.update_progress(id, 0, Some(bytes));
+            }
+            Some(tmp)
+        } else if src_meta.is_dir() {
+            None
+        } else {
+            return Err("local source is not a regular file or directory".to_string());
+        };
+        struct TmpCleanup(Option<PathBuf>);
+        impl Drop for TmpCleanup {
+            fn drop(&mut self) {
+                if let Some(ref p) = self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let _tmp_guard = TmpCleanup(staged_local.clone());
+        let push_src = staged_local.as_deref().unwrap_or(&spec.local_path);
+
         let name = spec
             .local_path
             .file_name()
@@ -516,21 +611,20 @@ fn execute_push(
         );
         let mk_args = contained_shell_args(&spec.folder, &format!("{check}\nrm -rf ./{stage} && mkdir ./{stage}"))?;
         run_tracked_adb_step(&target, base_req, mk_args, Duration::from_secs(15))?;
-        if cancel.load(Ordering::Acquire) {
+        if phase.load(Ordering::Acquire) == PHASE_CANCELLED {
             return Err("cancelled".to_string());
         }
         let remote_stage_payload = format!("{}/{stage}/payload", spec.folder.path());
         run_tracked_adb_step(
             &target,
             base_req + 1,
-            vec!["push".to_string(), spec.local_path.to_string_lossy().into_owned(), remote_stage_payload],
+            vec!["push".to_string(), push_src.to_string_lossy().into_owned(), remote_stage_payload],
             Duration::from_secs(3600),
         )?;
-        if cancel.load(Ordering::Acquire) {
+        // Atomic CAS Active -> Committing; if cancel() won, skip `mv -nT` and clean staging.
+        if !try_begin_commit(&phase) {
             return Err("cancelled".to_string());
         }
-        // Once commit (`mv -nT`) begins, mark committed so cancel() cannot hide a successful move.
-        committed.store(true, Ordering::Release);
         let commit_script = format!(
             "{check}\nmv -nT ./{stage}/payload {dest_q} && [ ! -e ./{stage}/payload ]"
         );
@@ -550,7 +644,10 @@ fn execute_push(
 
     match res {
         Ok(()) => finish_job(shared, id, TransferStatus::Completed),
-        Err(reason) if !committed.load(Ordering::Acquire) && (cancel.load(Ordering::Acquire) || reason == "cancelled") => {
+        Err(reason)
+            if phase.load(Ordering::Acquire) != PHASE_COMMITTING
+                && (phase.load(Ordering::Acquire) == PHASE_CANCELLED || reason == "cancelled") =>
+        {
             finish_job(shared, id, TransferStatus::Cancelled);
         }
         Err(reason) => finish_job(shared, id, TransferStatus::Failed { reason }),
@@ -793,6 +890,51 @@ esac
         }
         assert!(!worker.is_quit_locked());
         assert!(!host.join("cancelled.txt").exists());
+
+        // 6. Push source swapped to symlink before execution is blocked via O_NOFOLLOW.
+        let swap_path = host.join("swap_me.txt");
+        std::fs::write(&swap_path, b"benign").unwrap();
+        let (hold_tx, _hold_rx) = std::sync::mpsc::channel::<()>();
+        drop(hold_tx);
+        let blocked_id = Uuid::new_v4().to_string();
+        let swap_phase = Arc::new(AtomicU8::new(PHASE_ACTIVE));
+        let swap_req = Arc::new(AtomicU64::new(999_001));
+        worker.shared.lock().unwrap().queue.enqueue(
+            blocked_id.clone(),
+            TransferDirection::Push,
+            "swap_me.txt".into(),
+            PhoneFolder::downloads().path(),
+            swap_path.to_string_lossy().into_owned(),
+            6,
+        ).unwrap();
+        // Swap regular file -> symlink pointing to outside secret before execute_push runs.
+        std::fs::remove_file(&swap_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &swap_path).unwrap();
+        execute_push(
+            &worker.adb,
+            &worker.shared,
+            &blocked_id,
+            PushJobSpec {
+                adb_path: root.join("fake-adb.sh"),
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                local_path: swap_path,
+            },
+            swap_phase,
+            swap_req,
+        );
+        let swap_res = worker.status(&blocked_id).unwrap();
+        assert!(matches!(swap_res.status, TransferStatus::Failed { .. }));
+        assert!(!dl.join("swap_me.txt").exists());
+
+        // 7. Atomic cancel/commit exclusivity.
+        let p1 = AtomicU8::new(PHASE_ACTIVE);
+        assert!(try_begin_commit(&p1));
+        assert!(!try_cancel_phase(&p1));
+        let p2 = AtomicU8::new(PHASE_ACTIVE);
+        assert!(try_cancel_phase(&p2));
+        assert!(!try_begin_commit(&p2));
 
         let _ = std::fs::remove_dir_all(&root);
     }

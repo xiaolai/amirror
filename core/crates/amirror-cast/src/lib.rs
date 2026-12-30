@@ -715,6 +715,14 @@ mod tests {
         };
         assert_eq!(CastStatusPacket::decode(&status.encode().unwrap()).unwrap(), status);
 
+        // Partial AMS packet omitting screenLocked preserves prior true lock; explicit false clears it.
+        let mut partial = MAGIC_AMS.to_vec();
+        partial.extend_from_slice(br#"{"controlsActive":false,"deviceId":"d1"}"#);
+        assert!(CastStatusPacket::decode_with_prior(&partial, true).unwrap().screen_locked);
+        let mut unlocked = MAGIC_AMS.to_vec();
+        unlocked.extend_from_slice(br#"{"controlsActive":false,"screenLocked":false}"#);
+        assert!(!CastStatusPacket::decode_with_prior(&unlocked, true).unwrap().screen_locked);
+
         let clip = CastClipboardPacket::for_text("hello", false).unwrap();
         assert_eq!(CastClipboardPacket::decode(&clip.encode()).unwrap(), clip);
         assert!(CastClipboardPacket::for_text("secret", true).is_err());

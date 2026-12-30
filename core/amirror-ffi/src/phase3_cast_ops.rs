@@ -24,8 +24,8 @@ fn trust_store() -> &'static Mutex<CastTrustStore> {
     STORE.get_or_init(|| Mutex::new(CastTrustStore::default()))
 }
 
-fn handoffs() -> &'static Mutex<BTreeMap<String, HandoffCoordinator>> {
-    static MAP: OnceLock<Mutex<BTreeMap<String, HandoffCoordinator>>> = OnceLock::new();
+fn handoffs() -> &'static Mutex<BTreeMap<(u64, String), HandoffCoordinator>> {
+    static MAP: OnceLock<Mutex<BTreeMap<(u64, String), HandoffCoordinator>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -34,12 +34,22 @@ fn handle_listeners() -> &'static Mutex<BTreeMap<u64, Vec<u64>>> {
     MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+fn owns_listener(kernel_session_id: u64, cast_sid: u64) -> bool {
+    handle_listeners()
+        .lock()
+        .ok()
+        .is_some_and(|m| m.get(&kernel_session_id).is_some_and(|v| v.contains(&cast_sid)))
+}
+
 pub(crate) fn stop_cast_listeners_for_handle(kernel_session_id: u64) {
     let ids = handle_listeners()
         .lock()
         .ok()
         .and_then(|mut m| m.remove(&kernel_session_id))
         .unwrap_or_default();
+    if let Ok(mut hf) = handoffs().lock() {
+        hf.retain(|(kid, _), _| *kid != kernel_session_id);
+    }
     if ids.is_empty() {
         return;
     }
@@ -57,16 +67,16 @@ pub(crate) fn dispatch_cast_op(
 ) -> Option<Result<Value, i32>> {
     let res = match op {
         "cast_start_listener" => handle_start_listener(kernel_session_id, raw),
-        "cast_stop_listener" => handle_stop_listener(raw),
-        "cast_listener_status" => handle_listener_status(raw),
-        "cast_send_gesture" => handle_send_gesture(raw),
-        "cast_send_clipboard_text" => handle_send_clipboard_text(raw),
+        "cast_stop_listener" => handle_stop_listener(kernel_session_id, raw),
+        "cast_listener_status" => handle_listener_status(kernel_session_id, raw),
+        "cast_send_gesture" => handle_send_gesture(kernel_session_id, raw),
+        "cast_send_clipboard_text" => handle_send_clipboard_text(kernel_session_id, raw),
         "cast_pairing_parse" => handle_pairing_parse(raw),
         "cast_trust_validate" => handle_trust_validate(raw),
         "cast_trust_seed" => handle_trust_seed(raw),
         "cast_trust_forget" => handle_trust_forget(raw),
         "cast_trust_list" => handle_trust_list(),
-        "cast_handoff_step" => handle_handoff_step(raw),
+        "cast_handoff_step" => handle_handoff_step(kernel_session_id, raw),
         "cast_control_check" => handle_control_check(raw),
         _ => return None,
     };
@@ -97,17 +107,29 @@ fn handle_start_listener(kernel_session_id: u64, raw: &Value) -> Result<Value, i
     }
 }
 
-fn handle_stop_listener(raw: &Value) -> Result<Value, i32> {
+fn handle_stop_listener(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    if !owns_listener(kernel_session_id, sid) {
+        return Err(crate::media::ERR_NOT_FOUND);
+    }
     let reg = cast_registry()?;
-    match reg.stop_listener(sid) {
-        Ok(stopped) => Ok(json!({ "ok": true, "stopped": stopped })),
+    let stopped = reg.stop_listener(sid);
+    if let Ok(mut m) = handle_listeners().lock() {
+        if let Some(v) = m.get_mut(&kernel_session_id) {
+            v.retain(|&id| id != sid);
+        }
+    }
+    match stopped {
+        Ok(s) => Ok(json!({ "ok": true, "stopped": s })),
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
 
-fn handle_listener_status(raw: &Value) -> Result<Value, i32> {
+fn handle_listener_status(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    if !owns_listener(kernel_session_id, sid) {
+        return Err(crate::media::ERR_NOT_FOUND);
+    }
     let drain = raw.get("drain_events").and_then(Value::as_bool).unwrap_or(false);
     let reg = cast_registry()?;
     match reg.listener_status(sid, drain) {
@@ -116,8 +138,11 @@ fn handle_listener_status(raw: &Value) -> Result<Value, i32> {
     }
 }
 
-fn handle_send_gesture(raw: &Value) -> Result<Value, i32> {
+fn handle_send_gesture(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    if !owns_listener(kernel_session_id, sid) {
+        return Err(crate::media::ERR_NOT_FOUND);
+    }
     let action = raw.get("action").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)? as u8;
     let gesture = match CastGesture::from_u8(action) {
         Ok(g) => g,
@@ -134,8 +159,11 @@ fn handle_send_gesture(raw: &Value) -> Result<Value, i32> {
     }
 }
 
-fn handle_send_clipboard_text(raw: &Value) -> Result<Value, i32> {
+fn handle_send_clipboard_text(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    if !owns_listener(kernel_session_id, sid) {
+        return Err(crate::media::ERR_NOT_FOUND);
+    }
     let text = raw.get("text").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let reg = cast_registry()?;
     match reg.send_clipboard_text(sid, text) {
@@ -204,7 +232,7 @@ fn handle_trust_list() -> Result<Value, i32> {
     Ok(json!({ "ok": true, "bindings": store.list_bindings() }))
 }
 
-fn handle_handoff_step(raw: &Value) -> Result<Value, i32> {
+fn handle_handoff_step(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let key = raw
         .get("session_key")
         .or_else(|| raw.get("device_id"))
@@ -220,7 +248,7 @@ fn handle_handoff_step(raw: &Value) -> Result<Value, i32> {
         return Err(ERR_INVALID_ARG);
     };
     let mut map = handoffs().lock().map_err(|_| crate::ERR_PANIC)?;
-    let coord = map.entry(key.to_string()).or_default();
+    let coord = map.entry((kernel_session_id, key.to_string())).or_default();
     let t = coord.apply(adb_ready, helper_live, event_code);
     Ok(json!({
         "ok": true,
@@ -240,4 +268,40 @@ fn handle_control_check(raw: &Value) -> Result<Value, i32> {
         raw.get("screen_locked").and_then(Value::as_bool).unwrap_or(true),
     );
     Ok(json!({ "ok": true, "allowed": allowed }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cast_ops_enforce_kernel_handle_ownership_and_cleanup_handoffs() {
+        let h1 = 910_001u64;
+        let h2 = 910_002u64;
+        handle_listeners().lock().unwrap().insert(h1, vec![777_001]);
+        assert_eq!(
+            dispatch_cast_op(h2, "cast_listener_status", &json!({ "session_id": 777_001 })).unwrap(),
+            Err(crate::media::ERR_NOT_FOUND)
+        );
+        assert_eq!(
+            dispatch_cast_op(h2, "cast_stop_listener", &json!({ "session_id": 777_001 })).unwrap(),
+            Err(crate::media::ERR_NOT_FOUND)
+        );
+        assert_eq!(
+            dispatch_cast_op(h2, "cast_send_gesture", &json!({ "session_id": 777_001, "action": 1 })).unwrap(),
+            Err(crate::media::ERR_NOT_FOUND)
+        );
+        assert_eq!(
+            dispatch_cast_op(h2, "cast_send_clipboard_text", &json!({ "session_id": 777_001, "text": "x" })).unwrap(),
+            Err(crate::media::ERR_NOT_FOUND)
+        );
+        let _ = dispatch_cast_op(
+            h1,
+            "cast_handoff_step",
+            &json!({ "session_key": "k1", "adb_ready": false, "helper_live": true, "event": "helper_connected" }),
+        );
+        stop_cast_listeners_for_handle(h1);
+        assert!(!owns_listener(h1, 777_001));
+        assert!(!handoffs().lock().unwrap().contains_key(&(h1, "k1".to_string())));
+    }
 }

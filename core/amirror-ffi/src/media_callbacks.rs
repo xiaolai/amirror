@@ -329,7 +329,9 @@ pub fn clear_rt_audio_ring(session_id: u64) {
                 ring.clear();
             }
         }
-        slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+        // Restore the original even generation so active producers stay valid and a
+        // restarted session's generation is never bumped.
+        slot.generation.store(gen, Ordering::Release);
         return;
     }
 }

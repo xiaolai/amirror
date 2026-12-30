@@ -118,7 +118,8 @@ def ensure_real_bin(explicit: Path | None, auto_build: bool, receipt: dict) -> P
             cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
             candidates: tuple[Path, ...]
             if cargo_target:
-                ct = Path(cargo_target).resolve()
+                ct_raw = Path(cargo_target)
+                ct = (ct_raw if ct_raw.is_absolute() else REPO_ROOT / ct_raw).resolve()
                 candidates = (ct / "release" / "amirror-p3-replay", ct / "debug" / "amirror-p3-replay")
             else:
                 candidates = DEFAULT_BIN_CANDIDATES
@@ -181,6 +182,30 @@ def run_mutants(vec_doc: dict, mutant_build_cmd: str) -> tuple[bool, dict]:
         env["CARGO_TARGET_DIR"] = str(isolated_target)
         # Seed isolated cargo target dir cleanly without writing into REPO_ROOT/target.
         build_argv = shlex.split(mutant_build_cmd)
+
+        # Verify unmodified copied source builds and passes replay with the exact same command
+        # before crediting any mutant divergence (prevents stale --no-build/--bin baselines).
+        base_build = subprocess.run(build_argv, cwd=copy_repo, env=env, capture_output=True, text=True, timeout=300)
+        base_bin = isolated_target / "release" / "amirror-p3-replay"
+        if base_build.returncode != 0 or not base_bin.is_file():
+            return False, {
+                "mutants_total": len(mutants),
+                "mutants_killed": 0,
+                "mutants_survived": [],
+                "build_failures": [{"id": "_baseline", "error": f"unmodified build failed: {base_build.stderr[-300:]}"}],
+                "isolated_cargo_target": True,
+                "results": [],
+            }
+        base_ok, base_rep = replay_vectors(base_bin, vec_doc)
+        if not base_ok:
+            return False, {
+                "mutants_total": len(mutants),
+                "mutants_killed": 0,
+                "mutants_survived": [],
+                "build_failures": [{"id": "_baseline", "error": f"unmodified baseline replay failed: {base_rep}"}],
+                "isolated_cargo_target": True,
+                "results": [],
+            }
 
         for m in mutants:
             target_file = copy_repo / m["file"]
