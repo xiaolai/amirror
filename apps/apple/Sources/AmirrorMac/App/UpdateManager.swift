@@ -208,13 +208,13 @@ public final class UpdateManager: NSObject {
         }
         sparkleBundle = bundle
         let initSel = NSSelectorFromString("initWithStartingUpdater:updaterDelegate:userDriverDelegate:")
-        let allocated = cls.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject
-        guard let obj = allocated, obj.responds(to: initSel) else {
+        guard cls.instancesRespond(to: initSel),
+              let imp = cls.instanceMethod(for: initSel),
+              let obj = cls.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject else {
             onStatusChange?("Sparkle updater controller unavailable")
             return
         }
         typealias InitIMP = @convention(c) (AnyObject, Selector, Bool, AnyObject?, AnyObject?) -> Unmanaged<NSObject>
-        let imp = obj.method(for: initSel)
         let fn = unsafeBitCast(imp, to: InitIMP.self)
         let controller = fn(obj, initSel, true, nil, nil).takeRetainedValue()
         sparkleController = controller
