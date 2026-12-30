@@ -2,11 +2,14 @@
 //! - Spina fixed 7-symbol `cabi-bytes` v1 control/state plane (`core/include/spina_kernel.h`).
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
+pub mod app_launch;
 pub mod media;
 pub mod media_callbacks;
 pub mod media_input;
 pub mod media_recording;
 pub mod media_streams;
+pub mod phase3_cast_ops;
+pub mod phase3_dispatch;
 
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
 use amirror_core::{defaults, DeviceHubState, HubCommand};
@@ -467,6 +470,9 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
             }
         }
         _ => {
+            if let Some(res) = phase3_dispatch::dispatch_phase3_op(h, op, &raw) {
+                return res;
+            }
             let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
             let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
             Ok(hub.apply(cmd))

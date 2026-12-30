@@ -1,7 +1,4 @@
 //! Direct `scrcpy-server` 5.0.1 session lifecycle, cancellable connect, and reconnect loop.
-//!
-//! Split across cohesive sibling modules (`media_callbacks`, `media_recording`, `media_input`)
-//! to keep every unit compact and easy to audit.
 
 pub use crate::media_callbacks::{
     amirror_set_status_callback, amirror_set_video_callback, claim_rt_audio_slot,
@@ -31,7 +28,7 @@ use amirror_proto::reconnect::{
 };
 use amirror_proto::scrcpy_msg::encode_uhid_create;
 use amirror_scrcpy::{
-    active_audio_codec, parse_active_builtin_display, split_control_stream, verify_file_sha256,
+    active_audio_codec, split_control_stream, verify_file_sha256,
     ControlWriterHandle, LiveScidSet, ServerLaunchConfig, StreamCodec, VideoCodecArg,
     PINNED_SCRCPY_SERVER_SHA256,
 };
@@ -204,44 +201,6 @@ pub(crate) fn alloc_next_scid() -> u32 {
     (NEXT_SCID.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
 }
 
-/// Resolves stable hardware `ro.serialno` for sticky UHID capability caching (never caches
-/// transient wireless `ip:port` transport endpoints).
-fn query_hardware_serial(
-    adb: &AdbClient,
-    adb_path: &Path,
-    port: u16,
-    transport_serial: &str,
-) -> Option<String> {
-    let req = AdbRequest {
-        adb_path: adb_path.to_path_buf(),
-        host: "127.0.0.1".to_string(),
-        port,
-        pin_host: true,
-        args: vec![
-            "-s".to_string(),
-            transport_serial.to_string(),
-            "shell".to_string(),
-            "getprop".to_string(),
-            "ro.serialno".to_string(),
-        ],
-        stdin_data: None,
-        timeout: Duration::from_secs(3),
-        max_output_bytes: 1024,
-    };
-    let resp = adb.exec_blocking(&req);
-    if resp.status == Some(0) {
-        let hw = String::from_utf8_lossy(&resp.stdout).trim().to_string();
-        if !hw.is_empty() && !hw.contains(':') {
-            return Some(hw);
-        }
-    }
-    if !transport_serial.contains(':') && !transport_serial.contains("_adb-tls-connect") {
-        Some(transport_serial.to_string())
-    } else {
-        None
-    }
-}
-
 pub(crate) fn record_runtime_uhid_failure(
     hw_serial: Option<&str>,
     fsm: &Mutex<KeyboardModeFsm>,
@@ -258,53 +217,11 @@ pub(crate) fn record_runtime_uhid_failure(
     schedule
 }
 
-pub(crate) fn remove_remote_jar(
-    adb: &AdbClient,
-    adb_path: &Path,
-    port: u16,
-    serial: &str,
-    remote_jar_path: &str,
-) {
-    let req = AdbRequest {
-        adb_path: adb_path.to_path_buf(),
-        host: "127.0.0.1".to_string(),
-        port,
-        pin_host: true,
-        args: vec![
-            "-s".to_string(),
-            serial.to_string(),
-            "shell".to_string(),
-            "rm".to_string(),
-            "-f".to_string(),
-            amirror_scrcpy::shell_single_quote(remote_jar_path),
-        ],
-        stdin_data: None,
-        timeout: Duration::from_secs(5),
-        max_output_bytes: 8 * 1024,
-    };
-    let _ = adb.exec_blocking(&req);
-}
-
-pub(crate) fn remove_reverse_tunnel(adb: &AdbClient, adb_path: &Path, port: u16, serial: &str, scid: u32) {
-    let abstract_name = format!("localabstract:scrcpy_{scid:08x}");
-    let req = AdbRequest {
-        adb_path: adb_path.to_path_buf(),
-        host: "127.0.0.1".to_string(),
-        port,
-        pin_host: true,
-        args: vec![
-            "-s".to_string(),
-            serial.to_string(),
-            "reverse".to_string(),
-            "--remove".to_string(),
-            abstract_name,
-        ],
-        stdin_data: None,
-        timeout: Duration::from_secs(5),
-        max_output_bytes: 8 * 1024,
-    };
-    let _ = adb.exec_blocking(&req);
-}
+pub use crate::app_launch::amirror_parse_active_display;
+pub(crate) use crate::app_launch::{
+    query_hardware_serial, query_scrcpy_virtual_display_ids, remove_remote_jar,
+    remove_reverse_tunnel, wait_new_scrcpy_virtual_display_id,
+};
 
 
 pub fn cleanup_session_media(session_id: u64) {
@@ -312,6 +229,17 @@ pub fn cleanup_session_media(session_id: u64) {
     // Called solely from void handle destructor `spina_kernel_close` (outside callbacks).
     let _ = clear_session_callbacks(session_id);
     clear_rt_audio_ring(session_id);
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct NewDisplayConfig {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) dpi: u32,
+    #[serde(default)]
+    pub(crate) flex_display: bool,
+    #[serde(default)]
+    pub(crate) no_vd_destroy_content: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -337,6 +265,10 @@ pub(crate) struct SessionStartConfig {
     clipboard_autosync: bool,
     #[serde(default)]
     display_id: u32,
+    #[serde(default)]
+    new_display: Option<NewDisplayConfig>,
+    #[serde(default)]
+    start_app: Option<String>,
     #[serde(default)]
     stay_awake: bool,
     #[serde(default)]
@@ -407,8 +339,7 @@ pub fn lookup_adb_client(session_id: u64) -> Option<Arc<AdbClient>> {
         .and_then(|m| m.get(&session_id).cloned())
 }
 
-/// Computes next reconnect state; healthy streams (at least one decoded frame) reset BOTH
-/// `attempts = 0` and `started_at = now` so a 601s session receives a fresh 600s window.
+/// Computes next reconnect state; healthy streams reset both attempts and deadline window.
 fn next_reconnect_state(
     had_decoded_frame: bool,
     attempts: u64,
@@ -443,8 +374,15 @@ fn next_reconnect_state(
     (next_attempts, base_started, delay, true)
 }
 
-/// Allocates a unique monotonic child mirror `session_id` sharing `parent_session_id`'s `AdbClient`
-/// and owning an isolated lock-free RT audio ring slot. Returns `0` on failure.
+fn active_session_token_live(session_id: u64, token: u64) -> bool {
+    is_token_live(session_id, token)
+        && active_sessions()
+            .lock()
+            .ok()
+            .is_some_and(|m| m.get(&session_id).is_some_and(|s| s.token == token))
+}
+
+/// Allocates a child mirror `session_id` sharing `parent_session_id`'s `AdbClient` and RT audio slot.
 #[no_mangle]
 pub extern "C" fn amirror_session_alloc(parent_session_id: u64) -> u64 {
     catch_unwind(AssertUnwindSafe(|| {
@@ -469,7 +407,7 @@ pub extern "C" fn amirror_session_alloc(parent_session_id: u64) -> u64 {
     .unwrap_or(0)
 }
 
-/// Stops, drains callbacks, clears/releases the RT audio slot, and frees a child mirror `session_id`.
+/// Stops, drains callbacks, releases the RT audio slot, and frees a child mirror `session_id`.
 #[no_mangle]
 pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
@@ -504,28 +442,6 @@ pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-/// Parses `dumpsys display` (+ optional `cmd device_state state`) to resolve the active built-in
-/// display ID (`>= 0`), or returns `-1` when unknown or ambiguous.
-///
-/// # Safety
-/// When `len > 0`, `utf8` must be valid for reading `len` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn amirror_parse_active_display(utf8: *const u8, len: usize) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        if len == 0 || utf8.is_null() {
-            return -1;
-        }
-        let Ok(text) = std::str::from_utf8(std::slice::from_raw_parts(utf8, len)) else {
-            return -1;
-        };
-        parse_active_builtin_display(text)
-            .map(|id| id as i32)
-            .unwrap_or(-1)
-    }))
-    .unwrap_or(-1)
-}
-
-
 /// Notifies the session's first-frame watchdog that a video frame finished decoding.
 #[no_mangle]
 pub extern "C" fn amirror_session_notify_frame_decoded(session_id: u64) -> i32 {
@@ -544,14 +460,13 @@ pub extern "C" fn amirror_session_notify_frame_decoded(session_id: u64) -> i32 {
 }
 
 fn sleep_cancellable(total_secs: u64, cancelled: &AtomicBool) -> bool {
-    let steps = total_secs.saturating_mul(10);
-    for _ in 0..steps {
+    (0..total_secs.saturating_mul(10)).all(|_| {
         if cancelled.load(Ordering::Acquire) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    !cancelled.load(Ordering::Acquire)
+        true
+    }) && !cancelled.load(Ordering::Acquire)
 }
 
 pub(crate) fn should_start_reconnect_attempt(started_at: Instant, now: Instant) -> bool {
@@ -699,7 +614,25 @@ fn start_session_attempt(
     launch.video_bit_rate = cfg.video_bit_rate;
     launch.audio_enabled = cfg.audio_enabled;
     launch.clipboard_autosync = cfg.clipboard_autosync;
+    if let Some(ref pkg) = cfg.start_app {
+        if !amirror_scrcpy::is_valid_android_package(pkg) {
+            emit_status(
+                session_id,
+                AMIRROR_STATUS_TEARDOWN_ERROR,
+                ERR_INVALID_ARG,
+                "invalid start_app package identifier",
+            );
+            return ERR_INVALID_ARG;
+        }
+    }
     launch.display_id = cfg.display_id;
+    launch.new_display = cfg.new_display.as_ref().map(|nd| amirror_scrcpy::VirtualDisplaySpec {
+        width: nd.width,
+        height: nd.height,
+        dpi: nd.dpi,
+        flex_display: nd.flex_display,
+        no_vd_destroy_content: nd.no_vd_destroy_content,
+    });
     launch.stay_awake = cfg.stay_awake;
     launch.power_off_on_close = cfg.power_off_on_close;
     if let Err(e) = launch.validate() {
@@ -782,16 +715,12 @@ fn start_session_attempt(
         return OK;
     }
 
+    let emit_err = |msg: &str| emit_status(session_id, AMIRROR_STATUS_TEARDOWN_ERROR, ERR_IO, msg);
     let listener = match adb.runtime().block_on(TcpListener::bind("127.0.0.1:0")) {
         Ok(l) => l,
         Err(e) => {
             remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
-            emit_status(
-                session_id,
-                AMIRROR_STATUS_TEARDOWN_ERROR,
-                ERR_IO,
-                &e.to_string(),
-            );
+            emit_err(&e.to_string());
             return ERR_IO;
         }
     };
@@ -799,12 +728,7 @@ fn start_session_attempt(
         Ok(a) => a.port(),
         Err(e) => {
             remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
-            emit_status(
-                session_id,
-                AMIRROR_STATUS_TEARDOWN_ERROR,
-                ERR_IO,
-                &e.to_string(),
-            );
+            emit_err(&e.to_string());
             return ERR_IO;
         }
     };
@@ -844,6 +768,11 @@ fn start_session_attempt(
         return OK;
     }
 
+    let prior_virtual_displays = if cfg.new_display.is_some() && cfg.start_app.is_some() && cfg.display_id == 0 {
+        Some(query_scrcpy_virtual_display_ids(&adb, &adb_path, cfg.port, &cfg.serial))
+    } else {
+        None
+    };
     let svr_req = AdbRequest {
         adb_path: adb_path.clone(),
         host: "127.0.0.1".to_string(),
@@ -1023,6 +952,13 @@ fn start_session_attempt(
         return OK;
     }
 
+    let start_app_pkg = cfg.start_app.clone();
+    let launch_adb = Arc::clone(&adb);
+    let launch_adb_path = adb_path.clone();
+    let launch_port = cfg.port;
+    let launch_serial = cfg.serial.clone();
+    let launch_display_id = cfg.display_id;
+    let launch_prior_vds = prior_virtual_displays;
     let tasks = crate::media_streams::spawn_session_streams(crate::media_streams::StreamSpawnContext {
         session_id,
         token,
@@ -1066,13 +1002,49 @@ fn start_session_attempt(
         }
         return OK;
     }
-    let still_active = is_token_live(session_id, token)
-        && active_sessions()
-            .lock()
-            .ok()
-            .is_some_and(|m| m.get(&session_id).is_some_and(|s| s.token == token));
+    let still_active = active_session_token_live(session_id, token);
     if still_active {
         emit_status(session_id, AMIRROR_STATUS_CONNECTED, 0, "connected");
+        if let Some(pkg) = start_app_pkg {
+            std::thread::spawn(move || {
+                let target_display = match launch_prior_vds {
+                    Some(ref existing) => match wait_new_scrcpy_virtual_display_id(
+                        &launch_adb,
+                        &launch_adb_path,
+                        launch_port,
+                        &launch_serial,
+                        existing,
+                    ) {
+                        Some(id) => id,
+                        None => {
+                            emit_status(
+                                session_id,
+                                AMIRROR_STATUS_TEARDOWN_ERROR,
+                                ERR_IO,
+                                "start_app failed: could not resolve virtual display id",
+                            );
+                            return;
+                        }
+                    },
+                    None => launch_display_id,
+                };
+                if let Err(err) = crate::app_launch::launch_android_app(
+                    &launch_adb,
+                    &launch_adb_path,
+                    launch_port,
+                    &launch_serial,
+                    &pkg,
+                    target_display,
+                ) {
+                    emit_status(
+                        session_id,
+                        AMIRROR_STATUS_TEARDOWN_ERROR,
+                        ERR_IO,
+                        &format!("start_app failed: {err}"),
+                    );
+                }
+            });
+        }
     }
     OK
 }

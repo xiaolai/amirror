@@ -1,0 +1,177 @@
+{
+  "target": "amirror_p3",
+  "crate": "amirror_p3",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 16,
+  "ensures_clauses": 111,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_sha256": "32f36b057ae086639f143db1b212d0f1742038fc5908ffeab15388cec6369428",
+  "oracle_completed_at": "2026-12-30T05:59:10.525469Z",
+  "vectors_frozen_at": "2026-12-30T05:59:39.232584Z",
+  "oracle_scenarios_total": 78,
+  "oracle_scenarios_passed": 78,
+  "oracle_traces_total": 4,
+  "oracle_traces_passed": 4,
+  "binary_sha256": "08f28362770c2d3df1d1cc3ddd065045baed7e7e9a861108a1b31c548a4ca4b3",
+  "vectors_sha256": "a1653eb66a801f850837f2319425a5fbb78a1dbe54e8185411b27bc76f10d44e",
+  "vector_count": 197,
+  "vector_bytes": 17718,
+  "inputs": {
+    "BUILD.bazel": "cb3d59d90f1cd706ea85910e3a406a70a4f5cbf94a3af3e5c22a86965c5c87fb",
+    "src/main.rt": "69338ab56361ced688191483571ef82c8ffb994e49883ffae14750a8e62b1d4e",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_handoff_allow_dual_session",
+      "invariant": "AMIRROR_P3_SINGLE_OWNER",
+      "fn": "handoff_active_sessions",
+      "old": "    if (1 <= next_owner) & (next_owner <= 3) {\n        1",
+      "new": "    if (1 <= next_owner) & (next_owner <= 3) {\n        2",
+      "title": "Active session count exceeds 1 during handoff",
+      "caught_by_antt": true,
+      "diagnostic": "error: `handoff_active_sessions` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_handoff_drop_helper_on_fail",
+      "invariant": "AMIRROR_P3_ROLLBACK_KEEPS_HELPER",
+      "fn": "handoff_next_owner",
+      "old": "        } else if event == 4 {\n            if helper_live == 1 { 1 } else { 0 }",
+      "new": "        } else if event == 4 {\n            0",
+      "title": "ADB failure drops live Helper session instead of rolling back",
+      "caught_by_antt": true,
+      "diagnostic": "error: `handoff_next_owner` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_handoff_skip_mod_reset_on_swap",
+      "invariant": "AMIRROR_P3_SWAP_RESETS_MODS",
+      "fn": "handoff_reset_mods",
+      "old": "    } else if (prev_owner == 3) & (event == 3) {\n        1",
+      "new": "    } else if (prev_owner == 3) & (event == 3) {\n        0",
+      "title": "Atomic handoff swap skips modifier key reset",
+      "caught_by_antt": true,
+      "diagnostic": "error: `handoff_reset_mods` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_cast_trust_allow_hijack",
+      "invariant": "AMIRROR_P3_CAST_TRUST_BIND",
+      "fn": "cast_trust_check",
+      "old": "    } else if other_owns_target == 1 {\n        2",
+      "new": "    } else if other_owns_target == 1 {\n        0",
+      "title": "CastTrustStore allows hijacking another device target",
+      "caught_by_antt": true,
+      "diagnostic": "error: `cast_trust_check` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_cast_frame_relax_ams_cap",
+      "invariant": "AMIRROR_P3_AMS_CAP_65536",
+      "fn": "cast_frame_classify",
+      "old": "        if payload_len <= 65536 { 1 } else { 0 }",
+      "new": "        if payload_len <= 131072 { 1 } else { 0 }",
+      "title": "AMS status packet cap relaxed past 65536",
+      "caught_by_antt": true,
+      "diagnostic": "error: `cast_frame_classify` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_cast_ctrl_allow_h264",
+      "invariant": "AMIRROR_P3_JPEG_CONTROL_LOCK",
+      "fn": "cast_control_allowed",
+      "old": "    if (transport_mode == 2) & (hmac_ok == 1) & (tls_pinned == 1) & (controls_active == 1) & (screen_locked == 0) {",
+      "new": "    if (transport_mode >= 1) & (hmac_ok == 1) & (tls_pinned == 1) & (controls_active == 1) & (screen_locked == 0) {",
+      "title": "Helper Cast allows control injection in H.264 view-only mode",
+      "caught_by_antt": true,
+      "diagnostic": "error: `cast_control_allowed` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_cast_ctrl_skip_lock_guard",
+      "invariant": "AMIRROR_P3_CAST_LOCK_GUARD",
+      "fn": "cast_control_allowed",
+      "old": "& (screen_locked == 0)",
+      "new": "& (screen_locked <= 1)",
+      "title": "Helper Cast permits control injection while screen locked",
+      "caught_by_antt": true,
+      "diagnostic": "error: `cast_control_allowed` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_clip_off_reads_pasteboard",
+      "invariant": "AMIRROR_P3_SYNC_OFF_NO_READ",
+      "fn": "clip_privacy_allow_read",
+      "old": "    } else if sync_mode == 1 {\n        if is_image == 0 { 1 } else { 0 }\n    } else if sync_mode == 2 {\n        1\n    } else {\n        0",
+      "new": "    } else if sync_mode == 1 {\n        if is_image == 0 { 1 } else { 0 }\n    } else if sync_mode == 2 {\n        1\n    } else {\n        1",
+      "title": "Sync Off reads host pasteboard",
+      "caught_by_antt": true,
+      "diagnostic": "error: `clip_privacy_allow_read` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_clip_sensitive_leaks",
+      "invariant": "AMIRROR_P3_IS_SENSITIVE_BLOCK",
+      "fn": "clip_privacy_allow_read",
+      "old": "    if (is_screen_locked != 0) | (is_concealed != 0) | (is_sensitive != 0) | (sensitive_source != 0) {",
+      "new": "    if (is_screen_locked != 0) | (is_concealed != 0) | (sensitive_source != 0) {",
+      "title": "IS_SENSITIVE clipboard flag bypassed",
+      "caught_by_antt": true,
+      "diagnostic": "error: `clip_privacy_allow_read` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_clip_api37_returns_neg1",
+      "invariant": "AMIRROR_P3_API37_DEFAULT_DEV_0",
+      "fn": "clip_api37_device_id",
+      "old": "    if is_api37_plus != 0 {\n        0",
+      "new": "    if is_api37_plus != 0 {\n        1",
+      "title": "API 37 device ID deviates from DEFAULT_DEVICE_ID=0",
+      "caught_by_antt": true,
+      "diagnostic": "error: `clip_api37_device_id` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc11_clip_trust_skip_sha",
+      "invariant": "AMIRROR_P3_PROVIDER_SHA_77",
+      "fn": "clip_provider_trust_check",
+      "old": "& (sha_ok == 1) ",
+      "new": "",
+      "title": "AndroidProviderTrust skips APK SHA-256 verification",
+      "caught_by_antt": true,
+      "diagnostic": "error: `clip_provider_trust_check` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc12_file_allow_symlink_escape",
+      "invariant": "AMIRROR_P3_NO_SYMLINK_ESCAPE",
+      "fn": "file_path_contained",
+      "old": "& (is_symlink == 0) ",
+      "new": "",
+      "title": "File path containment permits symlinks",
+      "caught_by_antt": true,
+      "diagnostic": "error: `file_path_contained` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc13_file_allow_collision_overwrite",
+      "invariant": "AMIRROR_P3_NO_OVERWRITE",
+      "fn": "file_commit_allowed",
+      "old": "& (dest_collision == 0) ",
+      "new": "",
+      "title": "File commit overwrites colliding destination",
+      "caught_by_antt": true,
+      "diagnostic": "error: `file_commit_allowed` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc14_notify_poll_past_15s",
+      "invariant": "AMIRROR_P3_LEASE_15S",
+      "fn": "notify_should_poll",
+      "old": "& (lease_age_secs < 15)",
+      "new": "& (lease_age_secs < 30)",
+      "title": "BridgeProvider polls past 15s lease",
+      "caught_by_antt": true,
+      "diagnostic": "error: `notify_should_poll` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc15_notify_reply_past_120s",
+      "invariant": "AMIRROR_P3_REPLY_TTL_120S",
+      "fn": "notify_reply_allowed",
+      "old": "& (token_age_secs < 120) ",
+      "new": "& (token_age_secs < 240) ",
+      "title": "Notification reply accepted past 120s TTL",
+      "caught_by_antt": true,
+      "diagnostic": "error: `notify_reply_allowed` has goals that its tactic doesn't prove"
+    }
+  ]
+}

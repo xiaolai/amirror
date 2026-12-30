@@ -7,6 +7,7 @@ pub mod dedup;
 pub mod geometry;
 pub mod keyboard;
 pub mod mp4;
+pub mod phase3;
 pub mod reconnect;
 pub mod reverse;
 pub mod route;

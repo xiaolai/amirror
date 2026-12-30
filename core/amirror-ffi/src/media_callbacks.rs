@@ -178,6 +178,7 @@ pub const MAX_RT_AUDIO_SLOTS: usize = 16;
 struct RtAudioSlot {
     session_id: AtomicU64,
     generation: AtomicU64,
+    active_writers: AtomicUsize,
     ring_ptr: AtomicPtr<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     storage: OnceLock<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>,
 }
@@ -187,9 +188,55 @@ impl RtAudioSlot {
         Self {
             session_id: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            active_writers: AtomicUsize::new(0),
             ring_ptr: AtomicPtr::new(ptr::null_mut()),
             storage: OnceLock::new(),
         }
+    }
+}
+
+/// Generation-guarded audio ring producer retained by decoder tasks.
+/// Checks slot `generation` AND `session_id` on EVERY write so a retained producer
+/// from an ended session can never push PCM into a reused slot.
+#[derive(Clone)]
+pub struct RtAudioProducer {
+    slot_idx: usize,
+    session_id: u64,
+    expected_gen: u64,
+    ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
+}
+
+impl RtAudioProducer {
+    pub fn write_interleaved(&self, samples: &[f32]) -> usize {
+        if self.session_id == 0 || (self.expected_gen & 1) != 0 {
+            return 0;
+        }
+        let Some(slot) = RT_AUDIO_SLOTS.get(self.slot_idx) else {
+            return 0;
+        };
+        if slot.generation.load(Ordering::Acquire) != self.expected_gen
+            || slot.session_id.load(Ordering::Acquire) != self.session_id
+        {
+            return 0;
+        }
+        slot.active_writers.fetch_add(1, Ordering::AcqRel);
+        let written = if slot.generation.load(Ordering::Acquire) == self.expected_gen
+            && slot.session_id.load(Ordering::Acquire) == self.session_id
+        {
+            self.ring.write_interleaved(samples)
+        } else {
+            0
+        };
+        slot.active_writers.fetch_sub(1, Ordering::AcqRel);
+        written
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.expected_gen
+    }
+
+    pub fn ring(&self) -> &Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>> {
+        &self.ring
     }
 }
 
@@ -212,6 +259,9 @@ static RT_AUDIO_SLOTS: [RtAudioSlot; MAX_RT_AUDIO_SLOTS] = [
     RtAudioSlot::empty(),
 ];
 
+/// Claims an empty RT audio slot using an even-stable `generation` seqlock transition
+/// (`even -> odd (init) -> even (live)`), preventing claimants from ever observing an odd
+/// generation or racing a concurrent release.
 pub fn claim_rt_audio_slot(
     session_id: u64,
 ) -> Option<(usize, Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>)> {
@@ -219,28 +269,38 @@ pub fn claim_rt_audio_slot(
         return None;
     }
     for (idx, slot) in RT_AUDIO_SLOTS.iter().enumerate() {
-        if slot
-            .session_id
-            .compare_exchange(0, session_id, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            let ring = slot
-                .storage
-                .get_or_init(|| {
-                    Arc::new(
-                        SpscAudioRing::<DEFAULT_STEREO_SAMPLES>::new(DEFAULT_RAMP_FRAMES)
-                            .expect("valid power-of-two ring"),
-                    )
-                })
-                .clone();
-            ring.clear();
-            ring.set_gain(1.0);
-            ring.set_muted(false);
-            slot.ring_ptr
-                .store(Arc::as_ptr(&ring) as *mut _, Ordering::Release);
-            slot.generation.fetch_add(1, Ordering::AcqRel);
-            return Some((idx, ring));
+        let gen = slot.generation.load(Ordering::Acquire);
+        if (gen & 1) != 0 || slot.session_id.load(Ordering::Acquire) != 0 {
+            continue;
         }
+        if slot
+            .generation
+            .compare_exchange(gen, gen.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        if slot.session_id.load(Ordering::Acquire) != 0 {
+            slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+            continue;
+        }
+        let ring = slot
+            .storage
+            .get_or_init(|| {
+                Arc::new(
+                    SpscAudioRing::<DEFAULT_STEREO_SAMPLES>::new(DEFAULT_RAMP_FRAMES)
+                        .expect("valid power-of-two ring"),
+                )
+            })
+            .clone();
+        ring.clear();
+        ring.set_gain(1.0);
+        ring.set_muted(false);
+        slot.session_id.store(session_id, Ordering::Release);
+        slot.ring_ptr
+            .store(Arc::as_ptr(&ring) as *mut _, Ordering::Release);
+        slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+        return Some((idx, ring));
     }
     None
 }
@@ -250,7 +310,8 @@ pub fn clear_rt_audio_ring(session_id: u64) {
         return;
     }
     for slot in &RT_AUDIO_SLOTS {
-        if slot.session_id.load(Ordering::Acquire) == session_id {
+        let gen = slot.generation.load(Ordering::Acquire);
+        if (gen & 1) == 0 && slot.session_id.load(Ordering::Acquire) == session_id {
             if let Some(ring) = slot.storage.get() {
                 ring.clear();
             }
@@ -259,16 +320,54 @@ pub fn clear_rt_audio_ring(session_id: u64) {
     }
 }
 
+/// Releases an RT audio slot by transitioning `generation` `even -> odd -> clear -> session_id=0 -> even`,
+/// waiting for all active generation-guarded writers to drain before clearing and freeing the slot.
 pub fn release_rt_audio_slot(slot_idx: usize, session_id: u64) {
-    if let Some(slot) = RT_AUDIO_SLOTS.get(slot_idx) {
-        if slot.session_id.load(Ordering::Acquire) == session_id {
-            slot.generation.fetch_add(1, Ordering::AcqRel);
-            slot.ring_ptr.store(ptr::null_mut(), Ordering::Release);
-            if let Some(ring) = slot.storage.get() {
-                ring.clear();
+    let Some(slot) = RT_AUDIO_SLOTS.get(slot_idx) else {
+        return;
+    };
+    let mut spins = 0u32;
+    loop {
+        let gen = slot.generation.load(Ordering::Acquire);
+        if (gen & 1) != 0 {
+            spins = spins.saturating_add(1);
+            if spins > 64 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
             }
-            slot.session_id.store(0, Ordering::Release);
+            continue;
         }
+        if slot.session_id.load(Ordering::Acquire) != session_id {
+            return;
+        }
+        if slot
+            .generation
+            .compare_exchange(gen, gen.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        if slot.session_id.load(Ordering::Acquire) != session_id {
+            slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+            return;
+        }
+        slot.ring_ptr.store(ptr::null_mut(), Ordering::Release);
+        let mut wspins = 0u32;
+        while slot.active_writers.load(Ordering::Acquire) > 0 {
+            wspins = wspins.saturating_add(1);
+            if wspins > 64 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        if let Some(ring) = slot.storage.get() {
+            ring.clear();
+        }
+        slot.session_id.store(0, Ordering::Release);
+        slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+        return;
     }
 }
 
@@ -281,11 +380,17 @@ pub fn rt_audio_read_lockfree(session_id: u64, out: &mut [f32]) -> u32 {
     for slot in &RT_AUDIO_SLOTS {
         if slot.session_id.load(Ordering::Acquire) == session_id {
             let gen0 = slot.generation.load(Ordering::Acquire);
+            if (gen0 & 1) != 0 {
+                out.fill(0.0);
+                return 0;
+            }
             let ptr = slot.ring_ptr.load(Ordering::Acquire);
             if !ptr.is_null() && slot.session_id.load(Ordering::Acquire) == session_id {
                 let ring = unsafe { &*ptr };
                 let live_samples = ring.read_interleaved(out);
-                if slot.generation.load(Ordering::Acquire) != gen0 || slot.session_id.load(Ordering::Acquire) != session_id {
+                if slot.generation.load(Ordering::Acquire) != gen0
+                    || slot.session_id.load(Ordering::Acquire) != session_id
+                {
                     out.fill(0.0);
                     return 0;
                 }
@@ -385,14 +490,35 @@ pub(crate) fn clear_session_callbacks(session_id: u64) -> Result<(), i32> {
     Ok(())
 }
 
-pub(crate) fn rt_audio_ring_for_session(session_id: u64) -> Option<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>> {
-    RT_AUDIO_SLOTS.iter().find_map(|slot| {
-        if slot.session_id.load(Ordering::Acquire) == session_id {
-            slot.storage.get().cloned()
+pub(crate) fn rt_audio_producer_for_session(session_id: u64) -> Option<RtAudioProducer> {
+    if session_id == 0 {
+        return None;
+    }
+    RT_AUDIO_SLOTS.iter().enumerate().find_map(|(idx, slot)| {
+        let gen0 = slot.generation.load(Ordering::Acquire);
+        if (gen0 & 1) != 0 || slot.session_id.load(Ordering::Acquire) != session_id {
+            return None;
+        }
+        let ring = slot.storage.get()?.clone();
+        if slot.generation.load(Ordering::Acquire) == gen0
+            && slot.session_id.load(Ordering::Acquire) == session_id
+        {
+            Some(RtAudioProducer {
+                slot_idx: idx,
+                session_id,
+                expected_gen: gen0,
+                ring,
+            })
         } else {
             None
         }
     })
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn rt_audio_ring_for_session(session_id: u64) -> Option<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>> {
+    rt_audio_producer_for_session(session_id).map(|p| p.ring)
 }
 
 #[no_mangle]
@@ -518,7 +644,8 @@ mod tests {
 
         // (c) amirror_session_release from inside callback fails atomically (ERR_INVALID_ARG),
         // keeping both callbacks installed and avoiding premature teardown/tombstone.
-        let rsid = 880_002u64;
+        // Unique ID 880_202 avoids collision with media_tests.rs:68 (880_002).
+        let rsid = 880_202u64;
         let rel_rc = Arc::new(AtomicI32::new(99));
         let v_hits = Arc::new(AtomicI32::new(0));
         unsafe extern "C" fn rel_in_cb(sid: u64, _ev: u32, _c: i32, _m: *const u8, _l: usize, ud: *mut core::ffi::c_void) {
@@ -539,6 +666,60 @@ mod tests {
         assert_eq!(crate::media::amirror_session_release(rsid), OK);
         assert!(!video_cbs().lock().unwrap().contains_key(&rsid));
         assert!(!status_cbs().lock().unwrap().contains_key(&rsid));
+    }
+
+    #[test]
+    fn stale_rt_audio_producer_cannot_write_into_reused_slot() {
+        let sid_a = 880_301u64;
+        let sid_b = 880_302u64;
+        let (slot_a, _ring_a) = claim_rt_audio_slot(sid_a).expect("claim A");
+        let producer_a = rt_audio_producer_for_session(sid_a).expect("producer A");
+        assert_eq!(producer_a.generation() & 1, 0);
+        assert_eq!(producer_a.write_interleaved(&[0.25, -0.25]), 2);
+
+        release_rt_audio_slot(slot_a, sid_a);
+        // Reclaim slots until sid_b lands on slot_a (or claim directly).
+        let (slot_b, _ring_b) = claim_rt_audio_slot(sid_b).expect("claim B");
+        let producer_b = rt_audio_producer_for_session(sid_b).expect("producer B");
+        assert_eq!(producer_b.generation() & 1, 0);
+        if slot_b == slot_a {
+            assert_ne!(producer_a.generation(), producer_b.generation());
+        }
+
+        // Retained producer_a MUST drop every write after release & reuse!
+        assert_eq!(producer_a.write_interleaved(&[0.9, -0.9, 0.8, -0.8]), 0);
+        let mut out_b = [0.0_f32; 4];
+        assert_eq!(rt_audio_read_lockfree(sid_b, &mut out_b), 0);
+        assert_eq!(out_b, [0.0; 4]);
+
+        // Producer B still writes live PCM cleanly.
+        assert_eq!(producer_b.write_interleaved(&[0.5, -0.5]), 2);
+        assert_eq!(rt_audio_read_lockfree(sid_b, &mut out_b), 1);
+        assert_eq!(out_b[0..2], [0.5, -0.5]);
+
+        release_rt_audio_slot(slot_b, sid_b);
+    }
+
+    #[test]
+    fn concurrent_rt_audio_claim_release_always_observes_even_generation() {
+        let mut handles = Vec::new();
+        for tid in 0..4u64 {
+            handles.push(std::thread::spawn(move || {
+                for i in 0..200u64 {
+                    let sid = 880_400 + tid * 1000 + i;
+                    if let Some((slot, _)) = claim_rt_audio_slot(sid) {
+                        if let Some(p) = rt_audio_producer_for_session(sid) {
+                            assert_eq!(p.generation() & 1, 0, "claimed slot MUST have even gen");
+                            let _ = p.write_interleaved(&[0.1, -0.1]);
+                        }
+                        release_rt_audio_slot(slot, sid);
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("stress join");
+        }
     }
 
 }

@@ -81,8 +81,12 @@ pub fn opus_support_status() -> AudioStatus {
 }
 
 /// Converts interleaved 48 kHz stereo `i16` LE PCM bytes (`audio_codec=raw`) into `f32`
-/// samples and writes complete stereo frames into `ring`. Returns samples written.
-pub fn push_raw_pcm_i16le(ring: &SpscAudioRing<DEFAULT_STEREO_SAMPLES>, bytes: &[u8]) -> usize {
+/// samples and feeds complete stereo frames to `write_batch` (enabling generation-checked
+/// producers to guard every single write). Returns total samples written.
+pub fn push_raw_pcm_i16le_with<F>(bytes: &[u8], mut write_batch: F) -> usize
+where
+    F: FnMut(&[f32]) -> usize,
+{
     let mut batch = [0.0_f32; 512];
     let mut total_written = 0usize;
     let mut offset = 0usize;
@@ -99,7 +103,7 @@ pub fn push_raw_pcm_i16le(ring: &SpscAudioRing<DEFAULT_STEREO_SAMPLES>, bytes: &
             offset += 4;
         }
         if count > 0 {
-            let wrote = ring.write_interleaved(&batch[..count]);
+            let wrote = write_batch(&batch[..count]);
             total_written += wrote;
             if wrote < count {
                 break;
@@ -107,6 +111,12 @@ pub fn push_raw_pcm_i16le(ring: &SpscAudioRing<DEFAULT_STEREO_SAMPLES>, bytes: &
         }
     }
     total_written
+}
+
+/// Converts interleaved 48 kHz stereo `i16` LE PCM bytes (`audio_codec=raw`) into `f32`
+/// samples and writes complete stereo frames into `ring`. Returns samples written.
+pub fn push_raw_pcm_i16le(ring: &SpscAudioRing<DEFAULT_STEREO_SAMPLES>, bytes: &[u8]) -> usize {
+    push_raw_pcm_i16le_with(bytes, |batch| ring.write_interleaved(batch))
 }
 
 #[cfg(feature = "audio-opus")]
@@ -164,6 +174,23 @@ impl OpusRingDecoder {
     pub fn decode_packet(&mut self, opus_bytes: &[u8]) -> Result<usize, String> {
         #[cfg(feature = "audio-opus")]
         {
+            let ring = Arc::clone(&self.ring);
+            self.decode_packet_with(opus_bytes, |pcm| ring.write_interleaved(pcm))
+        }
+        #[cfg(not(feature = "audio-opus"))]
+        {
+            self.decode_packet_with(opus_bytes, |_| 0)
+        }
+    }
+
+    /// Decodes an Opus packet directly into scratch storage and passes the decoded interleaved
+    /// stereo `f32` PCM slice to `write_pcm`, letting generation-checked producers drop stale writes.
+    pub fn decode_packet_with<F>(&mut self, opus_bytes: &[u8], mut write_pcm: F) -> Result<usize, String>
+    where
+        F: FnMut(&[f32]) -> usize,
+    {
+        #[cfg(feature = "audio-opus")]
+        {
             if opus_bytes.is_empty() || opus_bytes.len() > i32::MAX as usize {
                 return Err("invalid Opus packet length".to_string());
             }
@@ -181,11 +208,12 @@ impl OpusRingDecoder {
                 return Err(format!("opus_decode_float failed (code={frames})"));
             }
             let samples = (frames as usize) * OPUS_CHANNELS as usize;
-            Ok(self.ring.write_interleaved(&self.scratch[..samples]))
+            Ok(write_pcm(&self.scratch[..samples]))
         }
         #[cfg(not(feature = "audio-opus"))]
         {
             let _ = opus_bytes;
+            let _ = &mut write_pcm;
             let _ = &self.ring;
             Err("UNSUPPORTED: audio-opus feature not enabled".to_string())
         }

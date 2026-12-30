@@ -1,0 +1,779 @@
+//! Real `rustls` TLS listener & managed session registry for Android Helper Cast.
+
+use crate::tls::{random_token_32, to_lower_hex, CastTlsIdentity};
+use crate::{
+    build_pairing_url, control_allowed_for_mode, is_private_pairing_ipv4, is_valid_jpeg_frame,
+    verify_token_constant_time, CastClipboardPacket, CastGesture, CastStatusPacket,
+    CastVideoPacket, DEFAULT_PAIRING_TTL_SECS,
+};
+use amirror_proto::phase3::CAST_MAX_MEDIA_BYTES;
+use serde::Serialize;
+use std::collections::{BTreeMap, VecDeque};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, Notify};
+
+const MAX_EVENTS_BUFFERED: usize = 64;
+const MAX_CANDIDATES: usize = 4;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CastServerEvent {
+    Listening {
+        pairing_url: String,
+        port: u16,
+        pin_hex: String,
+    },
+    Connected,
+    Status {
+        status: CastStatusPacket,
+    },
+    Clipboard {
+        clip_kind: u8,
+        payload_len: usize,
+        text: Option<String>,
+    },
+    VideoFrame {
+        flags: u8,
+        width: u16,
+        height: u16,
+        payload_len: usize,
+        is_config: bool,
+        is_keyframe: bool,
+    },
+    JpegFrame {
+        payload_len: usize,
+    },
+    Stopped {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CastListenerSnapshot {
+    pub session_id: u64,
+    pub listening: bool,
+    pub connected: bool,
+    pub stopped: bool,
+    pub port: u16,
+    pub advertise_ip: String,
+    pub pin_hex: String,
+    pub pairing_url: String,
+    pub video_mode: String,
+    pub controls_active: bool,
+    pub screen_locked: bool,
+    pub frame_count: u64,
+    pub status: Option<CastStatusPacket>,
+    pub stop_reason: Option<String>,
+    pub events: Vec<CastServerEvent>,
+}
+
+struct SessionShared {
+    listening: bool,
+    connected: bool,
+    stopped: bool,
+    port: u16,
+    advertise_ip: String,
+    pin_hex: String,
+    pairing_url: String,
+    is_jpeg_mode: bool,
+    controls_active: bool,
+    screen_locked: bool,
+    frame_count: u64,
+    status: Option<CastStatusPacket>,
+    stop_reason: Option<String>,
+    events: VecDeque<CastServerEvent>,
+    outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+impl SessionShared {
+    fn push_event(&mut self, ev: CastServerEvent) {
+        if self.events.len() >= MAX_EVENTS_BUFFERED {
+            self.events.pop_front();
+        }
+        self.events.push_back(ev);
+    }
+}
+
+struct ManagedCastSession {
+    _identity: Arc<CastTlsIdentity>,
+    cancel: Arc<AtomicBool>,
+    stop_notify: Arc<Notify>,
+    shared: Arc<Mutex<SessionShared>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Process-local registry retaining real bound `rustls` listeners and identities.
+pub struct CastSessionRegistry {
+    next_id: AtomicU64,
+    runtime: tokio::runtime::Runtime,
+    sessions: Mutex<BTreeMap<u64, ManagedCastSession>>,
+}
+
+impl CastSessionRegistry {
+    pub fn new() -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("amirror-cast-tls")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("cast tokio runtime failed: {e}"))?;
+        Ok(Self {
+            next_id: AtomicU64::new(1),
+            runtime,
+            sessions: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Binds a real `rustls` TLS listener on `advertise_ip:port` (rejects loopback/public IPs).
+    pub fn start_listener(
+        &self,
+        advertise_ip: Ipv4Addr,
+        port: u16,
+        ttl_secs: Option<u64>,
+    ) -> Result<CastListenerSnapshot, String> {
+        if !is_private_pairing_ipv4(advertise_ip) {
+            return Err("bind/advertise IP must be a non-loopback private LAN IPv4 address".to_string());
+        }
+        self.start_listener_inner(advertise_ip, advertise_ip, port, ttl_secs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_listener_for_loopback_test(
+        &self,
+        advertise_ip: Ipv4Addr,
+        ttl_secs: Option<u64>,
+    ) -> Result<(CastListenerSnapshot, Vec<u8>, [u8; 32]), String> {
+        let (snap, cert_der, token) =
+            self.start_listener_inner_with_secrets(Ipv4Addr::LOCALHOST, advertise_ip, 0, ttl_secs)?;
+        Ok((snap, cert_der, token))
+    }
+
+    fn start_listener_inner(
+        &self,
+        bind_ip: Ipv4Addr,
+        advertise_ip: Ipv4Addr,
+        port: u16,
+        ttl_secs: Option<u64>,
+    ) -> Result<CastListenerSnapshot, String> {
+        self.start_listener_inner_with_secrets(bind_ip, advertise_ip, port, ttl_secs)
+            .map(|(snap, _, _)| snap)
+    }
+
+    fn start_listener_inner_with_secrets(
+        &self,
+        bind_ip: Ipv4Addr,
+        advertise_ip: Ipv4Addr,
+        port: u16,
+        ttl_secs: Option<u64>,
+    ) -> Result<(CastListenerSnapshot, Vec<u8>, [u8; 32]), String> {
+        let identity = Arc::new(CastTlsIdentity::generate(advertise_ip)?);
+        let token = random_token_32()?;
+        let token_hex = to_lower_hex(&token);
+        let listener = self
+            .runtime
+            .block_on(TcpListener::bind(SocketAddr::from((bind_ip, port))))
+            .map_err(|e| format!("cast TLS bind failed on {bind_ip}:{port}: {e}"))?;
+        let bound_port = listener
+            .local_addr()
+            .map_err(|e| format!("local_addr failed: {e}"))?
+            .port();
+        let pairing_url =
+            build_pairing_url(advertise_ip, bound_port, &identity.fingerprint_hex, &token_hex)?;
+        let cert_der = identity.cert_der.clone();
+        let pin_hex = identity.fingerprint_hex.clone();
+        let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let ttl = Duration::from_secs(ttl_secs.unwrap_or(DEFAULT_PAIRING_TTL_SECS).clamp(5, 600));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop_notify = Arc::new(Notify::new());
+        let shared = Arc::new(Mutex::new(SessionShared {
+            listening: true,
+            connected: false,
+            stopped: false,
+            port: bound_port,
+            advertise_ip: advertise_ip.to_string(),
+            pin_hex: pin_hex.clone(),
+            pairing_url: pairing_url.clone(),
+            is_jpeg_mode: false,
+            controls_active: false,
+            screen_locked: false,
+            frame_count: 0,
+            status: None,
+            stop_reason: None,
+            events: VecDeque::from([CastServerEvent::Listening {
+                pairing_url: pairing_url.clone(),
+                port: bound_port,
+                pin_hex,
+            }]),
+            outbound_tx: None,
+        }));
+
+        let acceptor = identity.tls_acceptor();
+        let cancel_t = Arc::clone(&cancel);
+        let notify_t = Arc::clone(&stop_notify);
+        let shared_t = Arc::clone(&shared);
+        let task = self.runtime.spawn(async move {
+            run_cast_accept_loop(
+                listener, acceptor, token, ttl, bind_ip, cancel_t, notify_t, shared_t,
+            )
+            .await;
+        });
+
+        let snap = snapshot_from_shared(session_id, &shared, false);
+        self.sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .insert(
+                session_id,
+                ManagedCastSession {
+                    _identity: identity,
+                    cancel,
+                    stop_notify,
+                    shared,
+                    task: Some(task),
+                },
+            );
+        Ok((snap, cert_der, token))
+    }
+
+    pub fn listener_status(
+        &self,
+        session_id: u64,
+        drain_events: bool,
+    ) -> Result<CastListenerSnapshot, String> {
+        let shared = self
+            .sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .get(&session_id)
+            .map(|s| Arc::clone(&s.shared))
+            .ok_or_else(|| "cast session not found".to_string())?;
+        Ok(snapshot_from_shared(session_id, &shared, drain_events))
+    }
+
+    pub fn send_gesture(
+        &self,
+        session_id: u64,
+        gesture: CastGesture,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) -> Result<(), String> {
+        let (tx, allowed) = self.control_target(session_id)?;
+        if !allowed {
+            return Err("remote controls rejected (requires JPEG-25fps, pinned TLS, HMAC ok, unlocked)".to_string());
+        }
+        let pkt = gesture.encode(x0, y0, x1, y1)?;
+        tx.try_send(pkt)
+            .map_err(|_| "cast outbound control queue full or closed".to_string())
+    }
+
+    pub fn send_clipboard_text(&self, session_id: u64, text: &str) -> Result<(), String> {
+        let shared = self
+            .sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .get(&session_id)
+            .map(|s| Arc::clone(&s.shared))
+            .ok_or_else(|| "cast session not found".to_string())?;
+        let tx = {
+            let g = shared.lock().map_err(|_| "state poisoned".to_string())?;
+            if !g.connected {
+                return Err("cast session is not connected".to_string());
+            }
+            g.outbound_tx
+                .clone()
+                .ok_or_else(|| "cast outbound channel unavailable".to_string())?
+        };
+        let pkt = CastClipboardPacket::encode_outgoing_text(text)?;
+        tx.try_send(pkt)
+            .map_err(|_| "cast outbound queue full or closed".to_string())
+    }
+
+    pub fn stop_listener(&self, session_id: u64) -> Result<bool, String> {
+        let sess_opt = self
+            .sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .remove(&session_id);
+        let Some(mut sess) = sess_opt else {
+            return Ok(false);
+        };
+        sess.cancel.store(true, Ordering::Release);
+        sess.stop_notify.notify_waiters();
+        if let Ok(mut g) = sess.shared.lock() {
+            g.listening = false;
+            g.connected = false;
+            g.stopped = true;
+            g.outbound_tx = None;
+            if g.stop_reason.is_none() {
+                g.stop_reason = Some("stopped_by_host".to_string());
+            }
+            g.push_event(CastServerEvent::Stopped {
+                reason: "stopped_by_host".to_string(),
+            });
+        }
+        if let Some(task) = sess.task.take() {
+            let _ = self
+                .runtime
+                .block_on(async move { tokio::time::timeout(Duration::from_secs(2), task).await });
+        }
+        Ok(true)
+    }
+
+    fn control_target(&self, session_id: u64) -> Result<(mpsc::Sender<Vec<u8>>, bool), String> {
+        let shared = self
+            .sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .get(&session_id)
+            .map(|s| Arc::clone(&s.shared))
+            .ok_or_else(|| "cast session not found".to_string())?;
+        let g = shared.lock().map_err(|_| "state poisoned".to_string())?;
+        let allowed = g.connected
+            && control_allowed_for_mode(
+                g.is_jpeg_mode,
+                true,
+                true,
+                g.controls_active,
+                g.screen_locked,
+            );
+        let tx = g
+            .outbound_tx
+            .clone()
+            .ok_or_else(|| "cast session is not connected".to_string())?;
+        Ok((tx, allowed))
+    }
+}
+
+impl Drop for CastSessionRegistry {
+    fn drop(&mut self) {
+        let ids: Vec<u64> = self
+            .sessions
+            .lock()
+            .map(|m| m.keys().copied().collect())
+            .unwrap_or_default();
+        for id in ids {
+            let _ = self.stop_listener(id);
+        }
+    }
+}
+
+fn snapshot_from_shared(
+    session_id: u64,
+    shared: &Arc<Mutex<SessionShared>>,
+    drain_events: bool,
+) -> CastListenerSnapshot {
+    let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let events = if drain_events {
+        g.events.drain(..).collect()
+    } else {
+        g.events.iter().cloned().collect()
+    };
+    CastListenerSnapshot {
+        session_id,
+        listening: g.listening,
+        connected: g.connected,
+        stopped: g.stopped,
+        port: g.port,
+        advertise_ip: g.advertise_ip.clone(),
+        pin_hex: g.pin_hex.clone(),
+        pairing_url: g.pairing_url.clone(),
+        video_mode: if g.is_jpeg_mode {
+            "jpeg".to_string()
+        } else if g.frame_count > 0 {
+            "h264".to_string()
+        } else {
+            "pending".to_string()
+        },
+        controls_active: g.controls_active,
+        screen_locked: g.screen_locked,
+        frame_count: g.frame_count,
+        status: g.status.clone(),
+        stop_reason: g.stop_reason.clone(),
+        events,
+    }
+}
+
+fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
+    if let Ok(mut g) = shared.lock() {
+        g.listening = false;
+        g.connected = false;
+        g.stopped = true;
+        g.outbound_tx = None;
+        if g.stop_reason.is_none() {
+            g.stop_reason = Some(reason.to_string());
+        }
+        g.push_event(CastServerEvent::Stopped {
+            reason: reason.to_string(),
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cast_accept_loop(
+    listener: TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    mut token: [u8; 32],
+    ttl: Duration,
+    bind_ip: Ipv4Addr,
+    cancel: Arc<AtomicBool>,
+    stop_notify: Arc<Notify>,
+    shared: Arc<Mutex<SessionShared>>,
+) {
+    let deadline = Instant::now() + ttl;
+    let mut accepted = None;
+    let mut attempts = 0usize;
+
+    while !cancel.load(Ordering::Acquire) {
+        let now = Instant::now();
+        if now >= deadline {
+            token.fill(0);
+            finish_shared(&shared, "pairing_expired");
+            return;
+        }
+        let remain = deadline - now;
+        tokio::select! {
+            _ = stop_notify.notified() => {
+                token.fill(0);
+                finish_shared(&shared, "stopped_by_host");
+                return;
+            }
+            _ = tokio::time::sleep(remain) => {
+                token.fill(0);
+                finish_shared(&shared, "pairing_expired");
+                return;
+            }
+            res = listener.accept() => {
+                let Ok((tcp, peer)) = res else {
+                    token.fill(0);
+                    finish_shared(&shared, "accept_failed");
+                    return;
+                };
+                if attempts >= MAX_CANDIDATES {
+                    drop(tcp);
+                    continue;
+                }
+                if bind_ip != Ipv4Addr::LOCALHOST {
+                    let allowed_peer = match peer.ip() {
+                        std::net::IpAddr::V4(v4) => is_private_pairing_ipv4(v4),
+                        std::net::IpAddr::V6(_) => false,
+                    };
+                    if !allowed_peer {
+                        drop(tcp);
+                        continue;
+                    }
+                }
+                attempts += 1;
+                let _ = tcp.set_nodelay(true);
+                let Ok(Ok(mut tls_stream)) =
+                    tokio::time::timeout(Duration::from_secs(8), acceptor.accept(tcp)).await
+                else {
+                    continue;
+                };
+                let mut recv_tok = [0u8; 32];
+                let Ok(Ok(_)) =
+                    tokio::time::timeout(Duration::from_secs(8), tls_stream.read_exact(&mut recv_tok)).await
+                else {
+                    let _ = tls_stream.shutdown().await;
+                    continue;
+                };
+                if !verify_token_constant_time(&recv_tok, &token) {
+                    let _ = tls_stream.write_all(&[0u8]).await;
+                    let _ = tls_stream.shutdown().await;
+                    continue;
+                }
+                if tls_stream.write_all(&[1u8]).await.is_err()
+                    || tls_stream.flush().await.is_err()
+                {
+                    let _ = tls_stream.shutdown().await;
+                    continue;
+                }
+                accepted = Some(tls_stream);
+                break;
+            }
+        }
+    }
+
+    token.fill(0);
+    drop(listener);
+    let Some(tls_stream) = accepted else {
+        finish_shared(&shared, "stopped_by_host");
+        return;
+    };
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+    if let Ok(mut g) = shared.lock() {
+        g.listening = false;
+        g.connected = true;
+        g.outbound_tx = Some(tx);
+        g.push_event(CastServerEvent::Connected);
+    }
+
+    let (mut reader, mut writer) = tokio::io::split(tls_stream);
+    let writer_cancel = Arc::clone(&cancel);
+    let writer_task = tokio::spawn(async move {
+        while !writer_cancel.load(Ordering::Acquire) {
+            let Some(pkt) = rx.recv().await else {
+                break;
+            };
+            if writer.write_all(&pkt).await.is_err() || writer.flush().await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    let mut hdr = [0u8; 4];
+    let reason;
+    loop {
+        tokio::select! {
+            _ = stop_notify.notified() => {
+                reason = "stopped_by_host";
+                break;
+            }
+            res = tokio::time::timeout(Duration::from_secs(25), reader.read_exact(&mut hdr)) => {
+                match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => { reason = "disconnected"; break; }
+                    Err(_) => { reason = "screen_timeout"; break; }
+                }
+            }
+        }
+        let len = u32::from_be_bytes(hdr) as usize;
+        if len == 0 || len as u64 > CAST_MAX_MEDIA_BYTES {
+            reason = "invalid_frame_length";
+            break;
+        }
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).await.is_err() {
+            reason = "disconnected";
+            break;
+        }
+        if let Ok(status) = CastStatusPacket::decode(&body) {
+            if let Ok(mut g) = shared.lock() {
+                g.controls_active = status.controls_active;
+                g.screen_locked = status.screen_locked;
+                if status.video_codec.as_deref() == Some("jpeg") {
+                    g.is_jpeg_mode = true;
+                } else if status.video_codec.as_deref() == Some("h264") {
+                    g.is_jpeg_mode = false;
+                }
+                g.status = Some(status.clone());
+                g.push_event(CastServerEvent::Status { status });
+            }
+            continue;
+        }
+        if let Ok(clip) = CastClipboardPacket::decode(&body) {
+            let text = if clip.kind == crate::AMC_KIND_TEXT {
+                String::from_utf8(clip.payload.clone()).ok()
+            } else {
+                None
+            };
+            if let Ok(mut g) = shared.lock() {
+                g.push_event(CastServerEvent::Clipboard {
+                    clip_kind: clip.kind,
+                    payload_len: clip.payload.len(),
+                    text,
+                });
+            }
+            continue;
+        }
+        if let Ok(vid) = CastVideoPacket::decode(&body) {
+            if let Ok(mut g) = shared.lock() {
+                g.is_jpeg_mode = false;
+                g.frame_count = g.frame_count.saturating_add(1);
+                g.push_event(CastServerEvent::VideoFrame {
+                    flags: vid.flags,
+                    width: vid.width,
+                    height: vid.height,
+                    payload_len: vid.annex_b.len(),
+                    is_config: vid.is_config(),
+                    is_keyframe: vid.is_keyframe(),
+                });
+            }
+            continue;
+        }
+        if is_valid_jpeg_frame(&body) {
+            if let Ok(mut g) = shared.lock() {
+                g.is_jpeg_mode = true;
+                g.frame_count = g.frame_count.saturating_add(1);
+                g.push_event(CastServerEvent::JpegFrame {
+                    payload_len: body.len(),
+                });
+            }
+            continue;
+        }
+        reason = "invalid_frame";
+        break;
+    }
+
+    writer_task.abort();
+    finish_shared(&shared, reason);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse_pairing_url, AMV_FLAG_CONFIG, AMV_FLAG_KEYFRAME};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, SignatureScheme};
+    use sha2::{Digest, Sha256};
+
+    #[derive(Debug)]
+    struct PinVerifier {
+        expected_pin_hex: String,
+    }
+
+    impl ServerCertVerifier for PinVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let actual = to_lower_hex(&Sha256::digest(end_entity.as_ref()));
+            if actual == self.expected_pin_hex {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("pin mismatch".into()))
+            }
+        }
+        fn verify_tls12_signature(
+            &self,
+            m: &[u8],
+            c: &CertificateDer<'_>,
+            d: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            #[allow(deprecated)]
+            let algs = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
+            rustls::crypto::verify_tls12_signature(m, c, d, algs)
+        }
+        fn verify_tls13_signature(
+            &self,
+            m: &[u8],
+            c: &CertificateDer<'_>,
+            d: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            #[allow(deprecated)]
+            let algs = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
+            rustls::crypto::verify_tls13_signature(m, c, d, algs)
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            #[allow(deprecated)]
+            let algs = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
+            algs.supported_schemes()
+        }
+    }
+
+    #[test]
+    fn real_loopback_tls_listener_authenticates_and_exchanges_ams_amc_amv() {
+        let reg = CastSessionRegistry::new().expect("registry");
+        // Reject loopback in public API.
+        assert!(reg.start_listener(Ipv4Addr::LOCALHOST, 0, Some(30)).is_err());
+
+        let advertise_ip = Ipv4Addr::new(192, 168, 1, 42);
+        let (snap, _cert_der, token) = reg
+            .start_listener_for_loopback_test(advertise_ip, Some(30))
+            .expect("bind loopback test listener");
+        let parsed = parse_pairing_url(&snap.pairing_url).expect("exact Pairing.java URL");
+        assert_eq!(parsed.host, advertise_ip);
+        assert_eq!(parsed.port, snap.port);
+        assert_eq!(parsed.token_bytes, token);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            #[allow(deprecated)]
+            let client_cfg = rustls::ClientConfig::builder_with_protocol_versions(&[
+                &rustls::version::TLS13,
+                &rustls::version::TLS12,
+            ])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinVerifier {
+                expected_pin_hex: parsed.pin_hex.clone(),
+            }))
+            .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+            let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, snap.port))
+                .await
+                .expect("tcp connect");
+            let server_name = ServerName::try_from(advertise_ip.to_string()).unwrap();
+            let mut tls = connector.connect(server_name, tcp).await.expect("TLS handshake");
+
+            // Send 32-byte pairing token -> expect 1-byte ack `1`.
+            tls.write_all(&parsed.token_bytes).await.unwrap();
+            tls.flush().await.unwrap();
+            let mut ack = [0u8; 1];
+            tls.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [1u8]);
+
+            // Helper sends AMS status, AMC clipboard text, and AMV H.264 frame.
+            let ams = CastStatusPacket {
+                controls_active: false,
+                blocked_reason: "view_only".to_string(),
+                device_id: "pixel-10a".to_string(),
+                device_name: "Pixel 10a".to_string(),
+                frame_seq: 1,
+                screen_locked: false,
+                video_codec: Some("h264".to_string()),
+            }
+            .encode()
+            .unwrap();
+            let amc = CastClipboardPacket::for_text("hello-from-helper", false)
+                .unwrap()
+                .encode();
+            let amv = CastVideoPacket {
+                flags: AMV_FLAG_CONFIG | AMV_FLAG_KEYFRAME,
+                width: 1080,
+                height: 2400,
+                annex_b: vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F],
+            }
+            .encode()
+            .unwrap();
+            for pkt in [&ams, &amc, &amv] {
+                tls.write_all(&(pkt.len() as u32).to_be_bytes()).await.unwrap();
+                tls.write_all(pkt).await.unwrap();
+            }
+            tls.flush().await.unwrap();
+
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let st = reg.listener_status(snap.session_id, false).unwrap();
+            assert!(st.connected);
+            assert_eq!(st.video_mode, "h264");
+            assert_eq!(st.frame_count, 1);
+            assert!(st.events.iter().any(|e| matches!(e, CastServerEvent::Status { .. })));
+            assert!(st.events.iter().any(|e| matches!(
+                e,
+                CastServerEvent::Clipboard { text: Some(t), .. } if t == "hello-from-helper"
+            )));
+            assert!(st.events.iter().any(|e| matches!(
+                e,
+                CastServerEvent::VideoFrame { width: 1080, height: 2400, is_keyframe: true, .. }
+            )));
+
+            // H.264 view-only MUST reject gestures.
+            assert!(reg.send_gesture(snap.session_id, CastGesture::Tap, 500, 500, 500, 500).is_err());
+
+            // Server sends outgoing clipboard text (action=6) -> client reads exact packet.
+            reg.send_clipboard_text(snap.session_id, "mac-clip").unwrap();
+            let mut out_hdr = [0u8; 5];
+            tls.read_exact(&mut out_hdr).await.unwrap();
+            assert_eq!(out_hdr[0], 6);
+            let out_len = u32::from_be_bytes(out_hdr[1..5].try_into().unwrap()) as usize;
+            let mut out_body = vec![0u8; out_len];
+            tls.read_exact(&mut out_body).await.unwrap();
+            assert_eq!(out_body, b"mac-clip");
+        });
+
+        assert!(reg.stop_listener(snap.session_id).unwrap());
+        assert!(reg.listener_status(snap.session_id, false).is_err());
+    }
+}

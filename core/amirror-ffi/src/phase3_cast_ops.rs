@@ -1,0 +1,213 @@
+//! Real Helper Cast (`rustls` TLS listener registry, `Pairing.java` URL contract,
+//! `CastTrustStore`, and `HandoffCoordinator`) JSON dispatch ops.
+
+use crate::ERR_INVALID_ARG;
+use amirror_cast::{
+    control_allowed_for_mode, event_name_to_code, parse_pairing_url, CastGesture,
+    CastSessionRegistry, CastTrustOutcome, CastTrustStore, HandoffCoordinator,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::{Mutex, OnceLock};
+
+fn cast_registry() -> Result<&'static CastSessionRegistry, i32> {
+    static REG: OnceLock<Result<CastSessionRegistry, String>> = OnceLock::new();
+    match REG.get_or_init(CastSessionRegistry::new) {
+        Ok(reg) => Ok(reg),
+        Err(_) => Err(crate::media::ERR_IO),
+    }
+}
+
+fn trust_store() -> &'static Mutex<CastTrustStore> {
+    static STORE: OnceLock<Mutex<CastTrustStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(CastTrustStore::default()))
+}
+
+fn handoffs() -> &'static Mutex<BTreeMap<String, HandoffCoordinator>> {
+    static MAP: OnceLock<Mutex<BTreeMap<String, HandoffCoordinator>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn dispatch_cast_op(op: &str, raw: &Value) -> Option<Result<Value, i32>> {
+    let res = match op {
+        "cast_start_listener" => handle_start_listener(raw),
+        "cast_stop_listener" => handle_stop_listener(raw),
+        "cast_listener_status" => handle_listener_status(raw),
+        "cast_send_gesture" => handle_send_gesture(raw),
+        "cast_send_clipboard_text" => handle_send_clipboard_text(raw),
+        "cast_pairing_parse" => handle_pairing_parse(raw),
+        "cast_trust_validate" => handle_trust_validate(raw),
+        "cast_trust_seed" => handle_trust_seed(raw),
+        "cast_trust_forget" => handle_trust_forget(raw),
+        "cast_trust_list" => handle_trust_list(),
+        "cast_handoff_step" => handle_handoff_step(raw),
+        "cast_control_check" => handle_control_check(raw),
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn handle_start_listener(raw: &Value) -> Result<Value, i32> {
+    let ip_str = raw
+        .get("advertise_ip")
+        .or_else(|| raw.get("host"))
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let advertise_ip: Ipv4Addr = match ip_str.parse() {
+        Ok(ip) => ip,
+        Err(_) => return Ok(json!({ "ok": false, "error": "invalid IPv4 address" })),
+    };
+    let port = raw.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let ttl_secs = raw.get("ttl_secs").and_then(Value::as_u64);
+    let reg = cast_registry()?;
+    match reg.start_listener(advertise_ip, port, ttl_secs) {
+        Ok(snap) => Ok(json!({ "ok": true, "session": snap })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_stop_listener(raw: &Value) -> Result<Value, i32> {
+    let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    let reg = cast_registry()?;
+    match reg.stop_listener(sid) {
+        Ok(stopped) => Ok(json!({ "ok": true, "stopped": stopped })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_listener_status(raw: &Value) -> Result<Value, i32> {
+    let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    let drain = raw.get("drain_events").and_then(Value::as_bool).unwrap_or(false);
+    let reg = cast_registry()?;
+    match reg.listener_status(sid, drain) {
+        Ok(snap) => Ok(json!({ "ok": true, "session": snap })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_send_gesture(raw: &Value) -> Result<Value, i32> {
+    let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    let action = raw.get("action").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)? as u8;
+    let gesture = match CastGesture::from_u8(action) {
+        Ok(g) => g,
+        Err(e) => return Ok(json!({ "ok": false, "error": e })),
+    };
+    let x0 = raw.get("x0").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let y0 = raw.get("y0").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let x1 = raw.get("x1").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let y1 = raw.get("y1").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let reg = cast_registry()?;
+    match reg.send_gesture(sid, gesture, x0, y0, x1, y1) {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_send_clipboard_text(raw: &Value) -> Result<Value, i32> {
+    let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    let text = raw.get("text").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let reg = cast_registry()?;
+    match reg.send_clipboard_text(sid, text) {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_pairing_parse(raw: &Value) -> Result<Value, i32> {
+    let qr = raw.get("qr").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    match parse_pairing_url(qr) {
+        Ok(p) => Ok(json!({
+            "ok": true,
+            "host": p.host.to_string(),
+            "port": p.port,
+            "pin_hex": p.pin_hex,
+            "token_hex": p.token_hex,
+        })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+fn handle_trust_validate(raw: &Value) -> Result<Value, i32> {
+    let device_id = raw.get("device_id").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let expected_target = raw.get("expected_target").and_then(Value::as_str);
+    let mut store = trust_store().lock().map_err(|_| crate::ERR_PANIC)?;
+    let outcome = store.validate_and_trust(device_id, expected_target);
+    let (allowed, code) = match outcome {
+        CastTrustOutcome::Allowed => (true, "allowed"),
+        CastTrustOutcome::RejectedEmptyId => (false, "rejected_empty_id"),
+        CastTrustOutcome::RejectedHijackOtherOwns => (false, "rejected_hijack_other_owns"),
+        CastTrustOutcome::RejectedBoundOtherTarget => (false, "rejected_bound_other_target"),
+    };
+    Ok(json!({ "ok": allowed, "outcome": code }))
+}
+
+fn handle_trust_seed(raw: &Value) -> Result<Value, i32> {
+    let entries = raw
+        .get("bindings")
+        .and_then(Value::as_array)
+        .ok_or(ERR_INVALID_ARG)?;
+    let mut parsed = Vec::with_capacity(entries.len());
+    for pair in entries {
+        let arr = pair.as_array().ok_or(ERR_INVALID_ARG)?;
+        if arr.len() != 2 {
+            return Err(ERR_INVALID_ARG);
+        }
+        let id = arr[0].as_str().ok_or(ERR_INVALID_ARG)?.to_string();
+        let tgt = arr[1].as_str().ok_or(ERR_INVALID_ARG)?.to_string();
+        parsed.push((id, tgt));
+    }
+    let mut store = trust_store().lock().map_err(|_| crate::ERR_PANIC)?;
+    store.seed_bindings(parsed);
+    Ok(json!({ "ok": true, "count": store.list_bindings().len() }))
+}
+
+fn handle_trust_forget(raw: &Value) -> Result<Value, i32> {
+    let device_id = raw.get("device_id").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let mut store = trust_store().lock().map_err(|_| crate::ERR_PANIC)?;
+    let removed = store.forget(device_id);
+    Ok(json!({ "ok": true, "removed": removed }))
+}
+
+fn handle_trust_list() -> Result<Value, i32> {
+    let store = trust_store().lock().map_err(|_| crate::ERR_PANIC)?;
+    Ok(json!({ "ok": true, "bindings": store.list_bindings() }))
+}
+
+fn handle_handoff_step(raw: &Value) -> Result<Value, i32> {
+    let key = raw
+        .get("session_key")
+        .or_else(|| raw.get("device_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let adb_ready = raw.get("adb_ready").and_then(Value::as_bool).unwrap_or(false);
+    let helper_live = raw.get("helper_live").and_then(Value::as_bool).unwrap_or(false);
+    let event_code = if let Some(ev_name) = raw.get("event").and_then(Value::as_str) {
+        event_name_to_code(ev_name).map_err(|_| ERR_INVALID_ARG)?
+    } else if let Some(ev_num) = raw.get("event").and_then(Value::as_u64) {
+        ev_num
+    } else {
+        return Err(ERR_INVALID_ARG);
+    };
+    let mut map = handoffs().lock().map_err(|_| crate::ERR_PANIC)?;
+    let coord = map.entry(key.to_string()).or_default();
+    let t = coord.apply(adb_ready, helper_live, event_code);
+    Ok(json!({
+        "ok": true,
+        "next_owner": t.next_owner,
+        "active_sessions": t.active_sessions,
+        "keep_helper_live": t.keep_helper_live,
+        "reset_modifiers": t.reset_modifiers,
+    }))
+}
+
+fn handle_control_check(raw: &Value) -> Result<Value, i32> {
+    let allowed = control_allowed_for_mode(
+        raw.get("is_jpeg_mode").and_then(Value::as_bool).unwrap_or(false),
+        raw.get("hmac_ok").and_then(Value::as_bool).unwrap_or(false),
+        raw.get("tls_pinned").and_then(Value::as_bool).unwrap_or(false),
+        raw.get("controls_active").and_then(Value::as_bool).unwrap_or(false),
+        raw.get("screen_locked").and_then(Value::as_bool).unwrap_or(true),
+    );
+    Ok(json!({ "ok": true, "allowed": allowed }))
+}

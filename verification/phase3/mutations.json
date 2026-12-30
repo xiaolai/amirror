@@ -1,0 +1,77 @@
+{
+  "target": "amirror_p3",
+  "mutants": [
+    {
+      "id": "m01_handoff_allow_dual_session",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "if (1..=3).contains(&next_owner) {\n        1\n    } else {",
+      "new": "if (1..=3).contains(&next_owner) {\n        2\n    } else {"
+    },
+    {
+      "id": "m02_handoff_drop_helper_on_adb_fail",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "4 => u64::from(helper_live == 1),",
+      "new": "4 => 0,"
+    },
+    {
+      "id": "m03_handoff_skip_mod_reset_on_swap",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "if matches!(event, 5..=7) || (prev_owner == 3 && event == 3) {",
+      "new": "if matches!(event, 5..=7) {"
+    },
+    {
+      "id": "m04_cast_trust_allow_hijack",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "if other_owns_target == 1 {\n        return 2;\n    }",
+      "new": "if other_owns_target == 1 {\n        return 0;\n    }"
+    },
+    {
+      "id": "m05_cast_ctrl_allow_h264",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "transport_mode == 2 && hmac_ok == 1 && tls_pinned == 1 && controls_active == 1 && screen_locked == 0",
+      "new": "transport_mode >= 1 && hmac_ok == 1 && tls_pinned == 1 && controls_active == 1 && screen_locked == 0"
+    },
+    {
+      "id": "m06_cast_ctrl_ignore_screen_lock",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "transport_mode == 2 && hmac_ok == 1 && tls_pinned == 1 && controls_active == 1 && screen_locked == 0",
+      "new": "transport_mode == 2 && hmac_ok == 1 && tls_pinned == 1 && controls_active == 1"
+    },
+    {
+      "id": "m07_clip_off_reads_pasteboard",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "0 => 0,\n        1 => u64::from(is_image == 0),\n        2 => 1,",
+      "new": "0 => 1,\n        1 => u64::from(is_image == 0),\n        2 => 1,"
+    },
+    {
+      "id": "m08_clip_sensitive_bypass",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "if is_screen_locked != 0 || is_concealed != 0 || is_sensitive != 0 || sensitive_source != 0 {",
+      "new": "if is_screen_locked != 0 || is_concealed != 0 || sensitive_source != 0 {"
+    },
+    {
+      "id": "m09_clip_trust_skip_sha",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "serial_ok == 1 && user_ok == 1 && sha_ok == 1 && authority_ok == 1 && monolithic_base == 1",
+      "new": "serial_ok == 1 && user_ok == 1 && authority_ok == 1 && monolithic_base == 1"
+    },
+    {
+      "id": "m10_file_allow_symlink",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "resolved_under_root == 1 && is_symlink == 0 && has_traversal == 0 && component_valid == 1",
+      "new": "resolved_under_root == 1 && has_traversal == 0 && component_valid == 1"
+    },
+    {
+      "id": "m11_notify_poll_past_lease",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "enabled == 1 && mirror_open == 0 && adb_connected == 1 && lease_age_secs < 15",
+      "new": "enabled == 1 && mirror_open == 0 && adb_connected == 1 && lease_age_secs < 30"
+    },
+    {
+      "id": "m12_notify_reply_past_ttl",
+      "file": "core/crates/amirror-proto/src/phase3.rs",
+      "old": "replies_enabled == 1 && title_valid == 1 && token_age_secs < 120 && (1..=4096).contains(&byte_len)",
+      "new": "replies_enabled == 1 && title_valid == 1 && token_age_secs < 240 && (1..=4096).contains(&byte_len)"
+    }
+  ]
+}

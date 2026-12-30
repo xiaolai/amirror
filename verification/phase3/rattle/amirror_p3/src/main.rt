@@ -1,0 +1,536 @@
+// aMirror v2 Phase 3 Core Deterministic Contracts (Task #3765, T2_FORMAL)
+//
+// 1. Helper<->ADB atomic handoff FSM
+//    Owners: 0=NONE, 1=HELPER, 2=ADB, 3=HANDOFF_PROBING (Helper live while ADB probes)
+//    Events: 0=NOOP, 1=HELPER_CONNECTED, 2=ADB_BEGIN_PROBE, 3=ADB_FIRST_FRAME,
+//            4=ADB_FAILED, 5=HELPER_LOST, 6=USER_CLOSE, 7=ADB_LOST
+//
+// 2. Helper Cast (amirror-cast): CastTrustStore, AMS/AMC/AMV framing, JPEG-25fps control lock
+//    Trust:  0=ALLOWED, 1=REJECTED_EMPTY_ID, 2=REJECTED_HIJACK_OTHER_OWNS, 3=REJECTED_BOUND_OTHER_TARGET
+//    Magic:  0=UNKNOWN, 1=AMS(<=65536), 2=AMC_TEXT(<=262130), 3=AMC_IMG(<=8388608),
+//            4=AMV(<=8388608), 5=JPEG_CTRL(<=8388608)
+//    Mode:   0=NONE, 1=AMV_H264_VIEW_ONLY, 2=JPEG_25FPS_CONTROL
+//
+// 3. ClipboardPrivacyPolicy / ClipboardArbitrator / AndroidProviderTrust (amirror-clipboard)
+//    Sync:   0=OFF, 1=TEXT_ONLY, 2=TEXT_AND_IMAGES
+//    Arb:    0=ACCEPT, 1=DROP_SUPPRESSED, 2=DROP_ECHO, 3=DROP_SENSITIVE
+//    Trust:  0=TRUSTED, 77=EXIT_77_MISMATCH
+//
+// 4. /sdcard cd -P symlink containment (amirror-files)
+// 5. BridgeProvider v2 15s lease / 120s notification reply TTL (amirror-notify)
+
+// ---------------------------------------------------------------------------
+// Contract 1: Helper<->ADB Atomic Handoff FSM
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn handoff_next_owner(
+    owner: u64,
+    adb_ready: u64,
+    helper_live: u64,
+    event: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { event ≡ 6 → result ≡ 0 }
+    ensures { (owner ≡ 0) × (event ≡ 1) → result ≡ 1 }
+    ensures { (owner ≡ 0) × (event ≡ 3) × (adb_ready ≡ 1) → result ≡ 2 }
+    ensures { (owner ≡ 1) × (event ≡ 2) × (helper_live ≡ 1) → result ≡ 3 }
+    ensures { (owner ≡ 1) × (event ≡ 5) → result ≡ 0 }
+    ensures { (owner ≡ 3) × (event ≡ 3) × (adb_ready ≡ 1) → result ≡ 2 }
+    ensures { (owner ≡ 3) × (event ≡ 4) × (helper_live ≡ 1) → result ≡ 1 }
+    ensures { (owner ≡ 3) × (event ≡ 4) × (helper_live ≡ 0) → result ≡ 0 }
+    ensures { (owner ≡ 3) × (event ≡ 5) → result ≡ 0 }
+    ensures { (owner ≡ 2) × (event ≡ 7) → result ≡ 0 }
+{
+    if event == 6 {
+        0
+    } else if owner == 0 {
+        if event == 1 {
+            1
+        } else if (event == 3) & (adb_ready == 1) {
+            2
+        } else {
+            0
+        }
+    } else if owner == 1 {
+        if event == 5 {
+            0
+        } else if (event == 2) & (helper_live == 1) {
+            3
+        } else {
+            1
+        }
+    } else if owner == 2 {
+        if event == 7 {
+            0
+        } else {
+            2
+        }
+    } else if owner == 3 {
+        if (event == 3) & (adb_ready == 1) {
+            2
+        } else if event == 4 {
+            if helper_live == 1 { 1 } else { 0 }
+        } else if event == 5 {
+            0
+        } else {
+            3
+        }
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn handoff_active_sessions(next_owner: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { next_owner ≡ 0 → result ≡ 0 }
+    ensures { (1 ≤ next_owner) × (next_owner ≤ 3) → result ≡ 1 }
+    ensures { 4 ≤ next_owner → result ≡ 0 }
+{
+    if (1 <= next_owner) & (next_owner <= 3) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn handoff_keep_helper_live(prev_owner: u64, event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { event ≡ 6 → result ≡ 0 }
+    ensures { (prev_owner ≡ 1) × (event ≡ 2) → result ≡ 1 }
+    ensures { (prev_owner ≡ 3) × (event ≡ 4) → result ≡ 1 }
+    ensures { (prev_owner ≡ 3) × (event ≡ 3) → result ≡ 0 }
+    ensures { (prev_owner ≡ 2) → result ≡ 0 }
+{
+    if event == 6 {
+        0
+    } else if (prev_owner == 1) & (event == 2) {
+        1
+    } else if (prev_owner == 3) & (event == 4) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn handoff_reset_mods(prev_owner: u64, event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { event ≡ 6 → result ≡ 1 }
+    ensures { event ≡ 5 → result ≡ 1 }
+    ensures { event ≡ 7 → result ≡ 1 }
+    ensures { (prev_owner ≡ 3) × (event ≡ 3) → result ≡ 1 }
+    ensures { (prev_owner ≡ 1) × (event ≡ 2) → result ≡ 0 }
+    ensures { (prev_owner ≡ 3) × (event ≡ 4) → result ≡ 0 }
+{
+    if (event == 5) | (event == 6) | (event == 7) {
+        1
+    } else if (prev_owner == 3) & (event == 3) {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 2: Helper Cast Security, Trust Store & Framing (amirror-cast)
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn cast_trust_check(
+    bound_matches_target: u64,
+    other_owns_target: u64,
+    device_id_nonempty: u64,
+    has_target: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { (device_id_nonempty ≡ 0) × (has_target ≡ 1) → result ≡ 1 }
+    ensures { (device_id_nonempty ≡ 0) × (has_target ≡ 0) → result ≡ 0 }
+    ensures { (device_id_nonempty ≡ 1) × (has_target ≡ 1) × (other_owns_target ≡ 1) → result ≡ 2 }
+    ensures { (device_id_nonempty ≡ 1) × (has_target ≡ 1) × (other_owns_target ≡ 0) × (bound_matches_target ≡ 0) → result ≡ 3 }
+    ensures { (device_id_nonempty ≡ 1) × (has_target ≡ 1) × (other_owns_target ≡ 0) × (bound_matches_target ≡ 1) → result ≡ 0 }
+    ensures { has_target ≡ 0 → result ≡ 0 }
+{
+    if has_target == 0 {
+        0
+    } else if device_id_nonempty == 0 {
+        1
+    } else if other_owns_target == 1 {
+        2
+    } else if bound_matches_target == 0 {
+        3
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn cast_frame_classify(magic_kind: u64, payload_len: u64) -> u64
+    ensures { result ≤ 5 }
+    ensures { payload_len ≡ 0 → result ≡ 0 }
+    ensures { magic_kind ≡ 0 → result ≡ 0 }
+    ensures { 6 ≤ magic_kind → result ≡ 0 }
+    ensures { (magic_kind ≡ 1) × (1 ≤ payload_len) × (payload_len ≤ 65536) → result ≡ 1 }
+    ensures { (magic_kind ≡ 1) × (65536 < payload_len) → result ≡ 0 }
+    ensures { (magic_kind ≡ 2) × (1 ≤ payload_len) × (payload_len ≤ 262130) → result ≡ 2 }
+    ensures { (magic_kind ≡ 2) × (262130 < payload_len) → result ≡ 0 }
+    ensures { (magic_kind ≡ 3) × (1 ≤ payload_len) × (payload_len ≤ 8388608) → result ≡ 3 }
+    ensures { (magic_kind ≡ 3) × (8388608 < payload_len) → result ≡ 0 }
+    ensures { (magic_kind ≡ 4) × (1 ≤ payload_len) × (payload_len ≤ 8388608) → result ≡ 4 }
+    ensures { (magic_kind ≡ 4) × (8388608 < payload_len) → result ≡ 0 }
+    ensures { (magic_kind ≡ 5) × (1 ≤ payload_len) × (payload_len ≤ 8388608) → result ≡ 5 }
+    ensures { (magic_kind ≡ 5) × (8388608 < payload_len) → result ≡ 0 }
+{
+    if payload_len == 0 {
+        0
+    } else if magic_kind == 1 {
+        if payload_len <= 65536 { 1 } else { 0 }
+    } else if magic_kind == 2 {
+        if payload_len <= 262130 { 2 } else { 0 }
+    } else if magic_kind == 3 {
+        if payload_len <= 8388608 { 3 } else { 0 }
+    } else if magic_kind == 4 {
+        if payload_len <= 8388608 { 4 } else { 0 }
+    } else if magic_kind == 5 {
+        if payload_len <= 8388608 { 5 } else { 0 }
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn cast_control_allowed(
+    transport_mode: u64,
+    hmac_ok: u64,
+    tls_pinned: u64,
+    controls_active: u64,
+    screen_locked: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (transport_mode ≡ 2) → result ≡ 0 }
+    ensures { ¬ (hmac_ok ≡ 1) → result ≡ 0 }
+    ensures { ¬ (tls_pinned ≡ 1) → result ≡ 0 }
+    ensures { ¬ (controls_active ≡ 1) → result ≡ 0 }
+    ensures { ¬ (screen_locked ≡ 0) → result ≡ 0 }
+    ensures { (transport_mode ≡ 2) × (hmac_ok ≡ 1) × (tls_pinned ≡ 1) × (controls_active ≡ 1) × (screen_locked ≡ 0) → result ≡ 1 }
+{
+    if (transport_mode == 2) & (hmac_ok == 1) & (tls_pinned == 1) & (controls_active == 1) & (screen_locked == 0) {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 3: ClipboardPrivacyPolicy / Arbitrator / AndroidProviderTrust
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn clip_privacy_allow_read(
+    sync_mode: u64,
+    is_screen_locked: u64,
+    is_concealed: u64,
+    is_sensitive: u64,
+    sensitive_source: u64,
+    is_image: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { sync_mode ≡ 0 → result ≡ 0 }
+    ensures { 3 ≤ sync_mode → result ≡ 0 }
+    ensures { (is_image ≡ 1) × (¬ (sync_mode ≡ 2)) → result ≡ 0 }
+    ensures { ¬ (is_screen_locked ≡ 0) → result ≡ 0 }
+    ensures { ¬ (is_concealed ≡ 0) → result ≡ 0 }
+    ensures { ¬ (is_sensitive ≡ 0) → result ≡ 0 }
+    ensures { ¬ (sensitive_source ≡ 0) → result ≡ 0 }
+    ensures { (sync_mode ≡ 1) × (is_image ≡ 0) × (is_screen_locked ≡ 0) × (is_concealed ≡ 0) × (is_sensitive ≡ 0) × (sensitive_source ≡ 0) → result ≡ 1 }
+    ensures { (sync_mode ≡ 2) × (is_screen_locked ≡ 0) × (is_concealed ≡ 0) × (is_sensitive ≡ 0) × (sensitive_source ≡ 0) → result ≡ 1 }
+{
+    if (is_screen_locked != 0) | (is_concealed != 0) | (is_sensitive != 0) | (sensitive_source != 0) {
+        0
+    } else if sync_mode == 1 {
+        if is_image == 0 { 1 } else { 0 }
+    } else if sync_mode == 2 {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn clip_arbitrate_incoming(
+    suppressed: u64,
+    already_sent: u64,
+    originated_here: u64,
+    is_sensitive: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { ¬ (is_sensitive ≡ 0) → result ≡ 3 }
+    ensures { (is_sensitive ≡ 0) × (¬ (suppressed ≡ 0)) → result ≡ 1 }
+    ensures { (is_sensitive ≡ 0) × (suppressed ≡ 0) × (¬ (already_sent ≡ 0)) → result ≡ 2 }
+    ensures { (is_sensitive ≡ 0) × (suppressed ≡ 0) × (¬ (originated_here ≡ 0)) → result ≡ 2 }
+    ensures { (is_sensitive ≡ 0) × (suppressed ≡ 0) × (already_sent ≡ 0) × (originated_here ≡ 0) → result ≡ 0 }
+{
+    if is_sensitive != 0 {
+        3
+    } else if suppressed != 0 {
+        1
+    } else if (already_sent != 0) | (originated_here != 0) {
+        2
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn clip_api37_device_id(requested_device_id: u64, is_api37_plus: u64) -> u64
+    ensures { result ≡ 0 }
+{
+    if is_api37_plus != 0 {
+        0
+    } else if requested_device_id == 0 {
+        0
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn clip_provider_trust_check(
+    serial_ok: u64,
+    user_ok: u64,
+    sha_ok: u64,
+    authority_ok: u64,
+    monolithic_base: u64
+) -> u64
+    ensures { (¬ (result ≡ 0)) → result ≡ 77 }
+    ensures { ¬ (serial_ok ≡ 1) → result ≡ 77 }
+    ensures { ¬ (user_ok ≡ 1) → result ≡ 77 }
+    ensures { ¬ (sha_ok ≡ 1) → result ≡ 77 }
+    ensures { ¬ (authority_ok ≡ 1) → result ≡ 77 }
+    ensures { ¬ (monolithic_base ≡ 1) → result ≡ 77 }
+    ensures { (serial_ok ≡ 1) × (user_ok ≡ 1) × (sha_ok ≡ 1) × (authority_ok ≡ 1) × (monolithic_base ≡ 1) → result ≡ 0 }
+{
+    if (serial_ok == 1) & (user_ok == 1) & (sha_ok == 1) & (authority_ok == 1) & (monolithic_base == 1) {
+        0
+    } else {
+        77
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 4: /sdcard cd -P Symlink Containment (amirror-files)
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn file_name_valid(
+    is_empty: u64,
+    is_dot_or_dotdot: u64,
+    has_slash: u64,
+    has_nul: u64,
+    is_staging_prefix: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { (is_empty ≡ 0) × (is_dot_or_dotdot ≡ 0) × (has_slash ≡ 0) × (has_nul ≡ 0) × (is_staging_prefix ≡ 0) → result ≡ 1 }
+    ensures { ¬ (is_empty ≡ 0) → result ≡ 0 }
+    ensures { ¬ (is_dot_or_dotdot ≡ 0) → result ≡ 0 }
+    ensures { ¬ (has_slash ≡ 0) → result ≡ 0 }
+    ensures { ¬ (has_nul ≡ 0) → result ≡ 0 }
+    ensures { ¬ (is_staging_prefix ≡ 0) → result ≡ 0 }
+{
+    if (is_empty == 0) & (is_dot_or_dotdot == 0) & (has_slash == 0) & (has_nul == 0) & (is_staging_prefix == 0) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn file_path_contained(
+    resolved_under_root: u64,
+    is_symlink: u64,
+    has_traversal: u64,
+    component_valid: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (resolved_under_root ≡ 1) → result ≡ 0 }
+    ensures { ¬ (is_symlink ≡ 0) → result ≡ 0 }
+    ensures { ¬ (has_traversal ≡ 0) → result ≡ 0 }
+    ensures { ¬ (component_valid ≡ 1) → result ≡ 0 }
+    ensures { (resolved_under_root ≡ 1) × (is_symlink ≡ 0) × (has_traversal ≡ 0) × (component_valid ≡ 1) → result ≡ 1 }
+{
+    if (resolved_under_root == 1) & (is_symlink == 0) & (has_traversal == 0) & (component_valid == 1) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn file_commit_allowed(
+    contained: u64,
+    dest_collision: u64,
+    quit_locked: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (contained ≡ 1) → result ≡ 0 }
+    ensures { ¬ (dest_collision ≡ 0) → result ≡ 0 }
+    ensures { ¬ (quit_locked ≡ 0) → result ≡ 0 }
+    ensures { (contained ≡ 1) × (dest_collision ≡ 0) × (quit_locked ≡ 0) → result ≡ 1 }
+{
+    if (contained == 1) & (dest_collision == 0) & (quit_locked == 0) {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 5: BridgeProvider v2 15s Lease / 120s Reply TTL (amirror-notify)
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn notify_should_poll(
+    enabled: u64,
+    mirror_open: u64,
+    adb_connected: u64,
+    lease_age_secs: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (enabled ≡ 1) → result ≡ 0 }
+    ensures { ¬ (mirror_open ≡ 0) → result ≡ 0 }
+    ensures { ¬ (adb_connected ≡ 1) → result ≡ 0 }
+    ensures { 15 ≤ lease_age_secs → result ≡ 0 }
+    ensures { (enabled ≡ 1) × (mirror_open ≡ 0) × (adb_connected ≡ 1) × (lease_age_secs < 15) → result ≡ 1 }
+{
+    if (enabled == 1) & (mirror_open == 0) & (adb_connected == 1) & (lease_age_secs < 15) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn notify_reply_allowed(
+    replies_enabled: u64,
+    title_valid: u64,
+    token_age_secs: u64,
+    byte_len: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { ¬ (replies_enabled ≡ 1) → result ≡ 0 }
+    ensures { ¬ (title_valid ≡ 1) → result ≡ 0 }
+    ensures { 120 ≤ token_age_secs → result ≡ 0 }
+    ensures { byte_len ≡ 0 → result ≡ 0 }
+    ensures { 4096 < byte_len → result ≡ 0 }
+    ensures { (replies_enabled ≡ 1) × (title_valid ≡ 1) × (token_age_secs < 120) × (1 ≤ byte_len) × (byte_len ≤ 4096) → result ≡ 1 }
+{
+    if (replies_enabled == 1) & (title_valid == 1) & (token_age_secs < 120) & (1 <= byte_len) & (byte_len <= 4096) {
+        1
+    } else {
+        0
+    }
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", handoff_next_owner(a0, a1, a2, a3));
+        } else if tag == 2 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", handoff_active_sessions(a0));
+        } else if tag == 3 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", handoff_keep_helper_live(a0, a1));
+        } else if tag == 4 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", handoff_reset_mods(a0, a1));
+        } else if tag == 5 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", cast_trust_check(a0, a1, a2, a3));
+        } else if tag == 6 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", cast_frame_classify(a0, a1));
+        } else if tag == 7 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            let a4: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", cast_control_allowed(a0, a1, a2, a3, a4));
+        } else if tag == 8 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            let a4: u64 = fields.next().unwrap().parse().unwrap();
+            let a5: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", clip_privacy_allow_read(a0, a1, a2, a3, a4, a5));
+        } else if tag == 9 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", clip_arbitrate_incoming(a0, a1, a2, a3));
+        } else if tag == 10 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", clip_api37_device_id(a0, a1));
+        } else if tag == 11 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            let a4: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", clip_provider_trust_check(a0, a1, a2, a3, a4));
+        } else if tag == 12 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            let a4: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", file_name_valid(a0, a1, a2, a3, a4));
+        } else if tag == 13 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", file_path_contained(a0, a1, a2, a3));
+        } else if tag == 14 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", file_commit_allowed(a0, a1, a2));
+        } else if tag == 15 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", notify_should_poll(a0, a1, a2, a3));
+        } else if tag == 16 {
+            let a0: u64 = fields.next().unwrap().parse().unwrap();
+            let a1: u64 = fields.next().unwrap().parse().unwrap();
+            let a2: u64 = fields.next().unwrap().parse().unwrap();
+            let a3: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", notify_reply_allowed(a0, a1, a2, a3));
+        }
+    }
+}

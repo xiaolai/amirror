@@ -1,0 +1,29 @@
+{
+  "target": "amirror_p3",
+  "crate": "amirror_p3",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "proved_at": "2026-12-30T05:59:39Z",
+  "prover_host": "linux-x86_64",
+  "binary_sha256": "08f28362770c2d3df1d1cc3ddd065045baed7e7e9a861108a1b31c548a4ca4b3",
+  "vectors_sha256": "a1653eb66a801f850837f2319425a5fbb78a1dbe54e8185411b27bc76f10d44e",
+  "oracle_sha256": "32f36b057ae086639f143db1b212d0f1742038fc5908ffeab15388cec6369428",
+  "oracle_completed_at": "2026-12-30T05:59:10.525469Z",
+  "vectors_frozen_at": "2026-12-30T05:59:39.232584Z",
+  "total_functions": 16,
+  "ensures_clauses": 111,
+  "proof_escapes": 0,
+  "oracle_passed": true,
+  "oracle_scenarios_total": 78,
+  "oracle_scenarios_passed": 78,
+  "oracle_traces_total": 4,
+  "oracle_traces_passed": 4,
+  "vector_count": 197,
+  "vector_bytes": 17718,
+  "negative_controls_total": 15,
+  "negative_controls_caught": 15,
+  "inputs": {
+    "BUILD.bazel": "cb3d59d90f1cd706ea85910e3a406a70a4f5cbf94a3af3e5c22a86965c5c87fb",
+    "src/main.rt": "69338ab56361ced688191483571ef82c8ffb994e49883ffae14750a8e62b1d4e",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  }
+}

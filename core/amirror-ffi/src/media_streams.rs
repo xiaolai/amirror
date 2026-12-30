@@ -7,8 +7,8 @@ use crate::media::{
     AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_TEARDOWN_ERROR,
     AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
 };
-use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_ring_for_session};
-use crate::media_input::{handle_incoming_clipboard, probe_device_uhid, ClipboardSync};
+use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_producer_for_session};
+use crate::media_input::{handle_incoming_clipboard_with_meta, probe_device_uhid, ClipboardSync};
 use crate::media_recording::{
     activate_pending_recording, finalize_recording_arc, finalize_recording_owned, RecordingEntry,
     RecordingSlot, StreamCache,
@@ -17,7 +17,7 @@ use amirror_adb::AdbClient;
 use amirror_proto::keyboard::{KeyboardModeFsm, KB_MODE_UHID};
 use amirror_proto::scrcpy_msg::ScrcpyDeviceMessage;
 use amirror_scrcpy::{
-    push_raw_pcm_i16le, run_device_msg_reader, run_video_reader_with_watchdog, AudioCodecKind,
+    push_raw_pcm_i16le_with, run_device_msg_reader, run_video_reader_with_watchdog, AudioCodecKind,
     ControlWriterHandle, DeviceReaderExit, LiveScidGuard, OpusRingDecoder, RecordingEvent,
     RecordingSink, VideoReaderExit, CODEC_ID_OPUS, CODEC_ID_RAW, VIDEO_FLAG_CONFIG,
     VIDEO_FLAG_KEYFRAME,
@@ -79,18 +79,31 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         reconnect_started_at,
     } = ctx;
     let uhid_fallback_pending = Arc::new(AtomicBool::new(false));
+    let uhid_probe_in_flight = Arc::new(AtomicBool::new(false));
+    let uhid_probe_handled = Arc::new(AtomicBool::new(false));
+    let (uhid_probe_tx, uhid_probe_rx) =
+        tokio::sync::watch::channel::<Option<Option<bool>>>(None);
     let uhid_fb_for_video = Arc::clone(&uhid_fallback_pending);
     let uhid_fb_for_ctrl = Arc::clone(&uhid_fallback_pending);
+    let uhid_in_flight_for_video = Arc::clone(&uhid_probe_in_flight);
+    let uhid_in_flight_for_ctrl = Arc::clone(&uhid_probe_in_flight);
+    let uhid_handled_for_video = Arc::clone(&uhid_probe_handled);
+    let uhid_handled_for_ctrl = Arc::clone(&uhid_probe_handled);
+    let mut uhid_rx_for_video = uhid_probe_rx.clone();
+    let mut uhid_rx_for_ctrl = uhid_probe_rx;
     let rec_for_video = Arc::clone(&rec_arc);
     let cache_for_video = Arc::clone(&stream_cache);
     let decoded_for_video = Arc::clone(&decoded_frames);
     let cancelled_for_video = Arc::clone(&cancelled);
     let kb_for_ctrl = Arc::clone(&keyboard_fsm);
+    let kb_for_video = Arc::clone(&keyboard_fsm);
+    let hw_serial_for_video = hw_serial.clone();
     let adb_for_ctrl = Arc::clone(&adb);
     let cfg_for_ctrl = cfg.clone();
     let decoded_for_ctrl = Arc::clone(&decoded_frames);
     let cancelled_for_ctrl = Arc::clone(&cancelled);
     let cfg_for_video = cfg;
+    let serial_for_clip = cfg_for_ctrl.serial.clone();
     let mut tasks = Vec::new();
     let video_task = adb.runtime().spawn(async move {
         let _guard = scid_guard;
@@ -222,6 +235,36 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             for t in sess.tasks.drain(..) {
                 t.abort();
             }
+            // Keep any in-flight `/dev/uhid` fallback probe alive across early video EOF so a
+            // control drop racing video EOF still triggers the one-shot SDK keyboard fallback.
+            if uhid_in_flight_for_video.load(Ordering::Acquire) {
+                let mut res = *uhid_rx_for_video.borrow();
+                if res.is_none() {
+                    if let Ok(Ok(())) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        uhid_rx_for_video.changed(),
+                    )
+                    .await
+                    {
+                        res = *uhid_rx_for_video.borrow();
+                    }
+                }
+                if res == Some(Some(false)) && !uhid_handled_for_video.swap(true, Ordering::AcqRel) {
+                    let cache_key = hw_serial_for_video
+                        .as_deref()
+                        .unwrap_or(&cfg_for_video.serial);
+                    if record_runtime_uhid_failure(
+                        if hw_serial_for_video.is_some() {
+                            Some(cache_key)
+                        } else {
+                            None
+                        },
+                        &kb_for_video,
+                    ) {
+                        uhid_fb_for_video.store(true, Ordering::Release);
+                    }
+                }
+            }
             let adb_c = Arc::clone(&sess.adb);
             let bg_id = sess.bg_id;
             let rec_c = Arc::clone(&sess.recording);
@@ -264,8 +307,8 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
     tasks.push(video_task);
 
     if let Some(mut asock) = audio_sock {
-        let ring_opt = rt_audio_ring_for_session(session_id);
-        if let Some(ring) = ring_opt {
+        let producer_opt = rt_audio_producer_for_session(session_id);
+        if let Some(producer) = producer_opt {
             tasks.push(adb.runtime().spawn(async move {
                 use tokio::io::AsyncReadExt;
                 let mut cid = [0u8; 4];
@@ -283,7 +326,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                 let mut pkt = Vec::<u8>::with_capacity(4096);
                 match codec_id {
                     CODEC_ID_OPUS if audio_codec == AudioCodecKind::Opus => {
-                        let Ok(mut decoder) = OpusRingDecoder::new(ring) else {
+                        let Ok(mut decoder) = OpusRingDecoder::new(std::sync::Arc::clone(producer.ring())) else {
                             emit_status(
                                 session_id,
                                 AMIRROR_STATUS_AUDIO_UNSUPPORTED,
@@ -304,7 +347,9 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                                         break;
                                     }
                                     if !config {
-                                        let _ = decoder.decode_packet(&pkt);
+                                        let _ = decoder.decode_packet_with(&pkt, |pcm| {
+                                            producer.write_interleaved(pcm)
+                                        });
                                     }
                                 }
                                 amirror_proto::reconnect::ScrcpyV5VideoHeader::SessionMeta {
@@ -329,7 +374,9 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                                         break;
                                     }
                                     if !config {
-                                        let _ = push_raw_pcm_i16le(&ring, &pkt);
+                                        let _ = push_raw_pcm_i16le_with(&pkt, |pcm| {
+                                            producer.write_interleaved(pcm)
+                                        });
                                     }
                                 }
                                 amirror_proto::reconnect::ScrcpyV5VideoHeader::SessionMeta {
@@ -360,7 +407,14 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         let mut saw_uhid_output = false;
         let exit = run_device_msg_reader(ctrl_reader, |msg| match msg {
             ScrcpyDeviceMessage::Clipboard(text) => {
-                if handle_incoming_clipboard(&clip_for_ctrl, &text) {
+                if handle_incoming_clipboard_with_meta(
+                    &clip_for_ctrl,
+                    &text,
+                    &serial_for_clip,
+                    &[],
+                    None,
+                    false,
+                ) {
                     emit_status(session_id, AMIRROR_STATUS_CLIPBOARD, 0, &text);
                 }
             }
@@ -375,20 +429,27 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             && decoded_for_ctrl.load(Ordering::Acquire) == 0
             && kb_for_ctrl.lock().map(|g| g.mode == KB_MODE_UHID).unwrap_or(false)
         {
-            // Control socket dropped before any UHID output or decoded frame: re-probe `/dev/uhid`
-            // off the async worker before deciding whether to cache UNSUPPORTED and fall back to SDK.
+            // Control socket dropped before any UHID output or decoded frame: run `/dev/uhid`
+            // probe on a blocking worker broadcasting via `watch` so aborting `ctrl_task` on
+            // early video EOF never kills or loses the in-flight probe result.
             let adb_p = cfg_for_ctrl.adb_path.clone();
             let port = cfg_for_ctrl.port;
             let serial = cfg_for_ctrl.serial.clone();
             let adb_c = Arc::clone(&adb_for_ctrl);
             let kb_c = Arc::clone(&kb_for_ctrl);
-            let can_uhid = tokio::task::spawn_blocking(move || {
-                probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial)
-            })
-            .await
-            .ok()
-            .flatten();
-            if can_uhid == Some(false) {
+            let tx_c = uhid_probe_tx.clone();
+            uhid_in_flight_for_ctrl.store(true, Ordering::Release);
+            tokio::task::spawn_blocking(move || {
+                let r = probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial);
+                let _ = tx_c.send(Some(r));
+            });
+            let mut can_uhid = *uhid_rx_for_ctrl.borrow();
+            if can_uhid.is_none() && uhid_rx_for_ctrl.changed().await.is_ok() {
+                can_uhid = *uhid_rx_for_ctrl.borrow();
+            }
+            if can_uhid == Some(Some(false))
+                && !uhid_handled_for_ctrl.swap(true, Ordering::AcqRel)
+            {
                 let cache_key = hw_serial.as_deref().unwrap_or(&cfg_for_ctrl.serial);
                 let should_retry_sdk = record_runtime_uhid_failure(
                     if hw_serial.is_some() { Some(cache_key) } else { None },

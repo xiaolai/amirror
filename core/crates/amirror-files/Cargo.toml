@@ -1,0 +1,14 @@
+[package]
+name = "amirror-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+amirror-adb = { path = "../amirror-adb" }
+amirror-proto = { path = "../amirror-proto" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }

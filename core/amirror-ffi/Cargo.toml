@@ -18,6 +18,10 @@ audio-opus = ["amirror-scrcpy/audio-opus"]
 core-rt = { path = "../../core-rt" }
 amirror-proto = { path = "../crates/amirror-proto" }
 amirror-adb = { path = "../crates/amirror-adb" }
+amirror-cast = { path = "../crates/amirror-cast" }
+amirror-clipboard = { path = "../crates/amirror-clipboard" }
+amirror-files = { path = "../crates/amirror-files" }
+amirror-notify = { path = "../crates/amirror-notify" }
 amirror-scrcpy = { path = "../crates/amirror-scrcpy", default-features = false }
 amirror-core = { path = "../crates/amirror-core" }
 serde = { version = "1", features = ["derive"] }

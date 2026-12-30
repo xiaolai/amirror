@@ -310,6 +310,50 @@ pub fn parse_virtual_display_id(output: &str) -> Option<u32> {
     None
 }
 
+/// Builds `cmd package resolve-activity` argv for resolving a package's launcher component.
+pub fn build_resolve_activity_args(
+    serial: &str,
+    package: &str,
+    category: &str,
+) -> Result<Vec<String>, &'static str> {
+    if !is_valid_android_package(package) {
+        return Err("invalid Android package identifier");
+    }
+    if category != "android.intent.category.LAUNCHER"
+        && category != "android.intent.category.LEANBACK_LAUNCHER"
+    {
+        return Err("unsupported launcher category");
+    }
+    Ok(vec![
+        "-s".to_string(),
+        serial.to_string(),
+        "shell".to_string(),
+        "-T".to_string(),
+        "cmd".to_string(),
+        "package".to_string(),
+        "resolve-activity".to_string(),
+        "--brief".to_string(),
+        "--user".to_string(),
+        "current".to_string(),
+        "-a".to_string(),
+        "android.intent.action.MAIN".to_string(),
+        "-c".to_string(),
+        category.to_string(),
+        "-p".to_string(),
+        package.to_string(),
+    ])
+}
+
+/// Extracts and validates `<pkg>/<activity>` from `cmd package resolve-activity --brief` output.
+pub fn parse_launcher_component(output: &str, expected_pkg: &str) -> Option<String> {
+    let last = output.lines().rev().find(|l| !l.trim().is_empty())?.trim();
+    if is_valid_android_component(expected_pkg, last) {
+        Some(last.to_string())
+    } else {
+        None
+    }
+}
+
 /// Builds `am start -W` argv targeting virtual display `display_id` (omits `--display` when `0`).
 /// Validates component ownership strictly and single-quotes `-n` component safely for `adb shell`.
 pub fn build_am_start_args(
@@ -318,13 +362,68 @@ pub fn build_am_start_args(
     component: &str,
     display_id: u32,
 ) -> Result<Vec<String>, &'static str> {
+    build_am_start_args_with_category(
+        serial,
+        expected_pkg,
+        component,
+        display_id,
+        "android.intent.category.LAUNCHER",
+    )
+}
+
+/// Builds `am start -W` argv with an explicit validated launcher category.
+pub fn build_am_start_args_with_category(
+    serial: &str,
+    expected_pkg: &str,
+    component: &str,
+    display_id: u32,
+    category: &str,
+) -> Result<Vec<String>, &'static str> {
     if !is_valid_android_component(expected_pkg, component) {
         return Err("invalid Android component identifier");
+    }
+    if category != "android.intent.category.LAUNCHER"
+        && category != "android.intent.category.LEANBACK_LAUNCHER"
+    {
+        return Err("unsupported launcher category");
     }
     let mut args = vec![
         "-s".to_string(),
         serial.to_string(),
         "shell".to_string(),
+        "-T".to_string(),
+        "am".to_string(),
+        "start".to_string(),
+        "-W".to_string(),
+    ];
+    if display_id > 0 {
+        args.push("--display".to_string());
+        args.push(display_id.to_string());
+    }
+    args.push("-a".to_string());
+    args.push("android.intent.action.MAIN".to_string());
+    args.push("-c".to_string());
+    args.push(category.to_string());
+    args.push("-n".to_string());
+    args.push(shell_single_quote(component));
+    Ok(args)
+}
+
+/// Builds a direct `am start -W [--display <id>] -a MAIN -c LAUNCHER -p <pkg>` argv
+/// rejecting invalid or shell-injectable package IDs.
+pub fn build_am_start_package_args(
+    serial: &str,
+    package: &str,
+    display_id: u32,
+) -> Result<Vec<String>, &'static str> {
+    if !is_valid_android_package(package) {
+        return Err("invalid Android package identifier");
+    }
+    let mut args = vec![
+        "-s".to_string(),
+        serial.to_string(),
+        "shell".to_string(),
+        "-T".to_string(),
         "am".to_string(),
         "start".to_string(),
         "-W".to_string(),
@@ -337,8 +436,8 @@ pub fn build_am_start_args(
     args.push("android.intent.action.MAIN".to_string());
     args.push("-c".to_string());
     args.push("android.intent.category.LAUNCHER".to_string());
-    args.push("-n".to_string());
-    args.push(shell_single_quote(component));
+    args.push("-p".to_string());
+    args.push(package.to_string());
     Ok(args)
 }
 

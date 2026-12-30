@@ -1,0 +1,666 @@
+//! Real background ADB Pull/Push worker for `amirror-files`.
+//!
+//! Pull: verifies remote item with `cd -P /sdcard` containment (no symlinks), pulls to a
+//! sibling temp file, tracks real byte size/progress, and commits atomically with no-overwrite.
+//! Push: rejects local symlinks, verifies `/sdcard` containment & non-existence, stages in
+//! `.adb-mirror-transfer-<uuid>/payload`, pushes, moves atomically via `mv -nT`, and cleans up.
+//! Quit lock is strictly released on completion, error, or cancellation.
+
+use crate::{
+    commit_no_overwrite, contained_shell_args, shell_quote, stage_dir_name, valid_name,
+    validate_download_manifest, FileTransferItem, FileTransferQueue, PhoneFolder,
+    TransferDirection, TransferStatus,
+};
+use amirror_adb::{AdbClient, AdbRequest};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct PullJobSpec {
+    pub adb_path: PathBuf,
+    pub port: u16,
+    pub serial: String,
+    pub folder: PhoneFolder,
+    pub remote_name: String,
+    pub dest_path: PathBuf,
+    pub case_sensitive_dest: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PushJobSpec {
+    pub adb_path: PathBuf,
+    pub port: u16,
+    pub serial: String,
+    pub folder: PhoneFolder,
+    pub local_path: PathBuf,
+}
+
+enum WorkItem {
+    Pull {
+        id: String,
+        spec: PullJobSpec,
+        cancel: Arc<AtomicBool>,
+        active_req_id: Arc<AtomicU64>,
+    },
+    Push {
+        id: String,
+        spec: PushJobSpec,
+        cancel: Arc<AtomicBool>,
+        active_req_id: Arc<AtomicU64>,
+    },
+}
+
+struct SharedState {
+    queue: FileTransferQueue,
+    controls: BTreeMap<String, (Arc<AtomicBool>, Arc<AtomicU64>)>,
+}
+
+pub struct FileTransferWorker {
+    adb: Arc<AdbClient>,
+    shared: Arc<Mutex<SharedState>>,
+    tx: Option<mpsc::Sender<WorkItem>>,
+    thread: Option<JoinHandle<()>>,
+    next_req_id: AtomicU64,
+}
+
+impl FileTransferWorker {
+    pub fn new(adb: Arc<AdbClient>) -> Result<Self, String> {
+        let shared = Arc::new(Mutex::new(SharedState {
+            queue: FileTransferQueue::default(),
+            controls: BTreeMap::new(),
+        }));
+        let (tx, rx) = mpsc::channel::<WorkItem>();
+        let adb_w = Arc::clone(&adb);
+        let shared_w = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("amirror-files-worker".to_string())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        WorkItem::Pull {
+                            id,
+                            spec,
+                            cancel,
+                            active_req_id,
+                        } => execute_pull(&adb_w, &shared_w, &id, spec, cancel, active_req_id),
+                        WorkItem::Push {
+                            id,
+                            spec,
+                            cancel,
+                            active_req_id,
+                        } => execute_push(&adb_w, &shared_w, &id, spec, cancel, active_req_id),
+                    }
+                }
+            })
+            .map_err(|e| format!("failed to spawn files worker: {e}"))?;
+        Ok(Self {
+            adb,
+            shared,
+            tx: Some(tx),
+            thread: Some(thread),
+            next_req_id: AtomicU64::new(900_000_001),
+        })
+    }
+
+    pub fn enqueue_pull(&self, spec: PullJobSpec) -> Result<String, String> {
+        if !spec.folder.is_valid() {
+            return Err("invalid remote folder".to_string());
+        }
+        if !valid_name(&spec.remote_name) {
+            return Err("invalid remote file name".to_string());
+        }
+        let Some(parent) = spec.dest_path.parent() else {
+            return Err("destination path must have a parent directory".to_string());
+        };
+        if !parent.is_dir() {
+            return Err("destination parent directory does not exist".to_string());
+        }
+        let id = Uuid::new_v4().to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let active_req_id = Arc::new(AtomicU64::new(0));
+        let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
+        active_req_id.store(req_seed, Ordering::Release);
+        {
+            let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
+            st.queue.enqueue(
+                id.clone(),
+                TransferDirection::Pull,
+                spec.remote_name.clone(),
+                spec.folder.path(),
+                spec.dest_path.to_string_lossy().into_owned(),
+                0,
+            )?;
+            st.controls
+                .insert(id.clone(), (Arc::clone(&cancel), Arc::clone(&active_req_id)));
+        }
+        let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
+        if tx
+            .send(WorkItem::Pull {
+                id: id.clone(),
+                spec,
+                cancel,
+                active_req_id,
+            })
+            .is_err()
+        {
+            finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
+            return Err("files worker stopped".to_string());
+        }
+        Ok(id)
+    }
+
+    pub fn enqueue_push(&self, spec: PushJobSpec) -> Result<String, String> {
+        if !spec.folder.is_valid() {
+            return Err("invalid remote folder".to_string());
+        }
+        let meta = std::fs::symlink_metadata(&spec.local_path)
+            .map_err(|e| format!("cannot inspect local file: {e}"))?;
+        if meta.file_type().is_symlink() || (!meta.is_file() && !meta.is_dir()) {
+            return Err("only regular local files and directories can be pushed".to_string());
+        }
+        let name = spec
+            .local_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "invalid local filename".to_string())?
+            .to_string();
+        if !valid_name(&name) {
+            return Err("invalid local filename".to_string());
+        }
+        let total_bytes = if meta.is_file() { meta.len() } else { 0 };
+        let id = Uuid::new_v4().to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let active_req_id = Arc::new(AtomicU64::new(0));
+        let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
+        active_req_id.store(req_seed, Ordering::Release);
+        {
+            let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
+            st.queue.enqueue(
+                id.clone(),
+                TransferDirection::Push,
+                name,
+                spec.folder.path(),
+                spec.local_path.to_string_lossy().into_owned(),
+                total_bytes,
+            )?;
+            st.controls
+                .insert(id.clone(), (Arc::clone(&cancel), Arc::clone(&active_req_id)));
+        }
+        let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
+        if tx
+            .send(WorkItem::Push {
+                id: id.clone(),
+                spec,
+                cancel,
+                active_req_id,
+            })
+            .is_err()
+        {
+            finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
+            return Err("files worker stopped".to_string());
+        }
+        Ok(id)
+    }
+
+    pub fn cancel(&self, id: &str) -> bool {
+        let ctrl = self.shared.lock().ok().and_then(|mut st| {
+            let c = st.controls.remove(id);
+            if let Some((ref flag, _)) = c {
+                flag.store(true, Ordering::Release);
+            }
+            let cancelled = st.queue.cancel(id);
+            c.map(|(_, req)| (cancelled, req.load(Ordering::Acquire)))
+        });
+        if let Some((cancelled, req_id)) = ctrl {
+            if req_id > 0 {
+                let _ = self.adb.cancel_request(req_id);
+            }
+            cancelled
+        } else {
+            false
+        }
+    }
+
+    pub fn status(&self, id: &str) -> Option<FileTransferItem> {
+        self.shared.lock().ok()?.queue.get(id).cloned()
+    }
+
+    pub fn snapshot(&self) -> (bool, Vec<FileTransferItem>) {
+        self.shared
+            .lock()
+            .map(|st| (st.queue.is_quit_locked(), st.queue.items().to_vec()))
+            .unwrap_or((false, Vec::new()))
+    }
+
+    pub fn is_quit_locked(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|st| st.queue.is_quit_locked())
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for FileTransferWorker {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Ok(st) = self.shared.lock() {
+            for (flag, req) in st.controls.values() {
+                flag.store(true, Ordering::Release);
+                let rid = req.load(Ordering::Acquire);
+                if rid > 0 {
+                    let _ = self.adb.cancel_request(rid);
+                }
+            }
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn finish_job(shared: &Arc<Mutex<SharedState>>, id: &str, status: TransferStatus) {
+    if let Ok(mut st) = shared.lock() {
+        st.controls.remove(id);
+        st.queue.finish(id, status);
+    }
+}
+
+fn run_adb_step(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    req_id: u64,
+    args: Vec<String>,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    let mut full = vec!["-s".to_string(), serial.to_string()];
+    full.extend(args);
+    let resp = adb.exec_blocking_with_id(
+        req_id,
+        &AdbRequest {
+            adb_path: adb_path.to_path_buf(),
+            host: "127.0.0.1".to_string(),
+            port,
+            pin_host: true,
+            args: full,
+            stdin_data: None,
+            timeout,
+            max_output_bytes: 16 * 1024 * 1024,
+        },
+    );
+    if resp.cancelled {
+        return Err("cancelled".to_string());
+    }
+    if resp.timed_out {
+        return Err("ADB transfer timed out".to_string());
+    }
+    if resp.stdout_truncated || resp.stderr_truncated {
+        return Err("phone returned more output than could be safely verified".to_string());
+    }
+    if resp.status != Some(0) {
+        let msg = resp.combined_lossy().trim().to_string();
+        return Err(if msg.is_empty() {
+            "file transfer interrupted".to_string()
+        } else {
+            msg
+        });
+    }
+    Ok(resp.stdout)
+}
+
+fn execute_pull(
+    adb: &AdbClient,
+    shared: &Arc<Mutex<SharedState>>,
+    id: &str,
+    spec: PullJobSpec,
+    cancel: Arc<AtomicBool>,
+    active_req_id: Arc<AtomicU64>,
+) {
+    if cancel.load(Ordering::Acquire) {
+        finish_job(shared, id, TransferStatus::Cancelled);
+        return;
+    }
+    if let Ok(mut st) = shared.lock() {
+        st.queue.mark_running(id);
+    }
+    let res = (|| -> Result<(), String> {
+        let base_req = active_req_id.load(Ordering::Acquire);
+        let src_q = shell_quote(&format!("./{}", spec.remote_name));
+        let verify_script = format!(
+            "[ ! -L {src_q} ] && {{ [ -f {src_q} ] || [ -d {src_q} ]; }} || {{ echo 'Item unavailable or symlink.' >&2; exit 1; }}\n\
+             if [ -d {src_q} ]; then\n\
+               find {src_q} ! -type f ! -type d -print0 || exit 1\n\
+               printf '\\0'\n\
+               find {src_q} -mindepth 1 -print0 || exit 1\n\
+             else\n\
+               printf '\\0'\n\
+             fi"
+        );
+        let verify_args = contained_shell_args(&spec.folder, &verify_script)?;
+        let manifest = run_adb_step(
+            adb,
+            &spec.adb_path,
+            spec.port,
+            &spec.serial,
+            base_req,
+            verify_args,
+            Duration::from_secs(30),
+        )?;
+        validate_download_manifest(&manifest, &spec.remote_name, spec.case_sensitive_dest)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_string());
+        }
+
+        // Best-effort remote byte size query before pull.
+        let stat_script = format!("stat -c %s {src_q} 2>/dev/null || echo 0");
+        if let Ok(stat_args) = contained_shell_args(&spec.folder, &stat_script) {
+            if let Ok(out) = run_adb_step(
+                adb,
+                &spec.adb_path,
+                spec.port,
+                &spec.serial,
+                base_req + 1,
+                stat_args,
+                Duration::from_secs(10),
+            ) {
+                if let Ok(bytes) = String::from_utf8_lossy(&out).trim().parse::<u64>() {
+                    if bytes > 0 {
+                        if let Ok(mut st) = shared.lock() {
+                            st.queue.update_progress(id, 0, Some(bytes));
+                        }
+                    }
+                }
+            }
+        }
+
+        let parent = spec
+            .dest_path
+            .parent()
+            .ok_or_else(|| "destination has no parent".to_string())?;
+        let stage = parent.join(stage_dir_name(None));
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_string());
+        }
+        let remote_full = format!("{}/{}", spec.folder.path(), spec.remote_name);
+        let pull_res = run_adb_step(
+            adb,
+            &spec.adb_path,
+            spec.port,
+            &spec.serial,
+            base_req + 2,
+            vec!["pull".to_string(), remote_full, stage.to_string_lossy().into_owned()],
+            Duration::from_secs(3600),
+        );
+        if let Err(e) = pull_res {
+            let _ = std::fs::remove_file(&stage);
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+        if cancel.load(Ordering::Acquire) {
+            let _ = std::fs::remove_file(&stage);
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err("cancelled".to_string());
+        }
+        let pulled_bytes = std::fs::metadata(&stage).map(|m| m.len()).unwrap_or(0);
+        if let Ok(mut st) = shared.lock() {
+            st.queue.update_progress(id, pulled_bytes, Some(pulled_bytes));
+        }
+        if let Err(err) = commit_no_overwrite(&stage, &spec.dest_path) {
+            let _ = std::fs::remove_file(&stage);
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(if err.kind() == io::ErrorKind::AlreadyExists {
+                "destination already exists".to_string()
+            } else {
+                format!("atomic commit failed: {err}")
+            });
+        }
+        Ok(())
+    })();
+
+    match res {
+        Ok(()) => finish_job(shared, id, TransferStatus::Completed),
+        Err(reason) if cancel.load(Ordering::Acquire) || reason == "cancelled" => {
+            finish_job(shared, id, TransferStatus::Cancelled);
+        }
+        Err(reason) => finish_job(shared, id, TransferStatus::Failed { reason }),
+    }
+}
+
+fn execute_push(
+    adb: &AdbClient,
+    shared: &Arc<Mutex<SharedState>>,
+    id: &str,
+    spec: PushJobSpec,
+    cancel: Arc<AtomicBool>,
+    active_req_id: Arc<AtomicU64>,
+) {
+    if cancel.load(Ordering::Acquire) {
+        finish_job(shared, id, TransferStatus::Cancelled);
+        return;
+    }
+    if let Ok(mut st) = shared.lock() {
+        st.queue.mark_running(id);
+    }
+    let stage = stage_dir_name(Uuid::parse_str(id).ok());
+    let base_req = active_req_id.load(Ordering::Acquire);
+    let res = (|| -> Result<(), String> {
+        let name = spec
+            .local_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "invalid local filename".to_string())?;
+        let dest_q = shell_quote(&format!("./{name}"));
+        let check = format!(
+            "[ ! -e {dest_q} ] && [ ! -L {dest_q} ] || {{ echo 'Item already exists on phone.' >&2; exit 1; }}"
+        );
+        let mk_args = contained_shell_args(&spec.folder, &format!("{check}\nrm -rf ./{stage} && mkdir ./{stage}"))?;
+        run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req, mk_args, Duration::from_secs(15))?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_string());
+        }
+        let remote_stage_payload = format!("{}/{stage}/payload", spec.folder.path());
+        run_adb_step(
+            adb,
+            &spec.adb_path,
+            spec.port,
+            &spec.serial,
+            base_req + 1,
+            vec!["push".to_string(), spec.local_path.to_string_lossy().into_owned(), remote_stage_payload],
+            Duration::from_secs(3600),
+        )?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_string());
+        }
+        let commit_script = format!(
+            "{check}\nmv -nT ./{stage}/payload {dest_q} && [ ! -e ./{stage}/payload ]"
+        );
+        let commit_args = contained_shell_args(&spec.folder, &commit_script)?;
+        run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 2, commit_args, Duration::from_secs(30))?;
+        if let Ok(rm_args) = contained_shell_args(&spec.folder, &format!("rmdir ./{stage}")) {
+            let _ = run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 3, rm_args, Duration::from_secs(10));
+        }
+        Ok(())
+    })();
+
+    if res.is_err() {
+        if let Ok(clean_args) = contained_shell_args(&spec.folder, &format!("rm -rf ./{stage}")) {
+            let _ = run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 4, clean_args, Duration::from_secs(10));
+        }
+    }
+
+    match res {
+        Ok(()) => finish_job(shared, id, TransferStatus::Completed),
+        Err(reason) if cancel.load(Ordering::Acquire) || reason == "cancelled" => {
+            finish_job(shared, id, TransferStatus::Cancelled);
+        }
+        Err(reason) => finish_job(shared, id, TransferStatus::Failed { reason }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn wait_terminal(worker: &FileTransferWorker, id: &str) -> FileTransferItem {
+        for _ in 0..200 {
+            let item = worker.status(id).expect("job exists");
+            if item.status.is_terminal() {
+                return item;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("job {id} did not reach terminal state");
+    }
+
+    fn write_fake_adb(dir: &Path, sdcard: &Path) -> PathBuf {
+        let p = dir.join("fake-adb.sh");
+        let script = format!(
+            r#"#!/bin/sh
+# Strip optional -H <h> -P <p> -s <s>
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H|-P|-s) shift 2 ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  shell)
+    [ "$1" = "-T" ] && shift
+    body=$(printf '%s' "$1" | sed "s|/sdcard|{sdcard}|g")
+    sh -c "$body"
+    ;;
+  pull)
+    src=$(printf '%s' "$1" | sed "s|/sdcard|{sdcard}|g")
+    dst="$2"
+    cp "$src" "$dst"
+    ;;
+  push)
+    src="$1"
+    dst=$(printf '%s' "$2" | sed "s|/sdcard|{sdcard}|g")
+    mkdir -p "$(dirname "$dst")"
+    cp "$src" "$dst"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+            sdcard = sdcard.display()
+        );
+        std::fs::write(&p, script).unwrap();
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).unwrap();
+        p
+    }
+
+    #[test]
+    fn worker_executes_pull_push_no_overwrite_and_rejects_symlink_escape() {
+        let root = std::env::temp_dir().join(format!("amirror-files-worker-{}", Uuid::new_v4()));
+        let sdcard = root.join("sdcard");
+        let dl = sdcard.join("Download");
+        let host = root.join("host");
+        let outside = root.join("outside.txt");
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::write(dl.join("hello.txt"), b"from-android-12345").unwrap();
+        std::fs::write(&outside, b"secret-outside").unwrap();
+        std::os::unix::fs::symlink(&outside, dl.join("escape_link")).unwrap();
+        let adb_path = write_fake_adb(&root, &sdcard);
+
+        let adb = Arc::new(AdbClient::new().expect("adb client"));
+        let worker = FileTransferWorker::new(adb).expect("worker");
+
+        // 1. Pull completes to real bytes and releases quit-lock.
+        let dest = host.join("hello.txt");
+        let pull_id = worker
+            .enqueue_pull(PullJobSpec {
+                adb_path: adb_path.clone(),
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                remote_name: "hello.txt".into(),
+                dest_path: dest.clone(),
+                case_sensitive_dest: false,
+            })
+            .unwrap();
+        let done = wait_terminal(&worker, &pull_id);
+        assert_eq!(done.status, TransferStatus::Completed);
+        assert_eq!(done.transferred_bytes, 18);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"from-android-12345");
+        assert!(!worker.is_quit_locked());
+
+        // 2. Pull collision preserves existing destination and releases quit-lock.
+        std::fs::write(&dest, b"keep-local").unwrap();
+        let coll_id = worker
+            .enqueue_pull(PullJobSpec {
+                adb_path: adb_path.clone(),
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                remote_name: "hello.txt".into(),
+                dest_path: dest.clone(),
+                case_sensitive_dest: false,
+            })
+            .unwrap();
+        let coll = wait_terminal(&worker, &coll_id);
+        assert!(matches!(coll.status, TransferStatus::Failed { .. }));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"keep-local");
+        assert!(!worker.is_quit_locked());
+
+        // 3. Remote symlink rejected on Pull.
+        let sym_id = worker
+            .enqueue_pull(PullJobSpec {
+                adb_path: adb_path.clone(),
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                remote_name: "escape_link".into(),
+                dest_path: host.join("escaped.txt"),
+                case_sensitive_dest: false,
+            })
+            .unwrap();
+        let sym = wait_terminal(&worker, &sym_id);
+        assert!(matches!(sym.status, TransferStatus::Failed { .. }));
+        assert!(!host.join("escaped.txt").exists());
+        assert!(!worker.is_quit_locked());
+
+        // 4. Push uploads real file to /sdcard/Download and rejects local symlink.
+        let local_src = host.join("upload.bin");
+        std::fs::write(&local_src, b"to-android").unwrap();
+        let push_id = worker
+            .enqueue_push(PushJobSpec {
+                adb_path: adb_path.clone(),
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                local_path: local_src,
+            })
+            .unwrap();
+        let push_done = wait_terminal(&worker, &push_id);
+        assert_eq!(push_done.status, TransferStatus::Completed);
+        assert_eq!(std::fs::read(dl.join("upload.bin")).unwrap(), b"to-android");
+        assert!(!worker.is_quit_locked());
+
+        let local_link = host.join("sym_upload");
+        std::os::unix::fs::symlink(&outside, &local_link).unwrap();
+        assert!(worker
+            .enqueue_push(PushJobSpec {
+                adb_path,
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                local_path: local_link,
+            })
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

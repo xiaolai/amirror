@@ -5,6 +5,10 @@ members = [
     "core/crates/amirror-proto",
     "core/crates/amirror-adb",
     "core/crates/amirror-scrcpy",
+    "core/crates/amirror-cast",
+    "core/crates/amirror-clipboard",
+    "core/crates/amirror-files",
+    "core/crates/amirror-notify",
     "core/crates/amirror-core",
     "core/amirror-ffi",
 ]

@@ -9,6 +9,9 @@ use crate::media::{
 };
 use crate::media_callbacks::{emit_status, AmirrorInputEvent};
 use amirror_adb::{AdbClient, AdbRequest};
+use amirror_clipboard::{
+    sha256_hex, ArbitrationVerdict, ClipboardArbitrator, ClipboardPrivacyPolicy, ClipboardSyncMode,
+};
 use amirror_proto::keyboard::KB_MODE_SDK;
 use amirror_proto::scrcpy_msg::{
     encode_back_or_screen_on, encode_collapse_panels, encode_expand_notification_panel,
@@ -37,6 +40,8 @@ pub(crate) struct ClipboardSyncState {
     pub(crate) seq: u64,
     pub(crate) generation: u64,
     pub(crate) clipboard_autosync: bool,
+    pub(crate) sync_mode: Option<ClipboardSyncMode>,
+    pub(crate) is_screen_locked: bool,
     pub(crate) last_known_clipboard: Option<String>,
     pub(crate) awaiting_internal_snapshot: usize,
     pub(crate) timed_out_internal_snapshots: usize,
@@ -45,12 +50,18 @@ pub(crate) struct ClipboardSyncState {
     pub(crate) active_paste_original: Option<(String, u64, Instant)>,
     pub(crate) active_paste_batch_id: u64,
     pub(crate) pending_restore: Option<(u64, u64, Vec<u8>)>,
+    pub(crate) arbitrator: ClipboardArbitrator,
 }
 
 impl ClipboardSyncState {
     pub(crate) fn new(clipboard_autosync: bool) -> Self {
         Self {
             clipboard_autosync,
+            sync_mode: Some(if clipboard_autosync {
+                ClipboardSyncMode::TextOnly
+            } else {
+                ClipboardSyncMode::Off
+            }),
             ..Self::default()
         }
     }
@@ -58,33 +69,116 @@ impl ClipboardSyncState {
 
 pub(crate) type ClipboardSync = Arc<(Mutex<ClipboardSyncState>, Condvar)>;
 
-/// Routes `DEVICE_MSG_TYPE_CLIPBOARD`; always updates `last_known_clipboard` (used under
-/// `clipboard_autosync`, where scrcpy 5.0.1 ignores `GET_CLIPBOARD(COPY_KEY_NONE)`).
-pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Routes incoming clipboard updates through `ClipboardPrivacyPolicy` and `ClipboardArbitrator`.
+/// Sensitive, concealed, or locked-screen clips are NEVER cached or forwarded to the Mac pasteboard.
+/// Expired internal snapshot replies (even after 250ms timeout + 2s+ grace) are ALWAYS swallowed.
+pub(crate) fn handle_incoming_clipboard_with_meta(
+    clip_sync: &ClipboardSync,
+    text: &str,
+    device_id: &str,
+    types: &[String],
+    source_app: Option<&str>,
+    is_sensitive: bool,
+) -> bool {
     let (mu, cv) = &**clip_sync;
     let Ok(mut g) = mu.lock() else {
-        return true;
+        return false;
     };
-    g.seq = g.seq.wrapping_add(1);
-    g.last_known_clipboard = Some(text.to_string());
+    let privacy_blocked = g.is_screen_locked
+        || is_sensitive
+        || ClipboardPrivacyPolicy::has_blocked_type(types)
+        || ClipboardPrivacyPolicy::is_sensitive_source(source_app);
+    if privacy_blocked {
+        if g.awaiting_internal_snapshot > 0 {
+            g.awaiting_internal_snapshot -= 1;
+            g.pending_internal_reply = None;
+            cv.notify_all();
+        } else if g.timed_out_internal_snapshots > 0 {
+            g.timed_out_internal_snapshots -= 1;
+        } else if g.explicit_get_pending > 0 {
+            g.explicit_get_pending -= 1;
+        }
+        return false;
+    }
+
+    // Prioritize an active internal waiter BEFORE timed-out waiters so one dropped reply
+    // cannot starve subsequent Unicode commits indefinitely.
     if g.awaiting_internal_snapshot > 0 {
         g.awaiting_internal_snapshot -= 1;
+        g.seq = g.seq.wrapping_add(1);
+        g.last_known_clipboard = Some(text.to_string());
         g.pending_internal_reply = Some(text.to_string());
         cv.notify_all();
         return false;
     }
+    // Expired internal snapshot replies (regardless of grace elapsed) MUST be swallowed
+    // and never cached or forwarded to the Mac pasteboard.
     if g.timed_out_internal_snapshots > 0 {
         g.timed_out_internal_snapshots -= 1;
         return false;
     }
     if g.explicit_get_pending > 0 {
         g.explicit_get_pending -= 1;
+        g.seq = g.seq.wrapping_add(1);
+        g.last_known_clipboard = Some(text.to_string());
         return true;
     }
+
+    let digest = sha256_hex(text.as_bytes());
+    if g.arbitrator
+        .arbitrate_incoming(&digest, device_id, false, now_epoch_ms())
+        != ArbitrationVerdict::Accept
+    {
+        return false;
+    }
+    g.seq = g.seq.wrapping_add(1);
+    g.last_known_clipboard = Some(text.to_string());
     g.active_paste_original = None;
     g.pending_restore = None;
     g.generation = g.generation.wrapping_add(1);
     true
+}
+
+/// Routes `DEVICE_MSG_TYPE_CLIPBOARD`; enforces live `ClipboardPrivacyPolicy` (`is_screen_locked`,
+/// `IS_SENSITIVE`, concealed types) and swallows late internal snapshot replies.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
+    handle_incoming_clipboard_with_meta(clip_sync, text, "active-session", &[], None, false)
+}
+
+/// Updates live clipboard privacy mode and screen-lock state for an active mirror session.
+#[no_mangle]
+pub extern "C" fn amirror_session_set_clipboard_privacy(
+    session_id: u64,
+    sync_mode: u32,
+    screen_locked: u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let clip = active_sessions()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&session_id).map(|s| Arc::clone(&s.clip_sync)));
+        let Some(clip) = clip else {
+            return ERR_NOT_FOUND;
+        };
+        let Ok(mut g) = clip.0.lock() else {
+            return ERR_PANIC;
+        };
+        g.sync_mode = Some(ClipboardSyncMode::from_u64(sync_mode as u64));
+        g.is_screen_locked = screen_locked != 0;
+        if g.is_screen_locked {
+            g.last_known_clipboard = None;
+        }
+        OK
+    }))
+    .unwrap_or(ERR_PANIC)
 }
 
 pub(crate) fn should_execute_batch_restore(
@@ -729,138 +823,5 @@ pub unsafe extern "C" fn amirror_session_inject_text(
 
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use amirror_scrcpy::split_control_stream;
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn nav_display_actions_emit_down_then_up() {
-        let back = build_nav_display_action_frames(0).expect("back");
-        assert_eq!(back.len(), 2);
-        assert_eq!(back[0][1], 0);
-        assert_eq!(back[1][1], 1);
-
-        let home = build_nav_display_action_frames(1).expect("home");
-        assert_eq!(home.len(), 2);
-        assert_eq!(home[0][1], 0);
-        assert_eq!(home[1][1], 1);
-        assert_eq!(u32::from_be_bytes(home[0][2..6].try_into().unwrap()), 3);
-
-        let recents = build_nav_display_action_frames(2).expect("recents");
-        assert_eq!(recents.len(), 2);
-        assert_eq!(recents[0][1], 0);
-        assert_eq!(recents[1][1], 1);
-        assert_eq!(u32::from_be_bytes(recents[0][2..6].try_into().unwrap()), 187);
-    }
-
-
-    #[test]
-    fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
-        let rt = tokio::runtime::Runtime::new().expect("rt");
-        let _g = rt.enter();
-        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = rt.spawn(async move {
-            let (mut sock, _) = listener.accept().await.expect("accept");
-            use tokio::io::AsyncReadExt;
-            let mut got = [0u8; 2];
-            sock.read_exact(&mut got).await.expect("GET_CLIPBOARD");
-            assert_eq!(got, [8, 0]);
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        });
-        let client = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("connect");
-        let (writer, _reader) = split_control_stream(client);
-        let clip_sync: ClipboardSync = Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
-        // Timeout -> returns None AND late reply MUST be swallowed as internal (return false)!
-        assert!(fetch_or_reuse_batch_snapshot(&writer, &clip_sync, Duration::from_millis(60)).is_none());
-        assert!(
-            !handle_incoming_clipboard(&clip_sync, "late-internal-reply"),
-            "late reply after timeout MUST NOT emit to Mac pasteboard"
-        );
-
-        // Rapid Unicode commits (<150ms): original pre-batch A is preserved across both commits,
-        // earlier batch restore is superseded, and only final batch restores A!
-        let sync2: ClipboardSync = Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
-        let sync_reply = Arc::clone(&sync2);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(25));
-            assert!(!handle_incoming_clipboard(&sync_reply, "orig-A"));
-        });
-        let (txt_1, gen_1, bid_1, _) =
-            fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-                .expect("fresh A");
-        std::thread::sleep(Duration::from_millis(100));
-        let (txt_2, gen_2, bid_2, prev_2) =
-            fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-                .expect("reused A extended TTL");
-        std::thread::sleep(Duration::from_millis(100));
-        let (txt_3, gen_3_chain, bid_3_chain, _) =
-            fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-                .expect("chained 0/100/200ms burst MUST preserve orig-A");
-        assert_eq!(txt_1, "orig-A");
-        assert_eq!(txt_2, "orig-A");
-        assert_eq!(txt_3, "orig-A");
-        assert_eq!(gen_1, gen_2);
-        assert_eq!(gen_2, gen_3_chain);
-        assert!(bid_2 > bid_1 && bid_3_chain > bid_2);
-        assert!(prev_2.1 == bid_1);
-        assert!(!should_execute_batch_restore(&sync2, gen_1, bid_1));
-        assert!(should_execute_batch_restore(&sync2, gen_3_chain, bid_3_chain));
-
-        // Autosync mode NEVER sends GET_CLIPBOARD(COPY_KEY_NONE) and refuses paste when unknown.
-        let auto_sync: ClipboardSync =
-            Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));
-        assert!(
-            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40)).is_none(),
-            "autosync with unknown clipboard MUST fail closed (ERR_IO)"
-        );
-        assert!(handle_incoming_clipboard(&auto_sync, "live-auto"));
-        let (auto_some, _, _, _) =
-            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
-                .expect("autosync reuses last_known_clipboard");
-        assert_eq!(auto_some, "live-auto");
-
-        // External clipboard change B emits status and cancels pending restore.
-        let sync_reply2 = Arc::clone(&sync2);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(25));
-            assert!(!handle_incoming_clipboard(&sync_reply2, "orig-A2"));
-        });
-        let (_t3, gen_3, bid_3, _) =
-            fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-                .expect("fresh A2");
-        assert!(handle_incoming_clipboard(&sync2, "external-B"));
-        assert!(!should_execute_batch_restore(&sync2, gen_3, bid_3));
-        rt.block_on(writer.shutdown());
-        server.abort();
-
-        // Loopback TCP teardown test: flush_pending_paste_restore delivers frame before EOF.
-        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind2");
-        let addr = listener.local_addr().expect("addr2");
-        let peer_task = rt.spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let (mut sock, _) = listener.accept().await.expect("accept2");
-            let mut got = Vec::new();
-            sock.read_to_end(&mut got).await.expect("read_to_end");
-            got
-        });
-        let client_sock = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("conn2");
-        let _enter = rt.enter();
-        let (flush_writer, _fr) = split_control_stream(client_sock);
-        drop(_enter);
-        let flush_sync: ClipboardSync =
-            Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
-        let expected = encode_set_clipboard(42, false, "restore-before-eof").expect("enc");
-        {
-            let mut g = flush_sync.0.lock().unwrap();
-            g.active_paste_batch_id = 7;
-            g.generation = 3;
-            g.pending_restore = Some((3, 7, expected.clone()));
-        }
-        flush_pending_paste_restore(&flush_sync, &flush_writer, &rt);
-        rt.block_on(flush_writer.shutdown());
-        let received = rt.block_on(peer_task).expect("peer");
-        assert_eq!(received, expected, "restore frame MUST reach TCP peer before EOF");
-    }
-}
+#[path = "media_input_tests.rs"]
+mod tests;
