@@ -93,10 +93,11 @@ def verify_frozen_artifacts() -> tuple[Path, dict]:
 
 def ensure_real_bin(explicit: Path | None, auto_build: bool) -> Path | None:
     if explicit is not None:
-        return explicit if explicit.is_file() else None
+        resolved = explicit.resolve()
+        return resolved if resolved.is_file() else None
     env_bin = os.environ.get("AMIRROR_P2_REPLAY_BIN", "").strip()
     if env_bin:
-        p = Path(env_bin)
+        p = Path(env_bin).resolve()
         return p if p.is_file() else None
     if auto_build:
         proc = subprocess.run(
@@ -117,7 +118,8 @@ def ensure_real_bin(explicit: Path | None, auto_build: bool) -> Path | None:
 def replay_vectors(binary: Path, vec_doc: dict) -> tuple[bool, dict]:
     vectors = vec_doc["vectors"]
     payload = "\n".join(f"{v['tag']} " + " ".join(str(x) for x in v["inputs"]) for v in vectors) + "\n"
-    proc = subprocess.run([str(binary)], input=payload, capture_output=True, text=True, timeout=60)
+    resolved_bin = binary.resolve()
+    proc = subprocess.run([str(resolved_bin)], input=payload, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
         return False, {"error": f"replay binary exited {proc.returncode}: {proc.stderr.strip()}"}
     outs = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]

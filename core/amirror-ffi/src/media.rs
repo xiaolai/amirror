@@ -16,7 +16,7 @@ pub use crate::media_input::{
 };
 use crate::media_input::{probe_device_uhid, ClipboardSync, ClipboardSyncState};
 pub use crate::media_recording::{amirror_session_start_recording, amirror_session_stop_recording};
-use crate::media_recording::{finalize_recording_arc, RecordingSlot, StreamCache};
+use crate::media_recording::{finalize_recording_arc, new_recording_slot, RecordingSlot, StreamCache};
 use amirror_adb::{AdbClient, AdbRequest};
 use amirror_proto::keyboard::{
     KeyboardModeFsm, UhidSupportCache, BOOT_KEYBOARD_REPORT_DESC, DEFAULT_UHID_KEYBOARD_ID,
@@ -97,7 +97,13 @@ pub(crate) struct ActiveSession {
     decoded_frames: Arc<AtomicU64>,
 }
 
-type CancelFlagMap = Mutex<BTreeMap<u64, (u64, Arc<AtomicBool>)>>;
+struct SessionLifecycle {
+    token: u64,
+    cancelled: Arc<AtomicBool>,
+    released: bool,
+}
+
+type CancelFlagMap = Mutex<BTreeMap<u64, SessionLifecycle>>;
 
 pub(crate) struct ReconnectContext {
     pub(crate) session_id: u64,
@@ -134,42 +140,115 @@ fn live_scids() -> &'static LiveScidSet {
     LIVE_SCIDS.get_or_init(LiveScidSet::default)
 }
 
-fn begin_session_token(session_id: u64) -> (u64, Arc<AtomicBool>) {
+fn begin_session_token(session_id: u64) -> Option<(u64, Arc<AtomicBool>)> {
+    let mut map = cancel_flags().lock().ok()?;
+    if let Some(prev) = map.get(&session_id) {
+        if prev.released {
+            return None;
+        }
+        prev.cancelled.store(true, Ordering::Release);
+    }
     let token = NEXT_SESSION_TOKEN.fetch_add(1, Ordering::Relaxed);
     let flag = Arc::new(AtomicBool::new(false));
-    let prev = cancel_flags()
-        .lock()
-        .ok()
-        .and_then(|mut m| m.insert(session_id, (token, Arc::clone(&flag))));
-    if let Some((_, old_flag)) = prev {
-        old_flag.store(true, Ordering::Release);
-    }
+    map.insert(
+        session_id,
+        SessionLifecycle {
+            token,
+            cancelled: Arc::clone(&flag),
+            released: false,
+        },
+    );
     clear_rt_audio_ring(session_id);
-    (token, flag)
+    Some((token, flag))
 }
 
 fn cancel_session_token(session_id: u64) {
-    let prev = cancel_flags()
-        .lock()
-        .ok()
-        .and_then(|mut m| m.remove(&session_id));
-    if let Some((_, flag)) = prev {
-        flag.store(true, Ordering::Release);
+    if let Ok(mut map) = cancel_flags().lock() {
+        if let Some(prev) = map.remove(&session_id) {
+            prev.cancelled.store(true, Ordering::Release);
+        }
     }
 }
 
+fn mark_session_released(session_id: u64) {
+    if let Ok(mut map) = cancel_flags().lock() {
+        if let Some(prev) = map.get_mut(&session_id) {
+            prev.released = true;
+            prev.cancelled.store(true, Ordering::Release);
+            return;
+        }
+        map.insert(
+            session_id,
+            SessionLifecycle {
+                token: 0,
+                cancelled: Arc::new(AtomicBool::new(true)),
+                released: true,
+            },
+        );
+    }
+}
+
+pub(crate) fn is_token_live(session_id: u64, token: u64) -> bool {
+    cancel_flags().lock().ok().is_some_and(|m| {
+        m.get(&session_id)
+            .is_some_and(|st| st.token == token && !st.released && !st.cancelled.load(Ordering::Acquire))
+    })
+}
 
 pub(crate) fn alloc_next_scid() -> u32 {
     (NEXT_SCID.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
 }
 
-pub(crate) fn record_runtime_uhid_failure(serial: &str, fsm: &Mutex<KeyboardModeFsm>) -> bool {
+/// Resolves stable hardware `ro.serialno` for sticky UHID capability caching (never caches
+/// transient wireless `ip:port` transport endpoints).
+fn query_hardware_serial(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    transport_serial: &str,
+) -> Option<String> {
+    let req = AdbRequest {
+        adb_path: adb_path.to_path_buf(),
+        host: "127.0.0.1".to_string(),
+        port,
+        pin_host: true,
+        args: vec![
+            "-s".to_string(),
+            transport_serial.to_string(),
+            "shell".to_string(),
+            "getprop".to_string(),
+            "ro.serialno".to_string(),
+        ],
+        stdin_data: None,
+        timeout: Duration::from_secs(3),
+        max_output_bytes: 1024,
+    };
+    let resp = adb.exec_blocking(&req);
+    if resp.status == Some(0) {
+        let hw = String::from_utf8_lossy(&resp.stdout).trim().to_string();
+        if !hw.is_empty() && !hw.contains(':') {
+            return Some(hw);
+        }
+    }
+    if !transport_serial.contains(':') && !transport_serial.contains("_adb-tls-connect") {
+        Some(transport_serial.to_string())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn record_runtime_uhid_failure(
+    hw_serial: Option<&str>,
+    fsm: &Mutex<KeyboardModeFsm>,
+) -> bool {
     let schedule = fsm
         .lock()
         .map(|mut g| g.apply(KB_EVENT_RUNTIME_UHID_ERR).schedule_uhid_reconnect)
         .unwrap_or(false);
-    if let Ok(mut c) = uhid_cache().lock() {
-        let _ = c.record_event(serial, KB_EVENT_RUNTIME_UHID_ERR);
+    if let Some(serial) = hw_serial {
+        if let Ok(mut c) = uhid_cache().lock() {
+            let _ = c.record_event(serial, KB_EVENT_RUNTIME_UHID_ERR);
+        }
     }
     schedule
 }
@@ -283,7 +362,7 @@ fn teardown_session_owned(mut sess: ActiveSession, session_id: u64, emit_disconn
         task.abort();
     }
     sess.adb.stop_background_blocking(sess.bg_id);
-    let _ = finalize_recording_arc(&sess.recording, session_id, "");
+    let _ = finalize_recording_arc(&sess.recording, session_id, "", true);
     remove_reverse_tunnel(&sess.adb, &sess.adb_path, sess.port, &sess.serial, sess.scid);
     remove_remote_jar(
         &sess.adb,
@@ -387,7 +466,17 @@ pub extern "C" fn amirror_session_alloc(parent_session_id: u64) -> u64 {
 #[no_mangle]
 pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        cleanup_session_media(session_id);
+        // Tombstone session BEFORE tearing down so a concurrent start cannot publish an orphan.
+        mark_session_released(session_id);
+        let taken = active_sessions()
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&session_id));
+        if let Some(sess) = taken {
+            teardown_session_owned(sess, session_id, true);
+        }
+        clear_session_callbacks(session_id);
+        clear_rt_audio_ring(session_id);
         let slot_opt = child_audio_slots()
             .lock()
             .ok()
@@ -617,9 +706,10 @@ fn start_session_attempt(
     emit_status(session_id, AMIRROR_STATUS_CONNECTING, 0, "connecting");
 
     let adb_path = PathBuf::from(&cfg.adb_path);
-    let cached_uhid = uhid_cache()
-        .lock()
-        .map(|c| c.get(&cfg.serial))
+    let hw_serial = query_hardware_serial(&adb, &adb_path, cfg.port, &cfg.serial);
+    let cached_uhid = hw_serial
+        .as_deref()
+        .and_then(|s| uhid_cache().lock().ok().map(|c| c.get(s)))
         .unwrap_or(UHID_CACHE_UNKNOWN);
     let effective_cached = if cached_uhid == UHID_CACHE_UNKNOWN {
         if cancelled.load(Ordering::Acquire) {
@@ -630,10 +720,16 @@ fn start_session_attempt(
         } else {
             KB_EVENT_PROBE_FAIL
         };
-        uhid_cache()
-            .lock()
-            .map(|mut c| c.record_event(&cfg.serial, ev))
-            .unwrap_or(cached_uhid)
+        if let Some(ref hs) = hw_serial {
+            uhid_cache()
+                .lock()
+                .map(|mut c| c.record_event(hs, ev))
+                .unwrap_or(cached_uhid)
+        } else if ev == KB_EVENT_PROBE_OK {
+            amirror_proto::keyboard::UHID_CACHE_SUPPORTED
+        } else {
+            amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
+        }
     } else {
         cached_uhid
     };
@@ -816,7 +912,8 @@ fn start_session_attempt(
         )
         .is_ok_and(|frame| writer.try_send(frame).is_ok());
         if !sent_ok {
-            let uhid_failed_retry = record_runtime_uhid_failure(&cfg.serial, &keyboard_fsm);
+            let uhid_failed_retry =
+                record_runtime_uhid_failure(hw_serial.as_deref(), &keyboard_fsm);
             if uhid_failed_retry && cfg.auto_reconnect {
                 adb.runtime().block_on(writer.shutdown());
                 adb.stop_background_blocking(bg_id);
@@ -838,7 +935,7 @@ fn start_session_attempt(
         }
     }
 
-    let rec_arc: RecordingSlot = Arc::new(Mutex::new(None));
+    let rec_arc: RecordingSlot = new_recording_slot();
     let stream_cache = Arc::new(Mutex::new(StreamCache {
         codec: stream_codec,
         width: 0,
@@ -851,11 +948,11 @@ fn start_session_attempt(
         Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
     let decoded_frames = Arc::new(AtomicU64::new(0));
 
-    // Insert ActiveSession BEFORE spawning reader tasks so early video exit never skips cleanup
-    // or reconnect, and late cancel never leaks tasks/server/reverse/remote jar.
+    // Lock order ALWAYS `cancel_flags()` -> `active_sessions()` so concurrent release cannot
+    // race a pending start into publishing a live orphan session.
     let jar_path = launch.remote_jar_path.clone();
     let inserted = {
-        let Ok(mut sessions) = active_sessions().lock() else {
+        let Ok(lc) = cancel_flags().lock() else {
             adb.runtime().block_on(writer.shutdown());
             adb.stop_background_blocking(bg_id);
             remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
@@ -863,7 +960,19 @@ fn start_session_attempt(
             drop(scid_guard);
             return ERR_PANIC;
         };
-        if cancelled.load(Ordering::Acquire) {
+        let live = lc.get(&session_id).is_some_and(|st| {
+            st.token == token && !st.released && !st.cancelled.load(Ordering::Acquire)
+        });
+        let Ok(mut sessions) = active_sessions().lock() else {
+            drop(lc);
+            adb.runtime().block_on(writer.shutdown());
+            adb.stop_background_blocking(bg_id);
+            remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
+            remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
+            drop(scid_guard);
+            return ERR_PANIC;
+        };
+        if !live {
             false
         } else {
             sessions.insert(
@@ -915,6 +1024,7 @@ fn start_session_attempt(
         clip_sync,
         decoded_frames,
         cancelled: Arc::clone(&cancelled),
+        hw_serial,
         remote_jar_path: jar_path,
         cfg,
         reconnect_attempts,
@@ -939,7 +1049,14 @@ fn start_session_attempt(
         let _ = stop_session_internal(session_id);
         return OK;
     }
-    emit_status(session_id, AMIRROR_STATUS_CONNECTED, 0, "connected");
+    let still_active = is_token_live(session_id, token)
+        && active_sessions()
+            .lock()
+            .ok()
+            .is_some_and(|m| m.get(&session_id).is_some_and(|s| s.token == token));
+    if still_active {
+        emit_status(session_id, AMIRROR_STATUS_CONNECTED, 0, "connected");
+    }
     OK
 }
 
@@ -964,7 +1081,9 @@ pub unsafe extern "C" fn amirror_session_start(
             return ERR_INVALID_ARG;
         };
         let _ = stop_session_internal(session_id);
-        let (token, cancelled) = begin_session_token(session_id);
+        let Some((token, cancelled)) = begin_session_token(session_id) else {
+            return ERR_NOT_FOUND;
+        };
         start_session_attempt(session_id, cfg, token, cancelled, 0, Instant::now())
     }))
     .unwrap_or(ERR_PANIC)
@@ -977,93 +1096,5 @@ pub extern "C" fn amirror_session_stop(session_id: u64) -> i32 {
 
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn close_during_connect_cancels_before_publishing_session() {
-        let rt = tokio::runtime::Runtime::new().expect("rt");
-        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
-        let (_token, flag) = begin_session_token(880_002);
-        let f_cancel = Arc::clone(&flag);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            cancel_session_token(880_002);
-        });
-        let _guard = rt.enter();
-        let res = accept_cancellable(&listener, Duration::from_secs(5), &f_cancel);
-        assert!(matches!(res, Err(Ok(()))), "expected immediate cancellation");
-        assert!(flag.load(Ordering::Acquire));
-        assert!(active_sessions().lock().unwrap().get(&880_002).is_none());
-    }
-
-
-    #[test]
-    fn stale_pending_reconnect_cancelled_on_stop() {
-        let sid = 880_003u64;
-        let (_token, flag) = begin_session_token(sid);
-        let f2 = Arc::clone(&flag);
-        let start = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            stop_session_internal(sid);
-        });
-        let completed = sleep_cancellable(15, &f2);
-        assert!(!completed);
-        assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-
-    #[test]
-    fn healthy_601s_session_resets_reconnect_deadline_window() {
-        let t0 = Instant::now();
-        let t_601 = t0 + Duration::from_secs(601);
-        // Unhealthy session past 600s stops reconnecting
-        let (_, _, _, retry_unhealthy) = next_reconnect_state(false, 4, t0, t_601, false);
-        assert!(!retry_unhealthy);
-        // Healthy session (decoded at least 1 frame) that drops at 601s gets a fresh 600s window & attempts=0->1
-        let (next_attempts, next_started, delay, retry_healthy) =
-            next_reconnect_state(true, 4, t0, t_601, false);
-        assert!(retry_healthy);
-        assert_eq!(next_attempts, 1);
-        assert_eq!(delay, 1);
-        assert_eq!(next_started, t_601);
-    }
-
-    #[test]
-    fn reconnect_deadline_checked_before_start_after_sleep() {
-        let started_at = Instant::now();
-        let before_sleep = started_at + Duration::from_secs(595);
-        let (_, _, delay, should_retry) =
-            next_reconnect_state(false, 4, started_at, before_sleep, false);
-        assert!(should_retry);
-        assert_eq!(delay, 15);
-        // After sleeping 15s -> 610s elapsed >= 600s deadline -> MUST stop without starting attempt!
-        assert!(!should_start_reconnect_attempt(
-            started_at,
-            before_sleep + Duration::from_secs(delay),
-        ));
-        // Inside deadline (599s) -> allowed to start attempt
-        assert!(should_start_reconnect_attempt(
-            started_at,
-            started_at + Duration::from_secs(599),
-        ));
-    }
-
-
-    #[test]
-    fn audio_ring_cleared_on_session_stop_and_start() {
-        let sid = 880_004u64;
-        let (slot_idx, ring) = claim_rt_audio_slot(sid).expect("slot");
-        ring.write_interleaved(&[0.5, -0.5, 0.25, -0.25]);
-        assert_eq!(ring.available_samples(), 4);
-        stop_session_internal(sid);
-        assert_eq!(ring.available_samples(), 0);
-        ring.write_interleaved(&[0.75, -0.75]);
-        assert_eq!(ring.available_samples(), 2);
-        let _ = begin_session_token(sid);
-        assert_eq!(ring.available_samples(), 0);
-        release_rt_audio_slot(slot_idx, sid);
-    }
-
-}
+#[path = "media_tests.rs"]
+pub(crate) mod tests;

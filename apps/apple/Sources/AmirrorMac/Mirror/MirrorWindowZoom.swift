@@ -215,23 +215,23 @@ public enum MirrorWindowZoom {
                 content = currentContent
                 break
             }
-            var chosenFactor = zoomIn(from: currentFactor)
-            var chosenContent = contentForFactor(chosenFactor, bumpMinimum: true)
+            var chosenFactor = currentFactor
+            var chosenContent = currentContent
+            var foundStep = false
             for step in steps where step > currentFactor + 0.005 {
                 let candidate = contentForFactor(step, bumpMinimum: true)
                 let candidateLong = max(candidate.width, candidate.height)
                 let atMax = candidate.width >= maxContent.width - boundaryTolerancePoints
                     && candidate.height >= maxContent.height - boundaryTolerancePoints
+                // Enforce 16-pt minimum-delta invariant (never accept a smaller-delta preset step).
                 if candidateLong >= currentLong + minimumStepDeltaPoints || atMax {
                     chosenFactor = step
                     chosenContent = candidate
+                    foundStep = true
                     break
                 }
-                chosenFactor = step
-                chosenContent = candidate
             }
-            if chosenContent.width <= currentContent.width + boundaryTolerancePoints,
-               chosenContent.height <= currentContent.height + boundaryTolerancePoints,
+            if !foundStep,
                maxContent.width > currentContent.width + boundaryTolerancePoints
                || maxContent.height > currentContent.height + boundaryTolerancePoints {
                 chosenContent = maxContent
@@ -248,23 +248,23 @@ public enum MirrorWindowZoom {
                 content = currentContent
                 break
             }
-            var chosenFactor = zoomOut(from: currentFactor)
-            var chosenContent = contentForFactor(chosenFactor, bumpMinimum: true)
+            var chosenFactor = currentFactor
+            var chosenContent = currentContent
+            var foundStep = false
             for step in steps.reversed() where step < currentFactor - 0.005 {
                 let candidate = contentForFactor(step, bumpMinimum: true)
                 let candidateLong = max(candidate.width, candidate.height)
                 let atMin = candidate.width <= limits.minContent.width + boundaryTolerancePoints
                     && candidate.height <= limits.minContent.height + boundaryTolerancePoints
+                // Enforce 16-pt minimum-delta invariant (never accept a smaller-delta preset step).
                 if candidateLong <= currentLong - minimumStepDeltaPoints || atMin {
                     chosenFactor = step
                     chosenContent = candidate
+                    foundStep = true
                     break
                 }
-                chosenFactor = step
-                chosenContent = candidate
             }
-            if chosenContent.width >= currentContent.width - boundaryTolerancePoints,
-               chosenContent.height >= currentContent.height - boundaryTolerancePoints,
+            if !foundStep,
                currentContent.width > limits.minContent.width + boundaryTolerancePoints
                || currentContent.height > limits.minContent.height + boundaryTolerancePoints {
                 chosenContent = limits.minContent

@@ -203,6 +203,7 @@ public final class AppState {
     private let defaults: UserDefaults
     private var isRefreshing = false
     private var pendingStartTokens: [String: UUID] = [:]
+    private var trackerTask: Task<Void, Never>?
 
     // Persisted settings seeded from SpinaDefaults (with legacy v1.8.2 migration)
     public var videoQuality: String {
@@ -239,17 +240,38 @@ public final class AppState {
         (raw == "textAndImages" || raw == "text_and_images") ? "textOnly" : raw
     }
 
-    /// Reads per-device legacy JSON profile, current setting, or legacy v1.8.2 global default
-    /// before falling back to `SpinaDefaults` so an existing `"off"` choice stays `"off"`.
+    /// Reads real legacy `MirrorProfile` persisted fields (`clipboardMode` / `syncClipboard`) under
+    /// `Devices.swift` hardware identity keys (`mirror.profile.phone/<hardware>`), current key, or
+    /// legacy global `amirror.defaults.clipboardSyncMode` before falling back to `SpinaDefaults`.
     public static func resolveInitialClipboardSyncMode(
         defaults: UserDefaults,
-        deviceId: String? = nil
+        deviceId: String? = nil,
+        hardwareId: String? = nil
     ) -> String {
-        if let deviceId,
-           let rawData = defaults.data(forKey: "\(legacyProfilePrefix)\(deviceId)"),
-           let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
-           let devMode = obj["clipboardSyncMode"] as? String {
-            return normalizeClipboardMode(devMode)
+        var profileKeys: [String] = []
+        if let hw = hardwareId, !hw.isEmpty {
+            let normalizedHw = hw.hasPrefix("phone/") ? hw : "phone/\(hw)"
+            profileKeys.append("\(legacyProfilePrefix)\(normalizedHw)")
+            profileKeys.append("\(legacyProfilePrefix)\(hw)")
+        }
+        if let deviceId, !deviceId.isEmpty {
+            let normalizedDev = deviceId.hasPrefix("phone/") || deviceId.hasPrefix("endpoint/")
+                ? deviceId
+                : "phone/\(deviceId)"
+            profileKeys.append("\(legacyProfilePrefix)\(normalizedDev)")
+            profileKeys.append("\(legacyProfilePrefix)\(deviceId)")
+        }
+        for key in profileKeys {
+            guard let rawData = defaults.data(forKey: key),
+                  let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+                continue
+            }
+            if let mode = obj["clipboardMode"] as? String {
+                return normalizeClipboardMode(mode)
+            }
+            if let syncBool = obj["syncClipboard"] as? Bool {
+                return syncBool ? "textOnly" : "off"
+            }
         }
         if let current = defaults.string(forKey: Keys.clipboardSyncMode) {
             let norm = normalizeClipboardMode(current)
@@ -411,15 +433,32 @@ public final class AppState {
                     } else if self.selectedDeviceId == nil {
                         self.selectedDeviceId = rows.first?.id
                     }
-                    self.statusMessage = rows.isEmpty
+                    let onlineCount = rows.filter(\.online).count
+                    self.statusMessage = onlineCount == 0
                         ? "No Android device connected"
-                        : "\(rows.count) device(s) ready"
+                        : "\(onlineCount) device(s) ready"
                     self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
                 case let .failure(err):
                     self.statusMessage = "Device scan failed: \(err.localizedDescription)"
                 }
             }
         }
+    }
+
+    /// Starts periodic device & foldable-posture reconciliation (matching legacy `Sessions.sync`).
+    public func startTrackingDevices() {
+        guard trackerTask == nil else { return }
+        trackerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.refreshDevices()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    public func stopTrackingDevices() {
+        trackerTask?.cancel()
+        trackerTask = nil
     }
 
     private func followFoldablePostureChanges(adbPath: String, rows: [AndroidDeviceRow]) {
@@ -433,12 +472,12 @@ public final class AppState {
             let currentDisplay = win.currentDisplayId
             let sid = win.mirrorSessionId
             Task.detached { [weak self] in
-                let nextDisplay = Self.resolveActiveDisplayId(
+                // Ignore unresolved/ambiguous posture (`nil`) so cover mirror on display 7 stays live.
+                guard let nextDisplay = Self.resolveActiveDisplayId(
                     client: client,
                     adbPath: adbPath,
                     serial: serial
-                )
-                guard nextDisplay != currentDisplay else { return }
+                ), nextDisplay != currentDisplay else { return }
                 await MainActor.run {
                     guard let self,
                           self.mirrorWindows[sid] != nil,
@@ -457,40 +496,65 @@ public final class AppState {
         }
     }
 
+    public nonisolated static func resolveHardwareSerial(
+        client: AmirrorCoreClient,
+        adbPath: String,
+        serial: String
+    ) -> String? {
+        let res = try? client.adbExec(
+            adbPath: adbPath,
+            args: ["-s", serial, "shell", "getprop", "ro.serialno"],
+            timeoutMs: 2_000,
+            maxBytes: 1024
+        )
+        guard let res, res.ok, res.status == 0, !res.stdoutTruncated else { return nil }
+        let hw = String(decoding: res.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return hw.isEmpty || hw.contains(":") ? nil : hw
+    }
+
+    /// Returns `nil` when ADB fails or posture/panels are ambiguous (`unknown`), so callers never
+    /// mistakenly tear down an active cover display (e.g. display 7) back to `0`.
     public nonisolated static func resolveActiveDisplayId(
         client: AmirrorCoreClient,
         adbPath: String,
         serial: String
-    ) -> Int {
-        let disp = try? client.adbExec(
+    ) -> Int? {
+        guard let disp = try? client.adbExec(
             adbPath: adbPath,
             args: ["-s", serial, "shell", "dumpsys", "display"],
             timeoutMs: 3_000,
             maxBytes: 1024 * 1024
-        )
+        ), disp.ok, disp.status == 0, !disp.stdoutTruncated else {
+            return nil
+        }
         let state = try? client.adbExec(
             adbPath: adbPath,
             args: ["-s", serial, "shell", "cmd", "device_state", "state"],
             timeoutMs: 2_000,
             maxBytes: 16 * 1024
         )
-        let combined = String(decoding: disp?.stdout ?? Data(), as: UTF8.self)
+        let combined = String(decoding: disp.stdout, as: UTF8.self)
             + "\n"
             + String(decoding: state?.stdout ?? Data(), as: UTF8.self)
-        if let id = client.parseActiveDisplay(from: combined) {
-            return Int(id)
+        guard let id = client.parseActiveDisplay(from: combined) else {
+            return nil
         }
-        return 0
+        return Int(id)
     }
 
     public func buildSessionConfigJSON(
         adbPath: String,
         serial: String,
         serverJarPath: String,
-        displayId: Int = 0
+        displayId: Int = 0,
+        hardwareId: String? = nil
     ) throws -> Data {
         let preset = qualityPreset()
-        let effectiveClipMode = Self.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: serial)
+        let effectiveClipMode = Self.resolveInitialClipboardSyncMode(
+            defaults: defaults,
+            deviceId: serial,
+            hardwareId: hardwareId
+        )
         let dict: [String: Any] = [
             "adb_path": adbPath,
             "port": 5037,
@@ -511,6 +575,8 @@ public final class AppState {
     }
 
     private func closeExistingMirrors(forSerial serial: String) {
+        // Cancel any pending async start for this serial before tearing down open mirrors.
+        pendingStartTokens.removeValue(forKey: serial)
         let existingIds = sessionRouter.sessionIds(forSerial: serial)
         for id in existingIds {
             if let old = mirrorWindows.removeValue(forKey: id) {
@@ -544,12 +610,17 @@ public final class AppState {
             return
         }
 
-        // Resolve foldable active display asynchronously off @MainActor so UI never stalls.
+        // Resolve foldable active display and hardware serial asynchronously off @MainActor.
         let token = UUID()
         pendingStartTokens[device.serial] = token
         statusMessage = "Preparing \(device.displayName)…"
         Task.detached { [weak self] in
             let displayId = Self.resolveActiveDisplayId(
+                client: client,
+                adbPath: adbPath,
+                serial: device.serial
+            ) ?? 0
+            let hardwareId = Self.resolveHardwareSerial(
                 client: client,
                 adbPath: adbPath,
                 serial: device.serial
@@ -562,7 +633,8 @@ public final class AppState {
                     client: client,
                     adbPath: adbPath,
                     jarPath: jarPath,
-                    displayId: displayId
+                    displayId: displayId,
+                    hardwareId: hardwareId
                 )
             }
         }
@@ -573,13 +645,15 @@ public final class AppState {
         client: AmirrorCoreClient,
         adbPath: String,
         jarPath: String,
-        displayId: Int
+        displayId: Int,
+        hardwareId: String?
     ) {
         guard let cfgJSON = try? buildSessionConfigJSON(
             adbPath: adbPath,
             serial: device.serial,
             serverJarPath: jarPath,
-            displayId: displayId
+            displayId: displayId,
+            hardwareId: hardwareId
         ) else {
             statusMessage = "Cannot mirror: invalid session configuration."
             return
@@ -608,7 +682,9 @@ public final class AppState {
         }
         controller.onClose = { [weak self] closedId in
             guard let self else { return }
-            self.mirrorWindows.removeValue(forKey: closedId)
+            if let closed = self.mirrorWindows.removeValue(forKey: closedId) {
+                self.pendingStartTokens.removeValue(forKey: closed.deviceSerial)
+            }
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
             self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
@@ -622,6 +698,7 @@ public final class AppState {
     }
 
     public func shutdownAllSessions() {
+        stopTrackingDevices()
         pendingStartTokens.removeAll()
         let active = Array(mirrorWindows.values)
         mirrorWindows.removeAll()
@@ -630,7 +707,7 @@ public final class AppState {
         for win in active {
             win.onClose = nil
             win.onBecomeKey = nil
-            win.stopAndDrain()
+            win.stopAndDrain(waitForTeardown: true)
             win.close()
         }
     }
@@ -764,7 +841,12 @@ public final class AppState {
                 refreshDevices()
             }
         case .disconnectDevice:
-            focusedMirrorWindow?.close()
+            if let win = focusedMirrorWindow {
+                pendingStartTokens.removeValue(forKey: win.deviceSerial)
+                win.close()
+            } else if let serial = activeMirrorSerial ?? selectedDevice?.serial {
+                pendingStartTokens.removeValue(forKey: serial)
+            }
         case .zoomIn:
             focusedMirrorWindow?.applyZoom(.zoomIn)
         case .zoomOut:

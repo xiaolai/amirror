@@ -37,7 +37,7 @@ struct AmirrorApp: App {
         Window("aMirror", id: "hub") {
             HubWindowView(state: state)
                 .task {
-                    state.refreshDevices()
+                    state.startTrackingDevices()
                 }
                 .onAppear {
                     AppDelegateState.shared.onTerminate = {

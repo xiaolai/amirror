@@ -365,10 +365,44 @@ final class AmirrorMacTests: XCTestCase {
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: cfg) as? [String: Any])
         XCTAssertEqual(obj["clipboard_autosync"] as? Bool, false)
 
-        // Per-device legacy profile JSON overrides global setting
-        let devProfile = try JSONSerialization.data(withJSONObject: ["clipboardSyncMode": "text_and_images"])
-        defaults.set(devProfile, forKey: "mirror.profile.DEV2")
-        XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV2"), "textOnly")
+        // Exact legacy MirrorProfile schema under `mirror.profile.phone/<hardware>` (Devices.swift).
+        let modeOffProfile = try JSONSerialization.data(withJSONObject: ["clipboardMode": "off"])
+        defaults.set(modeOffProfile, forKey: "mirror.profile.phone/HW_OFF_1")
+        XCTAssertEqual(
+            AppState.resolveInitialClipboardSyncMode(
+                defaults: defaults,
+                deviceId: "192.0.2.10:5555",
+                hardwareId: "HW_OFF_1"
+            ),
+            "off"
+        )
+        let cfgOff = try upgraded.buildSessionConfigJSON(
+            adbPath: "/usr/bin/adb",
+            serial: "192.0.2.10:5555",
+            serverJarPath: "/tmp/scrcpy-server",
+            hardwareId: "HW_OFF_1"
+        )
+        let objOff = try XCTUnwrap(JSONSerialization.jsonObject(with: cfgOff) as? [String: Any])
+        XCTAssertEqual(objOff["clipboard_autosync"] as? Bool, false)
+
+        let syncFalseProfile = try JSONSerialization.data(withJSONObject: ["syncClipboard": false])
+        defaults.set(syncFalseProfile, forKey: "mirror.profile.phone/HW_BOOL_OFF")
+        XCTAssertEqual(
+            AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV2", hardwareId: "HW_BOOL_OFF"),
+            "off"
+        )
+        let syncTrueProfile = try JSONSerialization.data(withJSONObject: ["syncClipboard": true])
+        defaults.set(syncTrueProfile, forKey: "mirror.profile.phone/HW_BOOL_ON")
+        XCTAssertEqual(
+            AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV3", hardwareId: "HW_BOOL_ON"),
+            "textOnly"
+        )
+        let imgProfile = try JSONSerialization.data(withJSONObject: ["clipboardMode": "textAndImages"])
+        defaults.set(imgProfile, forKey: "mirror.profile.phone/HW_IMG")
+        XCTAssertEqual(
+            AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV4", hardwareId: "HW_IMG"),
+            "textOnly"
+        )
     }
 
     func testZoomOutAtMinSizeNeverEnlarges() {
@@ -389,6 +423,27 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertNotNil(plan)
         XCTAssertLessThanOrEqual(plan?.content.width ?? 9999, minSize.width + 0.5)
         XCTAssertLessThanOrEqual(plan?.content.height ?? 9999, minSize.height + 0.5)
+    }
+
+    func testZoomStepEnforcesMinimum16ptDelta() {
+        // Tiny screen where 0.67 -> 0.75 would only grow by ~10pt must skip to a >=16pt step or Fit.
+        let phone = CGSize(width: 1080, height: 2400)
+        let visible = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let chrome = CGSize(width: 0, height: 38)
+        let start = CGSize(width: 240, height: 533)
+        let plan = MirrorWindowZoom.plan(
+            nativePixels: phone,
+            backingScale: 4,
+            chrome: chrome,
+            frame: CGRect(x: 0, y: 0, width: start.width, height: start.height + 38),
+            visible: visible,
+            currentContent: start,
+            action: .zoomIn
+        )
+        XCTAssertNotNil(plan)
+        if let p = plan {
+            XCTAssertGreaterThanOrEqual(p.content.height - start.height, MirrorWindowZoom.minimumStepDeltaPoints - 0.5)
+        }
     }
 
     func testDisplayCaptureTargetsPhysicalDisplayAndRejectsTruncatedPng() throws {

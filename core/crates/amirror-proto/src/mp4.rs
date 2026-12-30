@@ -134,9 +134,13 @@ pub fn verify_mp4_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Mp4Verifi
         }
         reader.seek(SeekFrom::Start(offset))?;
         let mut hdr = [0u8; 8];
-        if reader.read_exact(&mut hdr).is_err() {
-            hit_parse_error = true;
-            break;
+        match reader.read_exact(&mut hdr) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                hit_parse_error = true;
+                break;
+            }
+            Err(e) => return Err(e),
         }
         let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
         let box_type = [hdr[4], hdr[5], hdr[6], hdr[7]];
@@ -146,9 +150,13 @@ pub fn verify_mp4_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Mp4Verifi
                 break;
             }
             let mut ext = [0u8; 8];
-            if reader.read_exact(&mut ext).is_err() {
-                hit_parse_error = true;
-                break;
+            match reader.read_exact(&mut ext) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    hit_parse_error = true;
+                    break;
+                }
+                Err(e) => return Err(e),
             }
             u64::from_be_bytes(ext)
         } else {
@@ -678,5 +686,43 @@ mod tests {
         assert_eq!(hvcc[18], 0xF8 | 2);
         assert_eq!(hvcc[21] & 0x03, 0x03);
         assert_eq!(hvcc[22], 3); // VPS, SPS, PPS arrays
+    }
+
+    #[test]
+    fn verify_mp4_reader_propagates_non_eof_io_error() {
+        struct FailingHeaderReader {
+            len: u64,
+            fail_on_ext: bool,
+            reads: usize,
+        }
+        impl Read for FailingHeaderReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                if self.fail_on_ext && self.reads == 1 {
+                    let ext_hdr = [0, 0, 0, 1, b'm', b'd', b'a', b't'];
+                    let n = buf.len().min(ext_hdr.len());
+                    buf[..n].copy_from_slice(&ext_hdr[..n]);
+                    return Ok(n);
+                }
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "disk error"))
+            }
+        }
+        impl Seek for FailingHeaderReader {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                match pos {
+                    SeekFrom::End(0) => Ok(self.len),
+                    SeekFrom::Start(p) => Ok(p),
+                    _ => Ok(0),
+                }
+            }
+        }
+
+        let mut r1 = FailingHeaderReader { len: 32, fail_on_ext: false, reads: 0 };
+        let err1 = verify_mp4_reader(&mut r1).expect_err("must propagate non-EOF hdr error");
+        assert_eq!(err1.kind(), io::ErrorKind::PermissionDenied);
+
+        let mut r2 = FailingHeaderReader { len: 32, fail_on_ext: true, reads: 0 };
+        let err2 = verify_mp4_reader(&mut r2).expect_err("must propagate non-EOF ext hdr error");
+        assert_eq!(err2.kind(), io::ErrorKind::PermissionDenied);
     }
 }

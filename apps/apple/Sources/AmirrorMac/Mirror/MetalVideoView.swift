@@ -4,6 +4,15 @@ import CoreVideo
 import Metal
 import MetalKit
 
+private final class RetainedCVTextures: @unchecked Sendable {
+    let y: CVMetalTexture
+    let uv: CVMetalTexture
+    init(_ y: CVMetalTexture, _ uv: CVMetalTexture) {
+        self.y = y
+        self.uv = uv
+    }
+}
+
 /// Demand-driven zero-copy NV12 -> RGB Metal view honoring per-frame VUI `ColorSpaceTag`
 /// (`BT.601 | BT.709 | BT.2020`, limited/full range), calling `CVMetalTextureCacheFlush`
 /// on every frame commit and resize, and conforming to `NSTextInputClient` for macOS CJK/IME input.
@@ -55,7 +64,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     ) {
         constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
         float y = yTex.sample(s, in.uv).r;
-        float2 cbcr = uvTex.sample(s, in.uv).rg - float2(0.5, 0.5);
+        float2 cbcr = uvTex.sample(s, in.uv).rg - float2(128.0 / 255.0, 128.0 / 255.0);
 
         if (u.fullRange == 0u) {
             y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
@@ -328,8 +337,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
                 kCFAllocatorDefault, cache, pb, nil, .rg8Unorm, cw, ch, 1, &uvCV
             )
             if s0 == kCVReturnSuccess, s1 == kCVReturnSuccess,
-               let yTex = yCV.flatMap(CVMetalTextureGetTexture),
-               let uvTex = uvCV.flatMap(CVMetalTextureGetTexture) {
+               let yBox = yCV, let uvBox = uvCV,
+               let yTex = CVMetalTextureGetTexture(yBox),
+               let uvTex = CVMetalTextureGetTexture(uvBox) {
                 var uniforms = ColorUniforms(
                     matrixKind: UInt32(frame.colorSpace.matrix.rawValue),
                     fullRange: frame.colorSpace.fullRange ? 1 : 0
@@ -339,6 +349,11 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
                 enc.setFragmentTexture(uvTex, index: 1)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<ColorUniforms>.stride, index: 0)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                // Keep CVMetalTexture wrappers alive until GPU command buffer finishes sampling them.
+                let retained = RetainedCVTextures(yBox, uvBox)
+                cmd.addCompletedHandler { _ in
+                    withExtendedLifetime(retained) {}
+                }
             }
         }
         enc.endEncoding()

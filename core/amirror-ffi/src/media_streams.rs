@@ -1,11 +1,11 @@
 //! Async `scrcpy-server` 5.0.1 video, audio, and control reader tasks.
 
 use crate::media::{
-    active_sessions, record_runtime_uhid_failure, remove_remote_jar, remove_reverse_tunnel,
-    spawn_reconnect_loop, ReconnectContext, SessionStartConfig, AMIRROR_STATUS_AUDIO_UNSUPPORTED,
-    AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA,
-    AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE,
-    ERR_IO, FIRST_FRAME_TIMEOUT,
+    active_sessions, is_token_live, record_runtime_uhid_failure, remove_remote_jar,
+    remove_reverse_tunnel, spawn_reconnect_loop, ReconnectContext, SessionStartConfig,
+    AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_DISCONNECTED,
+    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_TEARDOWN_ERROR,
+    AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
 };
 use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_ring_for_session};
 use crate::media_input::{handle_incoming_clipboard, probe_device_uhid, ClipboardSync};
@@ -48,6 +48,7 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) clip_sync: ClipboardSync,
     pub(crate) decoded_frames: Arc<AtomicU64>,
     pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) hw_serial: Option<String>,
     pub(crate) remote_jar_path: String,
     pub(crate) cfg: SessionStartConfig,
     pub(crate) reconnect_attempts: u64,
@@ -71,11 +72,15 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         clip_sync,
         decoded_frames,
         cancelled,
+        hw_serial,
         remote_jar_path,
         cfg,
         reconnect_attempts,
         reconnect_started_at,
     } = ctx;
+    let uhid_fallback_pending = Arc::new(AtomicBool::new(false));
+    let uhid_fb_for_video = Arc::clone(&uhid_fallback_pending);
+    let uhid_fb_for_ctrl = Arc::clone(&uhid_fallback_pending);
     let rec_for_video = Arc::clone(&rec_arc);
     let cache_for_video = Arc::clone(&stream_cache);
     let decoded_for_video = Arc::clone(&decoded_frames);
@@ -116,31 +121,32 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     None;
                 let mut write_failed = false;
                 if let Ok(mut g) = rec_for_video.lock() {
-                    if let Some(RecordingEntry::Pending { path }) = g.as_ref() {
+                    if let Some(RecordingEntry::Pending { path }) = g.entry.as_ref() {
                         if let Some(ref snap) = cache_snap {
                             if snap.width > 0 && snap.height > 0 {
                                 let p = path.clone();
                                 match activate_pending_recording(p.clone(), snap, !is_config) {
                                     Ok(sink) => {
-                                        *g = Some(RecordingEntry::Active {
+                                        g.entry = Some(RecordingEntry::Active {
                                             path: p,
                                             sink: Box::new(sink),
                                         });
                                     }
                                     Err(_) => {
-                                        *g = None;
+                                        g.entry = None;
                                         write_failed = true;
                                     }
                                 }
                             }
                         }
                     }
-                    if let Some(RecordingEntry::Active { sink, .. }) = g.as_mut() {
+                    if let Some(RecordingEntry::Active { sink, .. }) = g.entry.as_mut() {
                         match sink.push_packet_ext(meta.codec, data, meta.pts_us, is_config, is_key)
                         {
                             Ok(RecordingEvent::Continue) => {}
                             Ok(RecordingEvent::ConfigChanged) => {
-                                if let Some(RecordingEntry::Active { path, sink }) = g.take() {
+                                if let Some(RecordingEntry::Active { path, sink }) = g.entry.take()
+                                {
                                     finish_reconfigured = Some((path, *sink));
                                 }
                             }
@@ -210,9 +216,13 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             let jar_path = remote_jar_path;
             std::thread::spawn(move || {
                 adb_c.stop_background_blocking(bg_id);
-                let _ = finalize_recording_arc(&rec_c, session_id, "");
+                let _ = finalize_recording_arc(&rec_c, session_id, "", true);
                 remove_reverse_tunnel(&adb_c, &ap, port, &serial, scid);
                 remove_remote_jar(&adb_c, &ap, port, &serial, &jar_path);
+                // Guard shared session_id mutations against a newer restarted session!
+                if !is_token_live(session_id, token) {
+                    return;
+                }
                 clear_rt_audio_ring(session_id);
                 emit_status(
                     session_id,
@@ -220,15 +230,16 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     0,
                     &format!("video_exit:{exit:?}"),
                 );
+                let is_uhid_fb = uhid_fb_for_video.swap(false, Ordering::AcqRel);
                 spawn_reconnect_loop(ReconnectContext {
                     session_id,
                     cfg: cfg_for_video,
                     token,
                     cancelled: cancelled_for_video,
-                    had_decoded_frame: had_decoded,
+                    had_decoded_frame: had_decoded && !is_uhid_fb,
                     initial_attempts: reconnect_attempts,
                     initial_started_at: reconnect_started_at,
-                    uhid_fallback: false,
+                    uhid_fallback: is_uhid_fb,
                 });
             });
         }
@@ -360,7 +371,16 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             .await
             .unwrap_or(true);
             if !can_uhid {
-                let _ = record_runtime_uhid_failure(&cfg_for_ctrl.serial, &kb_c);
+                let cache_key = hw_serial.as_deref().unwrap_or(&cfg_for_ctrl.serial);
+                let should_retry_sdk = record_runtime_uhid_failure(
+                    if hw_serial.is_some() { Some(cache_key) } else { None },
+                    &kb_c,
+                );
+                // Signal video_task teardown so spawn_reconnect_loop executes the one-shot
+                // non-penalized SDK fallback retry instead of dropping the decision.
+                if should_retry_sdk {
+                    uhid_fb_for_ctrl.store(true, Ordering::Release);
+                }
                 ctrl_writer_for_teardown.shutdown().await;
             }
         }

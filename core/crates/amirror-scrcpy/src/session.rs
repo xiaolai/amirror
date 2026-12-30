@@ -550,6 +550,18 @@ async fn read_exact_with_deadline<R: tokio::io::AsyncRead + Unpin>(
 ) -> Result<(), VideoReaderExit> {
     let mut filled = 0usize;
     while filled < buf.len() {
+        // Explicitly check deadline BEFORE polling/reading so buffered bytes or EOF cannot mask
+        // an expired first-frame watchdog timeout.
+        if let Some(dl) = deadline {
+            if decoded_frames.load(Ordering::Acquire) == 0 && tokio::time::Instant::now() >= dl {
+                let live_decoded = decoded_frames.load(Ordering::Acquire);
+                match first_frame_watchdog(packets_received, live_decoded, 1) {
+                    WATCHDOG_NO_DATA => return Err(VideoReaderExit::NoData),
+                    WATCHDOG_UNDECODABLE => return Err(VideoReaderExit::Undecodable),
+                    _ => {}
+                }
+            }
+        }
         let step = match (deadline, decoded_frames.load(Ordering::Acquire)) {
             (Some(dl), 0) => {
                 match tokio::time::timeout_at(dl, reader.read(&mut buf[filled..])).await {
@@ -782,12 +794,24 @@ mod tests {
 
         let client = TcpStream::connect(addr).await.expect("connect");
         let (writer, mut reader) = split_control_stream(client);
-        for _ in 0..64 {
-            let _ = writer.try_send(vec![0u8; 16 * 1024]);
+        // Use `send().await` with a short timeout so the writer task genuinely fills the TCP send
+        // buffer and parks inside `write_all` before shutdown cancels it.
+        let big = vec![0xAAu8; 256 * 1024];
+        let mut backpressured = false;
+        for _ in 0..1024 {
+            match tokio::time::timeout(Duration::from_millis(50), writer.send(big.clone())).await {
+                Ok(Ok(())) => continue,
+                Err(_) => {
+                    backpressured = true;
+                    break;
+                }
+                Ok(Err(_)) => break,
+            }
         }
+        assert!(backpressured, "expected writer task parked inside write_all before shutdown");
         tokio::time::timeout(Duration::from_secs(2), writer.shutdown())
             .await
-            .expect("shutdown must not hang");
+            .expect("shutdown must cancel parked write_all without hanging");
         let mut b = [0u8; 1];
         let r = tokio::time::timeout(Duration::from_secs(2), reader.read(&mut b))
             .await
@@ -1007,5 +1031,29 @@ mod tests {
         assert_eq!(ex, VideoReaderExit::Eof);
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].1, vec![0u8, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F]);
+    }
+
+    #[tokio::test]
+    async fn watchdog_expired_deadline_returns_undecodable_even_with_buffered_eof() {
+        // Pre-buffer codec ID + 1 config packet + immediate EOF; callback pauses past deadline
+        // while decoded_frames stays 0 -> MUST return Undecodable (not Eof)!
+        let cfg = [0u8, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F];
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&CODEC_ID_H264.to_be_bytes());
+        stream.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
+        stream.extend_from_slice(&(cfg.len() as u32).to_be_bytes());
+        stream.extend_from_slice(&cfg);
+
+        let ex = run_video_reader_with_watchdog(
+            88,
+            std::io::Cursor::new(stream),
+            Arc::new(AtomicU64::new(0)),
+            Some(Duration::from_millis(15)),
+            |_, _| {
+                std::thread::sleep(Duration::from_millis(35));
+            },
+        )
+        .await;
+        assert_eq!(ex, VideoReaderExit::Undecodable);
     }
 }

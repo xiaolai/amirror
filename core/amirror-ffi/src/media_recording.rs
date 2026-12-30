@@ -33,7 +33,17 @@ pub(crate) enum RecordingEntry {
     },
 }
 
-pub(crate) type RecordingSlot = Arc<Mutex<Option<RecordingEntry>>>;
+#[derive(Default)]
+pub(crate) struct RecordingSlotState {
+    pub(crate) closed: bool,
+    pub(crate) entry: Option<RecordingEntry>,
+}
+
+pub(crate) type RecordingSlot = Arc<Mutex<RecordingSlotState>>;
+
+pub(crate) fn new_recording_slot() -> RecordingSlot {
+    Arc::new(Mutex::new(RecordingSlotState::default()))
+}
 
 pub(crate) fn activate_pending_recording(
     path: PathBuf,
@@ -53,8 +63,18 @@ pub(crate) fn activate_pending_recording(
     Ok(sink)
 }
 
-pub(crate) fn finalize_recording_arc(rec_arc: &RecordingSlot, session_id: u64, suffix: &str) -> i32 {
-    let taken = rec_arc.lock().ok().and_then(|mut g| g.take());
+pub(crate) fn finalize_recording_arc(
+    rec_arc: &RecordingSlot,
+    session_id: u64,
+    suffix: &str,
+    mark_closed: bool,
+) -> i32 {
+    let taken = rec_arc.lock().ok().and_then(|mut g| {
+        if mark_closed {
+            g.closed = true;
+        }
+        g.entry.take()
+    });
     match taken {
         None => OK,
         Some(RecordingEntry::Pending { .. }) => {
@@ -139,9 +159,9 @@ pub(crate) fn finalize_recording_owned(
 }
 
 /// Starts streaming fMP4 recording to the UTF-8 path at `(path_utf8, path_len)`.
-/// Verifies active session existence and unoccupied recording slot BEFORE opening/truncating
-/// the destination file, and defers `RecordingSink` creation until real non-zero video
-/// dimensions arrive (never hardcoding `1920x1080`).
+/// Holds the per-session `RecordingSlot` mutex across `closed` check, occupancy check, and
+/// `File::create` so a concurrent session teardown cannot finalize/remove the slot between lookup
+/// and file creation (never truncating a destination file after teardown).
 ///
 /// # Safety
 /// `path_utf8` must be valid for reading `path_len` bytes when `path_len > 0`.
@@ -161,9 +181,9 @@ pub unsafe extern "C" fn amirror_session_start_recording(
         };
         let session_refs = active_sessions().lock().ok().and_then(|m| {
             m.get(&session_id)
-                .map(|s| (Arc::clone(&s.recording), Arc::clone(&s.stream_cache)))
+                .map(|s| (s.token, Arc::clone(&s.recording), Arc::clone(&s.stream_cache)))
         });
-        let Some((rec_arc, cache_arc)) = session_refs else {
+        let Some((token, rec_arc, cache_arc)) = session_refs else {
             return ERR_NOT_FOUND;
         };
         let path = PathBuf::from(path_str);
@@ -171,21 +191,24 @@ pub unsafe extern "C" fn amirror_session_start_recording(
         let Some(cache) = cache else {
             return ERR_PANIC;
         };
-        let Ok(mut slot) = rec_arc.lock() else {
+        let Ok(mut state) = rec_arc.lock() else {
             return ERR_PANIC;
         };
-        if slot.is_some() {
+        if state.closed || !crate::media::is_token_live(session_id, token) {
+            return ERR_NOT_FOUND;
+        }
+        if state.entry.is_some() {
             return ERR_RESOURCE_EXHAUSTED;
         }
         if cache.width == 0 || cache.height == 0 {
-            *slot = Some(RecordingEntry::Pending { path });
+            state.entry = Some(RecordingEntry::Pending { path });
             return OK;
         }
         let sink = match activate_pending_recording(path.clone(), &cache, true) {
             Ok(s) => s,
             Err(_) => return ERR_IO,
         };
-        *slot = Some(RecordingEntry::Active {
+        state.entry = Some(RecordingEntry::Active {
             path,
             sink: Box::new(sink),
         });
@@ -204,7 +227,7 @@ pub extern "C" fn amirror_session_stop_recording(session_id: u64) -> i32 {
         let Some(rec_arc) = rec_arc else {
             return ERR_NOT_FOUND;
         };
-        finalize_recording_arc(&rec_arc, session_id, "")
+        finalize_recording_arc(&rec_arc, session_id, "", false)
     }))
     .unwrap_or(ERR_PANIC)
 }
@@ -214,31 +237,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_recording_missing_session_does_not_truncate_existing_file() {
-        let tmp =
-            std::env::temp_dir().join(format!("amirror-rec-guard-{}.mp4", std::process::id()));
-        std::fs::write(&tmp, b"keep-existing-bytes").expect("seed");
-        let path_bytes = tmp.to_string_lossy().into_owned().into_bytes();
-        let rc = unsafe {
+    fn start_recording_missing_occupied_unknown_dims_and_closed_preserve_files() {
+        let base = std::env::temp_dir().join(format!("amirror-rec-guard-{}", std::process::id()));
+        std::fs::write(&base, b"keep-existing-bytes").expect("seed");
+        let path_bytes = base.to_string_lossy().into_owned().into_bytes();
+
+        // 1. Missing session -> ERR_NOT_FOUND, file untouched.
+        let rc_missing = unsafe {
             amirror_session_start_recording(999_999_991, path_bytes.as_ptr(), path_bytes.len())
         };
-        assert_eq!(rc, ERR_NOT_FOUND);
-        assert_eq!(std::fs::read(&tmp).expect("read"), b"keep-existing-bytes");
-        let _ = std::fs::remove_file(&tmp);
-    }
+        assert_eq!(rc_missing, ERR_NOT_FOUND);
+        assert_eq!(std::fs::read(&base).expect("read"), b"keep-existing-bytes");
 
-    #[test]
-    fn occupied_recording_slot_and_unknown_dims_preserve_existing_file() {
-        let tmp =
-            std::env::temp_dir().join(format!("amirror-rec-busy-{}.mp4", std::process::id()));
-        std::fs::write(&tmp, b"do-not-truncate").expect("seed");
-        let slot: RecordingSlot = Arc::new(Mutex::new(Some(RecordingEntry::Pending {
-            path: tmp.clone(),
-        })));
-        assert!(slot.lock().unwrap().is_some());
-        assert_eq!(finalize_recording_arc(&slot, 999_999_992, ""), ERR_IO);
-        assert_eq!(std::fs::read(&tmp).expect("read"), b"do-not-truncate");
-        let _ = std::fs::remove_file(&tmp);
+        // 2. Active session with unknown dims -> Pending (OK), existing file untouched.
+        let sid = 999_999_993u64;
+        let rec_slot = new_recording_slot();
+        let cache = Arc::new(Mutex::new(StreamCache {
+            codec: StreamCodec::H264,
+            width: 0,
+            height: 0,
+            fps: 60,
+            last_config: None,
+            last_pts_us: 0,
+        }));
+        crate::media::tests::insert_dummy_session_for_test(sid, Arc::clone(&rec_slot), Arc::clone(&cache));
+
+        let rc_pending = unsafe {
+            amirror_session_start_recording(sid, path_bytes.as_ptr(), path_bytes.len())
+        };
+        assert_eq!(rc_pending, OK);
+        assert_eq!(std::fs::read(&base).expect("read"), b"keep-existing-bytes");
+
+        // 3. Occupied slot -> ERR_RESOURCE_EXHAUSTED, existing file untouched.
+        let second = std::env::temp_dir().join(format!("amirror-rec-second-{}", std::process::id()));
+        std::fs::write(&second, b"second-untouched").expect("seed2");
+        let second_bytes = second.to_string_lossy().into_owned().into_bytes();
+        let rc_busy = unsafe {
+            amirror_session_start_recording(sid, second_bytes.as_ptr(), second_bytes.len())
+        };
+        assert_eq!(rc_busy, ERR_RESOURCE_EXHAUSTED);
+        assert_eq!(std::fs::read(&second).expect("read2"), b"second-untouched");
+
+        // 4. Finalize (marks closed) -> subsequent start with known dims returns ERR_NOT_FOUND, untouched!
+        assert_eq!(finalize_recording_arc(&rec_slot, sid, "", true), ERR_IO);
+        if let Ok(mut c) = cache.lock() {
+            c.width = 1280;
+            c.height = 720;
+        }
+        let rc_closed = unsafe {
+            amirror_session_start_recording(sid, second_bytes.as_ptr(), second_bytes.len())
+        };
+        assert_eq!(rc_closed, ERR_NOT_FOUND);
+        assert_eq!(std::fs::read(&second).expect("read2"), b"second-untouched");
+
+        crate::media::tests::remove_dummy_session_for_test(sid);
+        let _ = std::fs::remove_file(&base);
+        let _ = std::fs::remove_file(&second);
     }
 
     #[test]

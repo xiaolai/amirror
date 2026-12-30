@@ -10,7 +10,8 @@ struct MenuBarPanelView: View {
                 Text("aMirror")
                     .font(.headline)
                 Spacer()
-                Text(state.devices.isEmpty ? "Idle" : "\(state.devices.count) ready")
+                let readyCount = state.devices.filter(\.online).count
+                Text(readyCount == 0 ? "Idle" : "\(readyCount) ready")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()

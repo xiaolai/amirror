@@ -5,38 +5,50 @@ import Foundation
 
 private final class MirrorCallbackRelay: @unchecked Sendable {
     private let lock = NSLock()
-    private var videoHandler: (@Sendable (VideoPacketMeta, Data) -> Void)?
-    private var statusHandler: (@Sendable (UInt32, Int32, String) -> Void)?
+    private var generation: UInt64 = 0
+    private var videoHandler: (@Sendable (UInt64, VideoPacketMeta, Data) -> Void)?
+    private var statusHandler: (@Sendable (UInt64, UInt32, Int32, String) -> Void)?
 
     func configure(
-        onVideo: @escaping @Sendable (VideoPacketMeta, Data) -> Void,
-        onStatus: @escaping @Sendable (UInt32, Int32, String) -> Void
+        onVideo: @escaping @Sendable (UInt64, VideoPacketMeta, Data) -> Void,
+        onStatus: @escaping @Sendable (UInt64, UInt32, Int32, String) -> Void
     ) {
         lock.lock()
+        generation &+= 1
         videoHandler = onVideo
         statusHandler = onStatus
         lock.unlock()
     }
 
-    func clear() {
+    func clearAndInvalidate() {
         lock.lock()
+        generation &+= 1
         videoHandler = nil
         statusHandler = nil
         lock.unlock()
     }
 
+    func isValid(generation expected: UInt64) -> Bool {
+        lock.lock()
+        let ok = (generation == expected)
+        lock.unlock()
+        return ok
+    }
+
     func handleVideo(meta: VideoPacketMeta, data: Data) {
         lock.lock()
+        let gen = generation
         let fn = videoHandler
         lock.unlock()
-        fn?(meta, data)
+        fn?(gen, meta, data)
     }
 
     func handleStatus(event: UInt32, code: Int32, message: String) {
         lock.lock()
+        let gen = generation
         let fn = statusHandler
         lock.unlock()
-        fn?(event, code, message)
+        fn?(gen, event, code, message)
     }
 }
 
@@ -64,7 +76,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private let audio: AudioOutputEngine
     private let relay = MirrorCallbackRelay()
     private var retainedRelay: Unmanaged<MirrorCallbackRelay>?
-    private var nativeSize = CGSize(width: 1080, height: 2400)
+    private var nativeSize = CGSize.zero
+    private var hasReceivedNativeSize = false
     private var screenOff = false
     private var pinned = false
     private var cmdHeld = false
@@ -192,15 +205,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         audioWanted = audioEnabled
         showOverlay("Connecting…")
         relay.configure(
-            onVideo: { [weak self] meta, data in
+            onVideo: { [weak self] gen, meta, data in
                 guard let self else { return }
                 Task { @MainActor in
+                    guard self.relay.isValid(generation: gen) else { return }
                     self.submitEncodedPacket(meta: meta, data: data)
                 }
             },
-            onStatus: { [weak self] event, code, message in
+            onStatus: { [weak self] gen, event, code, message in
                 guard let self else { return }
                 Task { @MainActor in
+                    guard self.relay.isValid(generation: gen) else { return }
                     self.handleSessionStatus(event: event, code: code, message: message)
                 }
             }
@@ -227,25 +242,51 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
-    public func stopAndDrain() {
+    public func stopAndDrain(waitForTeardown: Bool = false) {
         releaseAllHeldKeys()
-        if sessionActive || retainedRelay != nil {
-            sessionActive = false
-            relay.clear()
-            _ = client.stopSession(sessionId: mirrorSessionId)
-            // Unregister drains all in-flight Rust callbacks before releasing retainedRelay!
-            _ = client.setVideoCallback(sessionId: mirrorSessionId, nil, userData: nil)
-            _ = client.setStatusCallback(sessionId: mirrorSessionId, nil, userData: nil)
-            retainedRelay?.release()
-            retainedRelay = nil
-        }
-        if !sessionReleased && mirrorSessionId != 0 && mirrorSessionId != client.sessionId {
+        let core = client
+        let sid = mirrorSessionId
+        let shouldStop = sessionActive || retainedRelay != nil
+        let rel = retainedRelay
+        retainedRelay = nil
+        sessionActive = false
+        let shouldRelease = !sessionReleased && sid != 0 && sid != core.sessionId
+        if shouldRelease {
             sessionReleased = true
-            _ = client.releaseMirrorSession(mirrorSessionId)
         }
+        // Invalidate queued main-actor callback tasks immediately without blocking @MainActor.
+        relay.clearAndInvalidate()
         audio.stop()
         videoView.flushTextureCache()
         decoder.reset()
+
+        guard shouldStop || shouldRelease else { return }
+        let rawRelAddr = rel.map { UInt(bitPattern: $0.toOpaque()) } ?? 0
+        let teardownWork: @Sendable () -> Void = {
+            if shouldStop {
+                _ = core.stopSession(sessionId: sid)
+                // Unregister drains all in-flight Rust callbacks before releasing retainedRelay!
+                _ = core.setVideoCallback(sessionId: sid, nil, userData: nil)
+                _ = core.setStatusCallback(sessionId: sid, nil, userData: nil)
+                if rawRelAddr != 0, let ptr = UnsafeMutableRawPointer(bitPattern: rawRelAddr) {
+                    Unmanaged<MirrorCallbackRelay>.fromOpaque(ptr).release()
+                }
+            }
+            if shouldRelease {
+                _ = core.releaseMirrorSession(sid)
+            }
+        }
+        if waitForTeardown {
+            let group = DispatchGroup()
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                teardownWork()
+                group.leave()
+            }
+            _ = group.wait(timeout: .now() + .seconds(2))
+        } else {
+            DispatchQueue.global(qos: .utility).async(execute: teardownWork)
+        }
     }
 
     private func handleSessionStatus(event: UInt32, code: Int32, message: String) {
@@ -296,10 +337,18 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         statusLabel.isHidden = text.isEmpty
     }
 
+    private var effectiveNativeSize: CGSize {
+        hasReceivedNativeSize
+            ? nativeSize
+            : CGSize(width: MirrorMetrics.initialVideoWidth, height: MirrorMetrics.initialVideoHeight)
+    }
+
     public func submitEncodedPacket(meta: VideoPacketMeta, data: Data) {
         if meta.width > 1, meta.height > 1 {
             let incoming = CGSize(width: meta.width, height: meta.height)
-            if abs(incoming.width - nativeSize.width) > 1 || abs(incoming.height - nativeSize.height) > 1 {
+            if !hasReceivedNativeSize
+                || abs(incoming.width - nativeSize.width) > 1
+                || abs(incoming.height - nativeSize.height) > 1 {
                 updateNativeSize(incoming)
             }
         }
@@ -308,6 +357,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func updateNativeSize(_ newSize: CGSize) {
         guard newSize.width > 1, newSize.height > 1 else { return }
+        hasReceivedNativeSize = true
         nativeSize = newSize
         guard let window else { return }
         window.contentAspectRatio = newSize
@@ -341,7 +391,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         )
         return MirrorWindowZoom.constrainFrameSize(
             frameSize,
-            nativePixels: nativeSize,
+            nativePixels: effectiveNativeSize,
             chrome: chrome,
             visible: visible,
             minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
@@ -355,7 +405,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             height: window.frame.height - videoView.bounds.height
         )
         guard let plan = MirrorWindowZoom.plan(
-            nativePixels: nativeSize,
+            nativePixels: effectiveNativeSize,
             backingScale: window.backingScaleFactor,
             chrome: chrome,
             frame: window.frame,
@@ -403,7 +453,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return client.sendInput(sessionId: mirrorSessionId, &ev)
         }
         if rc != 0 {
-            _ = client.injectText(sessionId: mirrorSessionId, text)
+            // Preserve the failure without issuing a duplicate GET_CLIPBOARD retry.
+            onStatusMessage?("Text commit failed (err \(rc))")
         }
     }
 
@@ -447,11 +498,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             if useUhid {
                 var down = hidState
                 down.press(KeyMap.capsLockHidUsage)
-                sendUhidReport(down.toReportBytes())
-                sendUhidReport(hidState.toReportBytes())
+                sendUhidSynthPair(down: down.toReportBytes(), up: hidState.toReportBytes())
             } else {
-                sendKeycode(action: 0, keycode: KeyMap.capsLockAndroidKeyCode, metaState: 0)
-                sendKeycode(action: 1, keycode: KeyMap.capsLockAndroidKeyCode, metaState: 0)
+                sendKeycodeSynthClick(keycode: KeyMap.capsLockAndroidKeyCode, metaState: 0)
             }
             return
         }
@@ -470,10 +519,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             hidState.modifiers = KeyMap.hidModifierMask(from: mods, mapCommandToControl: true)
             if isDown {
                 if cmdIsDown {
-                    hidState.press(usage)
-                    sendUhidReport(hidState.toReportBytes())
-                    hidState.release(usage)
-                    sendUhidReport(hidState.toReportBytes())
+                    var down = hidState
+                    down.press(usage)
+                    var up = down
+                    up.release(usage)
+                    hidState = up
+                    sendUhidSynthPair(down: down.toReportBytes(), up: up.toReportBytes())
                 } else {
                     heldMacKeys.insert(event.keyCode)
                     hidState.press(usage)
@@ -491,8 +542,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let meta = KeyMap.androidMetaState(from: mods, mapCommandToControl: true)
         if isDown {
             if cmdIsDown {
-                sendKeycode(action: 0, keycode: akey, metaState: meta)
-                sendKeycode(action: 1, keycode: akey, metaState: meta)
+                sendKeycodeSynthClick(keycode: akey, metaState: meta)
             } else {
                 heldMacKeys.insert(event.keyCode)
                 sendKeycode(action: 0, keycode: akey, metaState: meta)
@@ -501,6 +551,29 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             heldMacKeys.remove(event.keyCode)
             sendKeycode(action: 1, keycode: akey, metaState: meta)
         }
+    }
+
+    private func sendUhidSynthPair(down: [UInt8], up: [UInt8]) {
+        guard down.count == up.count, !down.isEmpty else { return }
+        let paired = down + up
+        paired.withUnsafeBufferPointer { ptr in
+            var ev = amirror_input_event_t(
+                session_id: mirrorSessionId,
+                kind: AMIRROR_INPUT_UHID.rawValue,
+                action: 1,
+                arg0: 1,
+                arg1: 0,
+                x: 0,
+                y: 0,
+                data: ptr.baseAddress,
+                len: ptr.count
+            )
+            _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+        }
+    }
+
+    private func sendKeycodeSynthClick(keycode: Int32, metaState: Int32) {
+        sendKeycode(action: 2, keycode: keycode, metaState: metaState)
     }
 
     private func sendUhidReport(_ bytes: [UInt8]) {
@@ -527,9 +600,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let nx = Double(max(0, min(1, pt.x / w)))
         let ny = Double(max(0, min(1, 1 - (pt.y / h))))
         if event.type == .scrollWheel {
+            let eff = effectiveNativeSize
             // Pass real pointer coordinates (px, py) as 8-byte LE payload so Rust scrolls under cursor.
-            let px = Int32((nx * Double(max(1, nativeSize.width))).rounded())
-            let py = Int32((ny * Double(max(1, nativeSize.height))).rounded())
+            let px = Int32((nx * Double(max(1, eff.width))).rounded())
+            let py = Int32((ny * Double(max(1, eff.height))).rounded())
             var coords = [UInt8]()
             coords.reserveCapacity(8)
             withUnsafeBytes(of: px.littleEndian) { coords.append(contentsOf: $0) }
@@ -539,8 +613,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                     session_id: mirrorSessionId,
                     kind: AMIRROR_INPUT_SCROLL.rawValue,
                     action: 0,
-                    arg0: Int32(nativeSize.width),
-                    arg1: Int32(nativeSize.height),
+                    arg0: Int32(eff.width),
+                    arg1: Int32(eff.height),
                     x: Double(event.scrollingDeltaX),
                     y: Double(event.scrollingDeltaY),
                     data: ptr.baseAddress,
@@ -556,12 +630,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         case .leftMouseUp: action = 1
         default: action = 2
         }
+        let eff = effectiveNativeSize
         var ev = amirror_input_event_t(
             session_id: mirrorSessionId,
             kind: AMIRROR_INPUT_TOUCH.rawValue,
             action: action,
-            arg0: Int32(nativeSize.width),
-            arg1: Int32(nativeSize.height),
+            arg0: Int32(eff.width),
+            arg1: Int32(eff.height),
             x: nx,
             y: ny,
             data: nil,

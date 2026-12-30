@@ -680,4 +680,111 @@ mod tests {
         assert_eq!(info.color_space.matrix, ColorMatrix::Bt709);
         assert!(info.color_space.full_range);
     }
+
+    #[test]
+    fn h264_sps_explicit_bt601_matrix_5_overrides_1080p_default() {
+        let mut w = BitWriter::default();
+        w.bits_u(100, 8); // High profile
+        w.bits_u(0, 8);
+        w.bits_u(40, 8);
+        w.ue(0); // sps_id
+        w.ue(1); // chroma_format_idc = 4:2:0
+        w.ue(0); // bit_depth_luma_minus8
+        w.ue(0); // bit_depth_chroma_minus8
+        w.bit(0); // qpprime_y_zero_transform_bypass_flag
+        w.bit(0); // seq_scaling_matrix_present_flag
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(0); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1); // max_num_ref_frames
+        w.bit(0); // gaps
+        w.ue(119); // 1920
+        w.ue(67); // 1088
+        w.bit(1); // frame_mbs_only_flag
+        w.bit(1); // direct_8x8_inference
+        w.bit(1); // frame_cropping_flag
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(4); // 1080 visible height
+        w.bit(1); // vui_parameters_present
+        w.bit(0); // aspect_ratio
+        w.bit(0); // overscan
+        w.bit(1); // video_signal_type_present
+        w.bits_u(5, 3);
+        w.bit(0); // limited range
+        w.bit(1); // colour_description_present
+        w.bits_u(5, 8);
+        w.bits_u(5, 8);
+        w.bits_u(5, 8); // BT.601 explicit
+
+        let mut annexb = vec![0, 0, 0, 1, 0x67];
+        annexb.extend_from_slice(&w.into_bytes());
+        let info = parse_h264_sps_from_annexb(&annexb).expect("parsed H.264 SPS");
+        assert_eq!(info.width, 1920);
+        assert_eq!(info.height, 1080);
+        assert_eq!(info.color_space.matrix, ColorMatrix::Bt601);
+        assert!(!info.color_space.full_range);
+    }
+
+    #[test]
+    fn hevc_sps_explicit_bt601_matrix_5_overrides_1080p_default() {
+        let mut w = BitWriter::default();
+        w.bits_u(0, 4); // vps_id
+        w.bits_u(0, 3); // max_sub_layers_minus1
+        w.bit(1); // temporal_id_nesting
+        // profile_tier_level(1, 0)
+        w.bits_u(0, 2); // profile_space
+        w.bit(0); // tier_flag
+        w.bits_u(1, 5); // profile_idc = Main
+        w.bits_u(0x6000_0000, 32); // compat_flags
+        for _ in 0..6 {
+            w.bits_u(0, 8); // constraint_indicator_flags
+        }
+        w.bits_u(120, 8); // level_idc
+        w.ue(0); // sps_id
+        w.ue(1); // chroma_format_idc = 4:2:0
+        w.ue(1920); // pic_width
+        w.ue(1080); // pic_height
+        w.bit(0); // conformance_window_flag
+        w.ue(0); // bit_depth_luma_minus8
+        w.ue(0); // bit_depth_chroma_minus8
+        w.ue(4); // log2_max_pic_order_cnt_lsb_minus4
+        w.bit(1); // sub_layer_ordering_info_present_flag
+        w.ue(1); // max_dec_pic_buffering
+        w.ue(0); // max_num_reorder_pics
+        w.ue(0); // max_latency_increase
+        w.ue(0); // log2_min_luma_cb_size_minus3
+        w.ue(3); // log2_diff_max_min_luma_cb_size
+        w.ue(0); // log2_min_luma_tb_size_minus2
+        w.ue(3); // log2_diff_max_min_luma_tb_size
+        w.ue(0); // max_transform_hierarchy_depth_inter
+        w.ue(0); // max_transform_hierarchy_depth_intra
+        w.bit(0); // scaling_list_enabled
+        w.bit(0); // amp_enabled
+        w.bit(0); // sample_adaptive_offset_enabled
+        w.bit(0); // pcm_enabled
+        w.ue(0); // num_short_term_ref_pic_sets
+        w.bit(0); // long_term_ref_pics_present
+        w.bit(0); // sps_temporal_mvp_enabled
+        w.bit(0); // strong_intra_smoothing_enabled
+        w.bit(1); // vui_parameters_present
+        w.bit(0); // aspect_ratio
+        w.bit(0); // overscan
+        w.bit(1); // video_signal_type_present
+        w.bits_u(5, 3);
+        w.bit(0); // limited range
+        w.bit(1); // colour_description_present
+        w.bits_u(5, 8);
+        w.bits_u(5, 8);
+        w.bits_u(5, 8); // BT.601 explicit
+
+        let mut annexb = vec![0, 0, 0, 1, 0x42, 0x01]; // HEVC SPS NAL header (type 33)
+        annexb.extend_from_slice(&w.into_bytes());
+        let info = parse_hevc_sps_from_annexb(&annexb).expect("parsed HEVC SPS");
+        assert_eq!(info.width, 1920);
+        assert_eq!(info.height, 1080);
+        assert_eq!(info.color_space.matrix, ColorMatrix::Bt601);
+        assert!(!info.color_space.full_range);
+    }
 }
