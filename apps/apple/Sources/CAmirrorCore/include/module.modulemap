@@ -1,0 +1,4 @@
+module CAmirrorCore {
+    header "amirror_bridge.h"
+    export *
+}

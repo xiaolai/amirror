@@ -1,0 +1,22 @@
+//! Direct `scrcpy-server` 5.0.1 engine for `aMirror` v2 (`amirror-scrcpy`).
+//!
+//! Replaces `scrcpy-hosted` (SDL3/dav1d/FFmpeg GPU->CPU readback) and `send-text.pl`.
+
+pub mod audio;
+pub mod config;
+pub mod session;
+pub mod sha256;
+
+pub use audio::{audio_support_status, AudioStatus, OpusRingDecoder};
+pub use config::{
+    build_am_start_args, is_valid_android_package, parse_active_builtin_display,
+    parse_virtual_display_id, LiveScidGuard, LiveScidSet, ServerLaunchConfig, VideoCodecArg,
+    VirtualDisplaySpec, MAX_SCRCPY_BITRATE, MAX_SCRCPY_FPS, MAX_SCRCPY_SIZE, MIN_SCRCPY_BITRATE,
+    PINNED_SCRCPY_SERVER_SHA256, PINNED_SCRCPY_SERVER_VERSION,
+};
+pub use session::{
+    run_device_msg_reader, run_video_reader, split_control_stream, ControlWriterHandle,
+    DeviceReaderExit, RecordingSink, StreamCodec, VideoFrameMeta, VideoReaderExit, CODEC_ID_H264,
+    CODEC_ID_H265, CODEC_ID_OPUS, VIDEO_FLAG_CONFIG, VIDEO_FLAG_KEYFRAME,
+};
+pub use sha256::{file_sha256_hex, sha256_hex, verify_file_sha256, Sha256};

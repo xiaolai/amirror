@@ -26,7 +26,7 @@
     "contracts/ui-spec/README.md": "1317cb151fc342e24866f5594d215c4185d893becf05988075aebbbdd8ffb31d"
   },
   "paths": {
-    "apple": "macos",
+    "apple": "apps/apple",
     "android": "android",
     "harmony": "harmony",
     "windows": "apps/windows",
@@ -54,6 +54,10 @@
     "android/generated/SpinaTokens.generated.kt": "851b9dcdebe20563bc45b751ed3e96c285f9b684a3d7e77e7421787243afee8d",
     "android/generated/res/values-b+zh+Hans/strings.xml": "eee2c51be35cea1f5baabb726032d456f41580d7ed4c4b29611ab7f03b46debd",
     "android/generated/res/values/strings.xml": "7df93b14ef4e420a2eff39c32647c5ea62c7984d162922dfd30c8bf666383934",
+    "apps/apple/Generated/Localizable.xcstrings": "ed6a8b64fa064875bacfadfbd68316c60840a78ff506b2eb369801f06fe1b6b6",
+    "apps/apple/Generated/SpinaDefaults.generated.swift": "975f0e24071a0a9f3595a9c0e2684b0aa91880bcf320bac93d0e8bb1d577744e",
+    "apps/apple/Generated/SpinaKernelBridge.generated.swift": "56f05ae2589d78cba96c8fa4b7306dd209cf99a2732284e7df85cb646f08b061",
+    "apps/apple/Generated/SpinaTokens.generated.swift": "807e41058c200732fed53c790e9d904fadf2cc24581a3884990fe99a29d7a5e9",
     "apps/linux/generated/po/en.po": "d6ea5392e03273cbb46ba57f3f55294a7f4a548fd9fec99cf03b3fc2b0fa9003",
     "apps/linux/generated/po/zh-Hans.po": "974e29383f3c2d563c6f1a68f575e873646a187cec335c296e2cc4f6ec40ee19",
     "apps/linux/generated/spina-tokens.generated.css": "8696f2d0f435989d6819d7e282a9afb89dd7ee55b606e81c6df000d43ee861bf",
@@ -67,11 +71,7 @@
     "core/generated/spina_defaults.rs": "6a310744a666638f57a6ca1a0c18fb28aaacdce8b9f26f858775209e5a43e1d5",
     "core/include/spina_kernel.h": "be60b7a490530b15041291c90bd8f422034e196c9c53a73b26f308ca5090527b",
     "generated/ffi-coverage.json": "f852a844ef24d4c27a140e424e666bd772a8d64a692ba3017d4737a92c385a8a",
-    "generated/manifest.json": "8965e09b590c0c343ae0279babeb6124147125967112431c7d290b0cc277db09",
-    "macos/Generated/Localizable.xcstrings": "ed6a8b64fa064875bacfadfbd68316c60840a78ff506b2eb369801f06fe1b6b6",
-    "macos/Generated/SpinaDefaults.generated.swift": "975f0e24071a0a9f3595a9c0e2684b0aa91880bcf320bac93d0e8bb1d577744e",
-    "macos/Generated/SpinaKernelBridge.generated.swift": "56f05ae2589d78cba96c8fa4b7306dd209cf99a2732284e7df85cb646f08b061",
-    "macos/Generated/SpinaTokens.generated.swift": "807e41058c200732fed53c790e9d904fadf2cc24581a3884990fe99a29d7a5e9"
+    "generated/manifest.json": "2d8c1d01cf924c81155b6dcdd87039404c52e3c92d91c719390935bd5453ccf2"
   },
   "prebuilt_artifacts": {}
 }

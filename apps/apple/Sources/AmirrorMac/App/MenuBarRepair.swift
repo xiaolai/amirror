@@ -1,0 +1,126 @@
+import AppKit
+
+@MainActor
+public final class MenuBarActions: NSObject {
+    public static let shared = MenuBarActions()
+    public var perform: ((MenuCommandID) -> Void)?
+
+    @objc public func performItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let id = MenuCommandID(rawValue: raw) else { return }
+        perform?(id)
+    }
+}
+
+/// Drops the empty Format menu left by SwiftUI and keeps canonical View/Device menu order.
+@MainActor
+public enum MenuBarRepair {
+    public static let viewCommands: [MenuCommandID] = [
+        .zoomIn, .zoomOut, .actualSize, .fitWindow, .alwaysOnTop,
+    ]
+    public static let deviceCommands: [[MenuCommandID]] = [
+        [.back, .home, .appSwitcher],
+        [.screenOff, .screenOn],
+        [.rotate, .screenshot],
+        [.sendText, .getClipboard],
+    ]
+
+    public static func apply(to main: NSMenu, hasActiveMirror: Bool) {
+        removeFormatMenu(from: main)
+        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror)
+        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror)
+        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror)
+        removeFormatMenu(from: main)
+    }
+
+    private static func removeFormatMenu(from main: NSMenu) {
+        for item in main.items where item.title == "Format" || item.submenu?.title == "Format" {
+            main.removeItem(item)
+        }
+        main.update()
+    }
+
+    private static func submenu(_ title: String, in main: NSMenu) -> NSMenu {
+        if let existing = main.items.first(where: { $0.title == title })?.submenu {
+            return existing
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: title)
+        item.submenu = menu
+        let insertIndex = max(0, main.items.count - 2)
+        main.insertItem(item, at: insertIndex)
+        return menu
+    }
+
+    private static func ensure(_ ids: [MenuCommandID], in menu: NSMenu, enabled: Bool) {
+        var keepers: [NSMenuItem] = []
+        for id in ids {
+            let title = MenuCommandCatalog.title(id)
+            let matches = menu.items.filter { $0.title == title }
+            let keeper: NSMenuItem
+            if let first = matches.first {
+                keeper = first
+                for extra in matches.dropFirst() {
+                    menu.removeItem(extra)
+                }
+            } else {
+                keeper = makeItem(id)
+                menu.addItem(keeper)
+            }
+            keeper.representedObject = id.rawValue
+            keeper.isEnabled = enabled || id == .reconnectDevice
+            applyShortcut(id, to: keeper)
+            keepers.append(keeper)
+        }
+        for (idx, item) in keepers.enumerated() where menu.index(of: item) != idx {
+            menu.removeItem(item)
+            menu.insertItem(item, at: min(idx, menu.items.count))
+        }
+    }
+
+    private static func ensureDeviceMenu(in menu: NSMenu, enabled: Bool) {
+        let flat = deviceCommands.flatMap { $0 }
+        let missing = flat.contains { id in
+            !menu.items.contains { $0.title == MenuCommandCatalog.title(id) }
+        }
+        if missing && menu.items.isEmpty {
+            for (groupIndex, group) in deviceCommands.enumerated() {
+                if groupIndex > 0 { menu.addItem(.separator()) }
+                for id in group {
+                    let item = makeItem(id)
+                    item.isEnabled = enabled
+                    menu.addItem(item)
+                }
+            }
+        } else {
+            ensure(flat, in: menu, enabled: enabled)
+        }
+    }
+
+    private static func makeItem(_ id: MenuCommandID) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: MenuCommandCatalog.title(id),
+            action: #selector(MenuBarActions.performItem(_:)),
+            keyEquivalent: ""
+        )
+        item.target = MenuBarActions.shared
+        item.representedObject = id.rawValue
+        applyShortcut(id, to: item)
+        return item
+    }
+
+    private static func applyShortcut(_ id: MenuCommandID, to item: NSMenuItem) {
+        guard let sc = MenuCommandCatalog.shortcut(id) else {
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        item.keyEquivalent = sc.key
+        var mask: NSEvent.ModifierFlags = []
+        if sc.modifiers.contains(.command) { mask.insert(.command) }
+        if sc.modifiers.contains(.shift) { mask.insert(.shift) }
+        if sc.modifiers.contains(.option) { mask.insert(.option) }
+        if sc.modifiers.contains(.control) { mask.insert(.control) }
+        item.keyEquivalentModifierMask = mask
+    }
+}

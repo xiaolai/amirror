@@ -4,6 +4,7 @@ members = [
     "core-rt",
     "core/crates/amirror-proto",
     "core/crates/amirror-adb",
+    "core/crates/amirror-scrcpy",
     "core/crates/amirror-core",
     "core/amirror-ffi",
 ]

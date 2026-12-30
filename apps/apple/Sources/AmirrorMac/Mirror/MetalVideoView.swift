@@ -1,0 +1,228 @@
+import AmirrorCoreFFI
+import AppKit
+import CoreVideo
+import Metal
+import MetalKit
+
+/// Demand-driven zero-copy NV12 -> RGB Metal view honoring per-frame VUI `ColorSpaceTag`
+/// (`BT.601 | BT.709 | BT.2020`, limited/full range) and calling `CVMetalTextureCacheFlush`
+/// on every frame commit and resize.
+public final class MetalVideoView: MTKView, MTKViewDelegate {
+    private struct ColorUniforms {
+        var matrixKind: UInt32
+        var fullRange: UInt32
+    }
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VertexOut {
+        float4 pos [[position]];
+        float2 uv;
+    };
+
+    struct ColorUniforms {
+        uint matrixKind;
+        uint fullRange;
+    };
+
+    vertex VertexOut nv12Vertex(uint vid [[vertex_id]]) {
+        const float2 positions[4] = {
+            float2(-1.0, -1.0),
+            float2( 1.0, -1.0),
+            float2(-1.0,  1.0),
+            float2( 1.0,  1.0)
+        };
+        const float2 uvs[4] = {
+            float2(0.0, 1.0),
+            float2(1.0, 1.0),
+            float2(0.0, 0.0),
+            float2(1.0, 0.0)
+        };
+        VertexOut out;
+        out.pos = float4(positions[vid], 0.0, 1.0);
+        out.uv = uvs[vid];
+        return out;
+    }
+
+    fragment float4 nv12Fragment(
+        VertexOut in [[stage_in]],
+        texture2d<float, access::sample> yTex [[texture(0)]],
+        texture2d<float, access::sample> uvTex [[texture(1)]],
+        constant ColorUniforms &u [[buffer(0)]]
+    ) {
+        constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+        float y = yTex.sample(s, in.uv).r;
+        float2 cbcr = uvTex.sample(s, in.uv).rg - float2(0.5, 0.5);
+
+        if (u.fullRange == 0u) {
+            y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
+            cbcr = cbcr * (255.0 / 224.0);
+        }
+
+        float r;
+        float g;
+        float b;
+        if (u.matrixKind == 0u) {
+            // BT.601
+            r = y + 1.4020 * cbcr.y;
+            g = y - 0.344136 * cbcr.x - 0.714136 * cbcr.y;
+            b = y + 1.7720 * cbcr.x;
+        } else if (u.matrixKind == 2u) {
+            // BT.2020 NCL
+            r = y + 1.4746 * cbcr.y;
+            g = y - 0.164553 * cbcr.x - 0.571353 * cbcr.y;
+            b = y + 1.8814 * cbcr.x;
+        } else {
+            // BT.709
+            r = y + 1.5748 * cbcr.y;
+            g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
+            b = y + 1.8556 * cbcr.x;
+        }
+        return float4(clamp(float3(r, g, b), 0.0, 1.0), 1.0);
+    }
+    """
+
+    private let commandQueue: MTLCommandQueue?
+    private let pipeline: MTLRenderPipelineState?
+    private var textureCache: CVMetalTextureCache?
+    private let frameLock = NSLock()
+    private var latestFrame: DecodedVideoFrame?
+    private var showingMarkedText = false
+
+    public var onPointerEvent: ((NSEvent) -> Void)?
+    public var onKeyEvent: ((NSEvent, Bool) -> Void)?
+    public var onFlagsChangedEvent: ((NSEvent) -> Void)?
+    public var onFocusLost: (() -> Void)?
+
+    public init(frame: CGRect) {
+        let gpu = MTLCreateSystemDefaultDevice()
+        self.commandQueue = gpu?.makeCommandQueue()
+        if let gpu,
+           let lib = try? gpu.makeLibrary(source: Self.shaderSource, options: nil),
+           let vf = lib.makeFunction(name: "nv12Vertex"),
+           let ff = lib.makeFunction(name: "nv12Fragment") {
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vf
+            desc.fragmentFunction = ff
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.pipeline = try? gpu.makeRenderPipelineState(descriptor: desc)
+        } else {
+            self.pipeline = nil
+        }
+        super.init(frame: frame, device: gpu)
+        if let gpu {
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, gpu, nil, &textureCache)
+        }
+        isPaused = true
+        enableSetNeedsDisplay = true
+        colorPixelFormat = .bgra8Unorm
+        clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        delegate = self
+    }
+
+    public required init(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    public func present(frame: DecodedVideoFrame) {
+        frameLock.lock()
+        latestFrame = frame
+        frameLock.unlock()
+        setNeedsDisplay(bounds)
+    }
+
+    public func setMarkedTextActive(_ active: Bool) {
+        showingMarkedText = active
+        window?.invalidateCursorRects(for: self)
+    }
+
+    public override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: MirrorCursorPolicy.cursor(showingMarkedText: showingMarkedText))
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        onFocusLost?()
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        onKeyEvent?(event, true)
+    }
+
+    public override func keyUp(with event: NSEvent) {
+        onKeyEvent?(event, false)
+    }
+
+    public override func flagsChanged(with event: NSEvent) {
+        onFlagsChangedEvent?(event)
+    }
+
+    public override func mouseDown(with event: NSEvent) { onPointerEvent?(event) }
+    public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
+    public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
+    public override func scrollWheel(with event: NSEvent) { onPointerEvent?(event) }
+
+    public func flushTextureCache() {
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+    }
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        flushTextureCache()
+    }
+
+    public func draw(in view: MTKView) {
+        frameLock.lock()
+        let frame = latestFrame
+        frameLock.unlock()
+        guard let queue = commandQueue,
+              let pipeline,
+              let cache = textureCache,
+              let rpd = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let cmd = queue.makeCommandBuffer(),
+              let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else {
+            return
+        }
+
+        if let frame {
+            let pb = frame.pixelBuffer
+            var yCV: CVMetalTexture?
+            var uvCV: CVMetalTexture?
+            let w = CVPixelBufferGetWidthOfPlane(pb, 0)
+            let h = CVPixelBufferGetHeightOfPlane(pb, 0)
+            let cw = CVPixelBufferGetWidthOfPlane(pb, 1)
+            let ch = CVPixelBufferGetHeightOfPlane(pb, 1)
+
+            let s0 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pb, nil, .r8Unorm, w, h, 0, &yCV
+            )
+            let s1 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pb, nil, .rg8Unorm, cw, ch, 1, &uvCV
+            )
+            if s0 == kCVReturnSuccess, s1 == kCVReturnSuccess,
+               let yTex = yCV.flatMap(CVMetalTextureGetTexture),
+               let uvTex = uvCV.flatMap(CVMetalTextureGetTexture) {
+                var uniforms = ColorUniforms(
+                    matrixKind: UInt32(frame.colorSpace.matrix.rawValue),
+                    fullRange: frame.colorSpace.fullRange ? 1 : 0
+                )
+                enc.setRenderPipelineState(pipeline)
+                enc.setFragmentTexture(yTex, index: 0)
+                enc.setFragmentTexture(uvTex, index: 1)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<ColorUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+        enc.endEncoding()
+        cmd.present(drawable)
+        cmd.commit()
+        flushTextureCache()
+    }
+}

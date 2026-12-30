@@ -1,6 +1,7 @@
 import Foundation
 
 /// Executables and matching resources included in a release bundle.
+/// Legacy `scrcpy-hosted` and upstream `scrcpy` CLI binaries were removed in Phase 2.
 enum MirrorTools {
     private static var helpers: URL {
         Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
@@ -12,8 +13,6 @@ enum MirrorTools {
     }
 
     static var adbPath: String? { executable("adb") }
-    static var hostedScrcpyPath: String? { executable("scrcpy-hosted") }
-    static var scrcpyPath: String? { executable("scrcpy") }
 
     static var environment: [String: String] {
         var environment = ProcessInfo.processInfo.environment
@@ -22,7 +21,6 @@ enum MirrorTools {
             let server = dir.appendingPathComponent("scrcpy-server").path
             if FileManager.default.fileExists(atPath: server) {
                 environment["SCRCPY_SERVER_PATH"] = server
-                environment["SCRCPY_ICON_DIR"] = dir.path
             }
         }
         return environment

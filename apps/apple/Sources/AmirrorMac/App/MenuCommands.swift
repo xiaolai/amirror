@@ -1,0 +1,78 @@
+import Foundation
+
+public enum MenuCommandID: String, CaseIterable, Sendable {
+    case reconnectDevice
+    case disconnectDevice
+    case zoomIn
+    case zoomOut
+    case actualSize
+    case fitWindow
+    case alwaysOnTop
+    case back
+    case home
+    case appSwitcher
+    case screenOff
+    case screenOn
+    case rotate
+    case screenshot
+    case sendText
+    case getClipboard
+}
+
+public struct MenuShortcut: Equatable, Hashable, Sendable {
+    public enum Modifier: String, CaseIterable, Sendable {
+        case command, shift, option, control
+    }
+
+    public var key: String
+    public var modifiers: Set<Modifier>
+
+    public init(key: String, modifiers: Set<Modifier>) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+}
+
+public enum MenuCommandCatalog {
+    public static let fileMenu = "File"
+    public static let viewMenu = "View"
+    public static let deviceMenu = "Device"
+
+    public static func title(_ id: MenuCommandID) -> String {
+        switch id {
+        case .reconnectDevice: "Reconnect Device"
+        case .disconnectDevice: "Disconnect"
+        case .zoomIn: "Zoom In"
+        case .zoomOut: "Zoom Out"
+        case .actualSize: "Actual Size"
+        case .fitWindow: "Fit Window to Screen"
+        case .alwaysOnTop: "Always on Top"
+        case .back: "Back"
+        case .home: "Home"
+        case .appSwitcher: "Recents"
+        case .screenOff: "Turn Screen Off"
+        case .screenOn: "Turn Screen On"
+        case .rotate: "Rotate Device"
+        case .screenshot: "Take Screenshot"
+        case .sendText: "Send Text…"
+        case .getClipboard: "Get Clipboard Content"
+        }
+    }
+
+    /// Canonical keyboard shortcuts. `⌘R` yields strictly to Reconnect Device (never Rotate).
+    public static func shortcut(_ id: MenuCommandID) -> MenuShortcut? {
+        switch id {
+        case .reconnectDevice: MenuShortcut(key: "r", modifiers: [.command])
+        case .zoomIn: MenuShortcut(key: "=", modifiers: [.command])
+        case .zoomOut: MenuShortcut(key: "-", modifiers: [.command])
+        case .actualSize: MenuShortcut(key: "0", modifiers: [.command])
+        case .fitWindow: MenuShortcut(key: "9", modifiers: [.command])
+        case .rotate: MenuShortcut(key: "r", modifiers: [.command, .shift])
+        case .back: MenuShortcut(key: "[", modifiers: [.command])
+        case .home: MenuShortcut(key: "h", modifiers: [.command, .shift])
+        case .appSwitcher: MenuShortcut(key: "o", modifiers: [.command, .shift])
+        case .screenshot: MenuShortcut(key: "s", modifiers: [.command, .shift])
+        default: nil
+        }
+    }
+}

@@ -67,6 +67,20 @@ typedef enum amirror_input_kind_t {
     AMIRROR_INPUT_DISPLAY_ACTION = 5,
 } amirror_input_kind_t;
 
+typedef enum amirror_status_event_t {
+    AMIRROR_STATUS_CONNECTING = 0,
+    AMIRROR_STATUS_CONNECTED = 1,
+    AMIRROR_STATUS_CLIPBOARD = 2,
+    AMIRROR_STATUS_NO_DATA = 3,
+    AMIRROR_STATUS_UNDECODABLE = 4,
+    AMIRROR_STATUS_TEARDOWN_ERROR = 5,
+    AMIRROR_STATUS_AUDIO_UNSUPPORTED = 6,
+    AMIRROR_STATUS_DISCONNECTED = 7,
+    AMIRROR_STATUS_RECORDING_SAVED = 8,
+    AMIRROR_STATUS_RECORDING_PARTIAL = 9,
+    AMIRROR_STATUS_RECORDING_CORRUPT = 10,
+} amirror_status_event_t;
+
 typedef struct amirror_input_event_t {
     uint64_t session_id;
     uint32_t kind;
@@ -79,8 +93,30 @@ typedef struct amirror_input_event_t {
     size_t len;
 } amirror_input_event_t;
 
+typedef void (*amirror_video_callback_t)(const amirror_video_packet_t *pkt, void *user_data);
+typedef void (*amirror_status_callback_t)(
+    uint64_t session_id,
+    uint32_t event_kind,
+    int32_t code,
+    const uint8_t *msg_utf8,
+    size_t msg_len,
+    void *user_data
+);
+
 uint32_t amirror_media_abi_version(void);
 uint32_t amirror_audio_read(uint64_t session_id, float *out_interleaved, uint32_t frames);
+
+int32_t amirror_set_video_callback(uint64_t session_id, amirror_video_callback_t cb, void *user_data);
+int32_t amirror_set_status_callback(uint64_t session_id, amirror_status_callback_t cb, void *user_data);
+int32_t amirror_send_input(const amirror_input_event_t *evt);
+int32_t amirror_session_start(uint64_t session_id, const uint8_t *cfg_json, size_t cfg_len);
+int32_t amirror_session_stop(uint64_t session_id);
+int32_t amirror_session_set_screen_power(uint64_t session_id, uint8_t on);
+int32_t amirror_session_start_recording(uint64_t session_id, const uint8_t *path_utf8, size_t path_len);
+int32_t amirror_session_stop_recording(uint64_t session_id);
+int32_t amirror_session_set_clipboard(uint64_t session_id, uint64_t seq, uint8_t paste, const uint8_t *utf8, size_t len);
+int32_t amirror_session_get_clipboard(uint64_t session_id, uint8_t copy_key);
+int32_t amirror_session_inject_text(uint64_t session_id, const uint8_t *utf8, size_t len);
 
 #ifdef __cplusplus
 }

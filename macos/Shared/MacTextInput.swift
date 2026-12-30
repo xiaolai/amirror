@@ -293,17 +293,10 @@ struct MirrorInputTarget: Sendable {
 
     init?(environment: [String: String] = ProcessInfo.processInfo.environment,
           executable: URL? = Bundle.main.executableURL) {
-        guard let id = environment["ADB_MIRROR_DISPLAY_ID"], let value = Int32(id), value >= 0 else { return nil }
-        let display = value
-        guard let adb = environment["ADB"], adb.hasPrefix("/"),
-              let serial = environment["ADB_MIRROR_SERIAL"], !serial.isEmpty,
-              let socket = environment["ADB_SERVER_SOCKET"], socket.hasPrefix("tcp:127.0.0.1:"),
-              let port = UInt16(socket.dropFirst("tcp:127.0.0.1:".count)), port > 0,
-              let executable else { return nil }
-        helper = executable.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/send-text.pl")
-        guard FileManager.default.isReadableFile(atPath: helper.path) else { return nil }
-        arguments = [helper.path, adb, serial, String(port), "ime", String(display)]
+        // Legacy Perl helper was retired in Phase 2; live IME routes through amirror-scrcpy's control socket.
+        _ = environment
+        _ = executable
+        return nil
     }
 
     private struct DeliveryFailure: Error {}

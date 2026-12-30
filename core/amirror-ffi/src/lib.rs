@@ -2,9 +2,11 @@
 //! - Spina fixed 7-symbol `cabi-bytes` v1 control/state plane (`core/include/spina_kernel.h`).
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
+pub mod media;
+
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
 use amirror_core::{defaults, DeviceHubState, HubCommand};
-use core_rt::{SpscAudioRing, DEFAULT_RAMP_FRAMES, DEFAULT_STEREO_SAMPLES};
+use core_rt::{SpscAudioRing, DEFAULT_STEREO_SAMPLES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -53,21 +55,16 @@ impl SpinaBuf {
 
 pub struct SpinaKernelHandle {
     session_id: u64,
+    audio_slot: usize,
     audio_ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     adb: Arc<AdbClient>,
     hub: Mutex<DeviceHubState>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
-static AUDIO_SESSIONS: OnceLock<Mutex<BTreeMap<u64, Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>>> =
-    OnceLock::new();
 static ADB_CLIENTS: OnceLock<Mutex<BTreeMap<u64, Arc<AdbClient>>>> = OnceLock::new();
 
-fn audio_registry() -> &'static Mutex<BTreeMap<u64, Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>> {
-    AUDIO_SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn adb_registry() -> &'static Mutex<BTreeMap<u64, Arc<AdbClient>>> {
+pub(crate) fn adb_registry() -> &'static Mutex<BTreeMap<u64, Arc<AdbClient>>> {
     ADB_CLIENTS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -309,27 +306,24 @@ pub unsafe extern "C" fn spina_kernel_open(
                 }
             }
         }
-        let Some(ring) = SpscAudioRing::<DEFAULT_STEREO_SAMPLES>::new(DEFAULT_RAMP_FRAMES) else {
-            return ERR_INVALID_ARG;
-        };
-        let audio_ring = Arc::new(ring);
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let Some((audio_slot, audio_ring)) = media::claim_rt_audio_slot(session_id) else {
+            return media::ERR_RESOURCE_EXHAUSTED;
+        };
         let Ok(hub_state) = DeviceHubState::new(session_id, profile_path) else {
+            media::release_rt_audio_slot(audio_slot, session_id);
             return ERR_PANIC;
         };
         let adb = Arc::clone(&hub_state.adb);
-        if let Ok(mut reg) = audio_registry().lock() {
-            reg.insert(session_id, Arc::clone(&audio_ring));
-        } else {
-            return ERR_PANIC;
-        }
         if let Ok(mut areg) = adb_registry().lock() {
             areg.insert(session_id, Arc::clone(&adb));
         } else {
+            media::release_rt_audio_slot(audio_slot, session_id);
             return ERR_PANIC;
         }
         let handle = Box::new(SpinaKernelHandle {
             session_id,
+            audio_slot,
             audio_ring,
             adb,
             hub: Mutex::new(hub_state),
@@ -564,10 +558,9 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
             return;
         }
         let boxed = Box::from_raw(handle);
+        media::cleanup_session_media(boxed.session_id);
         boxed.adb.shutdown_all();
-        if let Ok(mut reg) = audio_registry().lock() {
-            reg.remove(&boxed.session_id);
-        }
+        media::release_rt_audio_slot(boxed.audio_slot, boxed.session_id);
         if let Ok(mut areg) = adb_registry().lock() {
             areg.remove(&boxed.session_id);
         }
@@ -636,17 +629,7 @@ pub unsafe extern "C" fn amirror_audio_read(
         }
         let sample_count = (frames as usize).saturating_mul(2);
         let out = std::slice::from_raw_parts_mut(out_interleaved, sample_count);
-        let ring = audio_registry()
-            .lock()
-            .ok()
-            .and_then(|reg| reg.get(&session_id).cloned());
-        if let Some(ring) = ring {
-            let live_samples = ring.read_interleaved(out);
-            (live_samples >> 1) as u32
-        } else {
-            out.fill(0.0);
-            0
-        }
+        media::rt_audio_read_lockfree(session_id, out)
     }))
     .unwrap_or(0)
 }

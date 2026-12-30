@@ -1,0 +1,287 @@
+import AmirrorCoreFFI
+import CoreMedia
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+public struct DecodedVideoFrame: @unchecked Sendable {
+    public let pixelBuffer: CVPixelBuffer
+    public let width: Int
+    public let height: Int
+    public let ptsUs: UInt64
+    public let colorSpace: VideoColorSpaceTag
+}
+
+/// Hardware H.264/HEVC decoder backed by `VTDecompressionSession`.
+/// Immutable `VideoColorSpaceTag` travels with every output `DecodedVideoFrame` (no dimension races).
+public final class VideoDecoder: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "local.adbmirror.mac.vtdecode", qos: .userInteractive)
+    private var formatDesc: CMVideoFormatDescription?
+    private var session: VTDecompressionSession?
+    private var sps: Data?
+    private var pps: Data?
+    private var vps: Data?
+    private var currentIsHevc = false
+    private let onFrame: @Sendable (DecodedVideoFrame) -> Void
+
+    public init(onFrame: @escaping @Sendable (DecodedVideoFrame) -> Void) {
+        self.onFrame = onFrame
+    }
+
+    deinit {
+        invalidateSession()
+    }
+
+    public func submitAnnexB(meta: VideoPacketMeta, data: Data) {
+        queue.async { [weak self] in
+            self?.handlePacket(meta: meta, data: data)
+        }
+    }
+
+    public func reset() {
+        queue.sync {
+            invalidateSession()
+            sps = nil
+            pps = nil
+            vps = nil
+            formatDesc = nil
+        }
+    }
+
+    private func invalidateSession() {
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+            self.session = nil
+        }
+    }
+
+    private func handlePacket(meta: VideoPacketMeta, data: Data) {
+        let nalus = Self.splitAnnexB(data)
+        if meta.isConfig {
+            currentIsHevc = meta.isHevc
+            for nalu in nalus where !nalu.isEmpty {
+                if meta.isHevc {
+                    let type = (nalu[nalu.startIndex] >> 1) & 0x3F
+                    switch type {
+                    case 32: vps = Data(nalu)
+                    case 33: sps = Data(nalu)
+                    case 34: pps = Data(nalu)
+                    default: break
+                    }
+                } else {
+                    let type = nalu[nalu.startIndex] & 0x1F
+                    switch type {
+                    case 7: sps = Data(nalu)
+                    case 8: pps = Data(nalu)
+                    default: break
+                    }
+                }
+            }
+            rebuildSessionIfReady(isHevc: meta.isHevc)
+            return
+        }
+
+        guard let session, let formatDesc else { return }
+        var avcc = Data()
+        for nalu in nalus where !nalu.isEmpty {
+            var length = UInt32(nalu.count).bigEndian
+            withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
+            avcc.append(contentsOf: nalu)
+        }
+        guard !avcc.isEmpty else { return }
+
+        var blockBuffer: CMBlockBuffer?
+        let statusBlock = avcc.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            var buf: CMBlockBuffer?
+            let rc1 = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: raw.count,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: raw.count,
+                flags: 0,
+                blockBufferOut: &buf
+            )
+            guard rc1 == noErr, let buf else { return rc1 }
+            let rc2 = CMBlockBufferReplaceDataBytes(
+                with: base,
+                blockBuffer: buf,
+                offsetIntoDestination: 0,
+                dataLength: raw.count
+            )
+            if rc2 == noErr { blockBuffer = buf }
+            return rc2
+        }
+        guard statusBlock == noErr, let blockBuffer else { return }
+
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: Int64(meta.ptsUs), timescale: 1_000_000),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = avcc.count
+        var sampleBuffer: CMSampleBuffer?
+        let sbStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: formatDesc,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard sbStatus == noErr, let sampleBuffer else { return }
+
+        let context = BoxedDecodeContext(
+            ptsUs: meta.ptsUs,
+            colorSpace: meta.colorSpace,
+            callback: onFrame
+        )
+        let refcon = Unmanaged.passRetained(context).toOpaque()
+        var flagsOut: VTDecodeInfoFlags = []
+        let decodeStatus = VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [._EnableAsynchronousDecompression],
+            frameRefcon: refcon,
+            infoFlagsOut: &flagsOut
+        )
+        if decodeStatus != noErr {
+            Unmanaged<BoxedDecodeContext>.fromOpaque(refcon).release()
+        }
+    }
+
+    private func rebuildSessionIfReady(isHevc: Bool) {
+        guard let sps, let pps else { return }
+        var newDesc: CMVideoFormatDescription?
+        let descStatus: OSStatus
+        if isHevc {
+            guard let vps else { return }
+            descStatus = vps.withUnsafeBytes { vPtr in
+                sps.withUnsafeBytes { sPtr in
+                    pps.withUnsafeBytes { pPtr in
+                        guard let vb = vPtr.bindMemory(to: UInt8.self).baseAddress,
+                              let sb = sPtr.bindMemory(to: UInt8.self).baseAddress,
+                              let pb = pPtr.bindMemory(to: UInt8.self).baseAddress else {
+                            return kCMFormatDescriptionError_InvalidParameter
+                        }
+                        let ptrs: [UnsafePointer<UInt8>] = [vb, sb, pb]
+                        let sizes: [Int] = [vPtr.count, sPtr.count, pPtr.count]
+                        return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                            allocator: kCFAllocatorDefault,
+                            parameterSetCount: 3,
+                            parameterSetPointers: ptrs,
+                            parameterSetSizes: sizes,
+                            nalUnitHeaderLength: 4,
+                            extensions: nil,
+                            formatDescriptionOut: &newDesc
+                        )
+                    }
+                }
+            }
+        } else {
+            descStatus = sps.withUnsafeBytes { sPtr in
+                pps.withUnsafeBytes { pPtr in
+                    guard let sb = sPtr.bindMemory(to: UInt8.self).baseAddress,
+                          let pb = pPtr.bindMemory(to: UInt8.self).baseAddress else {
+                        return kCMFormatDescriptionError_InvalidParameter
+                    }
+                    let ptrs: [UnsafePointer<UInt8>] = [sb, pb]
+                    let sizes: [Int] = [sPtr.count, pPtr.count]
+                    return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                        allocator: kCFAllocatorDefault,
+                        parameterSetCount: 2,
+                        parameterSetPointers: ptrs,
+                        parameterSetSizes: sizes,
+                        nalUnitHeaderLength: 4,
+                        formatDescriptionOut: &newDesc
+                    )
+                }
+            }
+        }
+        guard descStatus == noErr, let newDesc else { return }
+        invalidateSession()
+        formatDesc = newDesc
+
+        let pixelAttrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferMetalCompatibilityKey: true,
+        ]
+        var outputRecord = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: Self.vtOutputCallback,
+            decompressionOutputRefCon: nil
+        )
+        var newSession: VTDecompressionSession?
+        let rc = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: newDesc,
+            decoderSpecification: nil,
+            imageBufferAttributes: pixelAttrs as CFDictionary,
+            outputCallback: &outputRecord,
+            decompressionSessionOut: &newSession
+        )
+        if rc == noErr {
+            session = newSession
+        }
+    }
+
+    private nonisolated static let vtOutputCallback: VTDecompressionOutputCallback = {
+        _, sourceFrameRefCon, status, _, imageBuffer, _, _ in
+        guard let refcon = sourceFrameRefCon else { return }
+        let ctx = Unmanaged<BoxedDecodeContext>.fromOpaque(refcon).takeRetainedValue()
+        guard status == noErr, let pb = imageBuffer else { return }
+        let frame = DecodedVideoFrame(
+            pixelBuffer: pb,
+            width: CVPixelBufferGetWidth(pb),
+            height: CVPixelBufferGetHeight(pb),
+            ptsUs: ctx.ptsUs,
+            colorSpace: ctx.colorSpace
+        )
+        ctx.callback(frame)
+    }
+
+    private static func splitAnnexB(_ data: Data) -> [Data.SubSequence] {
+        var ranges: [(Int, Int)] = []
+        let bytes = [UInt8](data)
+        var i = 0
+        while i + 3 <= bytes.count {
+            if i + 4 <= bytes.count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                ranges.append((i, i + 4))
+                i += 4
+            } else if bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+                ranges.append((i, i + 3))
+                i += 3
+            } else {
+                i += 1
+            }
+        }
+        var out: [Data.SubSequence] = []
+        for idx in ranges.indices {
+            let start = ranges[idx].1
+            let end = idx + 1 < ranges.count ? ranges[idx + 1].0 : bytes.count
+            if start < end {
+                let sIdx = data.index(data.startIndex, offsetBy: start)
+                let eIdx = data.index(data.startIndex, offsetBy: end)
+                out.append(data[sIdx..<eIdx])
+            }
+        }
+        return out
+    }
+}
+
+private final class BoxedDecodeContext {
+    let ptsUs: UInt64
+    let colorSpace: VideoColorSpaceTag
+    let callback: @Sendable (DecodedVideoFrame) -> Void
+
+    init(ptsUs: UInt64, colorSpace: VideoColorSpaceTag, callback: @escaping @Sendable (DecodedVideoFrame) -> Void) {
+        self.ptsUs = ptsUs
+        self.colorSpace = colorSpace
+        self.callback = callback
+    }
+}

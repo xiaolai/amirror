@@ -1,0 +1,480 @@
+//! ISO BMFF / fMP4 box integrity validator, partial-recording classifier,
+//! and minimal zero-FFmpeg streaming fMP4 muxer (`ftyp` + `moov` + `moof`/`mdat`).
+
+use crate::vui::split_annexb_nalus;
+use std::io::{self, Read, Seek, SeekFrom};
+
+pub const MP4_BOX_OK: u64 = 0;
+pub const MP4_BOX_TRUNCATED_HEADER: u64 = 1;
+pub const MP4_BOX_INVALID_SIZE: u64 = 2;
+pub const MP4_BOX_OVERFLOW_OR_TRUNCATED_BODY: u64 = 3;
+
+pub const MP4_REC_EMPTY: u64 = 0;
+pub const MP4_REC_COMPLETE: u64 = 1;
+pub const MP4_REC_PARTIAL_RECOVERABLE: u64 = 2;
+pub const MP4_REC_CORRUPT: u64 = 3;
+
+pub fn mp4_box_parse_status(remaining: u64, size32: u64, size64: u64) -> u64 {
+    if remaining < 8 {
+        MP4_BOX_TRUNCATED_HEADER
+    } else if size32 == 0 {
+        MP4_BOX_OK
+    } else if size32 == 1 {
+        if remaining < 16 {
+            MP4_BOX_TRUNCATED_HEADER
+        } else if size64 < 16 {
+            MP4_BOX_INVALID_SIZE
+        } else if remaining < size64 {
+            MP4_BOX_OVERFLOW_OR_TRUNCATED_BODY
+        } else {
+            MP4_BOX_OK
+        }
+    } else if size32 < 8 {
+        MP4_BOX_INVALID_SIZE
+    } else if remaining < size32 {
+        MP4_BOX_OVERFLOW_OR_TRUNCATED_BODY
+    } else {
+        MP4_BOX_OK
+    }
+}
+
+pub fn mp4_box_consumed(remaining: u64, size32: u64, size64: u64) -> u64 {
+    if mp4_box_parse_status(remaining, size32, size64) != MP4_BOX_OK {
+        return 0;
+    }
+    if size32 == 0 {
+        remaining
+    } else if size32 == 1 {
+        size64
+    } else {
+        size32
+    }
+}
+
+pub fn mp4_box_header_len(remaining: u64, size32: u64, size64: u64) -> u64 {
+    if mp4_box_parse_status(remaining, size32, size64) != MP4_BOX_OK {
+        return 0;
+    }
+    if size32 == 1 {
+        16
+    } else {
+        8
+    }
+}
+
+pub fn mp4_classify_recording(
+    file_len: u64,
+    has_ftyp: u64,
+    has_moov: u64,
+    has_mdat: u64,
+    complete_fragments: u64,
+    hit_parse_error: u64,
+) -> u64 {
+    if file_len == 0 {
+        MP4_REC_EMPTY
+    } else if hit_parse_error == 0 && has_moov == 1 && has_mdat == 1 {
+        MP4_REC_COMPLETE
+    } else if has_ftyp == 1 && has_moov == 1 && complete_fragments > 0 {
+        MP4_REC_PARTIAL_RECOVERABLE
+    } else {
+        MP4_REC_CORRUPT
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingClass {
+    Empty,
+    Complete,
+    PartialRecoverable,
+    Corrupt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mp4VerificationReport {
+    pub class: RecordingClass,
+    pub file_len: u64,
+    pub has_ftyp: bool,
+    pub has_moov: bool,
+    pub has_mdat: bool,
+    pub complete_fragments: u64,
+    pub hit_parse_error: bool,
+}
+
+pub fn verify_mp4_bytes(bytes: &[u8]) -> Mp4VerificationReport {
+    let mut cursor = io::Cursor::new(bytes);
+    verify_mp4_reader(&mut cursor).unwrap_or(Mp4VerificationReport {
+        class: RecordingClass::Corrupt,
+        file_len: bytes.len() as u64,
+        has_ftyp: false,
+        has_moov: false,
+        has_mdat: false,
+        complete_fragments: 0,
+        hit_parse_error: true,
+    })
+}
+
+pub fn verify_mp4_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Mp4VerificationReport> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
+    let mut offset = 0u64;
+    let mut has_ftyp = false;
+    let mut has_moov = false;
+    let mut has_mdat = false;
+    let mut pending_moof = false;
+    let mut complete_fragments = 0u64;
+    let mut hit_parse_error = false;
+
+    while offset < file_len {
+        let remaining = file_len - offset;
+        if remaining < 8 {
+            hit_parse_error = true;
+            break;
+        }
+        reader.seek(SeekFrom::Start(offset))?;
+        let mut hdr = [0u8; 8];
+        if reader.read_exact(&mut hdr).is_err() {
+            hit_parse_error = true;
+            break;
+        }
+        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let box_type = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let size64 = if size32 == 1 {
+            if remaining < 16 {
+                hit_parse_error = true;
+                break;
+            }
+            let mut ext = [0u8; 8];
+            if reader.read_exact(&mut ext).is_err() {
+                hit_parse_error = true;
+                break;
+            }
+            u64::from_be_bytes(ext)
+        } else {
+            0
+        };
+        let status = mp4_box_parse_status(remaining, size32, size64);
+        if status != MP4_BOX_OK {
+            hit_parse_error = true;
+            break;
+        }
+        let box_size = mp4_box_consumed(remaining, size32, size64);
+        let hdr_len = mp4_box_header_len(remaining, size32, size64);
+        if box_size > hdr_len {
+            match &box_type {
+                b"ftyp" => has_ftyp = true,
+                b"moov" => has_moov = true,
+                b"moof" => pending_moof = true,
+                b"mdat" => {
+                    has_mdat = true;
+                    if pending_moof {
+                        complete_fragments = complete_fragments.saturating_add(1);
+                        pending_moof = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        offset += box_size;
+    }
+
+    let cls = match mp4_classify_recording(
+        file_len,
+        u64::from(has_ftyp),
+        u64::from(has_moov),
+        u64::from(has_mdat),
+        complete_fragments,
+        u64::from(hit_parse_error),
+    ) {
+        MP4_REC_EMPTY => RecordingClass::Empty,
+        MP4_REC_COMPLETE => RecordingClass::Complete,
+        MP4_REC_PARTIAL_RECOVERABLE => RecordingClass::PartialRecoverable,
+        _ => RecordingClass::Corrupt,
+    };
+    Ok(Mp4VerificationReport {
+        class: cls,
+        file_len,
+        has_ftyp,
+        has_moov,
+        has_mdat,
+        complete_fragments,
+        hit_parse_error,
+    })
+}
+
+fn mp4_box(fourcc: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let total = (8usize + payload.len()) as u32;
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&fourcc);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn mp4_fullbox(fourcc: [u8; 4], version: u8, flags: u32, payload: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(4 + payload.len());
+    body.push(version);
+    body.extend_from_slice(&flags.to_be_bytes()[1..4]);
+    body.extend_from_slice(payload);
+    mp4_box(fourcc, &body)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MuxVideoCodec {
+    H264,
+    Hevc,
+}
+
+/// Converts an Annex-B buffer into 4-byte BE length-prefixed samples (AVCC/HVCC).
+pub fn annexb_to_length_prefixed(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nalu in split_annexb_nalus(data) {
+        if nalu.len() <= u32::MAX as usize {
+            out.extend_from_slice(&(nalu.len() as u32).to_be_bytes());
+            out.extend_from_slice(nalu);
+        }
+    }
+    out
+}
+
+struct FragmentSample {
+    duration: u32,
+    is_sync: bool,
+    data: Vec<u8>,
+}
+
+/// Minimal clean-room streaming fragmented MP4 muxer (zero FFmpeg dependency).
+/// Flushed `moof` + `mdat` chunks remain playable even if recording stops abruptly.
+pub struct Fmp4Muxer {
+    codec: MuxVideoCodec,
+    width: u16,
+    height: u16,
+    timescale: u32,
+    sequence_number: u32,
+    base_decode_time: u64,
+    pending: Vec<FragmentSample>,
+}
+
+impl Fmp4Muxer {
+    pub fn new(codec: MuxVideoCodec, width: u16, height: u16, timescale: u32) -> Self {
+        Self {
+            codec,
+            width,
+            height,
+            timescale: timescale.max(1),
+            sequence_number: 1,
+            base_decode_time: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Emits `ftyp` + `moov` initialization segment bytes.
+    pub fn init_segment(&self, sps: &[u8], pps: &[u8], vps: Option<&[u8]>) -> Vec<u8> {
+        let mut ftyp_body = Vec::new();
+        ftyp_body.extend_from_slice(b"iso5");
+        ftyp_body.extend_from_slice(&512u32.to_be_bytes());
+        ftyp_body.extend_from_slice(b"iso5iso6mp41");
+        let ftyp = mp4_box(*b"ftyp", &ftyp_body);
+
+        let mut mvhd_body = [0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&self.timescale.to_be_bytes());
+        mvhd_body[16..20].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_body[20..22].copy_from_slice(&0x0100u16.to_be_bytes());
+        mvhd_body[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_body[48..52].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_body[64..68].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes()); // next_track_ID
+        let mvhd = mp4_fullbox(*b"mvhd", 0, 0, &mvhd_body);
+
+        let mut tkhd_body = [0u8; 80];
+        tkhd_body[8..12].copy_from_slice(&1u32.to_be_bytes()); // track_ID
+        tkhd_body[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        tkhd_body[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        tkhd_body[68..72].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        tkhd_body[72..76].copy_from_slice(&((self.width as u32) << 16).to_be_bytes());
+        tkhd_body[76..80].copy_from_slice(&((self.height as u32) << 16).to_be_bytes());
+        let tkhd = mp4_fullbox(*b"tkhd", 0, 3, &tkhd_body);
+
+        let mut mdhd_body = [0u8; 20];
+        mdhd_body[8..12].copy_from_slice(&self.timescale.to_be_bytes());
+        mdhd_body[16..18].copy_from_slice(&0x55C4u16.to_be_bytes()); // und
+        let mdhd = mp4_fullbox(*b"mdhd", 0, 0, &mdhd_body);
+
+        let mut hdlr_body = Vec::new();
+        hdlr_body.extend_from_slice(&0u32.to_be_bytes());
+        hdlr_body.extend_from_slice(b"vide");
+        hdlr_body.extend_from_slice(&[0u8; 12]);
+        hdlr_body.extend_from_slice(b"VideoHandler\0");
+        let hdlr = mp4_fullbox(*b"hdlr", 0, 0, &hdlr_body);
+
+        let vmhd = mp4_fullbox(*b"vmhd", 0, 1, &[0u8; 8]);
+        let url_box = mp4_fullbox(*b"url ", 0, 1, &[]);
+        let mut dref_body = 1u32.to_be_bytes().to_vec();
+        dref_body.extend_from_slice(&url_box);
+        let dinf = mp4_box(*b"dinf", &mp4_fullbox(*b"dref", 0, 0, &dref_body));
+
+        let sample_entry = match self.codec {
+            MuxVideoCodec::H264 => {
+                let mut avcc = vec![
+                    1,
+                    *sps.get(1).unwrap_or(&0x42),
+                    *sps.get(2).unwrap_or(&0xC0),
+                    *sps.get(3).unwrap_or(&0x28),
+                    0xFF, // 4-byte NALU lengths
+                    0xE1, // 1 SPS
+                ];
+                avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+                avcc.extend_from_slice(sps);
+                avcc.push(1); // 1 PPS
+                avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+                avcc.extend_from_slice(pps);
+                self.build_visual_sample_entry(*b"avc1", mp4_box(*b"avcC", &avcc))
+            }
+            MuxVideoCodec::Hevc => {
+                let mut hvcc = vec![0u8; 22];
+                hvcc[0] = 1;
+                hvcc[21] = 0x03; // 4-byte NALU lengthSizeMinusOne
+                let mut arrays = 0u8;
+                let mut array_bytes = Vec::new();
+                if let Some(v) = vps {
+                    arrays += 1;
+                    array_bytes.push(0xA0 | 32);
+                    array_bytes.extend_from_slice(&1u16.to_be_bytes());
+                    array_bytes.extend_from_slice(&(v.len() as u16).to_be_bytes());
+                    array_bytes.extend_from_slice(v);
+                }
+                arrays += 1;
+                array_bytes.push(0xA0 | 33);
+                array_bytes.extend_from_slice(&1u16.to_be_bytes());
+                array_bytes.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+                array_bytes.extend_from_slice(sps);
+                arrays += 1;
+                array_bytes.push(0xA0 | 34);
+                array_bytes.extend_from_slice(&1u16.to_be_bytes());
+                array_bytes.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+                array_bytes.extend_from_slice(pps);
+                hvcc.push(arrays);
+                hvcc.extend_from_slice(&array_bytes);
+                self.build_visual_sample_entry(*b"hvc1", mp4_box(*b"hvcC", &hvcc))
+            }
+        };
+
+        let mut stsd_body = 1u32.to_be_bytes().to_vec();
+        stsd_body.extend_from_slice(&sample_entry);
+        let stbl = mp4_box(
+            *b"stbl",
+            &[
+                mp4_fullbox(*b"stsd", 0, 0, &stsd_body),
+                mp4_fullbox(*b"stts", 0, 0, &0u32.to_be_bytes()),
+                mp4_fullbox(*b"stsc", 0, 0, &0u32.to_be_bytes()),
+                mp4_fullbox(*b"stsz", 0, 0, &[0u8; 8]),
+                mp4_fullbox(*b"stco", 0, 0, &0u32.to_be_bytes()),
+            ]
+            .concat(),
+        );
+        let minf = mp4_box(*b"minf", &[vmhd, dinf, stbl].concat());
+        let mdia = mp4_box(*b"mdia", &[mdhd, hdlr, minf].concat());
+        let trak = mp4_box(*b"trak", &[tkhd, mdia].concat());
+
+        let mut trex_body = [0u8; 20];
+        trex_body[0..4].copy_from_slice(&1u32.to_be_bytes());
+        trex_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+        let mvex = mp4_box(*b"mvex", &mp4_fullbox(*b"trex", 0, 0, &trex_body));
+        let moov = mp4_box(*b"moov", &[mvhd, trak, mvex].concat());
+
+        [ftyp, moov].concat()
+    }
+
+    fn build_visual_sample_entry(&self, fourcc: [u8; 4], codec_box: Vec<u8>) -> Vec<u8> {
+        let mut body = vec![0u8; 78];
+        body[6..8].copy_from_slice(&1u16.to_be_bytes()); // data_ref_index
+        body[24..26].copy_from_slice(&self.width.to_be_bytes());
+        body[26..28].copy_from_slice(&self.height.to_be_bytes());
+        body[28..32].copy_from_slice(&0x0048_0000u32.to_be_bytes());
+        body[32..36].copy_from_slice(&0x0048_0000u32.to_be_bytes());
+        body[40..42].copy_from_slice(&1u16.to_be_bytes());
+        body[74..76].copy_from_slice(&0x0018u16.to_be_bytes());
+        body[76..78].copy_from_slice(&0xFFFFu16.to_be_bytes());
+        body.extend_from_slice(&codec_box);
+        mp4_box(fourcc, &body)
+    }
+
+    pub fn push_annexb_sample(&mut self, annexb: &[u8], duration: u32, is_sync: bool) {
+        let data = annexb_to_length_prefixed(annexb);
+        if !data.is_empty() {
+            self.pending.push(FragmentSample {
+                duration: duration.max(1),
+                is_sync,
+                data,
+            });
+        }
+    }
+
+    /// Flushes queued samples into a self-contained `moof` + `mdat` fragment pair.
+    pub fn flush_fragment(&mut self) -> Option<Vec<u8>> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let samples = std::mem::take(&mut self.pending);
+        let mfhd = mp4_fullbox(*b"mfhd", 0, 0, &self.sequence_number.to_be_bytes());
+        self.sequence_number = self.sequence_number.wrapping_add(1);
+
+        let tfhd = mp4_fullbox(*b"tfhd", 0, 0x02_0000, &1u32.to_be_bytes()); // default-base-is-moof
+        let tfdt = mp4_fullbox(*b"tfdt", 1, 0, &self.base_decode_time.to_be_bytes());
+
+        // trun flags: data-offset-present (0x01) | duration (0x100) | size (0x200) | flags (0x400)
+        let trun_flags = 0x00_0701u32;
+        let sample_count = samples.len() as u32;
+        let trun_payload_len = 8 + samples.len() * 12;
+        let trun_total = 12 + trun_payload_len;
+        let traf_total = 8 + tfhd.len() + tfdt.len() + trun_total;
+        let moof_total = 8 + mfhd.len() + traf_total;
+        let data_offset = (moof_total + 8) as i32;
+
+        let mut trun_body = Vec::with_capacity(trun_payload_len);
+        trun_body.extend_from_slice(&sample_count.to_be_bytes());
+        trun_body.extend_from_slice(&data_offset.to_be_bytes());
+        let mut mdat_payload = Vec::new();
+        for s in &samples {
+            trun_body.extend_from_slice(&s.duration.to_be_bytes());
+            trun_body.extend_from_slice(&(s.data.len() as u32).to_be_bytes());
+            let sflags = if s.is_sync { 0x0200_0000u32 } else { 0x0101_0000u32 };
+            trun_body.extend_from_slice(&sflags.to_be_bytes());
+            self.base_decode_time = self.base_decode_time.saturating_add(s.duration as u64);
+            mdat_payload.extend_from_slice(&s.data);
+        }
+        let trun = mp4_fullbox(*b"trun", 0, trun_flags, &trun_body);
+        let traf = mp4_box(*b"traf", &[tfhd, tfdt, trun].concat());
+        let moof = mp4_box(*b"moof", &[mfhd, traf].concat());
+        let mdat = mp4_box(*b"mdat", &mdat_payload);
+        Some([moof, mdat].concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmp4_muxer_roundtrips_complete_and_partial_recovery() {
+        let mut mux = Fmp4Muxer::new(MuxVideoCodec::H264, 1280, 720, 90_000);
+        let mut stream = mux.init_segment(&[0x67, 0x42, 0xC0, 0x1F], &[0x68, 0xCE], None);
+        mux.push_annexb_sample(&[0, 0, 0, 1, 0x65, 0x88, 0x84], 1500, true);
+        mux.push_annexb_sample(&[0, 0, 0, 1, 0x41, 0x9A], 1500, false);
+        stream.extend_from_slice(&mux.flush_fragment().expect("frag1"));
+
+        let complete = verify_mp4_bytes(&stream);
+        assert_eq!(complete.class, RecordingClass::Complete);
+        assert_eq!(complete.complete_fragments, 1);
+
+        // Append truncated second fragment header -> PARTIAL_RECOVERABLE
+        let mut partial = stream.clone();
+        partial.extend_from_slice(&[0, 0, 0, 64, b'm', b'o', b'o', b'f', 1, 2]);
+        let rep = verify_mp4_bytes(&partial);
+        assert_eq!(rep.class, RecordingClass::PartialRecoverable);
+        assert!(rep.hit_parse_error);
+        assert_eq!(rep.complete_fragments, 1);
+
+        // Strip ftyp -> CORRUPT on truncated recording
+        let ftyp_size = u32::from_be_bytes([partial[0], partial[1], partial[2], partial[3]]) as usize;
+        assert_eq!(verify_mp4_bytes(&partial[ftyp_size..]).class, RecordingClass::Corrupt);
+    }
+}

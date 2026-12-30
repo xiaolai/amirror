@@ -22,6 +22,22 @@
       "domain": "i18n"
     },
     {
+      "path": "apps/apple/Generated/Localizable.xcstrings",
+      "domain": "i18n"
+    },
+    {
+      "path": "apps/apple/Generated/SpinaDefaults.generated.swift",
+      "domain": "schema"
+    },
+    {
+      "path": "apps/apple/Generated/SpinaKernelBridge.generated.swift",
+      "domain": "abi"
+    },
+    {
+      "path": "apps/apple/Generated/SpinaTokens.generated.swift",
+      "domain": "tokens"
+    },
+    {
       "path": "apps/linux/generated/po/en.po",
       "domain": "i18n"
     },
@@ -76,22 +92,6 @@
     {
       "path": "generated/manifest.json",
       "domain": "manifest"
-    },
-    {
-      "path": "macos/Generated/Localizable.xcstrings",
-      "domain": "i18n"
-    },
-    {
-      "path": "macos/Generated/SpinaDefaults.generated.swift",
-      "domain": "schema"
-    },
-    {
-      "path": "macos/Generated/SpinaKernelBridge.generated.swift",
-      "domain": "abi"
-    },
-    {
-      "path": "macos/Generated/SpinaTokens.generated.swift",
-      "domain": "tokens"
     }
   ]
 }

@@ -23,7 +23,7 @@ ratchet_file = "spina.ratchet.json"
 leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"
 
 [paths]
-apple = "macos"
+apple = "apps/apple"
 android = "android"
 windows = "apps/windows"
 linux = "apps/linux"
