@@ -45,6 +45,7 @@ pub(crate) struct ClipboardSyncState {
     pub(crate) last_known_clipboard: Option<String>,
     pub(crate) awaiting_internal_snapshot: usize,
     pub(crate) timed_out_internal_snapshots: usize,
+    pub(crate) internal_reply_blocked: bool,
     pub(crate) explicit_get_pending: usize,
     pub(crate) pending_internal_reply: Option<String>,
     pub(crate) active_paste_original: Option<(String, u64, Instant)>,
@@ -99,6 +100,7 @@ pub(crate) fn handle_incoming_clipboard_with_meta(
         if g.awaiting_internal_snapshot > 0 {
             g.awaiting_internal_snapshot -= 1;
             g.pending_internal_reply = None;
+            g.internal_reply_blocked = true;
             cv.notify_all();
         } else if g.timed_out_internal_snapshots > 0 {
             g.timed_out_internal_snapshots -= 1;
@@ -115,6 +117,7 @@ pub(crate) fn handle_incoming_clipboard_with_meta(
         g.seq = g.seq.wrapping_add(1);
         g.last_known_clipboard = Some(text.to_string());
         g.pending_internal_reply = Some(text.to_string());
+        g.internal_reply_blocked = false;
         cv.notify_all();
         return false;
     }
@@ -129,6 +132,10 @@ pub(crate) fn handle_incoming_clipboard_with_meta(
         g.seq = g.seq.wrapping_add(1);
         g.last_known_clipboard = Some(text.to_string());
         return true;
+    }
+    // Enforce explicit `sync_mode == Off` on unsolicited device-to-Mac clipboard forwarding.
+    if g.sync_mode == Some(ClipboardSyncMode::Off) {
+        return false;
     }
 
     let digest = sha256_hex(text.as_bytes());
@@ -327,6 +334,7 @@ fn fetch_or_reuse_batch_snapshot(
             return Some((known, gen, g.active_paste_batch_id, prev_snap));
         }
         g.pending_internal_reply = None;
+        g.internal_reply_blocked = false;
         g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_add(1);
     }
     if writer
@@ -343,6 +351,10 @@ fn fetch_or_reuse_batch_snapshot(
     let deadline = Instant::now() + timeout;
     let mut g = mu.lock().ok()?;
     while g.pending_internal_reply.is_none() {
+        if g.internal_reply_blocked {
+            g.internal_reply_blocked = false;
+            return None;
+        }
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
@@ -351,6 +363,10 @@ fn fetch_or_reuse_batch_snapshot(
         }
         let (next_g, timed_out) = cv.wait_timeout(g, rem).ok()?;
         g = next_g;
+        if g.internal_reply_blocked {
+            g.internal_reply_blocked = false;
+            return None;
+        }
         if timed_out.timed_out() && g.pending_internal_reply.is_none() {
             g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
             g.timed_out_internal_snapshots = g.timed_out_internal_snapshots.saturating_add(1);

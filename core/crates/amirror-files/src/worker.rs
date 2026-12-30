@@ -12,7 +12,7 @@ use crate::{
     TransferDirection, TransferStatus,
 };
 use amirror_adb::{AdbClient, AdbRequest};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -53,12 +53,22 @@ enum WorkItem {
         spec: PushJobSpec,
         cancel: Arc<AtomicBool>,
         active_req_id: Arc<AtomicU64>,
+        committed: Arc<AtomicBool>,
     },
+}
+
+struct JobControl {
+    cancel: Arc<AtomicBool>,
+    active_req_id: Arc<AtomicU64>,
+    committed: Arc<AtomicBool>,
 }
 
 struct SharedState {
     queue: FileTransferQueue,
-    controls: BTreeMap<String, (Arc<AtomicBool>, Arc<AtomicU64>)>,
+    controls: BTreeMap<String, JobControl>,
+    /// Tracks jobs whose worker execution/cleanup has not yet exited so quit-lock stays
+    /// engaged even while a cancelled transfer cleans up its staging directory.
+    in_flight_jobs: BTreeSet<String>,
 }
 
 pub struct FileTransferWorker {
@@ -74,6 +84,7 @@ impl FileTransferWorker {
         let shared = Arc::new(Mutex::new(SharedState {
             queue: FileTransferQueue::default(),
             controls: BTreeMap::new(),
+            in_flight_jobs: BTreeSet::new(),
         }));
         let (tx, rx) = mpsc::channel::<WorkItem>();
         let adb_w = Arc::clone(&adb);
@@ -94,7 +105,8 @@ impl FileTransferWorker {
                             spec,
                             cancel,
                             active_req_id,
-                        } => execute_push(&adb_w, &shared_w, &id, spec, cancel, active_req_id),
+                            committed,
+                        } => execute_push(&adb_w, &shared_w, &id, spec, cancel, active_req_id, committed),
                     }
                 }
             })
@@ -124,6 +136,7 @@ impl FileTransferWorker {
         let id = Uuid::new_v4().to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let active_req_id = Arc::new(AtomicU64::new(0));
+        let committed = Arc::new(AtomicBool::new(false));
         let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
         active_req_id.store(req_seed, Ordering::Release);
         {
@@ -136,8 +149,15 @@ impl FileTransferWorker {
                 spec.dest_path.to_string_lossy().into_owned(),
                 0,
             )?;
-            st.controls
-                .insert(id.clone(), (Arc::clone(&cancel), Arc::clone(&active_req_id)));
+            st.in_flight_jobs.insert(id.clone());
+            st.controls.insert(
+                id.clone(),
+                JobControl {
+                    cancel: Arc::clone(&cancel),
+                    active_req_id: Arc::clone(&active_req_id),
+                    committed,
+                },
+            );
         }
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
         if tx
@@ -177,6 +197,7 @@ impl FileTransferWorker {
         let id = Uuid::new_v4().to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let active_req_id = Arc::new(AtomicU64::new(0));
+        let committed = Arc::new(AtomicBool::new(false));
         let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
         active_req_id.store(req_seed, Ordering::Release);
         {
@@ -189,8 +210,15 @@ impl FileTransferWorker {
                 spec.local_path.to_string_lossy().into_owned(),
                 total_bytes,
             )?;
-            st.controls
-                .insert(id.clone(), (Arc::clone(&cancel), Arc::clone(&active_req_id)));
+            st.in_flight_jobs.insert(id.clone());
+            st.controls.insert(
+                id.clone(),
+                JobControl {
+                    cancel: Arc::clone(&cancel),
+                    active_req_id: Arc::clone(&active_req_id),
+                    committed: Arc::clone(&committed),
+                },
+            );
         }
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
         if tx
@@ -199,6 +227,7 @@ impl FileTransferWorker {
                 spec,
                 cancel,
                 active_req_id,
+                committed,
             })
             .is_err()
         {
@@ -210,12 +239,14 @@ impl FileTransferWorker {
 
     pub fn cancel(&self, id: &str) -> bool {
         let ctrl = self.shared.lock().ok().and_then(|mut st| {
-            let c = st.controls.remove(id);
-            if let Some((ref flag, _)) = c {
-                flag.store(true, Ordering::Release);
+            let c = st.controls.get(id)?;
+            if c.committed.load(Ordering::Acquire) {
+                return None;
             }
+            c.cancel.store(true, Ordering::Release);
+            let rid = c.active_req_id.load(Ordering::Acquire);
             let cancelled = st.queue.cancel(id);
-            c.map(|(_, req)| (cancelled, req.load(Ordering::Acquire)))
+            Some((cancelled, rid))
         });
         if let Some((cancelled, req_id)) = ctrl {
             if req_id > 0 {
@@ -234,14 +265,19 @@ impl FileTransferWorker {
     pub fn snapshot(&self) -> (bool, Vec<FileTransferItem>) {
         self.shared
             .lock()
-            .map(|st| (st.queue.is_quit_locked(), st.queue.items().to_vec()))
+            .map(|st| {
+                (
+                    st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty(),
+                    st.queue.items().to_vec(),
+                )
+            })
             .unwrap_or((false, Vec::new()))
     }
 
     pub fn is_quit_locked(&self) -> bool {
         self.shared
             .lock()
-            .map(|st| st.queue.is_quit_locked())
+            .map(|st| st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty())
             .unwrap_or(false)
     }
 }
@@ -250,9 +286,12 @@ impl Drop for FileTransferWorker {
     fn drop(&mut self) {
         self.tx.take();
         if let Ok(st) = self.shared.lock() {
-            for (flag, req) in st.controls.values() {
-                flag.store(true, Ordering::Release);
-                let rid = req.load(Ordering::Acquire);
+            for ctrl in st.controls.values() {
+                if ctrl.committed.load(Ordering::Acquire) {
+                    continue;
+                }
+                ctrl.cancel.store(true, Ordering::Release);
+                let rid = ctrl.active_req_id.load(Ordering::Acquire);
                 if rid > 0 {
                     let _ = self.adb.cancel_request(rid);
                 }
@@ -267,8 +306,27 @@ impl Drop for FileTransferWorker {
 fn finish_job(shared: &Arc<Mutex<SharedState>>, id: &str, status: TransferStatus) {
     if let Ok(mut st) = shared.lock() {
         st.controls.remove(id);
+        st.in_flight_jobs.remove(id);
         st.queue.finish(id, status);
     }
+}
+
+struct AdbTarget<'a> {
+    adb: &'a AdbClient,
+    adb_path: &'a Path,
+    port: u16,
+    serial: &'a str,
+    active_req_id: &'a Arc<AtomicU64>,
+}
+
+fn run_tracked_adb_step(
+    target: &AdbTarget<'_>,
+    req_id: u64,
+    args: Vec<String>,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    target.active_req_id.store(req_id, Ordering::Release);
+    run_adb_step(target.adb, target.adb_path, target.port, target.serial, req_id, args, timeout)
 }
 
 fn run_adb_step(
@@ -332,6 +390,13 @@ fn execute_pull(
     }
     let res = (|| -> Result<(), String> {
         let base_req = active_req_id.load(Ordering::Acquire);
+        let target = AdbTarget {
+            adb,
+            adb_path: &spec.adb_path,
+            port: spec.port,
+            serial: &spec.serial,
+            active_req_id: &active_req_id,
+        };
         let src_q = shell_quote(&format!("./{}", spec.remote_name));
         let verify_script = format!(
             "[ ! -L {src_q} ] && {{ [ -f {src_q} ] || [ -d {src_q} ]; }} || {{ echo 'Item unavailable or symlink.' >&2; exit 1; }}\n\
@@ -344,15 +409,7 @@ fn execute_pull(
              fi"
         );
         let verify_args = contained_shell_args(&spec.folder, &verify_script)?;
-        let manifest = run_adb_step(
-            adb,
-            &spec.adb_path,
-            spec.port,
-            &spec.serial,
-            base_req,
-            verify_args,
-            Duration::from_secs(30),
-        )?;
+        let manifest = run_tracked_adb_step(&target, base_req, verify_args, Duration::from_secs(30))?;
         validate_download_manifest(&manifest, &spec.remote_name, spec.case_sensitive_dest)?;
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".to_string());
@@ -361,15 +418,7 @@ fn execute_pull(
         // Best-effort remote byte size query before pull.
         let stat_script = format!("stat -c %s {src_q} 2>/dev/null || echo 0");
         if let Ok(stat_args) = contained_shell_args(&spec.folder, &stat_script) {
-            if let Ok(out) = run_adb_step(
-                adb,
-                &spec.adb_path,
-                spec.port,
-                &spec.serial,
-                base_req + 1,
-                stat_args,
-                Duration::from_secs(10),
-            ) {
+            if let Ok(out) = run_tracked_adb_step(&target, base_req + 1, stat_args, Duration::from_secs(10)) {
                 if let Ok(bytes) = String::from_utf8_lossy(&out).trim().parse::<u64>() {
                     if bytes > 0 {
                         if let Ok(mut st) = shared.lock() {
@@ -389,11 +438,8 @@ fn execute_pull(
             return Err("cancelled".to_string());
         }
         let remote_full = format!("{}/{}", spec.folder.path(), spec.remote_name);
-        let pull_res = run_adb_step(
-            adb,
-            &spec.adb_path,
-            spec.port,
-            &spec.serial,
+        let pull_res = run_tracked_adb_step(
+            &target,
             base_req + 2,
             vec!["pull".to_string(), remote_full, stage.to_string_lossy().into_owned()],
             Duration::from_secs(3600),
@@ -440,6 +486,7 @@ fn execute_push(
     spec: PushJobSpec,
     cancel: Arc<AtomicBool>,
     active_req_id: Arc<AtomicU64>,
+    committed: Arc<AtomicBool>,
 ) {
     if cancel.load(Ordering::Acquire) {
         finish_job(shared, id, TransferStatus::Cancelled);
@@ -450,6 +497,13 @@ fn execute_push(
     }
     let stage = stage_dir_name(Uuid::parse_str(id).ok());
     let base_req = active_req_id.load(Ordering::Acquire);
+    let target = AdbTarget {
+        adb,
+        adb_path: &spec.adb_path,
+        port: spec.port,
+        serial: &spec.serial,
+        active_req_id: &active_req_id,
+    };
     let res = (|| -> Result<(), String> {
         let name = spec
             .local_path
@@ -461,16 +515,13 @@ fn execute_push(
             "[ ! -e {dest_q} ] && [ ! -L {dest_q} ] || {{ echo 'Item already exists on phone.' >&2; exit 1; }}"
         );
         let mk_args = contained_shell_args(&spec.folder, &format!("{check}\nrm -rf ./{stage} && mkdir ./{stage}"))?;
-        run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req, mk_args, Duration::from_secs(15))?;
+        run_tracked_adb_step(&target, base_req, mk_args, Duration::from_secs(15))?;
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".to_string());
         }
         let remote_stage_payload = format!("{}/{stage}/payload", spec.folder.path());
-        run_adb_step(
-            adb,
-            &spec.adb_path,
-            spec.port,
-            &spec.serial,
+        run_tracked_adb_step(
+            &target,
             base_req + 1,
             vec!["push".to_string(), spec.local_path.to_string_lossy().into_owned(), remote_stage_payload],
             Duration::from_secs(3600),
@@ -478,26 +529,28 @@ fn execute_push(
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".to_string());
         }
+        // Once commit (`mv -nT`) begins, mark committed so cancel() cannot hide a successful move.
+        committed.store(true, Ordering::Release);
         let commit_script = format!(
             "{check}\nmv -nT ./{stage}/payload {dest_q} && [ ! -e ./{stage}/payload ]"
         );
         let commit_args = contained_shell_args(&spec.folder, &commit_script)?;
-        run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 2, commit_args, Duration::from_secs(30))?;
+        run_tracked_adb_step(&target, base_req + 2, commit_args, Duration::from_secs(30))?;
         if let Ok(rm_args) = contained_shell_args(&spec.folder, &format!("rmdir ./{stage}")) {
-            let _ = run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 3, rm_args, Duration::from_secs(10));
+            let _ = run_tracked_adb_step(&target, base_req + 3, rm_args, Duration::from_secs(10));
         }
         Ok(())
     })();
 
     if res.is_err() {
         if let Ok(clean_args) = contained_shell_args(&spec.folder, &format!("rm -rf ./{stage}")) {
-            let _ = run_adb_step(adb, &spec.adb_path, spec.port, &spec.serial, base_req + 4, clean_args, Duration::from_secs(10));
+            let _ = run_tracked_adb_step(&target, base_req + 4, clean_args, Duration::from_secs(10));
         }
     }
 
     match res {
         Ok(()) => finish_job(shared, id, TransferStatus::Completed),
-        Err(reason) if cancel.load(Ordering::Acquire) || reason == "cancelled" => {
+        Err(reason) if !committed.load(Ordering::Acquire) && (cancel.load(Ordering::Acquire) || reason == "cancelled") => {
             finish_job(shared, id, TransferStatus::Cancelled);
         }
         Err(reason) => finish_job(shared, id, TransferStatus::Failed { reason }),
@@ -684,6 +737,62 @@ esac
                 local_path: local_link,
             })
             .is_err());
+
+        // 5. In-flight Pull cancellation kills the active ADB request promptly and releases quit-lock.
+        let slow_adb = root.join("slow-adb.sh");
+        std::fs::write(
+            &slow_adb,
+            format!(
+                r#"#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in -H|-P|-s) shift 2 ;; *) break ;; esac; done
+cmd="$1"; shift
+case "$cmd" in
+  shell)
+    [ "$1" = "-T" ] && shift
+    body=$(printf '%s' "$1" | sed "s|/sdcard|{sdcard}|g")
+    sh -c "$body"
+    ;;
+  pull)
+    sleep 10
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+                sdcard = sdcard.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&slow_adb).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&slow_adb, perms).unwrap();
+
+        let slow_id = worker
+            .enqueue_pull(PullJobSpec {
+                adb_path: slow_adb,
+                port: 5037,
+                serial: "FAKE".into(),
+                folder: PhoneFolder::downloads(),
+                remote_name: "hello.txt".into(),
+                dest_path: host.join("cancelled.txt"),
+                case_sensitive_dest: false,
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(worker.is_quit_locked());
+        assert!(worker.cancel(&slow_id));
+        let start_cancel = std::time::Instant::now();
+        let c_done = wait_terminal(&worker, &slow_id);
+        assert!(start_cancel.elapsed() < Duration::from_secs(3));
+        assert_eq!(c_done.status, TransferStatus::Cancelled);
+        // Poll briefly for worker teardown to release in_flight_jobs quit-lock.
+        for _ in 0..50 {
+            if !worker.is_quit_locked() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!worker.is_quit_locked());
+        assert!(!host.join("cancelled.txt").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

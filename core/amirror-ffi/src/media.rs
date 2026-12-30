@@ -220,7 +220,7 @@ pub(crate) fn record_runtime_uhid_failure(
 pub use crate::app_launch::amirror_parse_active_display;
 pub(crate) use crate::app_launch::{
     query_hardware_serial, query_scrcpy_virtual_display_ids, remove_remote_jar,
-    remove_reverse_tunnel, wait_new_scrcpy_virtual_display_id,
+    remove_reverse_tunnel,
 };
 
 
@@ -1006,44 +1006,17 @@ fn start_session_attempt(
     if still_active {
         emit_status(session_id, AMIRROR_STATUS_CONNECTED, 0, "connected");
         if let Some(pkg) = start_app_pkg {
-            std::thread::spawn(move || {
-                let target_display = match launch_prior_vds {
-                    Some(ref existing) => match wait_new_scrcpy_virtual_display_id(
-                        &launch_adb,
-                        &launch_adb_path,
-                        launch_port,
-                        &launch_serial,
-                        existing,
-                    ) {
-                        Some(id) => id,
-                        None => {
-                            emit_status(
-                                session_id,
-                                AMIRROR_STATUS_TEARDOWN_ERROR,
-                                ERR_IO,
-                                "start_app failed: could not resolve virtual display id",
-                            );
-                            return;
-                        }
-                    },
-                    None => launch_display_id,
-                };
-                if let Err(err) = crate::app_launch::launch_android_app(
-                    &launch_adb,
-                    &launch_adb_path,
-                    launch_port,
-                    &launch_serial,
-                    &pkg,
-                    target_display,
-                ) {
-                    emit_status(
-                        session_id,
-                        AMIRROR_STATUS_TEARDOWN_ERROR,
-                        ERR_IO,
-                        &format!("start_app failed: {err}"),
-                    );
-                }
-            });
+            crate::app_launch::spawn_start_app_task(
+                session_id,
+                token,
+                launch_adb,
+                launch_adb_path,
+                launch_port,
+                launch_serial,
+                pkg,
+                launch_display_id,
+                launch_prior_vds,
+            );
         }
     }
     OK

@@ -93,27 +93,33 @@ pub struct ReplyRecipient {
     pub token_issued_at_secs: u64,
 }
 
+fn has_forbidden_format_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 impl ReplyRecipient {
     pub fn has_valid_title(&self) -> bool {
         let trimmed = self.title.trim();
         if trimmed.is_empty() || self.title.chars().count() > 80 {
             return false;
         }
-        self.title.chars().all(|c| {
-            !c.is_control()
-                && c != '\u{2028}'
-                && c != '\u{2029}'
-                && c != '\u{200E}'
-                && c != '\u{200F}'
-        })
+        self.title.chars().all(|c| !has_forbidden_format_char(c))
     }
 
-    /// Denies future-dated tokens (`now_secs < token_issued_at_secs`) and tokens older than 120s.
+    /// Denies future-dated tokens (`now_secs < token_issued_at_secs`), format/bidi chars, and tokens older than 120s.
     pub fn can_reply(&self, replies_enabled: bool, text: &str, now_secs: u64) -> bool {
         let Some(age) = now_secs.checked_sub(self.token_issued_at_secs) else {
             return false;
         };
-        let non_blank = !text.trim().is_empty();
+        let non_blank = !text.trim().is_empty() && text.chars().all(|c| !has_forbidden_format_char(c));
         let len = if non_blank { text.len() as u64 } else { 0 };
         notify_reply_allowed(
             u64::from(replies_enabled),
@@ -174,5 +180,14 @@ mod tests {
         assert!(rec.can_reply(true, "hi", 2119));
         assert!(!rec.can_reply(true, "hi", 2120));
         assert!(!rec.can_reply(true, "   ", 2001));
+        assert!(!rec.can_reply(true, "hi\u{202E}spoof", 2001));
+        assert!(!rec.can_reply(true, "\u{200B}hidden", 2001));
+        let bad_title = ReplyRecipient {
+            app: "com.example.chat".into(),
+            title: "Alice\u{2066}rtl".into(),
+            token_issued_at_secs: 2000,
+        };
+        assert!(!bad_title.has_valid_title());
+        assert!(!bad_title.can_reply(true, "hi", 2001));
     }
 }

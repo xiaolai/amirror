@@ -311,12 +311,26 @@ pub fn clear_rt_audio_ring(session_id: u64) {
     }
     for slot in &RT_AUDIO_SLOTS {
         let gen = slot.generation.load(Ordering::Acquire);
-        if (gen & 1) == 0 && slot.session_id.load(Ordering::Acquire) == session_id {
+        if (gen & 1) != 0 || slot.session_id.load(Ordering::Acquire) != session_id {
+            continue;
+        }
+        if slot
+            .generation
+            .compare_exchange(gen, gen.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        if slot.session_id.load(Ordering::Acquire) == session_id {
+            while slot.active_writers.load(Ordering::Acquire) > 0 {
+                std::hint::spin_loop();
+            }
             if let Some(ring) = slot.storage.get() {
                 ring.clear();
             }
-            return;
         }
+        slot.generation.store(gen.wrapping_add(2), Ordering::Release);
+        return;
     }
 }
 
@@ -697,6 +711,38 @@ mod tests {
         assert_eq!(rt_audio_read_lockfree(sid_b, &mut out_b), 1);
         assert_eq!(out_b[0..2], [0.5, -0.5]);
 
+        release_rt_audio_slot(slot_b, sid_b);
+    }
+
+    #[test]
+    fn synchronized_same_slot_writer_release_reclaim_drains_cleanly() {
+        let sid_a = 880_351u64;
+        let sid_b = 880_352u64;
+        let (slot_a, _) = claim_rt_audio_slot(sid_a).expect("claim A");
+        let prod_a = rt_audio_producer_for_session(sid_a).expect("prod A");
+        let slot_ref = &RT_AUDIO_SLOTS[slot_a];
+
+        // Hold active_writers=1 to simulate an in-flight writer mid-copy during release.
+        let entered = Arc::new(Barrier::new(2));
+        let entered_c = Arc::clone(&entered);
+        slot_ref.active_writers.fetch_add(1, Ordering::AcqRel);
+        let rel_thread = std::thread::spawn(move || {
+            entered_c.wait();
+            release_rt_audio_slot(slot_a, sid_a);
+        });
+        entered.wait();
+        // Wait briefly until release enters odd generation and spins on active_writers.
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(slot_ref.generation.load(Ordering::Acquire) & 1, 1);
+        assert_eq!(prod_a.write_interleaved(&[0.7, -0.7]), 0);
+        slot_ref.active_writers.fetch_sub(1, Ordering::AcqRel);
+        rel_thread.join().expect("release drained");
+        assert_eq!(slot_ref.generation.load(Ordering::Acquire) & 1, 0);
+
+        let (slot_b, _) = claim_rt_audio_slot(sid_b).expect("claim B");
+        assert_eq!(prod_a.write_interleaved(&[0.9, -0.9]), 0);
+        let mut out = [0.0_f32; 4];
+        assert_eq!(rt_audio_read_lockfree(sid_b, &mut out), 0);
         release_rt_audio_slot(slot_b, sid_b);
     }
 

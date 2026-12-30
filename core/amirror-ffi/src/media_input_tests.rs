@@ -141,17 +141,51 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
     );
     assert!(sync.0.lock().unwrap().last_known_clipboard.is_none());
 
-    {
-        let mut g = sync.0.lock().unwrap();
-        g.timed_out_internal_snapshots = 1;
-        g.awaiting_internal_snapshot = 1;
-    }
-    assert!(!handle_incoming_clipboard(&sync, "reply-for-B"));
-    assert_eq!(
-        sync.0.lock().unwrap().pending_internal_reply.as_deref(),
-        Some("reply-for-B")
-    );
-    assert!(!handle_incoming_clipboard(&sync, "late-straggler"));
+    // Simulate privacy-blocked internal reply waking waiter immediately (never hangs until timeout).
+    let rt = tokio::runtime::Runtime::new().expect("rt-priv");
+    let _g = rt.enter();
+    let l_priv = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind-priv");
+    let addr_priv = l_priv.local_addr().unwrap();
+    let srv_priv = rt.spawn(async move {
+        let (_s, _) = l_priv.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let cli_priv = rt.block_on(tokio::net::TcpStream::connect(addr_priv)).unwrap();
+    let (w_priv, _r_priv) = split_control_stream(cli_priv);
+    let block_sync: ClipboardSync =
+        Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
+    let bs_reply = Arc::clone(&block_sync);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!handle_incoming_clipboard_with_meta(
+            &bs_reply, "secret", "dev1", &[], None, true
+        ));
+    });
+    let t0 = Instant::now();
+    assert!(fetch_or_reuse_batch_snapshot(&w_priv, &block_sync, Duration::from_secs(2)).is_none());
+    assert!(t0.elapsed() < Duration::from_millis(500), "privacy-blocked reply MUST wake waiter promptly");
+
+    // Lost reply A (real timeout) followed by active request B: B receives timely reply,
+    // and any delayed straggler arriving later while idle is swallowed.
+    let seq_sync: ClipboardSync =
+        Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
+    assert!(fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(40)).is_none());
+    assert_eq!(seq_sync.0.lock().unwrap().timed_out_internal_snapshots, 1);
+    let seq_reply = Arc::clone(&seq_sync);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!handle_incoming_clipboard(&seq_reply, "reply-for-B"));
+    });
+    let (got_b, _, _, _) =
+        fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(250))
+            .expect("B MUST succeed even after A timed out");
+    assert_eq!(got_b, "reply-for-B");
+    assert!(!handle_incoming_clipboard(&seq_sync, "late-straggler"));
+    rt.block_on(w_priv.shutdown());
+    srv_priv.abort();
+
+    // Unsolicited clip while sync_mode == Off MUST NOT be forwarded to Mac pasteboard.
+    assert!(!handle_incoming_clipboard(&sync, "unsolicited-when-off"));
 
     let live: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));

@@ -115,7 +115,14 @@ def ensure_real_bin(explicit: Path | None, auto_build: bool, receipt: dict) -> P
                 )
                 if proc.returncode != 0:
                     raise RuntimeError(f"cargo build amirror-p3-replay failed:\n{proc.stderr}")
-            for c in DEFAULT_BIN_CANDIDATES:
+            cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+            candidates: tuple[Path, ...]
+            if cargo_target:
+                ct = Path(cargo_target).resolve()
+                candidates = (ct / "release" / "amirror-p3-replay", ct / "debug" / "amirror-p3-replay")
+            else:
+                candidates = DEFAULT_BIN_CANDIDATES
+            for c in candidates:
                 if c.is_file():
                     cand = c.resolve()
                     break
@@ -195,11 +202,17 @@ def run_mutants(vec_doc: dict, mutant_build_cmd: str) -> tuple[bool, dict]:
                     results.append({"id": m["id"], "status": "BUILD_FAILED"})
                     continue
                 ok, rep = replay_vectors(mut_bin, vec_doc)
-                if ok:
+                if "error" in rep:
+                    build_failures.append({"id": m["id"], "error": f"replay error (not a valid mutant kill): {rep['error']}"})
+                    results.append({"id": m["id"], "status": "ERROR"})
+                elif ok:
                     surviving.append(m["id"])
                     results.append({"id": m["id"], "status": "SURVIVED"})
+                elif rep.get("divergences", 0) > 0:
+                    results.append({"id": m["id"], "status": "KILLED", "divergences": rep["divergences"]})
                 else:
-                    results.append({"id": m["id"], "status": "KILLED", "divergences": rep.get("divergences", -1)})
+                    build_failures.append({"id": m["id"], "error": "replay returned failure with 0 divergences"})
+                    results.append({"id": m["id"], "status": "ERROR"})
             finally:
                 target_file.write_text(orig, encoding="utf-8")
 

@@ -15,10 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch};
 
 const MAX_EVENTS_BUFFERED: usize = 64;
-const MAX_CANDIDATES: usize = 4;
+/// Allow `AMV\x01` (9 B) and `AMC\x01` (5 B) framing overhead above the 8 MiB media cap.
+const MAX_WIRE_FRAME_BYTES: u64 = CAST_MAX_MEDIA_BYTES + 9;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -102,7 +103,7 @@ impl SessionShared {
 struct ManagedCastSession {
     _identity: Arc<CastTlsIdentity>,
     cancel: Arc<AtomicBool>,
-    stop_notify: Arc<Notify>,
+    stop_tx: watch::Sender<bool>,
     shared: Arc<Mutex<SessionShared>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -189,7 +190,7 @@ impl CastSessionRegistry {
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ttl = Duration::from_secs(ttl_secs.unwrap_or(DEFAULT_PAIRING_TTL_SECS).clamp(5, 600));
         let cancel = Arc::new(AtomicBool::new(false));
-        let stop_notify = Arc::new(Notify::new());
+        let (stop_tx, stop_rx) = watch::channel(false);
         let shared = Arc::new(Mutex::new(SessionShared {
             listening: true,
             connected: false,
@@ -214,11 +215,10 @@ impl CastSessionRegistry {
 
         let acceptor = identity.tls_acceptor();
         let cancel_t = Arc::clone(&cancel);
-        let notify_t = Arc::clone(&stop_notify);
         let shared_t = Arc::clone(&shared);
         let task = self.runtime.spawn(async move {
             run_cast_accept_loop(
-                listener, acceptor, token, ttl, bind_ip, cancel_t, notify_t, shared_t,
+                listener, acceptor, token, ttl, bind_ip, cancel_t, stop_rx, shared_t,
             )
             .await;
         });
@@ -232,7 +232,7 @@ impl CastSessionRegistry {
                 ManagedCastSession {
                     _identity: identity,
                     cancel,
-                    stop_notify,
+                    stop_tx,
                     shared,
                     task: Some(task),
                 },
@@ -305,7 +305,7 @@ impl CastSessionRegistry {
             return Ok(false);
         };
         sess.cancel.store(true, Ordering::Release);
-        sess.stop_notify.notify_waiters();
+        let _ = sess.stop_tx.send(true);
         if let Ok(mut g) = sess.shared.lock() {
             g.listening = false;
             g.connected = false;
@@ -415,6 +415,13 @@ fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
     }
 }
 
+async fn wait_for_stop(stop_rx: &mut watch::Receiver<bool>) {
+    if *stop_rx.borrow() {
+        return;
+    }
+    let _ = stop_rx.changed().await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_cast_accept_loop(
     listener: TcpListener,
@@ -423,14 +430,13 @@ async fn run_cast_accept_loop(
     ttl: Duration,
     bind_ip: Ipv4Addr,
     cancel: Arc<AtomicBool>,
-    stop_notify: Arc<Notify>,
+    mut stop_rx: watch::Receiver<bool>,
     shared: Arc<Mutex<SessionShared>>,
 ) {
     let deadline = Instant::now() + ttl;
     let mut accepted = None;
-    let mut attempts = 0usize;
 
-    while !cancel.load(Ordering::Acquire) {
+    while !cancel.load(Ordering::Acquire) && !*stop_rx.borrow() {
         let now = Instant::now();
         if now >= deadline {
             token.fill(0);
@@ -439,7 +445,7 @@ async fn run_cast_accept_loop(
         }
         let remain = deadline - now;
         tokio::select! {
-            _ = stop_notify.notified() => {
+            _ = wait_for_stop(&mut stop_rx) => {
                 token.fill(0);
                 finish_shared(&shared, "stopped_by_host");
                 return;
@@ -455,10 +461,6 @@ async fn run_cast_accept_loop(
                     finish_shared(&shared, "accept_failed");
                     return;
                 };
-                if attempts >= MAX_CANDIDATES {
-                    drop(tcp);
-                    continue;
-                }
                 if bind_ip != Ipv4Addr::LOCALHOST {
                     let allowed_peer = match peer.ip() {
                         std::net::IpAddr::V4(v4) => is_private_pairing_ipv4(v4),
@@ -469,23 +471,65 @@ async fn run_cast_accept_loop(
                         continue;
                     }
                 }
-                attempts += 1;
                 let _ = tcp.set_nodelay(true);
-                let Ok(Ok(mut tls_stream)) =
-                    tokio::time::timeout(Duration::from_secs(8), acceptor.accept(tcp)).await
-                else {
+                let hs_budget = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(8));
+                if hs_budget.is_zero() {
+                    drop(tcp);
                     continue;
+                }
+                let mut tls_stream = tokio::select! {
+                    _ = wait_for_stop(&mut stop_rx) => {
+                        token.fill(0);
+                        finish_shared(&shared, "stopped_by_host");
+                        return;
+                    }
+                    hs = tokio::time::timeout(hs_budget, acceptor.accept(tcp)) => match hs {
+                        Ok(Ok(s)) => s,
+                        _ => {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                            continue;
+                        }
+                    }
                 };
+                let tok_budget = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(8));
+                if tok_budget.is_zero() {
+                    let _ = tls_stream.shutdown().await;
+                    token.fill(0);
+                    finish_shared(&shared, "pairing_expired");
+                    return;
+                }
                 let mut recv_tok = [0u8; 32];
-                let Ok(Ok(_)) =
-                    tokio::time::timeout(Duration::from_secs(8), tls_stream.read_exact(&mut recv_tok)).await
-                else {
+                let got_tok = tokio::select! {
+                    _ = wait_for_stop(&mut stop_rx) => {
+                        let _ = tls_stream.shutdown().await;
+                        token.fill(0);
+                        finish_shared(&shared, "stopped_by_host");
+                        return;
+                    }
+                    r = tokio::time::timeout(tok_budget, tls_stream.read_exact(&mut recv_tok)) => matches!(r, Ok(Ok(_))),
+                };
+                if !got_tok {
                     let _ = tls_stream.shutdown().await;
                     continue;
-                };
+                }
+                // Re-check pairing deadline and cancellation strictly before accepting token.
+                if cancel.load(Ordering::Acquire) || *stop_rx.borrow() {
+                    let _ = tls_stream.shutdown().await;
+                    token.fill(0);
+                    finish_shared(&shared, "stopped_by_host");
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    let _ = tls_stream.write_all(&[0u8]).await;
+                    let _ = tls_stream.shutdown().await;
+                    token.fill(0);
+                    finish_shared(&shared, "pairing_expired");
+                    return;
+                }
                 if !verify_token_constant_time(&recv_tok, &token) {
                     let _ = tls_stream.write_all(&[0u8]).await;
                     let _ = tls_stream.shutdown().await;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
                     continue;
                 }
                 if tls_stream.write_all(&[1u8]).await.is_err()
@@ -533,7 +577,7 @@ async fn run_cast_accept_loop(
     let reason;
     loop {
         tokio::select! {
-            _ = stop_notify.notified() => {
+            _ = wait_for_stop(&mut stop_rx) => {
                 reason = "stopped_by_host";
                 break;
             }
@@ -546,16 +590,25 @@ async fn run_cast_accept_loop(
             }
         }
         let len = u32::from_be_bytes(hdr) as usize;
-        if len == 0 || len as u64 > CAST_MAX_MEDIA_BYTES {
+        if len == 0 || len as u64 > MAX_WIRE_FRAME_BYTES {
             reason = "invalid_frame_length";
             break;
         }
         let mut body = vec![0u8; len];
-        if reader.read_exact(&mut body).await.is_err() {
-            reason = "disconnected";
-            break;
+        let body_ok = tokio::select! {
+            _ = wait_for_stop(&mut stop_rx) => {
+                reason = "stopped_by_host";
+                break;
+            }
+            res = tokio::time::timeout(Duration::from_secs(25), reader.read_exact(&mut body)) => res,
+        };
+        match body_ok {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => { reason = "disconnected"; break; }
+            Err(_) => { reason = "screen_timeout"; break; }
         }
-        if let Ok(status) = CastStatusPacket::decode(&body) {
+        let prior_locked = shared.lock().map(|g| g.screen_locked).unwrap_or(false);
+        if let Ok(status) = CastStatusPacket::decode_with_prior(&body, prior_locked) {
             if let Ok(mut g) = shared.lock() {
                 g.controls_active = status.controls_active;
                 g.screen_locked = status.screen_locked;
@@ -775,5 +828,77 @@ mod tests {
 
         assert!(reg.stop_listener(snap.session_id).unwrap());
         assert!(reg.listener_status(snap.session_id, false).is_err());
+    }
+
+    #[test]
+    fn expired_pairing_deadline_rejects_late_token() {
+        let reg = CastSessionRegistry::new().expect("registry");
+        let advertise_ip = Ipv4Addr::new(192, 168, 1, 42);
+        // Directly spawn with 150ms TTL via internal helper to verify token expiry check.
+        let identity = Arc::new(CastTlsIdentity::generate(advertise_ip).unwrap());
+        let token = random_token_32().unwrap();
+        let listener = reg
+            .runtime
+            .block_on(TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Mutex::new(SessionShared {
+            listening: true,
+            connected: false,
+            stopped: false,
+            port,
+            advertise_ip: advertise_ip.to_string(),
+            pin_hex: identity.fingerprint_hex.clone(),
+            pairing_url: String::new(),
+            is_jpeg_mode: false,
+            controls_active: false,
+            screen_locked: false,
+            frame_count: 0,
+            status: None,
+            stop_reason: None,
+            events: VecDeque::new(),
+            outbound_tx: None,
+        }));
+        let task = reg.runtime.spawn(run_cast_accept_loop(
+            listener,
+            identity.tls_acceptor(),
+            token,
+            Duration::from_millis(200),
+            Ipv4Addr::LOCALHOST,
+            Arc::clone(&cancel),
+            stop_rx,
+            Arc::clone(&shared),
+        ));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            #[allow(deprecated)]
+            let client_cfg = rustls::ClientConfig::builder_with_protocol_versions(&[
+                &rustls::version::TLS13,
+                &rustls::version::TLS12,
+            ])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinVerifier {
+                expected_pin_hex: identity.fingerprint_hex.clone(),
+            }))
+            .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+            let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            let mut tls = connector
+                .connect(ServerName::try_from(advertise_ip.to_string()).unwrap(), tcp)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(260)).await;
+            let _ = tls.write_all(&token).await;
+            let mut ack = [9u8; 1];
+            let got = tls.read(&mut ack).await.unwrap_or(0);
+            assert!(got == 0 || ack[0] != 1, "expired token MUST be rejected");
+        });
+        let _ = reg.runtime.block_on(task);
+        let _ = stop_tx.send(true);
+        assert_eq!(shared.lock().unwrap().stop_reason.as_deref(), Some("pairing_expired"));
     }
 }

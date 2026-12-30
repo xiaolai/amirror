@@ -29,9 +29,34 @@ fn handoffs() -> &'static Mutex<BTreeMap<String, HandoffCoordinator>> {
     MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-pub(crate) fn dispatch_cast_op(op: &str, raw: &Value) -> Option<Result<Value, i32>> {
+fn handle_listeners() -> &'static Mutex<BTreeMap<u64, Vec<u64>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<u64, Vec<u64>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn stop_cast_listeners_for_handle(kernel_session_id: u64) {
+    let ids = handle_listeners()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&kernel_session_id))
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(reg) = cast_registry() {
+        for id in ids {
+            let _ = reg.stop_listener(id);
+        }
+    }
+}
+
+pub(crate) fn dispatch_cast_op(
+    kernel_session_id: u64,
+    op: &str,
+    raw: &Value,
+) -> Option<Result<Value, i32>> {
     let res = match op {
-        "cast_start_listener" => handle_start_listener(raw),
+        "cast_start_listener" => handle_start_listener(kernel_session_id, raw),
         "cast_stop_listener" => handle_stop_listener(raw),
         "cast_listener_status" => handle_listener_status(raw),
         "cast_send_gesture" => handle_send_gesture(raw),
@@ -48,7 +73,7 @@ pub(crate) fn dispatch_cast_op(op: &str, raw: &Value) -> Option<Result<Value, i3
     Some(res)
 }
 
-fn handle_start_listener(raw: &Value) -> Result<Value, i32> {
+fn handle_start_listener(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let ip_str = raw
         .get("advertise_ip")
         .or_else(|| raw.get("host"))
@@ -62,7 +87,12 @@ fn handle_start_listener(raw: &Value) -> Result<Value, i32> {
     let ttl_secs = raw.get("ttl_secs").and_then(Value::as_u64);
     let reg = cast_registry()?;
     match reg.start_listener(advertise_ip, port, ttl_secs) {
-        Ok(snap) => Ok(json!({ "ok": true, "session": snap })),
+        Ok(snap) => {
+            if let Ok(mut m) = handle_listeners().lock() {
+                m.entry(kernel_session_id).or_default().push(snap.session_id);
+            }
+            Ok(json!({ "ok": true, "session": snap }))
+        }
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }

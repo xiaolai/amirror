@@ -237,6 +237,59 @@ pub(crate) fn wait_new_scrcpy_virtual_display_id(
     }
 }
 
+/// Spawns a liveness-guarded background launcher resolving any newly created `scrcpy` virtual
+/// display ID (failing closed instead of falling back to display 0) before invoking `am start`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_start_app_task(
+    session_id: u64,
+    token: u64,
+    adb: std::sync::Arc<AdbClient>,
+    adb_path: std::path::PathBuf,
+    port: u16,
+    serial: String,
+    pkg: String,
+    display_id: u32,
+    prior_vds: Option<BTreeSet<u32>>,
+) {
+    std::thread::spawn(move || {
+        if !crate::media::is_token_live(session_id, token) {
+            return;
+        }
+        let target_display = match prior_vds {
+            Some(ref existing) => {
+                match wait_new_scrcpy_virtual_display_id(&adb, &adb_path, port, &serial, existing) {
+                    Some(id) => id,
+                    None => {
+                        if crate::media::is_token_live(session_id, token) {
+                            crate::media_callbacks::emit_status(
+                                session_id,
+                                crate::media::AMIRROR_STATUS_TEARDOWN_ERROR,
+                                crate::media::ERR_IO,
+                                "start_app failed: could not resolve virtual display id",
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+            None => display_id,
+        };
+        if !crate::media::is_token_live(session_id, token) {
+            return;
+        }
+        if let Err(err) = launch_android_app(&adb, &adb_path, port, &serial, &pkg, target_display) {
+            if crate::media::is_token_live(session_id, token) {
+                crate::media_callbacks::emit_status(
+                    session_id,
+                    crate::media::AMIRROR_STATUS_TEARDOWN_ERROR,
+                    crate::media::ERR_IO,
+                    &format!("start_app failed: {err}"),
+                );
+            }
+        }
+    });
+}
+
 pub(crate) fn remove_remote_jar(
     adb: &AdbClient,
     adb_path: &Path,

@@ -66,7 +66,7 @@ pub(crate) fn dispatch_phase3_op(
     op: &str,
     raw: &Value,
 ) -> Option<Result<Value, i32>> {
-    if let Some(res) = crate::phase3_cast_ops::dispatch_cast_op(op, raw) {
+    if let Some(res) = crate::phase3_cast_ops::dispatch_cast_op(h.session_id, op, raw) {
         return Some(res);
     }
     let res = match op {
@@ -480,6 +480,7 @@ mod tests {
     #[test]
     fn cast_loopback_rejected_and_trust_seed_forget_roundtrip() {
         let bad = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_start_listener",
             &json!({ "advertise_ip": "127.0.0.1" }),
         )
@@ -488,6 +489,7 @@ mod tests {
         assert_eq!(bad["ok"], false);
 
         let seeded = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_trust_seed",
             &json!({ "bindings": [[" dev-p3 ", "SER-P3"]] }),
         )
@@ -495,6 +497,7 @@ mod tests {
         .unwrap();
         assert_eq!(seeded["ok"], true);
         let hijack = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_trust_validate",
             &json!({ "device_id": "other-dev", "expected_target": "SER-P3" }),
         )
@@ -502,6 +505,7 @@ mod tests {
         .unwrap();
         assert_eq!(hijack["ok"], false);
         let forgot = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_trust_forget",
             &json!({ "device_id": "  dev-p3 " }),
         )
@@ -509,6 +513,7 @@ mod tests {
         .unwrap();
         assert_eq!(forgot["removed"], true);
         let now_ok = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_trust_validate",
             &json!({ "device_id": "other-dev", "expected_target": "SER-P3" }),
         )
@@ -517,14 +522,17 @@ mod tests {
         assert_eq!(now_ok["ok"], true);
 
         let _ = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_handoff_step",
             &json!({ "session_key": "t1", "adb_ready": false, "helper_live": true, "event": "helper_connected" }),
         );
         let _ = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_handoff_step",
             &json!({ "session_key": "t1", "adb_ready": false, "helper_live": true, "event": "adb_begin_probe" }),
         );
         let stay = crate::phase3_cast_ops::dispatch_cast_op(
+            1,
             "cast_handoff_step",
             &json!({ "session_key": "t1", "adb_ready": false, "helper_live": true, "event": "adb_first_frame" }),
         )

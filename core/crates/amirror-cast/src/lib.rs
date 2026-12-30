@@ -233,6 +233,12 @@ impl CastStatusPacket {
     }
 
     pub fn decode(packet: &[u8]) -> Result<Self, String> {
+        Self::decode_with_prior(packet, false)
+    }
+
+    /// Decodes an `AMS\x01` packet, preserving `prior_screen_locked` when a partial
+    /// status update omits the `"screenLocked"` field.
+    pub fn decode_with_prior(packet: &[u8], prior_screen_locked: bool) -> Result<Self, String> {
         if packet.len() < MAGIC_AMS.len() || packet[..4] != MAGIC_AMS {
             return Err("invalid AMS magic".to_string());
         }
@@ -240,7 +246,13 @@ impl CastStatusPacket {
         if cast_frame_classify(CAST_MAGIC_AMS, body.len() as u64) == 0 {
             return Err("AMS status packet size out of range".to_string());
         }
-        serde_json::from_slice(body).map_err(|e| e.to_string())
+        let val: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+        let has_locked = val.get("screenLocked").is_some();
+        let mut parsed: Self = serde_json::from_value(val).map_err(|e| e.to_string())?;
+        if !has_locked {
+            parsed.screen_locked = prior_screen_locked;
+        }
+        Ok(parsed)
     }
 }
 
@@ -427,9 +439,12 @@ impl CastGesture {
 
 pub fn is_valid_jpeg_frame(bytes: &[u8]) -> bool {
     cast_frame_classify(CAST_MAGIC_JPEG_CTRL, bytes.len() as u64) == CAST_MAGIC_JPEG_CTRL
-        && bytes.len() >= 4
+        && bytes.len() >= 12
         && bytes[0] == 0xFF
         && bytes[1] == 0xD8
+        && bytes[2] == 0xFF
+        && bytes[bytes.len() - 2] == 0xFF
+        && bytes[bytes.len() - 1] == 0xD9
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

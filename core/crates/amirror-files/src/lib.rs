@@ -35,13 +35,20 @@ impl PhoneFolder {
     }
 
     pub fn from_relative(rel: &str) -> Result<Self, String> {
-        let trimmed = rel.trim().trim_matches('/');
+        let stripped = if rel == SDCARD_ROOT {
+            ""
+        } else if let Some(rest) = rel.strip_prefix("/sdcard/") {
+            rest
+        } else {
+            rel
+        };
+        let trimmed = stripped.trim_matches('/');
         if trimmed.is_empty() {
             return Ok(Self::root());
         }
         let mut components = Vec::new();
         for seg in trimmed.split('/') {
-            if !valid_name(seg) {
+            if seg != seg.trim() || !valid_name(seg) {
                 return Err(format!("invalid folder component: {seg}"));
             }
             components.push(seg.to_string());
@@ -190,8 +197,10 @@ pub fn validate_download_manifest(data: &[u8], name: &str, case_sensitive: bool)
         if !rel.split('/').all(valid_name) {
             return Err("invalid path segment in download manifest".to_string());
         }
+        // Normalize Unicode NFC even on case-sensitive volumes (APFS/macOS) so composed
+        // and decomposed forms of the same name are always caught as collisions.
         let key = if case_sensitive {
-            rel.to_string()
+            rel.nfc().collect::<String>()
         } else {
             canonical_filename_key(rel)
         };
@@ -394,6 +403,22 @@ mod tests {
         let existing = vec!["Caf\u{00e9}.jpg".to_string()]; // composed é
         assert!(has_case_collision(&existing, "CAFE\u{0301}.JPG")); // decomposed E + combining acute
         assert!(!has_case_collision(&existing, "other.jpg"));
+
+        // Round-trip `/sdcard/...` paths from files_list and reject boundary whitespace.
+        assert_eq!(PhoneFolder::from_relative("/sdcard/DCIM/Camera").unwrap().path(), "/sdcard/DCIM/Camera");
+        assert_eq!(PhoneFolder::from_relative("/sdcard").unwrap().path(), "/sdcard");
+        assert!(PhoneFolder::from_relative(" Download").is_err());
+        assert!(PhoneFolder::from_relative("Download ").is_err());
+        assert!(PhoneFolder::from_relative("DCIM/ Camera").is_err());
+
+        // Manifest-level NFC collision check even when case_sensitive == true!
+        let mut manifest = Vec::new();
+        manifest.push(0u8);
+        manifest.extend_from_slice("./Photos/Caf\u{00e9}.jpg".as_bytes());
+        manifest.push(0u8);
+        manifest.extend_from_slice("./Photos/Cafe\u{0301}.jpg".as_bytes());
+        manifest.push(0u8);
+        assert!(validate_download_manifest(&manifest, "Photos", true).is_err());
     }
 
     #[test]
