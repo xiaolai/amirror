@@ -208,6 +208,13 @@ public enum MirrorWindowZoom {
 
         switch action {
         case .zoomIn:
+            if currentContent.width >= maxContent.width - boundaryTolerancePoints
+                && currentContent.height >= maxContent.height - boundaryTolerancePoints {
+                // Already at Fit ceiling — never shrink on Zoom In.
+                requested = maxContent.width / nativePoints.width
+                content = currentContent
+                break
+            }
             var chosenFactor = zoomIn(from: currentFactor)
             var chosenContent = contentForFactor(chosenFactor, bumpMinimum: true)
             for step in steps where step > currentFactor + 0.005 {

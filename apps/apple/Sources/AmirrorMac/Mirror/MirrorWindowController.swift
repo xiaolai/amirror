@@ -41,7 +41,8 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
 }
 
 /// Pure AppKit mirror window controller (`NSToolbar` `.unifiedCompact`, `titleVisibility = .hidden`,
-/// native traffic lights intact). Avoids SwiftUI toolbar KVO crashes on macOS 27.
+/// native traffic lights intact). Owns a unique monotonic `mirrorSessionId` and retains its
+/// `MirrorCallbackRelay` until Rust confirms both callbacks are unregistered and drained.
 @MainActor
 public final class MirrorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     private static let toolbarIdentifier = NSToolbar.Identifier("local.adbmirror.mirror.toolbar")
@@ -53,11 +54,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private static let itemPin = NSToolbarItem.Identifier("mirror.pin")
 
     private let client: AmirrorCoreClient
+    public let mirrorSessionId: UInt64
     private let videoView: MetalVideoView
     private let statusLabel: NSTextField
     private let decoder: VideoDecoder
     private let audio: AudioOutputEngine
     private let relay = MirrorCallbackRelay()
+    private var retainedRelay: Unmanaged<MirrorCallbackRelay>?
     private var nativeSize = CGSize(width: 1080, height: 2400)
     private var screenOff = false
     private var pinned = false
@@ -65,13 +68,18 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var hidState = HidKeyboardState()
     private var heldMacKeys = Set<UInt16>()
     private var sessionActive = false
+    private var sessionReleased = false
     private var audioWanted = false
 
-    public var onClose: (() -> Void)?
+    public var onClose: ((UInt64) -> Void)?
     public var onStatusMessage: ((String) -> Void)?
 
-    public init(title: String, client: AmirrorCoreClient) {
+    public init(title: String, client: AmirrorCoreClient, mirrorSessionId: UInt64? = nil) {
         self.client = client
+        let allocated = mirrorSessionId ?? client.allocMirrorSession()
+        let sid = allocated != 0 ? allocated : client.sessionId
+        self.mirrorSessionId = sid
+
         let initialRect = NSRect(
             x: 0,
             y: 0,
@@ -110,9 +118,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
         self.videoView = mv
         self.statusLabel = label
-        self.audio = AudioOutputEngine(client: client)
-        self.decoder = VideoDecoder { [weak mv, weak label, client] decoded in
-            client.notifyFrameDecoded()
+        self.audio = AudioOutputEngine(client: client, sessionId: sid)
+        self.decoder = VideoDecoder { [weak mv, weak label, client, sid] decoded in
+            client.notifyFrameDecoded(sessionId: sid)
             Task { @MainActor in
                 label?.isHidden = true
                 mv?.present(frame: decoded)
@@ -136,7 +144,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         fatalError("init(coder:) not supported")
     }
 
+    private func isSdkMode() -> Bool {
+        client.sessionKeyboardMode(sessionId: mirrorSessionId) != 0
+    }
+
     private func wireVideoCallbacks() {
+        videoView.isSdkKeyboardMode = { [weak self] in
+            self?.isSdkMode() ?? false
+        }
         videoView.onPointerEvent = { [weak self] event in
             self?.forwardPointer(event)
         }
@@ -155,6 +170,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func startMirrorSession(configJSON: Data, audioEnabled: Bool) {
+        guard !sessionReleased else { return }
         audioWanted = audioEnabled
         showOverlay("Connecting…")
         relay.configure(
@@ -171,21 +187,47 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 }
             }
         )
-        let rawRelay = Unmanaged.passUnretained(relay).toOpaque()
-        _ = client.setVideoCallback(Self.cVideoCallback, userData: rawRelay)
-        _ = client.setStatusCallback(Self.cStatusCallback, userData: rawRelay)
+        if retainedRelay == nil {
+            retainedRelay = Unmanaged.passRetained(relay)
+        }
+        let rawRelay = retainedRelay?.toOpaque()
+        _ = client.setVideoCallback(sessionId: mirrorSessionId, Self.cVideoCallback, userData: rawRelay)
+        _ = client.setStatusCallback(sessionId: mirrorSessionId, Self.cStatusCallback, userData: rawRelay)
         sessionActive = true
 
         let core = client
+        let sid = mirrorSessionId
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let rc = core.startSession(configJSON: configJSON)
+            let rc = core.startSession(sessionId: sid, configJSON: configJSON)
             if rc != 0 {
                 Task { @MainActor in
-                    self?.showOverlay("Connection failed (err \(rc))")
-                    self?.onStatusMessage?("Mirror start failed (err \(rc))")
+                    guard let self, self.sessionActive else { return }
+                    self.showOverlay("Connection failed (err \(rc))")
+                    self.onStatusMessage?("Mirror start failed (err \(rc))")
                 }
             }
         }
+    }
+
+    public func stopAndDrain() {
+        releaseAllHeldKeys()
+        if sessionActive || retainedRelay != nil {
+            sessionActive = false
+            relay.clear()
+            _ = client.stopSession(sessionId: mirrorSessionId)
+            // Unregister drains all in-flight Rust callbacks before releasing retainedRelay!
+            _ = client.setVideoCallback(sessionId: mirrorSessionId, nil, userData: nil)
+            _ = client.setStatusCallback(sessionId: mirrorSessionId, nil, userData: nil)
+            retainedRelay?.release()
+            retainedRelay = nil
+        }
+        if !sessionReleased && mirrorSessionId != client.sessionId {
+            sessionReleased = true
+            _ = client.releaseMirrorSession(mirrorSessionId)
+        }
+        audio.stop()
+        videoView.flushTextureCache()
+        decoder.reset()
     }
 
     private func handleSessionStatus(event: UInt32, code: Int32, message: String) {
@@ -312,9 +354,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         window?.level = pinned ? .floating : .normal
     }
 
+    @discardableResult
+    public func setScreenPower(on: Bool) -> Int32 {
+        let rc = client.setScreenPower(sessionId: mirrorSessionId, on: on)
+        if rc == 0 {
+            screenOff = !on
+        }
+        return rc
+    }
+
     public func toggleScreenOff() {
-        screenOff.toggle()
-        _ = client.setScreenPower(on: !screenOff)
+        _ = setScreenPower(on: screenOff)
     }
 
     public func injectText(_ text: String) {
@@ -322,7 +372,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let data = Data(text.utf8)
         let rc = data.withUnsafeBytes { raw -> Int32 in
             var ev = amirror_input_event_t(
-                session_id: client.sessionId,
+                session_id: mirrorSessionId,
                 kind: AMIRROR_INPUT_TEXT_COMMIT.rawValue,
                 action: 0,
                 arg0: 0,
@@ -332,16 +382,16 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 data: raw.bindMemory(to: UInt8.self).baseAddress,
                 len: raw.count
             )
-            return client.sendInput(&ev)
+            return client.sendInput(sessionId: mirrorSessionId, &ev)
         }
         if rc != 0 {
-            _ = client.injectText(text)
+            _ = client.injectText(sessionId: mirrorSessionId, text)
         }
     }
 
     public func sendDisplayAction(_ action: UInt32) {
         var ev = amirror_input_event_t(
-            session_id: client.sessionId,
+            session_id: mirrorSessionId,
             kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
             action: action,
             arg0: 0,
@@ -351,11 +401,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             data: nil,
             len: 0
         )
-        _ = client.sendInput(&ev)
+        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
     }
 
     public func releaseAllHeldKeys() {
-        if client.sessionKeyboardMode() == 0 {
+        if client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0 {
             hidState.clear()
             sendUhidReport(hidState.toReportBytes())
         } else {
@@ -371,8 +421,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private func handleFlagsChanged(_ event: NSEvent) {
         cmdHeld = event.modifierFlags.contains(.command)
-        let useUhid = client.sessionKeyboardMode() == 0
-        // CapsLock on macOS fires only via flagsChanged -> emit toggle down+up.
+        let useUhid = client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0
         if event.keyCode == KeyMap.capsLockMacKeyCode {
             if useUhid {
                 var down = hidState
@@ -392,7 +441,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func forwardKey(_ event: NSEvent, isDown: Bool) {
-        let useUhid = client.sessionKeyboardMode() == 0
+        let useUhid = client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0
         let mods = event.modifierFlags
         let cmdIsDown = mods.contains(.command) || cmdHeld
 
@@ -400,7 +449,6 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             hidState.modifiers = KeyMap.hidModifierMask(from: mods, mapCommandToControl: true)
             if isDown {
                 if cmdIsDown {
-                    // Cmd+key emits immediate synthetic key-up to prevent stuck keys.
                     hidState.press(usage)
                     sendUhidReport(hidState.toReportBytes())
                     hidState.release(usage)
@@ -418,7 +466,6 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
 
-        // SDK INJECT_KEYCODE fallback using mapped Android AKEYCODE (never raw Darwin keyCode!).
         guard let akey = KeyMap.androidKeyCode(forMacKeyCode: event.keyCode) else { return }
         let meta = KeyMap.androidMetaState(from: mods, mapCommandToControl: true)
         if isDown {
@@ -438,17 +485,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func sendUhidReport(_ bytes: [UInt8]) {
         bytes.withUnsafeBufferPointer { ptr in
             var ev = amirror_input_event_t(
-                session_id: client.sessionId,
+                session_id: mirrorSessionId,
                 kind: AMIRROR_INPUT_UHID.rawValue,
                 action: 0,
-                arg0: 1, // DEFAULT_UHID_KEYBOARD_ID
+                arg0: 1,
                 arg1: 0,
                 x: 0,
                 y: 0,
                 data: ptr.baseAddress,
                 len: ptr.count
             )
-            _ = client.sendInput(&ev)
+            _ = client.sendInput(sessionId: mirrorSessionId, &ev)
         }
     }
 
@@ -459,18 +506,27 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let nx = Double(max(0, min(1, pt.x / w)))
         let ny = Double(max(0, min(1, 1 - (pt.y / h))))
         if event.type == .scrollWheel {
-            var ev = amirror_input_event_t(
-                session_id: client.sessionId,
-                kind: AMIRROR_INPUT_SCROLL.rawValue,
-                action: 0,
-                arg0: Int32(nativeSize.width),
-                arg1: Int32(nativeSize.height),
-                x: Double(event.scrollingDeltaX),
-                y: Double(event.scrollingDeltaY),
-                data: nil,
-                len: 0
-            )
-            _ = client.sendInput(&ev)
+            // Pass real pointer coordinates (px, py) as 8-byte LE payload so Rust scrolls under cursor.
+            let px = Int32((nx * Double(max(1, nativeSize.width))).rounded())
+            let py = Int32((ny * Double(max(1, nativeSize.height))).rounded())
+            var coords = [UInt8]()
+            coords.reserveCapacity(8)
+            withUnsafeBytes(of: px.littleEndian) { coords.append(contentsOf: $0) }
+            withUnsafeBytes(of: py.littleEndian) { coords.append(contentsOf: $0) }
+            coords.withUnsafeBufferPointer { ptr in
+                var ev = amirror_input_event_t(
+                    session_id: mirrorSessionId,
+                    kind: AMIRROR_INPUT_SCROLL.rawValue,
+                    action: 0,
+                    arg0: Int32(nativeSize.width),
+                    arg1: Int32(nativeSize.height),
+                    x: Double(event.scrollingDeltaX),
+                    y: Double(event.scrollingDeltaY),
+                    data: ptr.baseAddress,
+                    len: ptr.count
+                )
+                _ = client.sendInput(sessionId: mirrorSessionId, &ev)
+            }
             return
         }
         let action: UInt32
@@ -480,7 +536,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         default: action = 2
         }
         var ev = amirror_input_event_t(
-            session_id: client.sessionId,
+            session_id: mirrorSessionId,
             kind: AMIRROR_INPUT_TOUCH.rawValue,
             action: action,
             arg0: Int32(nativeSize.width),
@@ -490,12 +546,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             data: nil,
             len: 0
         )
-        _ = client.sendInput(&ev)
+        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
     }
 
     private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {
         var ev = amirror_input_event_t(
-            session_id: client.sessionId,
+            session_id: mirrorSessionId,
             kind: AMIRROR_INPUT_KEYCODE.rawValue,
             action: action,
             arg0: keycode,
@@ -505,7 +561,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             data: nil,
             len: 0
         )
-        _ = client.sendInput(&ev)
+        _ = client.sendInput(sessionId: mirrorSessionId, &ev)
     }
 
     @objc private func toolbarBack() { sendDisplayAction(0) }
@@ -568,18 +624,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func windowWillClose(_ notification: Notification) {
-        releaseAllHeldKeys()
-        if sessionActive {
-            sessionActive = false
-            relay.clear()
-            _ = client.setVideoCallback(nil, userData: nil)
-            _ = client.setStatusCallback(nil, userData: nil)
-            _ = client.stopSession()
-        }
-        audio.stop()
-        videoView.flushTextureCache()
-        decoder.reset()
-        onClose?()
+        stopAndDrain()
+        onClose?(mirrorSessionId)
     }
 
     private nonisolated static let cVideoCallback: amirror_video_callback_t = { pktPtr, userData in

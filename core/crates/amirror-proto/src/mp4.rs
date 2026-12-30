@@ -1,7 +1,7 @@
 //! ISO BMFF / fMP4 box integrity validator, partial-recording classifier,
 //! and minimal zero-FFmpeg streaming fMP4 muxer (`ftyp` + `moov` + `moof`/`mdat`).
 
-use crate::vui::split_annexb_nalus;
+use crate::vui::{parse_hevc_profile_info, split_annexb_nalus};
 use std::io::{self, Read, Seek, SeekFrom};
 
 pub const MP4_BOX_OK: u64 = 0;
@@ -334,8 +334,35 @@ impl Fmp4Muxer {
                 self.build_visual_sample_entry(*b"avc1", mp4_box(*b"avcC", &avcc))
             }
             MuxVideoCodec::Hevc => {
+                // ISO/IEC 14496-15 HEVCDecoderConfigurationRecord with real SPS profile/tier/level/chroma
+                // and mandatory reserved `1`-bits.
                 let mut hvcc = vec![0u8; 22];
-                hvcc[0] = 1;
+                hvcc[0] = 1; // configurationVersion
+                if let Some(info) = parse_hevc_profile_info(sps) {
+                    hvcc[1] = (info.profile_space << 6)
+                        | (info.tier_flag << 5)
+                        | (info.profile_idc & 0x1F);
+                    hvcc[2..6].copy_from_slice(&info.compat_flags.to_be_bytes());
+                    hvcc[6..12].copy_from_slice(&info.constraint_flags);
+                    hvcc[12] = info.level_idc;
+                    hvcc[13] = 0xF0; // reserved 1111 + min_spatial_segmentation_idc[11:8]
+                    hvcc[14] = 0x00;
+                    hvcc[15] = 0xFC; // reserved 111111 + parallelismType=0
+                    hvcc[16] = 0xFC | (info.chroma_format_idc & 0x03);
+                    hvcc[17] = 0xF8 | (info.bit_depth_luma_minus8 & 0x07);
+                    hvcc[18] = 0xF8 | (info.bit_depth_chroma_minus8 & 0x07);
+                } else {
+                    hvcc[1] = 0x01; // Main profile fallback if short synthetic SPS
+                    hvcc[2] = 0x60;
+                    hvcc[6] = 0xB0;
+                    hvcc[12] = 120; // level 4.0
+                    hvcc[13] = 0xF0;
+                    hvcc[14] = 0x00;
+                    hvcc[15] = 0xFC;
+                    hvcc[16] = 0xFC | 1; // 4:2:0
+                    hvcc[17] = 0xF8; // 8-bit luma
+                    hvcc[18] = 0xF8; // 8-bit chroma
+                }
                 hvcc[21] = 0x03; // 4-byte NALU lengthSizeMinusOne
                 let mut arrays = 0u8;
                 let mut array_bytes = Vec::new();
@@ -492,5 +519,70 @@ mod tests {
         assert!(!moof_rep.hit_parse_error);
         assert!(moof_rep.pending_moof);
         assert_eq!(moof_rep.class, RecordingClass::PartialRecoverable);
+    }
+
+    #[test]
+    fn hevc_hvcc_populates_profile_tier_level_chroma_and_reserved_bits() {
+        // Minimal valid HEVC Main10 (profile_idc=2, tier=1, level=123, 4:2:0, 10-bit) SPS NALU
+        let mut bits = Vec::<u8>::new();
+        let push_bits = |b: &mut Vec<u8>, val: u32, n: usize| {
+            for i in (0..n).rev() {
+                b.push(((val >> i) & 1) as u8);
+            }
+        };
+        let push_ue = |b: &mut Vec<u8>, val: u32| {
+            let code = val + 1;
+            let len = 32 - code.leading_zeros() as usize;
+            for _ in 0..(len - 1) {
+                b.push(0);
+            }
+            push_bits(b, code, len);
+        };
+        push_bits(&mut bits, 0, 4); // vps_id
+        push_bits(&mut bits, 0, 3); // max_sub_layers_minus1
+        push_bits(&mut bits, 1, 1); // temporal_id_nesting
+        push_bits(&mut bits, 0, 2); // profile_space
+        push_bits(&mut bits, 1, 1); // tier_flag = High
+        push_bits(&mut bits, 2, 5); // profile_idc = Main 10
+        push_bits(&mut bits, 0x2000_0000, 32); // compat_flags
+        push_bits(&mut bits, 0xB0, 8); // constraint[0]
+        for _ in 0..5 {
+            push_bits(&mut bits, 0, 8);
+        }
+        push_bits(&mut bits, 123, 8); // level_idc = 4.1
+        push_ue(&mut bits, 0); // sps_id
+        push_ue(&mut bits, 1); // chroma_format_idc = 4:2:0
+        push_ue(&mut bits, 1920); // width
+        push_ue(&mut bits, 1080); // height
+        push_bits(&mut bits, 0, 1); // conformance_window_flag
+        push_ue(&mut bits, 2); // bit_depth_luma_minus8 = 2 (10-bit)
+        push_ue(&mut bits, 2); // bit_depth_chroma_minus8 = 2 (10-bit)
+
+        let mut sps = vec![0x42, 0x01]; // HEVC SPS NAL header (type 33)
+        for chunk in bits.chunks(8) {
+            let mut byte = 0u8;
+            for (i, &bit) in chunk.iter().enumerate() {
+                byte |= bit << (7 - i);
+            }
+            sps.push(byte);
+        }
+        let vps = [0x40, 0x01, 0x0C];
+        let pps = [0x44, 0x01, 0xC1];
+        let mux = Fmp4Muxer::new(MuxVideoCodec::Hevc, 1920, 1080, 90_000);
+        let init = mux.init_segment(&sps, &pps, Some(&vps));
+        let pos = init.windows(4).position(|w| w == b"hvcC").expect("hvcC box");
+        let hvcc = &init[pos + 4..];
+        assert_eq!(hvcc[0], 1); // configurationVersion
+        assert_eq!(hvcc[1], (1 << 5) | 2); // tier=1, Main10=2
+        assert_eq!(&hvcc[2..6], &0x2000_0000u32.to_be_bytes());
+        assert_eq!(hvcc[6], 0xB0);
+        assert_eq!(hvcc[12], 123); // level 4.1
+        assert_eq!(hvcc[13] & 0xF0, 0xF0);
+        assert_eq!(hvcc[15] & 0xFC, 0xFC);
+        assert_eq!(hvcc[16], 0xFC | 1);
+        assert_eq!(hvcc[17], 0xF8 | 2);
+        assert_eq!(hvcc[18], 0xF8 | 2);
+        assert_eq!(hvcc[21] & 0x03, 0x03);
+        assert_eq!(hvcc[22], 3); // VPS, SPS, PPS arrays
     }
 }

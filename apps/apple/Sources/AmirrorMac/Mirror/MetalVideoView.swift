@@ -95,7 +95,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     private var markedSelection = NSRange(location: 0, length: 0)
     private var lastAnchor = NSPoint.zero
     private var currentKeyEvent: NSEvent?
+    private var locallyForwardedDownKeys = Set<UInt16>()
 
+    public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
     public var onFlagsChangedEvent: ((NSEvent) -> Void)?
@@ -156,6 +158,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         if hasMarkedText() {
             unmarkText()
         }
+        locallyForwardedDownKeys.removeAll()
         onFocusLost?()
         return super.resignFirstResponder()
     }
@@ -163,6 +166,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option])
         if !hasMarkedText() && (!mods.isEmpty || KeyMap.isSpecialNavigationOrControlKey(event.keyCode)) {
+            locallyForwardedDownKeys.insert(event.keyCode)
             onKeyEvent?(event, true)
             return
         }
@@ -172,6 +176,11 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func keyUp(with event: NSEvent) {
+        let wasForwarded = locallyForwardedDownKeys.remove(event.keyCode) != nil
+        if isSdkKeyboardMode?() == true && !wasForwarded {
+            // Do not leak unmatched ACTION_UP for keys consumed by macOS IME composition.
+            return
+        }
         onKeyEvent?(event, false)
     }
 
@@ -272,6 +281,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func doCommand(by selector: Selector) {
         if let ev = currentKeyEvent {
+            locallyForwardedDownKeys.insert(ev.keyCode)
             onKeyEvent?(ev, true)
         }
     }

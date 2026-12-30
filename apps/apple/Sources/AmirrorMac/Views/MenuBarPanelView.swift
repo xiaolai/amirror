@@ -35,6 +35,7 @@ struct MenuBarPanelView: View {
                         }
                     }
                     .buttonStyle(.borderless)
+                    .disabled(!device.online)
                 }
             }
             Divider()

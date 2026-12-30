@@ -134,6 +134,59 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertEqual(obj["video_bit_rate"] as? Int, 16_000_000)
         XCTAssertEqual(obj["max_fps"] as? Int, 120)
         XCTAssertEqual(obj["audio_enabled"] as? Bool, false)
+        XCTAssertEqual(obj["clipboard_autosync"] as? Bool, true)
+
+        // Legacy text_and_images migrates honestly to textOnly until Phase 3 (#3732)
+        defaults.set("text_and_images", forKey: "mirrorClipboardSyncMode")
+        let migrated = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertEqual(migrated.clipboardSyncMode, "textOnly")
+        migrated.clipboardSyncMode = "off"
+        let offCfg = try migrated.buildSessionConfigJSON(
+            adbPath: "/usr/bin/adb",
+            serial: "SER123",
+            serverJarPath: "/tmp/scrcpy-server.jar"
+        )
+        let offObj = try XCTUnwrap(JSONSerialization.jsonObject(with: offCfg) as? [String: Any])
+        XCTAssertEqual(offObj["clipboard_autosync"] as? Bool, false)
+    }
+
+    @MainActor
+    func testServerJarCandidatesPrefersPackagedScrcpyPathAndScreenshotsStayUnique() {
+        let resURL = URL(fileURLWithPath: "/Applications/aMirror.app/Contents/Resources")
+        let cands = AppState.serverJarCandidates(bundleResourceURL: resURL, env: [:], cwd: "/tmp/repo")
+        XCTAssertEqual(cands.first, "/Applications/aMirror.app/Contents/Resources/scrcpy/scrcpy-server")
+
+        let override = AppState.serverJarCandidates(
+            bundleResourceURL: resURL,
+            env: ["AMIRROR_SCRCPY_SERVER_JAR": "/custom/scrcpy-server"],
+            cwd: "/tmp/repo"
+        )
+        XCTAssertEqual(override.first, "/custom/scrcpy-server")
+
+        let sameDate = Date(timeIntervalSince1970: 1_767_000_000)
+        let f1 = AppState.nextScreenshotFilename(date: sameDate)
+        let f2 = AppState.nextScreenshotFilename(date: sameDate)
+        XCTAssertNotEqual(f1, f2)
+        XCTAssertTrue(f1.hasSuffix(".png") && f2.hasSuffix(".png"))
+    }
+
+    func testZoomInAtFitNeverShrinks() {
+        let phone = CGSize(width: 1080, height: 2400)
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 900)
+        let chrome = CGSize(width: 0, height: 38)
+        let fit = MirrorWindowZoom.plan(
+            nativePixels: phone, backingScale: 2, chrome: chrome,
+            frame: CGRect(x: 100, y: 0, width: 388, height: 900),
+            visible: visible, currentContent: CGSize(width: 388, height: 862), action: .fit
+        )
+        XCTAssertNotNil(fit)
+        guard let atFit = fit else { return }
+        let zoomInAgain = MirrorWindowZoom.plan(
+            nativePixels: phone, backingScale: 2, chrome: chrome,
+            frame: atFit.frame, visible: visible, currentContent: atFit.content, action: .zoomIn
+        )
+        XCTAssertEqual(zoomInAgain?.content.width ?? 0, atFit.content.width, accuracy: 0.5)
+        XCTAssertEqual(zoomInAgain?.content.height ?? 0, atFit.content.height, accuracy: 0.5)
     }
 
     func testMirrorWindowZoomFullMatrixAndLowResFit() {
@@ -255,5 +308,24 @@ final class AmirrorMacTests: XCTestCase {
         // No active session yet -> returns ERR_NOT_FOUND (-4) cleanly
         XCTAssertEqual(client.sessionKeyboardMode(), -4)
         XCTAssertEqual(client.notifyFrameDecoded(), -4)
+
+        // Unique monotonic child mirror sessions + foldable display parser C-ABI
+        let s1 = client.allocMirrorSession()
+        let s2 = client.allocMirrorSession()
+        XCTAssertGreaterThan(s1, client.sessionId)
+        XCTAssertGreaterThan(s2, s1)
+        XCTAssertEqual(client.releaseMirrorSession(s1), 0)
+        XCTAssertEqual(client.releaseMirrorSession(s2), 0)
+
+        let foldDumpsys = """
+          DisplayDeviceInfo{"Built-in Screen": uniqueId="local:135"}
+            mIsCliDisplay=false
+          DisplayDeviceInfo{"Built-in Screen": uniqueId="local:246"}
+            mIsCliDisplay=true
+            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, state OFF, type INTERNAL, uniqueId "local:135"}
+            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, state OFF, type INTERNAL, uniqueId "local:246"}
+        Committed state: DeviceState{identifier=11, name='CLOSED_HALL'}
+        """
+        XCTAssertEqual(client.parseActiveDisplay(from: foldDumpsys), 7)
     }
 }

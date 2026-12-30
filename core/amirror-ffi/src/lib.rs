@@ -64,6 +64,10 @@ pub struct SpinaKernelHandle {
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 static ADB_CLIENTS: OnceLock<Mutex<BTreeMap<u64, Arc<AdbClient>>>> = OnceLock::new();
 
+pub(crate) fn next_session_id() -> u64 {
+    NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(crate) fn adb_registry() -> &'static Mutex<BTreeMap<u64, Arc<AdbClient>>> {
     ADB_CLIENTS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }

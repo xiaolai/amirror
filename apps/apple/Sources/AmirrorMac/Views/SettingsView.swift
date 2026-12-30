@@ -23,8 +23,7 @@ struct SettingsView: View {
             Section("Clipboard") {
                 Picker("Sync Mode", selection: $state.clipboardSyncMode) {
                     Text("Off").tag("off")
-                    Text("Text Only").tag("textOnly")
-                    Text("Text and Images").tag("textAndImages")
+                    Text("Text Only (Images in Phase 3)").tag("textOnly")
                 }
             }
             Section("General") {

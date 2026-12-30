@@ -49,6 +49,90 @@ pub struct VideoSpsInfo {
     pub color_space: ColorSpaceTag,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HevcProfileInfo {
+    pub profile_space: u8,
+    pub tier_flag: u8,
+    pub profile_idc: u8,
+    pub compat_flags: u32,
+    pub constraint_flags: [u8; 6],
+    pub level_idc: u8,
+    pub chroma_format_idc: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+}
+
+/// Parses HEVC `profile_tier_level`, `chroma_format_idc`, and bit depths from a single SPS NALU
+/// (starting at the 2-byte HEVC NAL header) for building a spec-compliant `hvcC` box.
+pub fn parse_hevc_profile_info(sps_nalu: &[u8]) -> Option<HevcProfileInfo> {
+    if sps_nalu.len() < 15 || ((sps_nalu[0] >> 1) & 0x3F) != 33 {
+        return None;
+    }
+    let rbsp = strip_emulation_prevention(&sps_nalu[2..]);
+    let mut r = BitReader::new(&rbsp);
+    let _vps_id = r.read_bits(4)?;
+    let max_sub_layers_minus1 = r.read_bits(3)?;
+    let _temporal_id_nesting = r.read_bit()?;
+
+    let profile_space = r.read_bits(2)? as u8;
+    let tier_flag = r.read_bit()? as u8;
+    let profile_idc = r.read_bits(5)? as u8;
+    let compat_flags = r.read_bits(32)?;
+    let mut constraint_flags = [0u8; 6];
+    for slot in &mut constraint_flags {
+        *slot = r.read_bits(8)? as u8;
+    }
+    let level_idc = r.read_bits(8)? as u8;
+
+    let mut sub_profile = [0u32; 8];
+    let mut sub_level = [0u32; 8];
+    for i in 0..(max_sub_layers_minus1 as usize).min(7) {
+        sub_profile[i] = r.read_bit()?;
+        sub_level[i] = r.read_bit()?;
+    }
+    if max_sub_layers_minus1 > 0 {
+        for _ in max_sub_layers_minus1..8 {
+            r.skip_bits(2)?;
+        }
+    }
+    for i in 0..(max_sub_layers_minus1 as usize).min(7) {
+        if sub_profile[i] != 0 {
+            r.skip_bits(88)?;
+        }
+        if sub_level[i] != 0 {
+            r.skip_bits(8)?;
+        }
+    }
+
+    let _sps_id = r.read_ue()?;
+    let chroma_format_idc = r.read_ue()?.min(3) as u8;
+    if chroma_format_idc == 3 {
+        let _ = r.read_bit()?;
+    }
+    let _pic_w = r.read_ue()?;
+    let _pic_h = r.read_ue()?;
+    if r.read_bit()? != 0 {
+        let _ = r.read_ue()?;
+        let _ = r.read_ue()?;
+        let _ = r.read_ue()?;
+        let _ = r.read_ue()?;
+    }
+    let bit_depth_luma_minus8 = r.read_ue()?.min(7) as u8;
+    let bit_depth_chroma_minus8 = r.read_ue()?.min(7) as u8;
+
+    Some(HevcProfileInfo {
+        profile_space,
+        tier_flag,
+        profile_idc,
+        compat_flags,
+        constraint_flags,
+        level_idc,
+        chroma_format_idc,
+        bit_depth_luma_minus8,
+        bit_depth_chroma_minus8,
+    })
+}
+
 /// Formally proved VUI `matrix_coefficients` + height heuristic + `full_range` tag (`0..=5`).
 pub fn vui_color_tag(matrix_coeffs: u64, height: u64, full_range_flag: u64) -> u64 {
     let matrix = if matrix_coeffs == 1 {

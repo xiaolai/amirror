@@ -54,6 +54,7 @@ public enum AdbDeviceListParser {
 @MainActor
 public final class AppState {
     private static let suiteName = "local.adbmirror.mac"
+    private static var screenshotCounter: UInt64 = 0
     private enum Keys {
         static let videoQuality = "mirrorVideoQuality"
         static let targetFps = "mirrorTargetFps"
@@ -101,7 +102,8 @@ public final class AppState {
     }
 
     public let coreClient: AmirrorCoreClient?
-    private var mirrorWindow: MirrorWindowController?
+    private var mirrorWindows: [UInt64: MirrorWindowController] = [:]
+    private var focusedMirrorSessionId: UInt64?
 
     public init(
         coreClient: AmirrorCoreClient? = nil,
@@ -121,7 +123,12 @@ public final class AppState {
         let awake = defaults.object(forKey: Keys.keepScreenAwake) != nil
             ? defaults.bool(forKey: Keys.keepScreenAwake)
             : SpinaDefaults.mirrorKeepPhoneScreenAwake
-        let clip = defaults.string(forKey: Keys.clipboardSyncMode) ?? SpinaDefaults.mirrorClipboardSyncMode
+        let rawClip = defaults.string(forKey: Keys.clipboardSyncMode) ?? SpinaDefaults.mirrorClipboardSyncMode
+        // Migrate legacy image-sync defaults honestly to textOnly until Phase 3 (#3732).
+        let clip: String = (rawClip == "textAndImages" || rawClip == "text_and_images") ? "textOnly" : rawClip
+        if clip != rawClip {
+            defaults.set(clip, forKey: Keys.clipboardSyncMode)
+        }
         let tray = defaults.object(forKey: Keys.keepRunningInTray) != nil
             ? defaults.bool(forKey: Keys.keepRunningInTray)
             : SpinaDefaults.appKeepRunningInTray
@@ -154,6 +161,13 @@ public final class AppState {
         devices.first { $0.id == selectedDeviceId }
     }
 
+    private var focusedMirrorWindow: MirrorWindowController? {
+        if let id = focusedMirrorSessionId, let win = mirrorWindows[id] {
+            return win
+        }
+        return mirrorWindows.values.first
+    }
+
     public static func locateAdbPath() -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
@@ -171,19 +185,36 @@ public final class AppState {
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    public static func locateServerJarPath() -> String? {
-        let fm = FileManager.default
+    /// Standardizes on `Contents/Resources/scrcpy/scrcpy-server` (matching `packaging/third-party/package.sh`).
+    public static func serverJarCandidates(
+        bundleResourceURL: URL? = Bundle.main.resourceURL,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        cwd: String = FileManager.default.currentDirectoryPath
+    ) -> [String] {
         var candidates: [String] = []
-        if let env = ProcessInfo.processInfo.environment["AMIRROR_SCRCPY_SERVER_JAR"], !env.isEmpty {
-            candidates.append(env)
+        if let explicit = env["AMIRROR_SCRCPY_SERVER_JAR"], !explicit.isEmpty {
+            candidates.append(explicit)
         }
-        if let res = Bundle.main.resourceURL {
+        if let res = bundleResourceURL {
+            candidates.append(res.appendingPathComponent("scrcpy/scrcpy-server").path)
             candidates.append(res.appendingPathComponent("scrcpy-server.jar").path)
             candidates.append(res.appendingPathComponent("scrcpy-server-v5.0.1").path)
         }
-        let cwd = fm.currentDirectoryPath
         candidates.append("\(cwd)/packaging/third-party/cache/scrcpy-server-v5.0.1")
-        return candidates.first { fm.fileExists(atPath: $0) }
+        return candidates
+    }
+
+    public static func locateServerJarPath() -> String? {
+        let fm = FileManager.default
+        return serverJarCandidates().first { fm.fileExists(atPath: $0) }
+    }
+
+    public static func nextScreenshotFilename(date: Date = Date()) -> String {
+        screenshotCounter &+= 1
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return "aMirror-\(fmt.string(from: date))-\(screenshotCounter).png"
     }
 
     public func refreshDevices() {
@@ -242,10 +273,34 @@ public final class AppState {
         }
     }
 
+    public func resolveActiveDisplayId(adbPath: String, serial: String) -> Int {
+        guard let client = coreClient else { return 0 }
+        let disp = try? client.adbExec(
+            adbPath: adbPath,
+            args: ["-s", serial, "shell", "dumpsys", "display"],
+            timeoutMs: 3_000,
+            maxBytes: 1024 * 1024
+        )
+        let state = try? client.adbExec(
+            adbPath: adbPath,
+            args: ["-s", serial, "shell", "cmd", "device_state", "state"],
+            timeoutMs: 2_000,
+            maxBytes: 16 * 1024
+        )
+        let combined = String(decoding: disp?.stdout ?? Data(), as: UTF8.self)
+            + "\n"
+            + String(decoding: state?.stdout ?? Data(), as: UTF8.self)
+        if let id = client.parseActiveDisplay(from: combined) {
+            return Int(id)
+        }
+        return 0
+    }
+
     public func buildSessionConfigJSON(
         adbPath: String,
         serial: String,
-        serverJarPath: String
+        serverJarPath: String,
+        displayId: Int = 0
     ) throws -> Data {
         let preset = qualityPreset()
         let dict: [String: Any] = [
@@ -258,7 +313,8 @@ public final class AppState {
             "max_fps": max(1, targetFps),
             "video_bit_rate": preset.bitRate,
             "audio_enabled": audioEnabled,
-            "display_id": 0,
+            "clipboard_autosync": clipboardSyncMode != "off",
+            "display_id": max(0, displayId),
             "stay_awake": keepScreenAwake,
             "power_off_on_close": false,
             "auto_reconnect": autoReconnect,
@@ -267,6 +323,11 @@ public final class AppState {
     }
 
     public func startMirroring(_ device: AndroidDeviceRow) {
+        // Guard online state BEFORE closing any existing active mirror window.
+        guard device.online else {
+            statusMessage = "\(device.displayName) is \(device.transportLabel)"
+            return
+        }
         guard let client = coreClient else {
             statusMessage = "Cannot mirror: libamirror_core.dylib unavailable."
             return
@@ -276,32 +337,53 @@ public final class AppState {
             return
         }
         guard let jarPath = Self.locateServerJarPath() else {
-            statusMessage = "Cannot mirror: bundled scrcpy-server.jar not found."
+            statusMessage = "Cannot mirror: bundled scrcpy/scrcpy-server not found."
             return
         }
+
+        let displayId = resolveActiveDisplayId(adbPath: adbPath, serial: device.serial)
         guard let cfgJSON = try? buildSessionConfigJSON(
             adbPath: adbPath,
             serial: device.serial,
-            serverJarPath: jarPath
+            serverJarPath: jarPath,
+            displayId: displayId
         ) else {
             statusMessage = "Cannot mirror: invalid session configuration."
             return
         }
 
-        mirrorWindow?.close()
         let controller = MirrorWindowController(title: device.displayName, client: client)
+        let sid = controller.mirrorSessionId
         controller.onStatusMessage = { [weak self] msg in
             self?.statusMessage = msg
         }
-        controller.onClose = { [weak self] in
-            self?.activeMirrorSerial = nil
-            self?.mirrorWindow = nil
+        controller.onClose = { [weak self] closedId in
+            guard let self else { return }
+            self.mirrorWindows.removeValue(forKey: closedId)
+            if self.focusedMirrorSessionId == closedId {
+                self.focusedMirrorSessionId = self.mirrorWindows.keys.first
+            }
+            if self.mirrorWindows.isEmpty {
+                self.activeMirrorSerial = nil
+            }
         }
-        mirrorWindow = controller
+        mirrorWindows[sid] = controller
+        focusedMirrorSessionId = sid
         activeMirrorSerial = device.serial
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
+    }
+
+    public func shutdownAllSessions() {
+        let active = Array(mirrorWindows.values)
+        mirrorWindows.removeAll()
+        focusedMirrorSessionId = nil
+        activeMirrorSerial = nil
+        for win in active {
+            win.stopAndDrain()
+            win.close()
+        }
     }
 
     private func captureScreenshot() {
@@ -311,6 +393,7 @@ public final class AppState {
             statusMessage = "No active device for screenshot"
             return
         }
+        let filename = Self.nextScreenshotFilename()
         statusMessage = "Capturing screenshot…"
         Task.detached { [weak self] in
             do {
@@ -326,8 +409,7 @@ public final class AppState {
                 }
                 let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
                     ?? FileManager.default.temporaryDirectory
-                let ts = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-                let outURL = desktop.appendingPathComponent("aMirror-\(ts).png")
+                let outURL = desktop.appendingPathComponent(filename)
                 try res.stdout.write(to: outURL)
                 await MainActor.run {
                     self?.statusMessage = "Saved \(outURL.lastPathComponent)"
@@ -341,13 +423,13 @@ public final class AppState {
     }
 
     private func promptSendText() {
-        guard activeMirrorSerial != nil, let mirrorWindow else {
+        guard let mirrorWindow = focusedMirrorWindow else {
             statusMessage = "Open a mirror window before sending text"
             return
         }
         let alert = NSAlert()
         alert.messageText = "Send Text to Device"
-        alert.informativeText = "ASCII types directly; Unicode/CJK pastes safely without losing your clipboard."
+        alert.informativeText = "ASCII types directly; Unicode/CJK preserves your clipboard (or warns if unreadable)."
         alert.addButton(withTitle: "Send")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: AppleDesignTokens.menuBarPanelWidth, height: AppleDesignTokens.controlHeight))
@@ -371,36 +453,37 @@ public final class AppState {
                 refreshDevices()
             }
         case .disconnectDevice:
-            mirrorWindow?.close()
-            _ = coreClient?.stopSession()
+            focusedMirrorWindow?.close()
         case .zoomIn:
-            mirrorWindow?.applyZoom(.zoomIn)
+            focusedMirrorWindow?.applyZoom(.zoomIn)
         case .zoomOut:
-            mirrorWindow?.applyZoom(.zoomOut)
+            focusedMirrorWindow?.applyZoom(.zoomOut)
         case .actualSize:
-            mirrorWindow?.applyZoom(.actualSize)
+            focusedMirrorWindow?.applyZoom(.actualSize)
         case .fitWindow:
-            mirrorWindow?.applyZoom(.fit)
+            focusedMirrorWindow?.applyZoom(.fit)
         case .alwaysOnTop:
-            mirrorWindow?.togglePin()
+            focusedMirrorWindow?.togglePin()
         case .back:
-            mirrorWindow?.sendDisplayAction(0)
+            focusedMirrorWindow?.sendDisplayAction(0)
         case .home:
-            mirrorWindow?.sendDisplayAction(1)
+            focusedMirrorWindow?.sendDisplayAction(1)
         case .appSwitcher:
-            mirrorWindow?.sendDisplayAction(2)
+            focusedMirrorWindow?.sendDisplayAction(2)
         case .rotate:
-            mirrorWindow?.sendDisplayAction(5)
+            focusedMirrorWindow?.sendDisplayAction(5)
         case .screenOff:
-            _ = coreClient?.setScreenPower(on: false)
+            _ = focusedMirrorWindow?.setScreenPower(on: false)
         case .screenOn:
-            _ = coreClient?.setScreenPower(on: true)
+            _ = focusedMirrorWindow?.setScreenPower(on: true)
         case .screenshot:
             captureScreenshot()
         case .sendText:
             promptSendText()
         case .getClipboard:
-            _ = coreClient?.getClipboard()
+            if let win = focusedMirrorWindow {
+                _ = coreClient?.getClipboard(sessionId: win.mirrorSessionId)
+            }
         }
     }
 }

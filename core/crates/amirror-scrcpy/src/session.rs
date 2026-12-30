@@ -3,8 +3,9 @@
 //!   + `Shutdown::Both` before drop).
 //! - Fail-closed device-message reader (never `buf.clear()`).
 //! - Video socket reader emitting immutable `VideoFrameMeta` + borrowed Annex-B slices
-//!   with VUI `ColorSpaceTag` extraction, first-frame watchdog (`NoData` vs `Undecodable`),
-//!   and optional streaming fMP4 recording tee with real `pts_us` sample durations.
+//!   with VUI `ColorSpaceTag` extraction, live first-frame watchdog (`NoData` vs `Undecodable`),
+//!   and optional streaming fMP4 recording tee gated on post-init keyframes with exact
+//!   previous-sample `pts_us` duration assignment and mid-recording config-change finalization.
 //! - In-process `GET_CLIPBOARD` / `SET_CLIPBOARD` / `INJECT_TEXT` replacing `send-text.pl`
 //!   (Unicode/CJK and `>300B` routed via `SET_CLIPBOARD(paste=true)` with prior-clipboard restore).
 
@@ -294,17 +295,28 @@ pub enum VideoReaderExit {
     IoError(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingEvent {
+    Continue,
+    ConfigChanged,
+}
+
 /// Optional streaming fMP4 recording sink fed directly from Annex-B video packets.
-/// Computes sample durations from real `pts_us` deltas and supports mid-stream config seeding.
+/// - Gates sample recording on the first sync/keyframe *after* `init_segment`.
+/// - Holds `pending_sample` so each sample receives the exact delta to the *next* sample's `pts_us`.
+/// - Flags `RecordingEvent::ConfigChanged` if SPS/PPS/VPS changes mid-recording (e.g. rotation).
 pub struct RecordingSink<W: Write> {
     mux: Fmp4Muxer,
     writer: W,
     init_written: bool,
+    has_keyframe: bool,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
     vps: Option<Vec<u8>>,
+    last_config_bytes: Option<Vec<u8>>,
     default_duration: u32,
-    last_pts_us: Option<u64>,
+    last_duration: u32,
+    pending_sample: Option<(Vec<u8>, u64, bool)>,
     had_io_error: bool,
 }
 
@@ -315,15 +327,19 @@ impl<W: Write> RecordingSink<W> {
             StreamCodec::Hevc => MuxVideoCodec::Hevc,
         };
         let timescale = 90_000u32;
+        let default_duration = (timescale / fps.max(1)).max(1);
         Self {
             mux: Fmp4Muxer::new(mux_codec, width, height, timescale),
             writer,
             init_written: false,
+            has_keyframe: false,
             sps: None,
             pps: None,
             vps: None,
-            default_duration: (timescale / fps.max(1)).max(1),
-            last_pts_us: None,
+            last_config_bytes: None,
+            default_duration,
+            last_duration: default_duration,
+            pending_sample: None,
             had_io_error: false,
         }
     }
@@ -332,11 +348,22 @@ impl<W: Write> RecordingSink<W> {
         self.had_io_error
     }
 
-    pub fn seed_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
-        self.ingest_config(codec, annexb)
+    pub fn has_keyframe(&self) -> bool {
+        self.has_keyframe
     }
 
-    fn ingest_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
+    pub fn seed_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
+        let _ = self.ingest_config(codec, annexb)?;
+        Ok(())
+    }
+
+    fn ingest_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<RecordingEvent> {
+        if self.init_written {
+            if self.last_config_bytes.as_deref() != Some(annexb) {
+                return Ok(RecordingEvent::ConfigChanged);
+            }
+            return Ok(RecordingEvent::Continue);
+        }
         for nalu in split_annexb_nalus(annexb) {
             if nalu.is_empty() {
                 continue;
@@ -355,17 +382,64 @@ impl<W: Write> RecordingSink<W> {
                 },
             }
         }
-        if !self.init_written {
-            if let (Some(sps), Some(pps)) = (&self.sps, &self.pps) {
-                let init = self.mux.init_segment(sps, pps, self.vps.as_deref());
-                if let Err(e) = self.writer.write_all(&init).and_then(|_| self.writer.flush()) {
+        if let (Some(sps), Some(pps)) = (&self.sps, &self.pps) {
+            let init = self.mux.init_segment(sps, pps, self.vps.as_deref());
+            if let Err(e) = self.writer.write_all(&init).and_then(|_| self.writer.flush()) {
+                self.had_io_error = true;
+                return Err(e);
+            }
+            self.init_written = true;
+            self.last_config_bytes = Some(annexb.to_vec());
+        }
+        Ok(RecordingEvent::Continue)
+    }
+
+    fn commit_sample(&mut self, data: &[u8], duration: u32, is_sync: bool) -> std::io::Result<()> {
+        if is_sync {
+            if let Some(frag) = self.mux.flush_fragment() {
+                if let Err(e) = self.writer.write_all(&frag).and_then(|_| self.writer.flush()) {
                     self.had_io_error = true;
                     return Err(e);
                 }
-                self.init_written = true;
             }
         }
+        self.mux.push_annexb_sample(data, duration, is_sync);
         Ok(())
+    }
+
+    pub fn push_packet_ext(
+        &mut self,
+        codec: StreamCodec,
+        annexb: &[u8],
+        pts_us: u64,
+        config: bool,
+        keyframe: bool,
+    ) -> std::io::Result<RecordingEvent> {
+        if config {
+            return self.ingest_config(codec, annexb);
+        }
+        if !self.init_written {
+            return Ok(RecordingEvent::Continue);
+        }
+        if !self.has_keyframe {
+            if !keyframe {
+                return Ok(RecordingEvent::Continue);
+            }
+            self.has_keyframe = true;
+        }
+        if let Some((prev_data, prev_pts, prev_sync)) =
+            self.pending_sample.replace((annexb.to_vec(), pts_us, keyframe))
+        {
+            let duration_ticks = if pts_us > prev_pts {
+                let delta_us = pts_us - prev_pts;
+                (delta_us.saturating_mul(90_000) / 1_000_000).clamp(1, 90_000 * 5) as u32
+            } else {
+                self.last_duration
+            };
+            self.last_duration = duration_ticks;
+            self.commit_sample(&prev_data, duration_ticks, prev_sync)?;
+        }
+        Ok(RecordingEvent::Continue)
     }
 
     pub fn push_packet(
@@ -376,31 +450,7 @@ impl<W: Write> RecordingSink<W> {
         config: bool,
         keyframe: bool,
     ) -> std::io::Result<()> {
-        if config {
-            return self.ingest_config(codec, annexb);
-        }
-        if !self.init_written {
-            return Ok(());
-        }
-        let duration_ticks = match self.last_pts_us {
-            Some(prev) if pts_us > prev => {
-                let delta_us = pts_us - prev;
-                let ticks = delta_us.saturating_mul(90_000) / 1_000_000;
-                ticks.clamp(1, 90_000 * 5) as u32
-            }
-            _ => self.default_duration,
-        };
-        self.last_pts_us = Some(pts_us);
-
-        if keyframe {
-            if let Some(frag) = self.mux.flush_fragment() {
-                if let Err(e) = self.writer.write_all(&frag).and_then(|_| self.writer.flush()) {
-                    self.had_io_error = true;
-                    return Err(e);
-                }
-            }
-        }
-        self.mux.push_annexb_sample(annexb, duration_ticks, keyframe);
+        let _ = self.push_packet_ext(codec, annexb, pts_us, config, keyframe)?;
         Ok(())
     }
 
@@ -408,18 +458,33 @@ impl<W: Write> RecordingSink<W> {
         if self.had_io_error {
             return Err(std::io::Error::other("recording encountered earlier I/O error"));
         }
-        if self.init_written {
-            if let Some(frag) = self.mux.flush_fragment() {
-                if let Err(e) = self.writer.write_all(&frag) {
-                    self.had_io_error = true;
-                    return Err(e);
-                }
-            }
-            if let Err(e) = self.writer.flush() {
+        if !self.init_written {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording received no codec config",
+            ));
+        }
+        if !self.has_keyframe {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording received no keyframe after initialization",
+            ));
+        }
+        if let Some((last_data, _, last_sync)) = self.pending_sample.take() {
+            let dur = self.last_duration.max(1);
+            self.commit_sample(&last_data, dur, last_sync)?;
+        }
+        if let Some(frag) = self.mux.flush_fragment() {
+            if let Err(e) = self.writer.write_all(&frag) {
                 self.had_io_error = true;
                 return Err(e);
             }
         }
+        if let Err(e) = self.writer.flush() {
+            self.had_io_error = true;
+            return Err(e);
+        }
+        let _ = self.default_duration;
         Ok(())
     }
 }
@@ -441,7 +506,7 @@ where
 
 /// Reads the `scrcpy-server` 5.0.1 video stream with an active first-frame watchdog
 /// distinguishing `VideoReaderExit::NoData` (0 packets) vs `VideoReaderExit::Undecodable`
-/// (>0 packets received, 0 decoded frames before timeout).
+/// (>0 packets received, 0 decoded frames before timeout). Always reads live `decoded_frames`.
 pub async fn run_video_reader_with_watchdog<R, F>(
     session_id: u64,
     mut reader: R,
@@ -493,9 +558,11 @@ where
             (Some(dl), 0) => match tokio::time::timeout_at(dl, reader.read_exact(&mut hdr)).await {
                 Ok(r) => r,
                 Err(_) => {
-                    return match first_frame_watchdog(packets_received, 0, 1) {
+                    let live_decoded = decoded_frames.load(Ordering::Acquire);
+                    return match first_frame_watchdog(packets_received, live_decoded, 1) {
                         WATCHDOG_NO_DATA => VideoReaderExit::NoData,
-                        _ => VideoReaderExit::Undecodable,
+                        WATCHDOG_UNDECODABLE => VideoReaderExit::Undecodable,
+                        _ => continue,
                     };
                 }
             },
@@ -533,10 +600,15 @@ where
                         match tokio::time::timeout_at(dl, reader.read_exact(&mut payload)).await {
                             Ok(r) => r,
                             Err(_) => {
-                                return match first_frame_watchdog(packets_received, 0, 1) {
-                                    WATCHDOG_NO_DATA => VideoReaderExit::NoData,
-                                    _ => VideoReaderExit::Undecodable,
-                                };
+                                let live_decoded = decoded_frames.load(Ordering::Acquire);
+                                match first_frame_watchdog(packets_received, live_decoded, 1) {
+                                    WATCHDOG_NO_DATA => return VideoReaderExit::NoData,
+                                    WATCHDOG_UNDECODABLE => return VideoReaderExit::Undecodable,
+                                    _ => {
+                                        // Frame finished decoding right at deadline; finish reading body without timeout.
+                                        reader.read_exact(&mut payload).await
+                                    }
+                                }
                             }
                         }
                     }
@@ -643,7 +715,7 @@ mod tests {
             let mut reply = vec![DEVICE_MSG_TYPE_CLIPBOARD];
             reply.extend_from_slice(&2u32.to_be_bytes());
             reply.extend_from_slice(b"ok");
-            reply.push(9); // Unknown type -> must fail closed, never buffer wipe
+            reply.push(9);
             sock.write_all(&reply).await.expect("write reply");
         });
 
@@ -709,7 +781,6 @@ mod tests {
         assert_eq!(seen[1].0.flags & VIDEO_FLAG_KEYFRAME, VIDEO_FLAG_KEYFRAME);
         assert_eq!(seen[1].0.pts_us, 16_666);
 
-        // Watchdog: 0 bytes -> NoData
         let (r1, _w1) = tokio::io::duplex(64);
         let ex1 = run_video_reader_with_watchdog(
             1,
@@ -721,7 +792,6 @@ mod tests {
         .await;
         assert_eq!(ex1, VideoReaderExit::NoData);
 
-        // Watchdog: codec + packet delivered, 0 decoded frames -> Undecodable
         let (r2, mut w2) = tokio::io::duplex(1024);
         tokio::spawn(async move {
             let mut pkt = Vec::new();
@@ -744,21 +814,53 @@ mod tests {
     }
 
     #[test]
-    fn recording_sink_uses_real_pts_deltas_and_seeds_mid_stream_config() {
+    fn recording_sink_assigns_delta_to_previous_sample_gates_keyframe_and_detects_config_change() {
+        // 1. Keyframe gate: only delta frames -> finish() MUST return Err (never SAVED!)
+        let mut no_kf_buf = Vec::new();
+        {
+            let mut sink = RecordingSink::new(StreamCodec::H264, 1280, 720, 60, &mut no_kf_buf);
+            let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+            sink.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x9A], 0, false, false)
+                .expect("ignored delta");
+            assert!(!sink.has_keyframe());
+            assert!(sink.finish().is_err());
+        }
+
+        // 2. Exact ordering: [0, 1_000_000, 1_016_667] us -> sample 0 duration = 90_000 (1.0s!), sample 1 = 1_500 (16.7ms!)
         let mut buf = Vec::new();
         {
             let mut sink = RecordingSink::new(StreamCodec::H264, 1280, 720, 60, &mut buf);
             let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
             sink.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+            // Leading delta before first keyframe must be ignored
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x01], 0, false, false)
+                .expect("leading delta");
             sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x65, 0x88], 0, false, true)
-                .expect("kf1");
-            // 33.333 ms delta -> 30 fps (3000 ticks at 90kHz, not hardcoded 1500!)
-            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x9A], 33_333, false, false)
+                .expect("kf0");
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x9A], 1_000_000, false, false)
                 .expect("p1");
+            sink.push_packet(StreamCodec::H264, &[0, 0, 0, 1, 0x41, 0x9B], 1_016_667, false, false)
+                .expect("p2");
+            // Mid-recording config change must signal ConfigChanged instead of dropping silently!
+            let rotated_cfg = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x28, 0, 0, 0, 1, 0x68, 0xCE];
+            let ev = sink
+                .push_packet_ext(StreamCodec::H264, &rotated_cfg, 1_033_333, true, false)
+                .expect("cfg change");
+            assert_eq!(ev, RecordingEvent::ConfigChanged);
             sink.finish().expect("finish");
         }
         let rep = amirror_proto::mp4::verify_mp4_bytes(&buf);
         assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
-        assert!(buf.windows(4).any(|w| w == 2999u32.to_be_bytes() || w == 3000u32.to_be_bytes()));
+        // Parse trun box sample durations directly from output fMP4
+        let trun_pos = buf.windows(4).position(|w| w == b"trun").expect("trun box");
+        let sample_count = u32::from_be_bytes(buf[trun_pos + 8..trun_pos + 12].try_into().unwrap());
+        assert_eq!(sample_count, 3);
+        let d0 = u32::from_be_bytes(buf[trun_pos + 16..trun_pos + 20].try_into().unwrap());
+        let d1 = u32::from_be_bytes(buf[trun_pos + 28..trun_pos + 32].try_into().unwrap());
+        let d2 = u32::from_be_bytes(buf[trun_pos + 40..trun_pos + 44].try_into().unwrap());
+        assert_eq!(d0, 90_000, "sample 0 MUST get 1.0s duration (90_000 ticks), not 16.7ms");
+        assert_eq!(d1, 1_500, "sample 1 MUST get 16.7ms duration (1_500 ticks)");
+        assert_eq!(d2, 1_500, "trailing sample inherits last valid duration");
     }
 }

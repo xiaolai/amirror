@@ -8,9 +8,11 @@ public final class AudioOutputEngine {
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private let client: AmirrorCoreClient
+    private let sessionId: UInt64
 
-    public init(client: AmirrorCoreClient) {
+    public init(client: AmirrorCoreClient, sessionId: UInt64? = nil) {
         self.client = client
+        self.sessionId = sessionId ?? client.sessionId
     }
 
     public func start() throws {
@@ -24,7 +26,7 @@ public final class AudioOutputEngine {
             return
         }
         let rawClient = Unmanaged.passUnretained(client).toOpaque()
-        let node = Self.makeSourceNode(format: format, rawClient: rawClient)
+        let node = Self.makeSourceNode(format: format, rawClient: rawClient, sessionId: sessionId)
         sourceNode = node
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -41,7 +43,8 @@ public final class AudioOutputEngine {
 
     private nonisolated static func makeSourceNode(
         format: AVAudioFormat,
-        rawClient: UnsafeMutableRawPointer
+        rawClient: UnsafeMutableRawPointer,
+        sessionId: UInt64
     ) -> AVAudioSourceNode {
         nonisolated(unsafe) let clientPtr = rawClient
         return AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
@@ -52,6 +55,7 @@ public final class AudioOutputEngine {
             let out = rawData.assumingMemoryBound(to: Float.self)
             _ = AmirrorCoreClient.staticAudioPull(
                 rawClient: clientPtr,
+                sessionId: sessionId,
                 outBuffer: out,
                 frameCount: frameCount
             )

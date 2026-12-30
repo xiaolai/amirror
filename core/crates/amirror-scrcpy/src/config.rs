@@ -56,6 +56,7 @@ pub struct ServerLaunchConfig {
     pub video_bit_rate: u32,
     pub audio_enabled: bool,
     pub control_enabled: bool,
+    pub clipboard_autosync: bool,
     pub display_id: u32,
     pub new_display: Option<VirtualDisplaySpec>,
     pub stay_awake: bool,
@@ -76,6 +77,7 @@ impl ServerLaunchConfig {
             video_bit_rate: 8_000_000,
             audio_enabled: true,
             control_enabled: true,
+            clipboard_autosync: false,
             display_id: 0,
             new_display: None,
             stay_awake: false,
@@ -98,7 +100,10 @@ impl ServerLaunchConfig {
         }
         if !self.remote_jar_path.starts_with("/data/local/tmp/")
             || self.remote_jar_path.contains("..")
-            || self.remote_jar_path.bytes().any(|b| !(b.is_ascii_alphanumeric() || b"/-_.".contains(&b)))
+            || self
+                .remote_jar_path
+                .bytes()
+                .any(|b| !(b.is_ascii_alphanumeric() || b"/-_.".contains(&b)))
         {
             return Err("invalid remote_jar_path");
         }
@@ -112,7 +117,11 @@ impl ServerLaunchConfig {
             return Err("video_bit_rate must be in [100_000, 100_000_000]");
         }
         if let Some(ref vd) = self.new_display {
-            if vd.width == 0 || vd.width > MAX_SCRCPY_SIZE || vd.height == 0 || vd.height > MAX_SCRCPY_SIZE {
+            if vd.width == 0
+                || vd.width > MAX_SCRCPY_SIZE
+                || vd.height == 0
+                || vd.height > MAX_SCRCPY_SIZE
+            {
                 return Err("virtual display dimensions out of range");
             }
             if vd.dpi < 72 || vd.dpi > 960 {
@@ -144,7 +153,7 @@ impl ServerLaunchConfig {
             format!("audio={}", self.audio_enabled),
             format!("audio_codec={}", self.audio_codec.as_str()),
             format!("control={}", self.control_enabled),
-            "clipboard_autosync=false".to_string(),
+            format!("clipboard_autosync={}", self.clipboard_autosync),
             "send_device_meta=false".to_string(),
             "send_frame_meta=true".to_string(),
             "send_stream_meta=true".to_string(),
@@ -240,41 +249,126 @@ pub fn is_valid_android_package(pkg: &str) -> bool {
     check_part(first) && parts.all(check_part)
 }
 
-/// Extracts `id=<N>` printed by `scrcpy-server` 5.0.1 when spawning a virtual display.
+/// Validates an Android component string (`pkg/activity`) belonging strictly to `expected_pkg`.
+/// Allows nested class `$` separators (e.g. `org.example.chat/.Main$Nested`) and rejects shell chars.
+pub fn is_valid_android_component(expected_pkg: &str, component: &str) -> bool {
+    if !is_valid_android_package(expected_pkg) {
+        return false;
+    }
+    let Some((pkg, cls)) = component.split_once('/') else {
+        return false;
+    };
+    if pkg != expected_pkg || cls.is_empty() || cls.contains('/') {
+        return false;
+    }
+    let body = cls.strip_prefix('.').unwrap_or(cls);
+    if body.is_empty() {
+        return false;
+    }
+    body.split('.').all(|seg| {
+        let mut chars = seg.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {
+                chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+            }
+            _ => false,
+        }
+    })
+}
+
+/// POSIX single-quoting helper safe for `adb shell` arguments containing `$` nested class names.
+pub fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Strictly extracts virtual display ID from `scrcpy-server` 5.0.1 output:
+/// matches lines starting with `[server] INFO: New display: ... (id=<N>)` where `1 <= N <= i32::MAX`.
 pub fn parse_virtual_display_id(output: &str) -> Option<u32> {
-    for line in output.lines() {
-        if let Some(pos) = line.find("id=") {
-            let digits: String = line[pos + 3..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            if !digits.is_empty() {
-                if let Ok(id) = digits.parse::<u32>() {
-                    return Some(id);
-                }
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r').trim();
+        let Some(rest) = line.strip_prefix("[server] INFO: New display:") else {
+            continue;
+        };
+        let Some(open) = rest.rfind("(id=") else {
+            continue;
+        };
+        let after = &rest[open + 4..];
+        let Some(digits) = after.strip_suffix(')') else {
+            continue;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(id) = digits.parse::<u32>() {
+            if (1..=i32::MAX as u32).contains(&id) {
+                return Some(id);
             }
         }
     }
     None
 }
 
-/// Builds `am start -W` argv targeting virtual display `display_id` (or main display `0` fallback).
-pub fn build_am_start_args(serial: &str, component_or_pkg: &str, display_id: u32) -> Result<Vec<String>, &'static str> {
-    let pkg = component_or_pkg.split('/').next().unwrap_or(component_or_pkg);
-    if !is_valid_android_package(pkg) {
-        return Err("invalid Android package identifier");
+/// Builds `am start -W` argv targeting virtual display `display_id` (omits `--display` when `0`).
+/// Validates component ownership strictly and single-quotes `-n` component safely for `adb shell`.
+pub fn build_am_start_args(
+    serial: &str,
+    expected_pkg: &str,
+    component: &str,
+    display_id: u32,
+) -> Result<Vec<String>, &'static str> {
+    if !is_valid_android_component(expected_pkg, component) {
+        return Err("invalid Android component identifier");
     }
-    Ok(vec![
+    let mut args = vec![
         "-s".to_string(),
         serial.to_string(),
         "shell".to_string(),
         "am".to_string(),
         "start".to_string(),
         "-W".to_string(),
-        "--display".to_string(),
-        display_id.to_string(),
-        component_or_pkg.to_string(),
-    ])
+    ];
+    if display_id > 0 {
+        args.push("--display".to_string());
+        args.push(display_id.to_string());
+    }
+    args.push("-a".to_string());
+    args.push("android.intent.action.MAIN".to_string());
+    args.push("-c".to_string());
+    args.push("android.intent.category.LAUNCHER".to_string());
+    args.push("-n".to_string());
+    args.push(shell_single_quote(component));
+    Ok(args)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhonePosture {
+    Folded,
+    HalfOpen,
+    Unfolded,
+    Unknown,
+}
+
+/// Parses `cmd device_state state` / `dumpsys device_state` committed posture matching AndroidControlsSmoke.
+pub fn parse_phone_posture(output: &str) -> PhonePosture {
+    let mut state_name: Option<&str> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.find("Committed state: DeviceState{") {
+            let body = &trimmed[pos..];
+            if let Some(npos) = body.find("name='") {
+                let rest = &body[npos + 6..];
+                if let Some(end) = rest.find('\'') {
+                    state_name = Some(&rest[..end]);
+                }
+            }
+        }
+    }
+    match state_name {
+        Some("CLOSED_HALL" | "CLOSED" | "FOLDED") => PhonePosture::Folded,
+        Some("TENT" | "HALF_OPENED_QVD" | "HALF_OPENED_MAIN") => PhonePosture::HalfOpen,
+        Some("OPENED" | "OPENED_HALL" | "UNFOLDED") => PhonePosture::Unfolded,
+        _ => PhonePosture::Unknown,
+    }
 }
 
 fn extract_display_id(text: &str) -> Option<u32> {
@@ -294,21 +388,120 @@ fn extract_display_id(text: &str) -> Option<u32> {
     None
 }
 
-/// Parses `dumpsys display` output to locate the active built-in display (for foldable followers).
-/// Supports both `DisplayDeviceInfo{...displayId=N...}` and
-/// `mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, ..., type INTERNAL, state ON}`.
+fn extract_unique_id(text: &str) -> Option<String> {
+    for needle in ["uniqueId=\"", "uniqueId \""] {
+        if let Some(pos) = text.find(needle) {
+            let rest = &text[pos + needle.len()..];
+            if let Some(end) = rest.find('"') {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Parses `dumpsys display` (+ optional `cmd device_state state` output) to locate the active
+/// built-in display ID, supporting:
+/// - Foldable `mIsCliDisplay=true/false` panels paired with `CLOSED_HALL -> cover`, `OPENED -> inner`
+/// - `Display id N: DisplayInfo{displayId N, state ON, type INTERNAL, ...}, isValid=true`
+///   (rejecting ambiguous multiple active panels, `DOZE`, `VIRTUAL`, or `isValid=false`)
+/// - `mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId N, ..., type INTERNAL, state ON}`
 pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
+    // 1. Check foldable `mIsCliDisplay` + `mBaseDisplayInfo` panel map guided by committed posture.
+    let posture = parse_phone_posture(dumpsys);
+    let mut pending_uid: Option<String> = None;
+    let mut uid_is_cli: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
+    let mut base_panels: Vec<(u32, String, bool)> = Vec::new(); // (display_id, unique_id, is_on)
+
+    for raw in dumpsys.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("DisplayDeviceInfo{") {
+            pending_uid = extract_unique_id(trimmed);
+        } else if trimmed.starts_with("mIsCliDisplay=") {
+            if let Some(ref uid) = pending_uid {
+                let is_cli = trimmed.ends_with("true");
+                uid_is_cli.insert(uid.clone(), is_cli);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("mBaseDisplayInfo=DisplayInfo{") {
+            if rest.contains("type INTERNAL") {
+                if let (Some(id), Some(uid)) = (extract_display_id(rest), extract_unique_id(rest)) {
+                    let is_on = rest.contains("state ON");
+                    base_panels.push((id, uid, is_on));
+                }
+            }
+        }
+    }
+
+    if !uid_is_cli.is_empty() && !base_panels.is_empty() {
+        match posture {
+            PhonePosture::Folded => {
+                if let Some((id, _, _)) = base_panels
+                    .iter()
+                    .find(|(_, uid, _)| uid_is_cli.get(uid) == Some(&true))
+                {
+                    return Some(*id);
+                }
+            }
+            PhonePosture::Unfolded | PhonePosture::HalfOpen => {
+                if let Some((id, _, _)) = base_panels
+                    .iter()
+                    .find(|(_, uid, _)| uid_is_cli.get(uid) == Some(&false))
+                {
+                    return Some(*id);
+                }
+            }
+            PhonePosture::Unknown => {
+                // Without posture, do not guess between cover and inner panel.
+                let on_panels: Vec<u32> = base_panels
+                    .iter()
+                    .filter(|(_, _, is_on)| *is_on)
+                    .map(|(id, _, _)| *id)
+                    .collect();
+                if on_panels.len() == 1 {
+                    return Some(on_panels[0]);
+                }
+                return None;
+            }
+        }
+    }
+
+    // 2. Check `Display id N: DisplayInfo{...}, isValid=true` lines (strict ambiguity rejection).
+    let mut display_info_matches = Vec::new();
+    for raw in dumpsys.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("Display id ")
+            && trimmed.contains("DisplayInfo{")
+            && trimmed.contains("state ON")
+            && trimmed.contains("type INTERNAL")
+            && trimmed.contains("isValid=true")
+        {
+            if let Some(id) = extract_display_id(trimmed) {
+                display_info_matches.push(id);
+            }
+        }
+    }
+    if display_info_matches.len() == 1 {
+        return Some(display_info_matches[0]);
+    }
+    if display_info_matches.len() > 1 {
+        return None;
+    }
+
+    // 3. Fallback for `DisplayDeviceInfo{...displayId=N...}` or `mBaseDisplayInfo=DisplayInfo{...}`.
+    let mut matches: Vec<u32> = Vec::new();
     let mut current_id: Option<u32> = None;
     let mut is_builtin = false;
     let mut is_on = false;
-    for line in dumpsys.lines() {
-        let trimmed = line.trim();
+    for raw in dumpsys.lines() {
+        let trimmed = raw.trim();
         let entry = trimmed
             .strip_prefix("DisplayDeviceInfo{")
             .or_else(|| trimmed.strip_prefix("mBaseDisplayInfo=DisplayInfo{"));
         if let Some(rest) = entry {
             if let (Some(id), true, true) = (current_id, is_builtin, is_on) {
-                return Some(id);
+                if !matches.contains(&id) {
+                    matches.push(id);
+                }
             }
             is_builtin = rest.contains("type INTERNAL") || rest.contains("Built-in");
             is_on = rest.contains("state ON");
@@ -317,14 +510,20 @@ pub fn parse_active_builtin_display(dumpsys: &str) -> Option<u32> {
             if current_id.is_none() {
                 current_id = rest.trim().parse::<u32>().ok();
             }
-        } else if trimmed.contains("state ON") {
+        } else if trimmed.contains("state ON") && !trimmed.contains("type VIRTUAL") {
             is_on = true;
         }
     }
     if let (Some(id), true, true) = (current_id, is_builtin, is_on) {
-        return Some(id);
+        if !matches.contains(&id) {
+            matches.push(id);
+        }
     }
-    None
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -332,24 +531,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn foldable_base_display_info_parses_active_builtin_id() {
-        // Matches tests/macos/FoldScaleSmoke.swift:12-14
-        let dumpsys = r#"
-  Display: mDisplayId=7
-    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, real 1080 x 1272, uniqueId "local:456", type INTERNAL, state ON}
-"#;
-        assert_eq!(parse_active_builtin_display(dumpsys), Some(7));
+    fn app_launcher_smoke_parity() {
+        assert!(!is_valid_android_package("org.bad;false"));
+        assert!(!is_valid_android_package("org.$(id)"));
+        assert!(is_valid_android_package("com.example.app_1"));
+        assert!(is_valid_android_component("org.example.chat", "org.example.chat/.Main$Nested"));
+        assert!(is_valid_android_component("org.example.tv", "org.example.tv/com.vendor.TvActivity"));
+        assert!(!is_valid_android_component("org.example.invalid", "org.example.invalid/.Main;echo injected"));
+        assert!(!is_valid_android_component("org.example.invalid", "org.example.invalid.other/.Launcher"));
 
-        let off_then_on = r#"
-    mBaseDisplayInfo=DisplayInfo{"Cover Screen", displayId 0, real 1080 x 2400, uniqueId "local:123", type INTERNAL, state OFF}
-    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, real 1080 x 1272, uniqueId "local:456", type INTERNAL, state ON}
-"#;
-        assert_eq!(parse_active_builtin_display(off_then_on), Some(7));
+        assert_eq!(parse_virtual_display_id("[server] INFO: New display: 1600x1200/160 (id=12)"), Some(12));
+        assert_eq!(parse_virtual_display_id("[server] INFO: New display: 1600x1200/160 (id=12)\r"), Some(12));
+        assert_eq!(parse_virtual_display_id("On original display (id=0)"), None);
+        assert_eq!(parse_virtual_display_id("[server] INFO: New display: 1600x1200/160 (id=0)"), None);
+        assert_eq!(parse_virtual_display_id("[server] INFO: New display: 1600x1200/160 (id=2147483648)"), None);
+        assert_eq!(parse_virtual_display_id("other log New display: 1600x1200/160 (id=12)"), None);
+
+        let args12 = build_am_start_args("test-serial", "org.example.chat", "org.example.chat/.Main$Nested", 12)
+            .expect("args12");
+        assert!(args12.contains(&"--display".to_string()));
+        assert!(args12.contains(&"'org.example.chat/.Main$Nested'".to_string()));
+        let args0 = build_am_start_args("test-serial", "org.example.chat", "org.example.chat/.Main$Nested", 0)
+            .expect("args0");
+        assert!(!args0.contains(&"--display".to_string()));
     }
 
     #[test]
-    fn launch_config_validates_bounds_and_avoids_shell_interp() {
+    fn android_controls_and_fold_scale_smoke_parity() {
+        for name in ["CLOSED_HALL", "CLOSED", "FOLDED"] {
+            let s = format!("Committed state: DeviceState{{identifier=5, name='{name}', app_accessible=true}}");
+            assert_eq!(parse_phone_posture(&s), PhonePosture::Folded);
+        }
+        for name in ["TENT", "HALF_OPENED_QVD", "HALF_OPENED_MAIN"] {
+            let s = format!("Committed state: DeviceState{{identifier=5, name='{name}', app_accessible=true}}");
+            assert_eq!(parse_phone_posture(&s), PhonePosture::HalfOpen);
+        }
+        for name in ["OPENED", "OPENED_HALL", "UNFOLDED"] {
+            let s = format!("Committed state: DeviceState{{identifier=5, name='{name}', app_accessible=true}}");
+            assert_eq!(parse_phone_posture(&s), PhonePosture::Unfolded);
+        }
+        assert_eq!(parse_phone_posture("Committed state: DeviceState{identifier=5, name='DEFAULT'}"), PhonePosture::Unknown);
+        assert_eq!(parse_phone_posture("5"), PhonePosture::Unknown);
+
+        let disp = "Display id 1: DisplayInfo{displayId 1, state ON, type INTERNAL, something}, isValid=true";
+        assert_eq!(parse_active_builtin_display(disp), Some(1));
+        assert_eq!(
+            parse_active_builtin_display(&format!("{disp}\n{}", disp.replace("id 1:", "id 2:"))),
+            None
+        );
+        assert_eq!(parse_active_builtin_display(&disp.replace("ON,", "DOZE,")), None);
+        assert_eq!(parse_active_builtin_display(&disp.replace("INTERNAL,", "VIRTUAL,")), None);
+        assert_eq!(parse_active_builtin_display(&disp.replace("true", "false")), None);
+
+        let panels = r#"
+  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:135"}
+    mIsCliDisplay=false
+  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:246"}
+    mIsCliDisplay=true
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, state OFF, committedState OFF, type INTERNAL, uniqueId "local:135"}
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, state OFF, committedState OFF, type INTERNAL, uniqueId "local:246"}
+    mBaseDisplayInfo=DisplayInfo{"scrcpy", displayId 42, state ON, committedState UNKNOWN, type VIRTUAL, uniqueId "virtual:42"}
+"#;
+        let closed = "\nCommitted state: DeviceState{identifier=11, name='CLOSED_HALL'}";
+        let opened = "\nCommitted state: DeviceState{identifier=18, name='OPENED'}";
+        assert_eq!(parse_active_builtin_display(&format!("{panels}{closed}")), Some(7));
+        assert_eq!(parse_active_builtin_display(&format!("{panels}{opened}")), Some(0));
+        assert_eq!(parse_active_builtin_display(panels), None);
+        let lit_cover = panels.replace("displayId 7, state OFF", "displayId 7, state ON");
+        assert_eq!(parse_active_builtin_display(&lit_cover), Some(7));
+
+        // Matches tests/macos/FoldScaleSmoke.swift:12-14
+        let fold_scale = r#"
+  Display: mDisplayId=7
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 7, real 1080 x 1272, uniqueId "local:456", type INTERNAL, state ON}
+"#;
+        assert_eq!(parse_active_builtin_display(fold_scale), Some(7));
+    }
+
+    #[test]
+    fn launch_config_validates_bounds_and_clipboard_autosync() {
         let mut cfg = ServerLaunchConfig::new(0x414D_1234);
+        cfg.clipboard_autosync = true;
         cfg.new_display = Some(VirtualDisplaySpec {
             width: 1080,
             height: 2400,
@@ -359,7 +621,7 @@ mod tests {
         });
         let args = cfg.to_adb_shell_args("SERIAL;rm -rf /").expect("argv");
         assert!(args.contains(&"scid=414d1234".to_string()));
-        assert!(args.contains(&"clipboard_autosync=false".to_string()));
+        assert!(args.contains(&"clipboard_autosync=true".to_string()));
         assert!(args.contains(&"new_display=1080x2400/420".to_string()));
         assert!(args.contains(&"flex_display=true".to_string()));
         assert!(args.contains(&"vd_destroy_content=false".to_string()));
@@ -370,12 +632,6 @@ mod tests {
         cfg.max_fps = 60;
         cfg.remote_jar_path = "/data/local/tmp/../evil.jar".to_string();
         assert!(cfg.validate().is_err());
-
-        assert_eq!(parse_virtual_display_id("INFO: New display created id=42\n"), Some(42));
-        assert!(is_valid_android_package("com.example.app_1"));
-        assert!(!is_valid_android_package("com.example;id"));
-        let dumpsys = "  DisplayDeviceInfo{\"Built-in Screen\": displayId=1, state ON, type INTERNAL}\n";
-        assert_eq!(parse_active_builtin_display(dumpsys), Some(1));
 
         let live = LiveScidSet::default();
         let guard = live.register(0x1234);

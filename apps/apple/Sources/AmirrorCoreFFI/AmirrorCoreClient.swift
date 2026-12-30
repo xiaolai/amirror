@@ -127,8 +127,11 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private typealias InjectTextFn = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias KeyboardModeFn = @convention(c) (UInt64) -> Int32
     private typealias NotifyFrameDecodedFn = @convention(c) (UInt64) -> Int32
+    private typealias SessionAllocFn = @convention(c) (UInt64) -> UInt64
+    private typealias SessionReleaseFn = @convention(c) (UInt64) -> Int32
+    private typealias ParseActiveDisplayFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
 
-    private let dylib: UnsafeMutableRawPointer
+    private var dylib: UnsafeMutableRawPointer?
     private let fnOpen: OpenFn
     private let fnDispatch: DispatchFn
     private let fnSnapshot: SnapshotFn
@@ -149,6 +152,9 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private let fnInjectText: InjectTextFn
     private let fnKeyboardMode: KeyboardModeFn
     private let fnNotifyFrameDecoded: NotifyFrameDecodedFn
+    private let fnSessionAlloc: SessionAllocFn
+    private let fnSessionRelease: SessionReleaseFn
+    private let fnParseActiveDisplay: ParseActiveDisplayFn
 
     public let kernelAbiVersion: UInt32
     public let mediaAbiVersion: UInt32
@@ -183,11 +189,13 @@ public final class AmirrorCoreClient: @unchecked Sendable {
                 break
             }
         }
-        guard let dylib = loaded else { throw AmirrorCoreError.libraryNotFound }
-        self.dylib = dylib
-
+        guard let rawDylib = loaded else { throw AmirrorCoreError.libraryNotFound }
+        // Keep `self.dylib = nil` until every stored property is initialized; Swift does NOT run
+        // `deinit` for throws before initialization completes, so local `dlclose(rawDylib)` closes
+        // exactly once on pre-init errors, and `closeDylib()` closes once post-init!
         func sym<T>(_ name: String, as type: T.Type) throws -> T {
-            guard let ptr = dlsym(dylib, name) else {
+            guard let ptr = dlsym(rawDylib, name) else {
+                dlclose(rawDylib)
                 throw AmirrorCoreError.missingSymbol(name)
             }
             return unsafeBitCast(ptr, to: T.self)
@@ -198,11 +206,11 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         let kAbi = fnKernelAbi()
         let mAbi = fnMediaAbi()
         guard kAbi == UInt32(SPINA_KERNEL_ABI_VERSION) else {
-            dlclose(dylib)
+            dlclose(rawDylib)
             throw AmirrorCoreError.abiMismatch(expected: UInt32(SPINA_KERNEL_ABI_VERSION), actual: kAbi)
         }
         guard mAbi == UInt32(AMIRROR_MEDIA_ABI_VERSION) else {
-            dlclose(dylib)
+            dlclose(rawDylib)
             throw AmirrorCoreError.abiMismatch(expected: UInt32(AMIRROR_MEDIA_ABI_VERSION), actual: mAbi)
         }
         self.kernelAbiVersion = kAbi
@@ -228,14 +236,18 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnInjectText = try sym("amirror_session_inject_text", as: InjectTextFn.self)
         self.fnKeyboardMode = try sym("amirror_session_keyboard_mode", as: KeyboardModeFn.self)
         self.fnNotifyFrameDecoded = try sym("amirror_session_notify_frame_decoded", as: NotifyFrameDecodedFn.self)
+        self.fnSessionAlloc = try sym("amirror_session_alloc", as: SessionAllocFn.self)
+        self.fnSessionRelease = try sym("amirror_session_release", as: SessionReleaseFn.self)
+        self.fnParseActiveDisplay = try sym("amirror_parse_active_display", as: ParseActiveDisplayFn.self)
+        self.dylib = rawDylib
 
         var outHandle: UnsafeMutableRawPointer?
         var outBuf = SpinaBuf(ptr: nil, len: 0, cap: 0)
         let rc = fnOpen(nil, 0, &outHandle, &outBuf)
         guard rc == 0, let rawHandle = outHandle else {
-            // Free Rust-allocated buffer BEFORE dlclose unmaps fnFreeBuf!
+            // Free Rust-allocated buffer BEFORE closing dylib, and nil `self.dylib` so `deinit` never double-closes!
             fnFreeBuf(outBuf)
-            dlclose(dylib)
+            closeDylib()
             throw AmirrorCoreError.callFailed(rc)
         }
         defer { fnFreeBuf(outBuf) }
@@ -249,12 +261,36 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         }
     }
 
+    private func closeDylib() {
+        if let d = dylib {
+            dylib = nil
+            dlclose(d)
+        }
+    }
+
     deinit {
         if let h = handle {
-            fnClose(h)
             handle = nil
+            fnClose(h)
         }
-        dlclose(dylib)
+        closeDylib()
+    }
+
+    public func allocMirrorSession() -> UInt64 {
+        fnSessionAlloc(sessionId)
+    }
+
+    @discardableResult
+    public func releaseMirrorSession(_ sid: UInt64) -> Int32 {
+        fnSessionRelease(sid)
+    }
+
+    public func parseActiveDisplay(from dumpsys: String) -> Int32? {
+        let data = Data(dumpsys.utf8)
+        let rc = data.withUnsafeBytes { raw in
+            fnParseActiveDisplay(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+        return rc >= 0 ? rc : nil
     }
 
     public func dispatchJSON(_ payload: [String: Any]) throws -> Data {
@@ -280,75 +316,80 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return Data(bytes: ptr, count: outBuf.len)
     }
 
-    public func readAudioFrames(into outPtr: UnsafeMutablePointer<Float>, frameCount: UInt32) -> UInt32 {
-        guard sessionId != 0 else { return 0 }
-        return fnAudioRead(sessionId, outPtr, frameCount)
+    public func readAudioFrames(sessionId overrideId: UInt64? = nil, into outPtr: UnsafeMutablePointer<Float>, frameCount: UInt32) -> UInt32 {
+        let sid = overrideId ?? sessionId
+        guard sid != 0 else { return 0 }
+        return fnAudioRead(sid, outPtr, frameCount)
     }
 
-    public func setVideoCallback(_ cb: amirror_video_callback_t?, userData: UnsafeMutableRawPointer?) -> Int32 {
-        fnSetVideoCb(sessionId, cb, userData)
+    public func setVideoCallback(sessionId overrideId: UInt64? = nil, _ cb: amirror_video_callback_t?, userData: UnsafeMutableRawPointer?) -> Int32 {
+        fnSetVideoCb(overrideId ?? sessionId, cb, userData)
     }
 
-    public func setStatusCallback(_ cb: amirror_status_callback_t?, userData: UnsafeMutableRawPointer?) -> Int32 {
-        fnSetStatusCb(sessionId, cb, userData)
+    public func setStatusCallback(sessionId overrideId: UInt64? = nil, _ cb: amirror_status_callback_t?, userData: UnsafeMutableRawPointer?) -> Int32 {
+        fnSetStatusCb(overrideId ?? sessionId, cb, userData)
     }
 
-    public func sendInput(_ event: inout amirror_input_event_t) -> Int32 {
-        event.session_id = sessionId
+    public func sendInput(sessionId overrideId: UInt64? = nil, _ event: inout amirror_input_event_t) -> Int32 {
+        event.session_id = overrideId ?? sessionId
         return withUnsafePointer(to: &event) { fnSendInput($0) }
     }
 
-    public func startSession(configJSON: Data) -> Int32 {
-        configJSON.withUnsafeBytes { raw in
-            fnSessionStart(sessionId, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+    public func startSession(sessionId overrideId: UInt64? = nil, configJSON: Data) -> Int32 {
+        let sid = overrideId ?? sessionId
+        return configJSON.withUnsafeBytes { raw in
+            fnSessionStart(sid, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
     }
 
-    public func stopSession() -> Int32 {
-        fnSessionStop(sessionId)
+    public func stopSession(sessionId overrideId: UInt64? = nil) -> Int32 {
+        fnSessionStop(overrideId ?? sessionId)
     }
 
-    public func setScreenPower(on: Bool) -> Int32 {
-        fnScreenPower(sessionId, on ? 1 : 0)
+    public func setScreenPower(sessionId overrideId: UInt64? = nil, on: Bool) -> Int32 {
+        fnScreenPower(overrideId ?? sessionId, on ? 1 : 0)
     }
 
-    public func startRecording(path: String) -> Int32 {
+    public func startRecording(sessionId overrideId: UInt64? = nil, path: String) -> Int32 {
+        let sid = overrideId ?? sessionId
         let data = Data(path.utf8)
         return data.withUnsafeBytes { raw in
-            fnRecStart(sessionId, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+            fnRecStart(sid, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
     }
 
-    public func stopRecording() -> Int32 {
-        fnRecStop(sessionId)
+    public func stopRecording(sessionId overrideId: UInt64? = nil) -> Int32 {
+        fnRecStop(overrideId ?? sessionId)
     }
 
-    public func setClipboard(sequence: UInt64, paste: Bool, text: String) -> Int32 {
+    public func setClipboard(sessionId overrideId: UInt64? = nil, sequence: UInt64, paste: Bool, text: String) -> Int32 {
+        let sid = overrideId ?? sessionId
         let data = Data(text.utf8)
         return data.withUnsafeBytes { raw in
-            fnSetClip(sessionId, sequence, paste ? 1 : 0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+            fnSetClip(sid, sequence, paste ? 1 : 0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
     }
 
-    public func getClipboard(copyKey: UInt8 = 0) -> Int32 {
-        fnGetClip(sessionId, copyKey)
+    public func getClipboard(sessionId overrideId: UInt64? = nil, copyKey: UInt8 = 0) -> Int32 {
+        fnGetClip(overrideId ?? sessionId, copyKey)
     }
 
-    public func injectText(_ text: String) -> Int32 {
+    public func injectText(sessionId overrideId: UInt64? = nil, _ text: String) -> Int32 {
+        let sid = overrideId ?? sessionId
         let data = Data(text.utf8)
         return data.withUnsafeBytes { raw in
-            fnInjectText(sessionId, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+            fnInjectText(sid, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
     }
 
     /// Returns `0` for UHID boot-keyboard mode, `1` for SDK `INJECT_KEYCODE` fallback, or `<0` on error.
-    public func sessionKeyboardMode() -> Int32 {
-        fnKeyboardMode(sessionId)
+    public func sessionKeyboardMode(sessionId overrideId: UInt64? = nil) -> Int32 {
+        fnKeyboardMode(overrideId ?? sessionId)
     }
 
     @discardableResult
-    public func notifyFrameDecoded() -> Int32 {
-        fnNotifyFrameDecoded(sessionId)
+    public func notifyFrameDecoded(sessionId overrideId: UInt64? = nil) -> Int32 {
+        fnNotifyFrameDecoded(overrideId ?? sessionId)
     }
 
     public func adbExec(
@@ -383,11 +424,12 @@ public final class AmirrorCoreClient: @unchecked Sendable {
 
     public nonisolated static func staticAudioPull(
         rawClient: UnsafeMutableRawPointer?,
+        sessionId: UInt64,
         outBuffer: UnsafeMutablePointer<Float>?,
         frameCount: UInt32
     ) -> UInt32 {
         guard let rawClient, let outBuffer else { return 0 }
         let client = Unmanaged<AmirrorCoreClient>.fromOpaque(rawClient).takeUnretainedValue()
-        return client.readAudioFrames(into: outBuffer, frameCount: frameCount)
+        return client.readAudioFrames(sessionId: sessionId, into: outBuffer, frameCount: frameCount)
     }
 }

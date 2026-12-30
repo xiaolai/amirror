@@ -61,6 +61,10 @@ struct HubWindowView: View {
                     }
                     .adaptiveGlassButton(prominent: true)
                     .disabled(!device.online)
+                    Text(state.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 .padding(AppleDesignTokens.space24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

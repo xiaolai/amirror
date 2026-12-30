@@ -25,22 +25,42 @@ resources="macos/Resources"
 cp "$resources/Info.plist" "$bundle/Contents/"
 
 # Build universal libamirror_core.dylib (cabi-bytes v1 + amirror_media v1)
-cargo_opus_flags=()
-if [[ -n "${OPUS_LIB_DIR:-}" && -d "${OPUS_LIB_DIR}" ]] \
-  || (command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus) \
-  || [[ -f /opt/homebrew/lib/libopus.a ]] \
-  || [[ -f /usr/local/lib/libopus.a ]]; then
-  echo "==> Packaging with audio-opus enabled (static libopus.a when present)"
+# On macOS, strictly require matching static libopus.a per arch via lipo (never link Homebrew dylib).
+has_static_opus() {
+  local want="$1"
+  local d
+  for d in ${OPUS_LIB_DIR:+"$OPUS_LIB_DIR"} /opt/homebrew/lib /usr/local/lib; do
+    if [[ -f "$d/libopus.a" ]] && lipo -verify_arch "$want" "$d/libopus.a" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+arm_opus_flags=()
+if has_static_opus arm64; then
+  echo "==> arm64: static libopus.a verified (audio-opus ON)"
+elif [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
+  echo "AMIRROR_REQUIRE_OPUS=1 but no static libopus.a for arm64" >&2
+  exit 1
 else
-  if [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
-    echo "AMIRROR_REQUIRE_OPUS=1 but libopus was not found" >&2
-    exit 1
-  fi
-  echo "==> WARNING: libopus not found; packaging with --no-default-features (audio_codec=raw fallback)"
-  cargo_opus_flags=(--no-default-features)
+  echo "==> WARNING: arm64 has no static libopus.a; using audio_codec=raw fallback"
+  arm_opus_flags=(--no-default-features)
 fi
-cargo build --release --target aarch64-apple-darwin -p amirror-ffi "${cargo_opus_flags[@]}"
-cargo build --release --target x86_64-apple-darwin -p amirror-ffi "${cargo_opus_flags[@]}"
+
+x86_opus_flags=()
+if has_static_opus x86_64; then
+  echo "==> x86_64: static libopus.a verified (audio-opus ON)"
+elif [[ "${AMIRROR_REQUIRE_OPUS:-0}" == "1" ]]; then
+  echo "AMIRROR_REQUIRE_OPUS=1 but no static libopus.a for x86_64" >&2
+  exit 1
+else
+  echo "==> WARNING: x86_64 has no static libopus.a; using audio_codec=raw fallback"
+  x86_opus_flags=(--no-default-features)
+fi
+
+cargo build --release --target aarch64-apple-darwin -p amirror-ffi ${arm_opus_flags[@]+"${arm_opus_flags[@]}"}
+cargo build --release --target x86_64-apple-darwin -p amirror-ffi ${x86_opus_flags[@]+"${x86_opus_flags[@]}"}
 xcrun lipo -create \
   target/aarch64-apple-darwin/release/libamirror_core.dylib \
   target/x86_64-apple-darwin/release/libamirror_core.dylib \
@@ -92,7 +112,7 @@ codesign --verify --deep --strict --all-architectures "$bundle"
 
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$stage/amirror.zip"
 if [[ ${#notary_args[@]} -gt 0 ]]; then
-  xcrun notarytool submit "$stage/amirror.zip" "${notary_args[@]}" --wait --output-format json > "$out/notary.json"
+  xcrun notarytool submit "$stage/amirror.zip" ${notary_args[@]+"${notary_args[@]}"} --wait --output-format json > "$out/notary.json"
   [[ "$(plutil -extract status raw "$out/notary.json")" == Accepted ]] || { echo "Notarization failed." >&2; exit 1; }
   xcrun stapler staple "$bundle"
   xcrun stapler validate "$bundle"

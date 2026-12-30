@@ -5,11 +5,18 @@ import SwiftUI
 final class AppDelegateState {
     static let shared = AppDelegateState()
     var keepRunningInTray: Bool = SpinaDefaults.appKeepRunningInTray
+    var onTerminate: (() -> Void)?
 }
 
 final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         !AppDelegateState.shared.keepRunningInTray
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            AppDelegateState.shared.onTerminate?()
+        }
     }
 }
 
@@ -33,6 +40,9 @@ struct AmirrorApp: App {
                     state.refreshDevices()
                 }
                 .onAppear {
+                    AppDelegateState.shared.onTerminate = {
+                        state.shutdownAllSessions()
+                    }
                     MenuBarActions.shared.perform = { cmd in
                         state.handleMenuCommand(cmd)
                     }

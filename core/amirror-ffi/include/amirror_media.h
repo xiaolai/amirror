@@ -120,6 +120,9 @@ int32_t amirror_session_get_clipboard(uint64_t session_id, uint8_t copy_key);
 int32_t amirror_session_inject_text(uint64_t session_id, const uint8_t *utf8, size_t len);
 int32_t amirror_session_keyboard_mode(uint64_t session_id);
 int32_t amirror_session_notify_frame_decoded(uint64_t session_id);
+uint64_t amirror_session_alloc(uint64_t parent_session_id);
+int32_t amirror_session_release(uint64_t session_id);
+int32_t amirror_parse_active_display(const uint8_t *utf8, size_t len);
 
 #ifdef __cplusplus
 }

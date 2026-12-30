@@ -83,6 +83,7 @@ pub use track::{
     TRACK_RESTART_EOF, TRACK_VALID_FRAME,
 };
 pub use vui::{
-    parse_h264_sps_from_annexb, parse_hevc_sps_from_annexb, split_annexb_nalus,
-    strip_emulation_prevention, vui_color_tag, ColorMatrix, ColorSpaceTag, VideoSpsInfo,
+    parse_h264_sps_from_annexb, parse_hevc_profile_info, parse_hevc_sps_from_annexb,
+    split_annexb_nalus, strip_emulation_prevention, vui_color_tag, ColorMatrix, ColorSpaceTag,
+    HevcProfileInfo, VideoSpsInfo,
 };
