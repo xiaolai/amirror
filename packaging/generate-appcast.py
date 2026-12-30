@@ -21,7 +21,7 @@ DEVELOPER_ID_REQUIREMENT = (
     f'identifier "{BUNDLE_IDENTIFIER}" and anchor apple generic'
     ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
     ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-    ' and certificate leaf[subject.OU] = "G5AR6VCNMA"'
+    ' and certificate leaf[subject.OU] = "Y53RSUA3SM"'
 )
 SPARKLE_NAMESPACE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 RELEASES_URL = "https://github.com/xiaolai/amirror/releases"
