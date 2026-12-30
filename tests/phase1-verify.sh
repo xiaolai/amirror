@@ -4,6 +4,10 @@ cd "$(dirname "$0")/.."
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
+echo "==> 0. Build Rust core dylib (HEAD)"
+cargo build --release -p amirror-ffi
+export AMIRROR_CORE_DYLIB="$PWD/target/release/libamirror_core.dylib"
+
 echo "==> Running Phase 0 baseline checks"
 bash tests/phase0-verify.sh
 
@@ -69,5 +73,47 @@ javac --release 11 -d "$stage/android-p1" \
   android/cast/src/app/amirror/helper/StatusPacket.java \
   tests/android/cast/StatusAndPrefsSmoke.java
 java -cp "$stage/android-p1" app.amirror.helper.StatusAndPrefsSmoke
+
+echo "==> 10b. macOS DiscoverySmoke (--fixture)"
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Core/AmirrorCoreBridge.swift \
+  macos/Host/Devices/Devices.swift \
+  macos/Host/Mirroring/MirrorTools.swift \
+  tests/macos/DiscoverySmoke.swift \
+  -o "$stage/DiscoverySmoke"
+"$stage/DiscoverySmoke" --fixture
+
+echo "==> 10c. macOS FileStorage truncation fail-closed smoke"
+cat > "$stage/TruncSmoke.swift" <<'EOF'
+import Foundation
+@main
+struct TruncSmoke {
+    static func main() {
+        let truncated = AmirrorCoreBridge.AdbResult(
+            status: 0, stdout: Data("partial".utf8), stderr: Data(),
+            timedOut: false, cancelled: false, stdoutTruncated: true, stderrTruncated: false, error: nil
+        )
+        do {
+            _ = try PhoneFiles.verifyCommandResult(truncated)
+            preconditionFailure("Expected truncated manifest to fail closed")
+        } catch {}
+        let clean = AmirrorCoreBridge.AdbResult(
+            status: 0, stdout: Data("ok".utf8), stderr: Data(),
+            timedOut: false, cancelled: false, stdoutTruncated: false, stderrTruncated: false, error: nil
+        )
+        let out = try! PhoneFiles.verifyCommandResult(clean)
+        precondition(out == Data("ok".utf8))
+        print("FileStorage truncation fail-closed check passed.")
+    }
+}
+EOF
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Core/AmirrorCoreBridge.swift \
+  macos/Host/Devices/Devices.swift \
+  macos/Host/Mirroring/MirrorTools.swift \
+  macos/Host/Files/FileStorage.swift \
+  "$stage/TruncSmoke.swift" \
+  -o "$stage/TruncSmoke"
+"$stage/TruncSmoke"
 
 echo "ALL PHASE 1 HEADLESS VERIFICATION CHECKS PASSED."

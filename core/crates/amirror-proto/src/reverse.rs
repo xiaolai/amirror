@@ -32,8 +32,9 @@ pub fn reverse_cleanup_decision(
     REV_DELETE_STALE_OWN
 }
 
-/// Parses `adb reverse --list` output for a single target serial/transport and returns
-/// only the stale `localabstract:scrcpy_am_<hex>` remote specs owned by `aMirror`.
+/// Parses `adb -s <serial> reverse --list` output and returns only the stale
+/// `localabstract:scrcpy_am_<hex>` remote specs owned by `aMirror`.
+/// AOSP `adbd` emits `UsbFfs` in column 1 for USB transports already scoped by `-s`.
 pub fn stale_am_reverses(listing: &str, target_scope: &str, live_scids: &[String]) -> Vec<String> {
     let mut to_remove = Vec::new();
     for line in listing.lines() {
@@ -46,6 +47,7 @@ pub fn stale_am_reverses(listing: &str, target_scope: &str, live_scids: &[String
         let same_scope = u64::from(
             target_scope.is_empty()
                 || scope == target_scope
+                || scope.eq_ignore_ascii_case("UsbFfs")
                 || scope == "(reverse)"
                 || scope == "host",
         );

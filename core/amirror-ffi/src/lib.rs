@@ -61,9 +61,14 @@ pub struct SpinaKernelHandle {
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 static AUDIO_SESSIONS: OnceLock<Mutex<BTreeMap<u64, Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>>> =
     OnceLock::new();
+static ADB_CLIENTS: OnceLock<Mutex<BTreeMap<u64, Arc<AdbClient>>>> = OnceLock::new();
 
 fn audio_registry() -> &'static Mutex<BTreeMap<u64, Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>> {
     AUDIO_SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn adb_registry() -> &'static Mutex<BTreeMap<u64, Arc<AdbClient>>> {
+    ADB_CLIENTS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 #[derive(Deserialize)]
@@ -74,6 +79,8 @@ struct OpenConfig {
 
 #[derive(Deserialize)]
 struct AdbExecPayload {
+    #[serde(default)]
+    request_id: Option<u64>,
     adb_path: String,
     #[serde(default = "default_host")]
     host: String,
@@ -316,6 +323,11 @@ pub unsafe extern "C" fn spina_kernel_open(
         } else {
             return ERR_PANIC;
         }
+        if let Ok(mut areg) = adb_registry().lock() {
+            areg.insert(session_id, Arc::clone(&adb));
+        } else {
+            return ERR_PANIC;
+        }
         let handle = Box::new(SpinaKernelHandle {
             session_id,
             audio_ring,
@@ -360,13 +372,17 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
                     p.max_bytes
                 },
             };
-            let resp = h.adb.exec_blocking(&req);
+            let resp = match p.request_id {
+                Some(req_id) => h.adb.exec_blocking_with_id(req_id, &req),
+                None => h.adb.exec_blocking(&req),
+            };
             Ok(serde_json::json!({
-                "ok": resp.error.is_none() && !resp.timed_out,
+                "ok": resp.error.is_none() && !resp.timed_out && !resp.cancelled,
                 "status": resp.status,
                 "stdout_b64": b64::encode(&resp.stdout),
                 "stderr_b64": b64::encode(&resp.stderr),
                 "timed_out": resp.timed_out,
+                "cancelled": resp.cancelled,
                 "stdout_truncated": resp.stdout_truncated,
                 "stderr_truncated": resp.stderr_truncated,
                 "error": resp.error,
@@ -552,8 +568,33 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
         if let Ok(mut reg) = audio_registry().lock() {
             reg.remove(&boxed.session_id);
         }
+        if let Ok(mut areg) = adb_registry().lock() {
+            areg.remove(&boxed.session_id);
+        }
         let _ = &boxed.audio_ring;
     }));
+}
+
+/// Cancels an in-flight `adb_exec` command by `request_id` across active kernel sessions.
+#[no_mangle]
+pub extern "C" fn amirror_adb_cancel(request_id: u64) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if request_id == 0 {
+            return false;
+        }
+        let clients: Vec<Arc<AdbClient>> = adb_registry()
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        let mut any = false;
+        for client in clients {
+            if client.cancel_request(request_id) {
+                any = true;
+            }
+        }
+        any
+    }))
+    .unwrap_or(false)
 }
 
 /// Frees a buffer previously allocated by this library.

@@ -161,10 +161,13 @@ def run_mutants(vec_doc: dict, build_cmd: str, bin_rel_path: str) -> tuple[int, 
             try:
                 bproc = subprocess.run(build_cmd, shell=True, cwd=troot, capture_output=True, text=True, timeout=300)
                 if bproc.returncode != 0:
-                    killed += 1
-                    results.append({"id": m["id"], "killed": True, "reason": "compile_error"})
-                    continue
+                    raise RuntimeError(
+                        f"Mutant {m['id']} failed to build (exit {bproc.returncode}); "
+                        f"build failures do NOT count as behavioral kills.\n{bproc.stderr.strip()}"
+                    )
                 ok, data = replay_vectors(troot / bin_rel_path, vec_doc)
+                if "divergences" not in data:
+                    raise RuntimeError(f"Mutant {m['id']} replay errored: {data}")
                 was_killed = not ok and bool(data.get("divergences"))
                 if was_killed:
                     killed += 1

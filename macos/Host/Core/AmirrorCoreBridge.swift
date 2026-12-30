@@ -10,12 +10,13 @@ enum AmirrorCoreBridge {
         let stdout: Data
         let stderr: Data
         let timedOut: Bool
+        let cancelled: Bool
         let stdoutTruncated: Bool
         let stderrTruncated: Bool
         let error: String?
 
         var succeeded: Bool {
-            !timedOut && error == nil && status == 0
+            !timedOut && !cancelled && error == nil && status == 0
         }
 
         var combined: Data {
@@ -84,6 +85,7 @@ enum AmirrorCoreBridge {
     ) -> Int32
     private typealias FnClose = @convention(c) (UnsafeMutableRawPointer?) -> Void
     private typealias FnBufFreeParts = @convention(c) (UnsafeMutablePointer<UInt8>?, Int, Int) -> Void
+    private typealias FnAdbCancel = @convention(c) (UInt64) -> Bool
 
     private final class Runtime: @unchecked Sendable {
         let libHandle: UnsafeMutableRawPointer
@@ -92,6 +94,7 @@ enum AmirrorCoreBridge {
         let fnPollEffects: FnPollEffects
         let fnClose: FnClose
         let fnBufFreeParts: FnBufFreeParts
+        let fnAdbCancel: FnAdbCancel
 
         init() throws {
             let candidates = Self.libraryCandidates()
@@ -127,6 +130,7 @@ enum AmirrorCoreBridge {
             let poll = try sym("spina_kernel_poll_effects", as: FnPollEffects.self)
             let close = try sym("spina_kernel_close", as: FnClose.self)
             let bufFree = try sym("amirror_buf_free_parts", as: FnBufFreeParts.self)
+            let adbCancel = try sym("amirror_adb_cancel", as: FnAdbCancel.self)
 
             var handle: UnsafeMutableRawPointer?
             var outBuf = RawSpinaBuf(ptr: nil, len: 0, cap: 0)
@@ -144,6 +148,7 @@ enum AmirrorCoreBridge {
             fnPollEffects = poll
             fnClose = close
             fnBufFreeParts = bufFree
+            fnAdbCancel = adbCancel
         }
 
         private static func libraryCandidates() -> [String] {
@@ -210,6 +215,16 @@ enum AmirrorCoreBridge {
 
     private static let lock = NSLock()
     private nonisolated(unsafe) static var cachedRuntime: Runtime?
+    private nonisolated(unsafe) static var nextReqID: UInt64 = 1
+
+    private static func allocateRequestID() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = nextReqID
+        nextReqID &+= 1
+        if nextReqID == 0 { nextReqID = 1 }
+        return id
+    }
 
     private static func runtime() throws -> Runtime {
         lock.lock()
@@ -220,6 +235,11 @@ enum AmirrorCoreBridge {
         return created
     }
 
+    static func cancelRequest(_ requestID: UInt64) -> Bool {
+        guard let rt = try? runtime() else { return false }
+        return rt.fnAdbCancel(requestID)
+    }
+
     static func runAdbSync(
         adbPath: String,
         host: String = "127.0.0.1",
@@ -228,7 +248,8 @@ enum AmirrorCoreBridge {
         arguments: [String],
         stdinData: Data? = nil,
         timeout: TimeInterval = 15,
-        maxBytes: Int = 16 * 1024 * 1024
+        maxBytes: Int = 16 * 1024 * 1024,
+        requestID: UInt64? = nil
     ) throws -> AdbResult {
         let rt = try runtime()
         var payload: [String: Any] = [
@@ -241,6 +262,9 @@ enum AmirrorCoreBridge {
             "timeout_ms": max(1, Int((timeout * 1000).rounded())),
             "max_bytes": max(1024, maxBytes),
         ]
+        if let requestID {
+            payload["request_id"] = requestID
+        }
         if let stdinData {
             payload["stdin_b64"] = stdinData.base64EncodedString()
         }
@@ -255,6 +279,7 @@ enum AmirrorCoreBridge {
             stdout: stdout,
             stderr: stderr,
             timedOut: (resp["timed_out"] as? Bool) ?? false,
+            cancelled: (resp["cancelled"] as? Bool) ?? false,
             stdoutTruncated: (resp["stdout_truncated"] as? Bool) ?? false,
             stderrTruncated: (resp["stderr_truncated"] as? Bool) ?? false,
             error: resp["error"] as? String
@@ -271,21 +296,58 @@ enum AmirrorCoreBridge {
         timeout: TimeInterval = 15,
         maxBytes: Int = 16 * 1024 * 1024
     ) async throws -> AdbResult {
-        try await Task.detached(priority: .utility) {
+        let reqID = allocateRequestID()
+        return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            let res = try runAdbSync(
-                adbPath: adbPath,
-                host: host,
-                port: port,
-                pinHost: pinHost,
-                arguments: arguments,
-                stdinData: stdinData,
-                timeout: timeout,
-                maxBytes: maxBytes
-            )
-            try Task.checkCancellation()
+            let res = try await Task.detached(priority: .utility) {
+                try runAdbSync(
+                    adbPath: adbPath,
+                    host: host,
+                    port: port,
+                    pinHost: pinHost,
+                    arguments: arguments,
+                    stdinData: stdinData,
+                    timeout: timeout,
+                    maxBytes: maxBytes,
+                    requestID: reqID
+                )
+            }.value
+            if res.cancelled || Task.isCancelled {
+                throw CancellationError()
+            }
             return res
-        }.value
+        } onCancel: {
+            _ = cancelRequest(reqID)
+        }
+    }
+
+    static func dedupSelectTransport(
+        sameSerial: Bool,
+        aOnline: Bool,
+        aIsUSB: Bool,
+        aActiveMirror: Bool,
+        aPinned: Bool,
+        bOnline: Bool,
+        bIsUSB: Bool,
+        bActiveMirror: Bool,
+        bPinned: Bool
+    ) -> UInt64? {
+        guard let rt = try? runtime(),
+              let resp = try? rt.dispatch([
+                  "op": "dedup_select",
+                  "same_serial": sameSerial ? 1 : 0,
+                  "a_online": aOnline ? 1 : 0,
+                  "a_is_usb": aIsUSB ? 1 : 0,
+                  "a_active_mirror": aActiveMirror ? 1 : 0,
+                  "a_pinned": aPinned ? 1 : 0,
+                  "b_online": bOnline ? 1 : 0,
+                  "b_is_usb": bIsUSB ? 1 : 0,
+                  "b_active_mirror": bActiveMirror ? 1 : 0,
+                  "b_pinned": bPinned ? 1 : 0,
+              ]) else {
+            return nil
+        }
+        return (resp["decision"] as? NSNumber)?.uint64Value
     }
 
     static func spawnAdbBackground(

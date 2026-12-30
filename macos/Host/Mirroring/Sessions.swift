@@ -127,6 +127,14 @@ final class MirrorSessions {
         didSet { viewerProcessesChanged?() }
     }
 
+    var activeTransportSerials: Set<String> {
+        Set(active.compactMap { knownDevices[$0]?.serial })
+    }
+
+    var pinnedTransportSerials: Set<String> {
+        Set(recording.union(adbHandoffs.keys).compactMap { knownDevices[$0]?.serial })
+    }
+
     var hasViewerProcess: Bool { processes.values.contains { $0.isRunning } }
     var hasRecordingActivity: Bool {
         !recording.isEmpty || displayChecks.values.contains { $0.recording } ||

@@ -3,31 +3,122 @@
 //! Eliminates Porthole H1 (>64 KB pipe deadlock) and H2 (unbounded hang) by construction:
 //! - Concurrent stdout + stderr drain to EOF *before* `child.wait()`
 //! - Mandatory `Duration` deadline (`wait-for-device` clamped <= 15s) + `kill_on_drop(true)`
+//! - Per-pipe `F_SETNOSIGPIPE` (macOS/BSD) / scoped blocked `SIGPIPE` (Linux) preventing exit 141
+//! - Request-id cancellation killing in-flight children immediately (zero race with early cancel)
 //! - Sanitized environment (strips `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_*`, `ADB_TRACE`, `DYLD_*`)
 //! - Optional loopback pinning (`-H 127.0.0.1 -P <port>`)
-//! - `track-devices -l` stream loop backed by `amirror_proto::track::TrackFrameParser`
+//! - `track-devices -l` stream loop clearing `last_snapshot` on EOF/error, recycling on bad hex,
+//!   and re-resolving ADB port on every reconnect iteration
 //! - Pairing secrets passed strictly via stdin (never argv)
-//! - Persistent `PropertyConnection` probe, mDNS GUID matching, USB->Wi-Fi switch with rollback
-//! - SCID-scoped stale reverse cleanup (`localabstract:scrcpy_am_<scid>`)
+//! - Persistent `PropertyConnection` probe, mDNS GUID matching, USB->Wi-Fi switch with `adb usb` rollback
+//! - SCID-scoped stale reverse cleanup (`localabstract:scrcpy_am_<scid>`, incl. `UsbFfs`)
 
-use amirror_proto::route::select_wlan_route_ip;
 use amirror_proto::reverse::stale_am_reverses;
+use amirror_proto::route::select_wlan_route_ip;
 use amirror_proto::track::{TrackFrameEvent, TrackFrameParser};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex, Notify};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MAX_WAIT_FOR_DEVICE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TRACK_BACKOFF_SECS: u64 = 15;
+
+#[cfg(unix)]
+fn disable_sigpipe_on_fd(fd: std::os::unix::io::RawFd) {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    {
+        // Prevent SIGPIPE from killing hosts whose SIGPIPE disposition is SIG_DFL.
+        unsafe {
+            let _ = libc::fcntl(fd, libc::F_SETNOSIGPIPE, 1);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    {
+        let _ = fd;
+    }
+}
+
+async fn write_pipe_no_sigpipe(pipe: &mut ChildStdin, data: &[u8]) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    {
+        use std::os::unix::io::AsRawFd;
+        disable_sigpipe_on_fd(pipe.as_raw_fd());
+        pipe.write_all(data).await?;
+        let _ = pipe.flush().await;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Scope-block SIGPIPE on this worker thread and drain any pending signal before unmasking.
+        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let blocked = unsafe {
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGPIPE);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) == 0
+        };
+        let res = pipe.write_all(data).await;
+        let _ = pipe.flush().await;
+        if blocked {
+            unsafe {
+                let ts = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                let _ = libc::sigtimedwait(&set, std::ptr::null_mut(), &ts);
+                let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+            }
+        }
+        res
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "linux"
+    )))]
+    {
+        pipe.write_all(data).await?;
+        let _ = pipe.flush().await;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct CancelToken {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct AdbRequest {
@@ -94,6 +185,7 @@ pub struct AdbResponse {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub timed_out: bool,
+    pub cancelled: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     pub error: Option<String>,
@@ -101,7 +193,7 @@ pub struct AdbResponse {
 
 impl AdbResponse {
     pub fn success(&self) -> bool {
-        !self.timed_out && self.error.is_none() && self.status == Some(0)
+        !self.timed_out && !self.cancelled && self.error.is_none() && self.status == Some(0)
     }
 
     pub fn stdout_lossy(&self) -> String {
@@ -260,8 +352,28 @@ fn configure_command(req_path: &PathBuf, full_args: &[String]) -> Command {
     cmd
 }
 
-/// Runs a single ADB command with concurrent stdout/stderr drain and a mandatory timeout.
+/// Runs a single ADB command with concurrent stdout/stderr drain, SIGPIPE protection, and a mandatory timeout.
 pub async fn exec_adb(req: &AdbRequest) -> AdbResponse {
+    exec_adb_cancellable(req, None).await
+}
+
+pub async fn exec_adb_cancellable(
+    req: &AdbRequest,
+    cancel: Option<Arc<CancelToken>>,
+) -> AdbResponse {
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return AdbResponse {
+            status: None,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            timed_out: false,
+            cancelled: true,
+            stdout_truncated: false,
+            stderr_truncated: false,
+            error: Some("adb command cancelled".to_string()),
+        };
+    }
+
     let deadline = req.effective_timeout();
     let mut cmd = configure_command(&req.adb_path, &req.full_args());
     cmd.stdin(if req.stdin_data.is_some() {
@@ -280,6 +392,7 @@ pub async fn exec_adb(req: &AdbRequest) -> AdbResponse {
                 stdout: Vec::new(),
                 stderr: Vec::new(),
                 timed_out: false,
+                cancelled: false,
                 stdout_truncated: false,
                 stderr_truncated: false,
                 error: Some(format!("failed to spawn adb: {err}")),
@@ -288,6 +401,11 @@ pub async fn exec_adb(req: &AdbRequest) -> AdbResponse {
     };
 
     let stdin = child.stdin.take();
+    #[cfg(unix)]
+    if let Some(ref pipe) = stdin {
+        use std::os::unix::io::AsRawFd;
+        disable_sigpipe_on_fd(pipe.as_raw_fd());
+    }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let stdin_data = req.stdin_data.clone();
@@ -296,7 +414,7 @@ pub async fn exec_adb(req: &AdbRequest) -> AdbResponse {
     let io_fut = async {
         let write_fut = async {
             if let (Some(mut pipe), Some(data)) = (stdin, stdin_data) {
-                let _ = pipe.write_all(&data).await;
+                let _ = write_pipe_no_sigpipe(&mut pipe, &data).await;
                 let _ = pipe.shutdown().await;
             }
         };
@@ -320,27 +438,55 @@ pub async fn exec_adb(req: &AdbRequest) -> AdbResponse {
         (out_bytes, out_trunc, err_bytes, err_trunc, status)
     };
 
-    match tokio::time::timeout(deadline, io_fut).await {
-        Ok((out_bytes, out_trunc, err_bytes, err_trunc, status)) => AdbResponse {
-            status,
-            stdout: out_bytes,
-            stderr: err_bytes,
-            timed_out: false,
-            stdout_truncated: out_trunc,
-            stderr_truncated: err_trunc,
-            error: None,
-        },
-        Err(_) => {
+    let wait_cancel = async {
+        if let Some(token) = cancel.as_ref() {
+            token.wait().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    tokio::select! {
+        _ = wait_cancel => {
             let _ = child.kill().await;
             let _ = child.wait().await;
             AdbResponse {
                 status: None,
                 stdout: Vec::new(),
                 stderr: Vec::new(),
-                timed_out: true,
+                timed_out: false,
+                cancelled: true,
                 stdout_truncated: false,
                 stderr_truncated: false,
-                error: Some(format!("adb command timed out after {} ms", deadline.as_millis())),
+                error: Some("adb command cancelled".to_string()),
+            }
+        }
+        res = tokio::time::timeout(deadline, io_fut) => {
+            match res {
+                Ok((out_bytes, out_trunc, err_bytes, err_trunc, status)) => AdbResponse {
+                    status,
+                    stdout: out_bytes,
+                    stderr: err_bytes,
+                    timed_out: false,
+                    cancelled: false,
+                    stdout_truncated: out_trunc,
+                    stderr_truncated: err_trunc,
+                    error: None,
+                },
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    AdbResponse {
+                        status: None,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        timed_out: true,
+                        cancelled: false,
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        error: Some(format!("adb command timed out after {} ms", deadline.as_millis())),
+                    }
+                }
             }
         }
     }
@@ -378,6 +524,11 @@ impl PropertyConnection {
             .stdin
             .take()
             .ok_or_else(|| "missing PropertyConnection stdin".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            disable_sigpipe_on_fd(stdin.as_raw_fd());
+        }
         let mut stdout = child
             .stdout
             .take()
@@ -403,10 +554,7 @@ impl PropertyConnection {
 
     pub async fn responds(&mut self, timeout: Duration) -> bool {
         let fut = async {
-            if self.stdin.write_all(b"\n").await.is_err() {
-                return false;
-            }
-            if self.stdin.flush().await.is_err() {
+            if write_pipe_no_sigpipe(&mut self.stdin, b"\n").await.is_err() {
                 return false;
             }
             matches!(
@@ -473,7 +621,9 @@ pub struct AdbClient {
     next_id: AtomicU64,
     bg_children: Arc<Mutex<BTreeMap<u64, ManagedBgChild>>>,
     prop_conns: Arc<Mutex<BTreeMap<u64, PropertyConnection>>>,
-    track_stop: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    cancel_requests: Arc<std::sync::Mutex<BTreeMap<u64, Arc<CancelToken>>>>,
+    pending_cancels: Arc<std::sync::Mutex<BTreeSet<u64>>>,
+    track_stop: Arc<std::sync::Mutex<Option<watch::Sender<bool>>>>,
 }
 
 impl AdbClient {
@@ -489,7 +639,9 @@ impl AdbClient {
             next_id: AtomicU64::new(1),
             bg_children: Arc::new(Mutex::new(BTreeMap::new())),
             prop_conns: Arc::new(Mutex::new(BTreeMap::new())),
-            track_stop: Arc::new(Mutex::new(None)),
+            cancel_requests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            pending_cancels: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            track_stop: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -499,6 +651,47 @@ impl AdbClient {
 
     pub fn exec_blocking(&self, req: &AdbRequest) -> AdbResponse {
         self.runtime().block_on(exec_adb(req))
+    }
+
+    pub fn exec_blocking_with_id(&self, request_id: u64, req: &AdbRequest) -> AdbResponse {
+        let token = Arc::new(CancelToken::default());
+        {
+            if let Ok(mut pending) = self.pending_cancels.lock() {
+                if pending.remove(&request_id) {
+                    token.cancel();
+                }
+            }
+            if let Ok(mut map) = self.cancel_requests.lock() {
+                map.insert(request_id, Arc::clone(&token));
+            }
+        }
+        let resp = self
+            .runtime()
+            .block_on(exec_adb_cancellable(req, Some(token)));
+        if let Ok(mut map) = self.cancel_requests.lock() {
+            map.remove(&request_id);
+        }
+        if let Ok(mut pending) = self.pending_cancels.lock() {
+            pending.remove(&request_id);
+        }
+        resp
+    }
+
+    pub fn cancel_request(&self, request_id: u64) -> bool {
+        if let Ok(map) = self.cancel_requests.lock() {
+            if let Some(token) = map.get(&request_id) {
+                token.cancel();
+                return true;
+            }
+        }
+        if let Ok(mut pending) = self.pending_cancels.lock() {
+            if pending.len() > 1024 {
+                pending.clear();
+            }
+            pending.insert(request_id);
+            return true;
+        }
+        false
     }
 
     pub async fn exec(&self, req: &AdbRequest) -> AdbResponse {
@@ -525,7 +718,8 @@ impl AdbClient {
     }
 
     /// Switches a USB-connected device to Wi-Fi TCP using strictly `wlan*` RFC1918 route selection
-    /// and bounded timeout; never drops the USB link if Wi-Fi fails.
+    /// and bounded timeout. If `adb connect` fails after `adb tcpip` succeeded, runs bounded
+    /// rollback (`wait-for-device` <= 15s + `adb usb`) and reports exact rollback outcome.
     pub async fn switch_usb_to_wifi(
         &self,
         adb_path: PathBuf,
@@ -570,7 +764,7 @@ impl AdbClient {
 
         let endpoint = format!("{ip}:{tcp_port}");
         let mut connect_req = AdbRequest::new(
-            adb_path,
+            adb_path.clone(),
             port,
             vec!["connect".to_string(), endpoint.clone()],
         );
@@ -580,9 +774,38 @@ impl AdbClient {
         if connect_resp.success()
             && (text.contains("connected to ") || text.contains("already connected to "))
         {
-            Ok(endpoint)
+            return Ok(endpoint);
+        }
+
+        // Roll back adbd back to USB mode so the device does not stay stranded on TCP.
+        let mut wait_req = AdbRequest::new(
+            adb_path.clone(),
+            port,
+            vec![
+                "-s".to_string(),
+                usb_serial.to_string(),
+                "wait-for-device".to_string(),
+            ],
+        );
+        wait_req.timeout = MAX_WAIT_FOR_DEVICE_TIMEOUT;
+        let wait_ok = exec_adb(&wait_req).await.success();
+
+        let mut usb_req = AdbRequest::new(
+            adb_path,
+            port,
+            vec!["-s".to_string(), usb_serial.to_string(), "usb".to_string()],
+        );
+        usb_req.timeout = Duration::from_secs(5);
+        let usb_resp = exec_adb(&usb_req).await;
+        if wait_ok && usb_resp.success() {
+            Err("adb connect failed; USB rollback succeeded".to_string())
+        } else if usb_resp.success() {
+            Err("adb connect failed; USB rollback succeeded after wait warning".to_string())
         } else {
-            Err("adb connect failed; USB link retained".to_string())
+            Err(format!(
+                "adb connect failed; USB rollback FAILED (wait_ok={wait_ok}, usb_status={:?})",
+                usb_resp.status
+            ))
         }
     }
 
@@ -716,27 +939,42 @@ impl AdbClient {
         });
     }
 
-    /// Starts the `adb track-devices -l` stream loop feeding `TrackFrameParser`.
+    /// Starts the `adb track-devices -l` stream loop feeding `TrackFrameParser` with fixed port.
     pub fn start_track_devices(
         &self,
         adb_path: PathBuf,
         port: u16,
         tx: mpsc::Sender<TrackNotification>,
     ) {
+        self.start_track_devices_with_port_provider(adb_path, move || port, tx);
+    }
+
+    /// Starts the `adb track-devices -l` stream loop, re-resolving `port_provider()` on
+    /// every reconnect iteration, clearing `last_snapshot` on EOF/error, and recycling the
+    /// child immediately upon malformed headers.
+    pub fn start_track_devices_with_port_provider<F>(
+        &self,
+        adb_path: PathBuf,
+        port_provider: F,
+        tx: mpsc::Sender<TrackNotification>,
+    ) where
+        F: Fn() -> u16 + Send + Sync + 'static,
+    {
         let (stop_tx, mut stop_rx) = watch::channel(false);
-        let stop_slot = Arc::clone(&self.track_stop);
-        self.runtime().block_on(async {
-            if let Some(prev) = stop_slot.lock().await.replace(stop_tx) {
+        if let Ok(mut slot) = self.track_stop.lock() {
+            if let Some(prev) = slot.replace(stop_tx) {
                 let _ = prev.send(true);
             }
-        });
+        }
 
+        let port_provider = Arc::new(port_provider);
         self.runtime().spawn(async move {
             let mut parser = TrackFrameParser::new();
-            let mut last_snapshot: Option<String> = None;
             let mut attempt: u32 = 0;
 
             while !*stop_rx.borrow() {
+                let port = port_provider();
+                let mut last_snapshot: Option<String> = None;
                 let req = AdbRequest::new(
                     adb_path.clone(),
                     port,
@@ -759,9 +997,10 @@ impl AdbClient {
                     }
                 };
                 let mut received_valid = false;
+                let mut malformed_header = false;
                 if let Some(mut stdout) = child.stdout.take() {
                     let mut chunk = [0_u8; 8192];
-                    loop {
+                    'stream: loop {
                         tokio::select! {
                             _ = stop_rx.changed() => {
                                 let _ = child.kill().await;
@@ -770,7 +1009,7 @@ impl AdbClient {
                             }
                             read_res = stdout.read(&mut chunk) => {
                                 match read_res {
-                                    Ok(0) | Err(_) => break,
+                                    Ok(0) | Err(_) => break 'stream,
                                     Ok(n) => {
                                         for event in parser.feed(&chunk[..n]) {
                                             match event {
@@ -795,6 +1034,8 @@ impl AdbClient {
                                                     }
                                                 }
                                                 TrackFrameEvent::InvalidHex { epoch, suppress_auto_mirror } => {
+                                                    malformed_header = true;
+                                                    received_valid = false;
                                                     let _ = tx.send(TrackNotification {
                                                         snapshot: String::new(),
                                                         device_count: 0,
@@ -803,8 +1044,7 @@ impl AdbClient {
                                                         allow_auto_mirror: false,
                                                         restarted: true,
                                                     }).await;
-                                                    received_valid = false;
-                                                    break;
+                                                    break 'stream;
                                                 }
                                                 _ => {}
                                             }
@@ -820,21 +1060,25 @@ impl AdbClient {
                 if *stop_rx.borrow() {
                     break;
                 }
-                if let TrackFrameEvent::RestartEof {
-                    epoch,
-                    suppress_auto_mirror,
-                } = parser.on_eof_or_restart()
-                {
-                    let _ = tx
-                        .send(TrackNotification {
-                            snapshot: String::new(),
-                            device_count: 0,
-                            epoch,
-                            suppress_auto_mirror,
-                            allow_auto_mirror: false,
-                            restarted: true,
-                        })
-                        .await;
+                // Always clear snapshot deduplication before connecting to the replacement child.
+                let _ = last_snapshot.take();
+                if !malformed_header {
+                    if let TrackFrameEvent::RestartEof {
+                        epoch,
+                        suppress_auto_mirror,
+                    } = parser.on_eof_or_restart()
+                    {
+                        let _ = tx
+                            .send(TrackNotification {
+                                snapshot: String::new(),
+                                device_count: 0,
+                                epoch,
+                                suppress_auto_mirror,
+                                allow_auto_mirror: false,
+                                restarted: true,
+                            })
+                            .await;
+                    }
                 }
                 attempt = if received_valid {
                     0
@@ -851,12 +1095,11 @@ impl AdbClient {
     }
 
     pub fn stop_track_devices(&self) {
-        let stop_slot = Arc::clone(&self.track_stop);
-        self.runtime().block_on(async {
-            if let Some(tx) = stop_slot.lock().await.take() {
+        if let Ok(mut slot) = self.track_stop.lock() {
+            if let Some(tx) = slot.take() {
                 let _ = tx.send(true);
             }
-        });
+        }
     }
 
     pub fn shutdown_all(&self) {
@@ -864,6 +1107,11 @@ impl AdbClient {
             return;
         }
         self.stop_track_devices();
+        if let Ok(map) = self.cancel_requests.lock() {
+            for token in map.values() {
+                token.cancel();
+            }
+        }
         let bg = Arc::clone(&self.bg_children);
         let props = Arc::clone(&self.prop_conns);
         self.runtime().block_on(async move {
@@ -890,11 +1138,10 @@ impl Drop for AdbClient {
         if tokio::runtime::Handle::try_current().is_err() {
             self.shutdown_all();
         } else {
-            // Inside an active Tokio runtime, avoid nested block_on: signal track stop
-            // and let kill_on_drop(true) terminate managed children on drop.
-            if let Ok(mut slot) = self.track_stop.try_lock() {
-                if let Some(tx) = slot.take() {
-                    let _ = tx.send(true);
+            self.stop_track_devices();
+            if let Ok(map) = self.cancel_requests.lock() {
+                for token in map.values() {
+                    token.cancel();
                 }
             }
             if let Ok(mut bg) = self.bg_children.try_lock() {

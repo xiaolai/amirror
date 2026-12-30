@@ -32,7 +32,10 @@ final class DeviceCatalog {
             isScanning = false
         }
         do {
-            let updated = try await DeviceDiscovery.scan()
+            let updated = try await DeviceDiscovery.scan(
+                activeTransportSerials: sessions.activeTransportSerials,
+                pinnedTransportSerials: sessions.pinnedTransportSerials
+            )
             guard !Task.isCancelled else { return }
             devices = updated
             sessions.sync(updated)

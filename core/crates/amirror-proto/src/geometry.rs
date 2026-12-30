@@ -119,7 +119,7 @@ pub fn fold_parity_width(
     let inner_cap_h = (avail_h * inner_px_w) / inner_px_h;
     let inner_fit_w = inner_px_w.min(avail_w).min(inner_cap_h);
     let target_w = if saved_scale_milli > 0 {
-        (saved_scale_milli * cur_in_w_milli) / 1000
+        (saved_scale_milli * cur_in_w_milli) / 1_000_000
     } else {
         (inner_fit_w * cur_in_w_milli) / inner_in_w_milli
     };
@@ -134,7 +134,12 @@ mod tests {
 
     #[test]
     fn fold_parity_clamps_saved_scale_to_available_width() {
-        // saved_scale=200.0 pt/in * 2.59 in = 518pt > avail_w=400pt (cur_cap_h=891pt)
+        // saved_scale=200.0 pt/in * 2.59 in = 518pt exact (milli * milli / 1_000_000)
+        assert_eq!(
+            fold_parity_width(1512, 900, 1080, 2640, 2650, 1056, 1066, 2590, 200_000),
+            518
+        );
+        // On a narrow 400pt display, 518pt clamps down to 400pt (cur_cap_h=891pt)
         assert_eq!(
             fold_parity_width(400, 900, 1080, 2640, 2650, 1056, 1066, 2590, 200_000),
             400

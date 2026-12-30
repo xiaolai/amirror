@@ -89,5 +89,25 @@ struct DiscoverySmoke {
         precondition(missing.isEmpty)
         let reappeared = try await scan("3 fail 8", seconds: 100)
         precondition(reappeared == reused)
+
+        // Storyboard S2: active/pinned Wi-Fi link must NOT be hijacked by idle USB attach.
+        let activeWifi = try await DeviceDiscovery.scan(
+            adb: adb, ports: [5037], now: start.advanced(by: .seconds(101)),
+            activeTransportSerials: ["fixture:5555"]
+        )
+        // Update state to phone-a + usb first so both transports share identity phone/phone-a.
+        try ("1 phone-a 7 usb\n").write(to: state, atomically: true, encoding: .utf8)
+        let activeWifiBoth = try await DeviceDiscovery.scan(
+            adb: adb, ports: [5037], now: start.advanced(by: .seconds(102)),
+            activeTransportSerials: ["fixture:5555"]
+        )
+        precondition(activeWifiBoth.count == 1 && activeWifiBoth[0].serial == "fixture:5555",
+                     "active Wi-Fi was hijacked by idle USB: \(activeWifiBoth)")
+        let idleBoth = try await DeviceDiscovery.scan(
+            adb: adb, ports: [5037], now: start.advanced(by: .seconds(103))
+        )
+        precondition(idleBoth.count == 1 && idleBoth[0].serial == "phone-a",
+                     "idle USB did not win over idle Wi-Fi: \(idleBoth)")
+        _ = activeWifi
     }
 }

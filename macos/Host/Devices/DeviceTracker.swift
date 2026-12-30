@@ -104,7 +104,11 @@ final class ADBDeviceTracker: @unchecked Sendable {
             if let effects = try? AmirrorCoreBridge.pollEffects(maxItems: 32) {
                 for effect in effects {
                     if effect.restarted {
-                        // adb_server_epoch bumped inside Rust; re-sync device list without false auto-mirror.
+                        // adb_server_epoch bumped inside Rust; re-resolve preferred port if it changed.
+                        let nextPort = await portProvider()
+                        if nextPort != port {
+                            return receivedValidFrame
+                        }
                         await onDevicesChanged()
                         continue
                     }

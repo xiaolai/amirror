@@ -204,7 +204,7 @@ def ref_fold_parity_width(
         return 0
     inner_fit = min(inner_px_w, avail_w, (avail_h * inner_px_w) // inner_px_h)
     target = (
-        (saved_scale_milli * cur_in_w_milli) // 1000
+        (saved_scale_milli * cur_in_w_milli) // 1_000_000
         if saved_scale_milli > 0
         else (inner_fit * cur_in_w_milli) // inner_in_w_milli
     )

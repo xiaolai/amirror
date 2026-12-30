@@ -154,5 +154,17 @@
     "old": "target_w.min(avail_w).min(cur_cap_h)",
     "new": "target_w.min(cur_cap_h)",
     "note": "Drops available desktop width clamp when computing FoldMirrorGeometry parity width."
+  },
+  {
+    "id": "m14_fold_parity_milli_scale_1000",
+    "contract": "fold_parity_width",
+    "tag": 12,
+    "planned_file": "core/crates/amirror-proto/src/geometry.rs",
+    "function": "fold_parity_width",
+    "mutation_kind": "wrong_milli_unit_divisor",
+    "status": "stage2_active",
+    "old": "(saved_scale_milli * cur_in_w_milli) / 1_000_000",
+    "new": "(saved_scale_milli * cur_in_w_milli) / 1_000",
+    "note": "Reintroduces 1000x unit error dividing milli*milli product by 1000 instead of 1_000_000."
   }
 ]

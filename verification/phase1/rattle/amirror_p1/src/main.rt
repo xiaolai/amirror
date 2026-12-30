@@ -508,7 +508,7 @@ pub fn fold_parity_width(
         let inner_min_1 = if inner_px_w < avail_w { inner_px_w } else { avail_w };
         let inner_fit_w = if inner_cap_h < inner_min_1 { inner_cap_h } else { inner_min_1 };
         let target_w = if 0 < saved_scale_milli {
-            (saved_scale_milli * cur_in_w_milli) / 1000
+            (saved_scale_milli * cur_in_w_milli) / 1000000
         } else {
             (inner_fit_w * cur_in_w_milli) / inner_in_w_milli
         };

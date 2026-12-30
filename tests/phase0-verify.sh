@@ -4,6 +4,10 @@ cd "$(dirname "$0")/.."
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
+echo "==> 0. Build Rust core dylib (HEAD)"
+cargo build --release -p amirror-ffi
+export AMIRROR_CORE_DYLIB="$PWD/target/release/libamirror_core.dylib"
+
 echo "==> 1. macOS Phase 0 Policy Smoke (headless)"
 xcrun swiftc -swift-version 6 -parse-as-library \
   macos/Host/App/AdaptiveGlass.swift \

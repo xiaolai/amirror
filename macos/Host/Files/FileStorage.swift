@@ -28,6 +28,17 @@ enum PhoneFiles {
         var errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
+    static func verifyCommandResult(_ res: AmirrorCoreBridge.AdbResult) throws -> Data {
+        guard !res.stdoutTruncated, !res.stderrTruncated else {
+            throw Failure("The phone returned more data than could be safely verified.")
+        }
+        guard res.succeeded else {
+            let detail = String(decoding: res.combined.suffix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure(detail.isEmpty ? "The file transfer was interrupted." : detail)
+        }
+        return res.combined
+    }
+
     private static func command(_ device: MirrorDevice, _ args: [String],
                                 adbPath: String = DeviceDiscovery.adbPath) async throws -> Data {
         try Task.checkCancellation()
@@ -40,11 +51,7 @@ enum PhoneFiles {
             timeout: timeout
         )
         try Task.checkCancellation()
-        guard res.succeeded else {
-            let detail = String(decoding: res.combined.suffix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure(detail.isEmpty ? "The file transfer was interrupted." : detail)
-        }
-        return res.combined
+        return try verifyCommandResult(res)
     }
     // Every shell action first resolves the selected directory within the shared storage root.
     private static func shell(in folder: PhoneFolder, action: String) throws -> [String] {

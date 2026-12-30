@@ -175,11 +175,11 @@ enum DeviceDiscovery {
         return env
     }
 
-    private static func runADB(_ executable: URL, port: Int, _ arguments: [String], timeout: TimeInterval) async throws -> String {
+    private static func runADB(_ executable: URL, port: Int, pinHost: Bool = true, _ arguments: [String], timeout: TimeInterval) async throws -> String {
         let res = try await AmirrorCoreBridge.runAdb(
             adbPath: executable.path,
             port: port,
-            pinHost: true,
+            pinHost: pinHost,
             arguments: arguments,
             timeout: timeout
         )
@@ -385,22 +385,40 @@ enum DeviceDiscovery {
         return device
     }
 
-    private static func devices(_ links: [Discovered]) -> [MirrorDevice] {
+    private static func devices(_ links: [Discovered],
+                                activeTransportSerials: Set<String> = [],
+                                pinnedTransportSerials: Set<String> = []) -> [MirrorDevice] {
         let groups = Dictionary(grouping: links, by: \.identity)
         let items = groups.compactMap { identity, matches -> MirrorDevice? in
-            // Prefer a working USB path if the same phone is also visible over Wi-Fi.
-            let sorted = matches.sorted {
+            // Prefer online, active/pinned wireless sessions, then USB via Rust dedup_select_transport.
+            let preSorted = matches.sorted {
                 let a = $0.link, b = $1.link
-                if (a.state == "device") != (b.state == "device") { return a.state == "device" }
-                if a.wireless != b.wireless { return !a.wireless }
                 if a.serverPort != b.serverPort { return a.serverPort < b.serverPort }
                 return a.serial < b.serial
             }
-            guard let best = sorted.first else { return nil }
+            guard var best = preSorted.first else { return nil }
+            for candidate in preSorted.dropFirst() {
+                let a = best.link
+                let b = candidate.link
+                let decision = AmirrorCoreBridge.dedupSelectTransport(
+                    sameSerial: true,
+                    aOnline: a.state == "device",
+                    aIsUSB: !a.wireless,
+                    aActiveMirror: activeTransportSerials.contains(a.serial),
+                    aPinned: pinnedTransportSerials.contains(a.serial),
+                    bOnline: b.state == "device",
+                    bIsUSB: !b.wireless,
+                    bActiveMirror: activeTransportSerials.contains(b.serial),
+                    bPinned: pinnedTransportSerials.contains(b.serial)
+                )
+                if decision == 2 {
+                    best = candidate
+                }
+            }
             let link = best.link
             let online = link.state == "device"
-            let both = sorted.contains { $0.link.state == "device" && $0.link.wireless }
-                && sorted.contains { $0.link.state == "device" && !$0.link.wireless }
+            let both = preSorted.contains { $0.link.state == "device" && $0.link.wireless }
+                && preSorted.contains { $0.link.state == "device" && !$0.link.wireless }
             var parts = [both ? "USB + Wireless" : link.connection]
             if link.emulator || !online { parts.append(link.serial) }
             if !online {
@@ -436,15 +454,23 @@ enum DeviceDiscovery {
         }
     }
 
-    static func scan() async throws -> [MirrorDevice] {
+    static func scan(activeTransportSerials: Set<String> = [],
+                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
         let adb = URL(fileURLWithPath: adbPath)
         guard FileManager.default.isExecutableFile(atPath: adb.path) else {
             throw DiscoveryError(message: "ADB is missing. Reinstall amirror from the complete app bundle.")
         }
-        return try await scan(adb: adb, ports: activePorts())
+        return try await scan(
+            adb: adb,
+            ports: activePorts(),
+            activeTransportSerials: activeTransportSerials,
+            pinnedTransportSerials: pinnedTransportSerials
+        )
     }
 
-    static func scan(adb: URL, ports: [Int], now: ContinuousClock.Instant = .now) async throws -> [MirrorDevice] {
+    static func scan(adb: URL, ports: [Int], now: ContinuousClock.Instant = .now,
+                     activeTransportSerials: Set<String> = [],
+                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
         var rows: [Transport] = []
         var lastError: DiscoveryError?
         var responded = false
@@ -452,7 +478,7 @@ enum DeviceDiscovery {
             for port in ports {
                 group.addTask {
                     do {
-                        let output = try await runADB(adb, port: port, ["devices", "-l"], timeout: 5)
+                        let output = try await runADB(adb, port: port, pinHost: false, ["devices", "-l"], timeout: 5)
                         return .success(Transport.parse(output, serverPort: port))
                     } catch { return .failure(DiscoveryError(message: error.localizedDescription)) }
                 }
@@ -476,6 +502,10 @@ enum DeviceDiscovery {
             return matches
         }
         await cache.store(discovered.compactMap { $0.1 }, generation: generation)
-        return devices(discovered.map { $0.0 })
+        return devices(
+            discovered.map { $0.0 },
+            activeTransportSerials: activeTransportSerials,
+            pinnedTransportSerials: pinnedTransportSerials
+        )
     }
 }

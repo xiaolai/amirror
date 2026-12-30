@@ -99,15 +99,18 @@ impl ProfileStore {
         if !is_valid_hardware_serial(serial) {
             return Err("profile key must be a valid hardware ro.serialno".to_string());
         }
-        self.profiles.insert(serial.trim().to_string(), profile);
-        self.persist()
+        let mut next = self.profiles.clone();
+        next.insert(serial.trim().to_string(), profile);
+        self.persist_map(&next)?;
+        self.profiles = next;
+        Ok(())
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    fn persist(&self) -> Result<(), String> {
+    fn persist_map(&self, map: &BTreeMap<String, DeviceProfile>) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -116,20 +119,24 @@ impl ProfileStore {
         }
         let payload = ProfileFile {
             schema_version: 1,
-            profiles: self.profiles.clone(),
+            profiles: map.clone(),
         };
         let bytes =
             serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize profiles: {e}"))?;
         let tmp = path.with_extension("json.tmp");
-        {
+        let write_res = (|| -> Result<(), String> {
             let mut file = File::create(&tmp).map_err(|e| format!("create temp profile: {e}"))?;
             file.write_all(&bytes)
                 .map_err(|e| format!("write temp profile: {e}"))?;
             file.sync_all()
                 .map_err(|e| format!("fsync temp profile: {e}"))?;
+            fs::rename(&tmp, path).map_err(|e| format!("atomic rename profile store: {e}"))?;
+            Ok(())
+        })();
+        if write_res.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        fs::rename(&tmp, path).map_err(|e| format!("atomic rename profile store: {e}"))?;
-        Ok(())
+        write_res
     }
 }
 
@@ -161,5 +168,45 @@ mod tests {
         let reloaded = ProfileStore::open(&path).expect("reload");
         assert_eq!(reloaded.get("R3CR1234ABC").expect("get").mirror_fps, 120);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn failed_persist_leaves_in_memory_state_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "amirror_profile_atomic_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let target_is_dir = dir.join("profiles.json");
+        fs::create_dir_all(&target_is_dir).expect("mkdir target");
+
+        let mut store = ProfileStore {
+            path: Some(target_is_dir),
+            profiles: BTreeMap::new(),
+        };
+        let bad = DeviceProfile {
+            mirror_fps: 144,
+            ..Default::default()
+        };
+        assert!(store.set("R3CR9999XYZ", bad).is_err());
+        assert_eq!(
+            store.get("R3CR9999XYZ").expect("get").mirror_fps,
+            defaults::DEFAULT_MIRROR_FPS
+        );
+
+        let good_path = dir.join("valid_profiles.json");
+        store.path = Some(good_path.clone());
+        let unrelated = DeviceProfile {
+            mirror_fps: 90,
+            ..Default::default()
+        };
+        store.set("R3CR0001AAA", unrelated).expect("unrelated save");
+        let reloaded = ProfileStore::open(&good_path).expect("reload");
+        assert_eq!(
+            reloaded.get("R3CR9999XYZ").expect("get rejected").mirror_fps,
+            defaults::DEFAULT_MIRROR_FPS
+        );
+        assert_eq!(reloaded.get("R3CR0001AAA").expect("get unrelated").mirror_fps, 90);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
