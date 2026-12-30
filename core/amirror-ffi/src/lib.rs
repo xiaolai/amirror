@@ -3,6 +3,10 @@
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
 pub mod media;
+pub mod media_callbacks;
+pub mod media_input;
+pub mod media_recording;
+pub mod media_streams;
 
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
 use amirror_core::{defaults, DeviceHubState, HubCommand};
