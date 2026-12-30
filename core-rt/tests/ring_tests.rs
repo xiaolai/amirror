@@ -141,7 +141,7 @@ fn concurrent_clear_never_resurrects_discarded_audio() {
             while !s_cons.load(Ordering::Acquire) {
                 let live = r_cons.read_interleaved(&mut out);
                 assert!(live <= out.len());
-                assert!(live % 2 == 0);
+                assert_eq!(live % 2, 0);
                 // Discarded chunks must be zero-filled.
                 for s in &out[live..] {
                     assert_eq!(*s, 0.0);
