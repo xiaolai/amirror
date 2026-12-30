@@ -482,7 +482,7 @@ def main() -> int:
 
         args.out_dir.mkdir(parents=True, exist_ok=True)
         vec_path = args.out_dir / "vectors.json"
-        vec_bytes = (json.dumps({"target": TARGET_ID, "vectors": vectors}, indent=2) + "\n").encode("utf-8")
+        vec_bytes = (json.dumps({"target": TARGET_ID, "vectors": vectors}, separators=(",", ":")) + "\n").encode("utf-8")
         vec_path.write_bytes(vec_bytes)
         vec_sha = hashlib.sha256(vec_bytes).hexdigest()
         (args.out_dir / "vectors.json.sha256").write_text(f"{vec_sha}  vectors.json\n", encoding="utf-8")

@@ -3,4 +3,4 @@
 - Functions proved: **20** (`202` ensures clauses, **0** escapes)
 - Oracle scenarios passed BEFORE freeze: **185/185** (`5/5` distinguishing traces)
 - AnTT negative controls caught: **14/14**
-- Canonical vectors frozen: **646** (`f8df6496f14ff9e9...`)
+- Canonical vectors frozen: **646** (`c786ab8b185f85ad...`)
