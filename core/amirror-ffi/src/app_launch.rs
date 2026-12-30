@@ -76,7 +76,13 @@ pub(crate) fn launch_android_app_with_liveness(
             continue;
         };
         if let Some((sid, tok)) = session_token {
-            if !crate::media::is_token_live(sid, tok) {
+            let owned = crate::media::is_token_live(sid, tok)
+                && crate::media::active_sessions()
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&sid).map(|s| s.token == tok))
+                    .unwrap_or(false);
+            if !owned {
                 return Err("session stopped before am start".to_string());
             }
         }

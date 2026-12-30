@@ -84,8 +84,8 @@ impl ClipboardSyncMode {
 
     pub fn from_str_name(s: &str) -> Self {
         match s {
-            "text_only" | "text" => Self::TextOnly,
-            "text_and_images" | "all" => Self::TextAndImages,
+            "text_only" | "textOnly" | "text" => Self::TextOnly,
+            "text_and_images" | "textAndImages" | "all" => Self::TextAndImages,
             _ => Self::Off,
         }
     }
@@ -366,6 +366,11 @@ mod tests {
 
     #[test]
     fn privacy_policy_arbitrator_and_api37_guard() {
+        assert_eq!(ClipboardSyncMode::from_str_name("textOnly"), ClipboardSyncMode::TextOnly);
+        assert_eq!(ClipboardSyncMode::from_str_name("textAndImages"), ClipboardSyncMode::TextAndImages);
+        assert_eq!(ClipboardSyncMode::from_str_name("text_only"), ClipboardSyncMode::TextOnly);
+        assert_eq!(ClipboardSyncMode::from_str_name("text_and_images"), ClipboardSyncMode::TextAndImages);
+        assert_eq!(ClipboardSyncMode::from_str_name("unknown"), ClipboardSyncMode::Off);
         assert_eq!(api37_device_id(u64::MAX, true), 0);
         assert_eq!(api37_device_id(0, false), 0);
         assert!(!ClipboardPrivacyPolicy::allow_read(

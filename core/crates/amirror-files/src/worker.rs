@@ -57,6 +57,14 @@ fn try_begin_commit(phase: &AtomicU8) -> bool {
         .is_ok()
 }
 
+fn strip_trailing_slashes(p: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let s = p.as_os_str().as_bytes();
+    let mut end = s.len();
+    while end > 1 && s[end - 1] == b'/' { end -= 1; }
+    PathBuf::from(std::ffi::OsStr::from_bytes(&s[..end]))
+}
+
 fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     use std::ffi::CString;
     use std::fs::OpenOptions;
@@ -208,41 +216,17 @@ impl FileTransferWorker {
     }
 
     pub fn enqueue_pull(&self, spec: PullJobSpec) -> Result<String, String> {
-        if !spec.folder.is_valid() {
-            return Err("invalid remote folder".to_string());
-        }
-        if !valid_name(&spec.remote_name) {
-            return Err("invalid remote file name".to_string());
-        }
-        let Some(parent) = spec.dest_path.parent() else {
-            return Err("destination path must have a parent directory".to_string());
-        };
-        if !parent.is_dir() {
-            return Err("destination parent directory does not exist".to_string());
-        }
-        let id = Uuid::new_v4().to_string();
-        let phase = Arc::new(AtomicU8::new(PHASE_ACTIVE));
-        let active_req_id = Arc::new(AtomicU64::new(0));
-        let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
-        active_req_id.store(req_seed, Ordering::Release);
+        if !spec.folder.is_valid() { return Err("invalid remote folder".into()); }
+        if !valid_name(&spec.remote_name) { return Err("invalid remote file name".into()); }
+        let Some(parent) = spec.dest_path.parent() else { return Err("destination path must have a parent directory".into()); };
+        if !parent.is_dir() { return Err("destination parent directory does not exist".into()); }
+        let (id, phase, active_req_id) = (Uuid::new_v4().to_string(), Arc::new(AtomicU8::new(PHASE_ACTIVE)), Arc::new(AtomicU64::new(0)));
+        active_req_id.store(self.next_req_id.fetch_add(10, Ordering::Relaxed), Ordering::Release);
         {
             let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
-            st.queue.enqueue(
-                id.clone(),
-                TransferDirection::Pull,
-                spec.remote_name.clone(),
-                spec.folder.path(),
-                spec.dest_path.to_string_lossy().into_owned(),
-                0,
-            )?;
+            st.queue.enqueue(id.clone(), TransferDirection::Pull, spec.remote_name.clone(), spec.folder.path(), spec.dest_path.to_string_lossy().into_owned(), 0)?;
             st.in_flight_jobs.insert(id.clone());
-            st.controls.insert(
-                id.clone(),
-                JobControl {
-                    phase: Arc::clone(&phase),
-                    active_req_id: Arc::clone(&active_req_id),
-                },
-            );
+            st.controls.insert(id.clone(), JobControl { phase: Arc::clone(&phase), active_req_id: Arc::clone(&active_req_id) });
         }
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
         if tx
@@ -260,61 +244,28 @@ impl FileTransferWorker {
         Ok(id)
     }
 
-    pub fn enqueue_push(&self, spec: PushJobSpec) -> Result<String, String> {
-        if !spec.folder.is_valid() {
-            return Err("invalid remote folder".to_string());
-        }
-        let meta = std::fs::symlink_metadata(&spec.local_path)
-            .map_err(|e| format!("cannot inspect local file: {e}"))?;
+    pub fn enqueue_push(&self, mut spec: PushJobSpec) -> Result<String, String> {
+        if !spec.folder.is_valid() { return Err("invalid remote folder".into()); }
+        spec.local_path = strip_trailing_slashes(&spec.local_path);
+        let meta = std::fs::symlink_metadata(&spec.local_path).map_err(|e| format!("cannot inspect local file: {e}"))?;
         if meta.file_type().is_symlink() || (!meta.is_file() && !meta.is_dir()) {
-            return Err("only regular local files and directories can be pushed".to_string());
+            return Err("only regular local files and directories can be pushed".into());
         }
-        let name = spec
-            .local_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| "invalid local filename".to_string())?
-            .to_string();
-        if !valid_name(&name) {
-            return Err("invalid local filename".to_string());
-        }
+        let name = spec.local_path.file_name().and_then(|s| s.to_str()).ok_or_else(|| "invalid local filename".to_string())?.to_string();
+        if !valid_name(&name) { return Err("invalid local filename".into()); }
         let total_bytes = if meta.is_file() { meta.len() } else { 0 };
-        let id = Uuid::new_v4().to_string();
-        let phase = Arc::new(AtomicU8::new(PHASE_ACTIVE));
-        let active_req_id = Arc::new(AtomicU64::new(0));
-        let req_seed = self.next_req_id.fetch_add(10, Ordering::Relaxed);
-        active_req_id.store(req_seed, Ordering::Release);
+        let (id, phase, active_req_id) = (Uuid::new_v4().to_string(), Arc::new(AtomicU8::new(PHASE_ACTIVE)), Arc::new(AtomicU64::new(0)));
+        active_req_id.store(self.next_req_id.fetch_add(10, Ordering::Relaxed), Ordering::Release);
         {
             let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
-            st.queue.enqueue(
-                id.clone(),
-                TransferDirection::Push,
-                name,
-                spec.folder.path(),
-                spec.local_path.to_string_lossy().into_owned(),
-                total_bytes,
-            )?;
+            st.queue.enqueue(id.clone(), TransferDirection::Push, name, spec.folder.path(), spec.local_path.to_string_lossy().into_owned(), total_bytes)?;
             st.in_flight_jobs.insert(id.clone());
-            st.controls.insert(
-                id.clone(),
-                JobControl {
-                    phase: Arc::clone(&phase),
-                    active_req_id: Arc::clone(&active_req_id),
-                },
-            );
+            st.controls.insert(id.clone(), JobControl { phase: Arc::clone(&phase), active_req_id: Arc::clone(&active_req_id) });
         }
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
-        if tx
-            .send(WorkItem::Push {
-                id: id.clone(),
-                spec,
-                phase,
-                active_req_id,
-            })
-            .is_err()
-        {
+        if tx.send(WorkItem::Push { id: id.clone(), spec, phase, active_req_id }).is_err() {
             finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
-            return Err("files worker stopped".to_string());
+            return Err("files worker stopped".into());
         }
         Ok(id)
     }
@@ -587,18 +538,18 @@ fn execute_push(
         active_req_id: &active_req_id,
     };
     let res = (|| -> Result<(), String> {
-        // Re-verify local source with O_NOFOLLOW + fstat immediately before push and upload
-        // from a private temp staging copy so swapping a symlink after enqueue cannot escape.
-        let src_meta = std::fs::symlink_metadata(&spec.local_path)
+        // Re-verify local source with trailing slashes stripped + O_NOFOLLOW/fstat.
+        let local_path = strip_trailing_slashes(&spec.local_path);
+        let src_meta = std::fs::symlink_metadata(&local_path)
             .map_err(|e| format!("cannot inspect local source: {e}"))?;
         if src_meta.file_type().is_symlink() {
             return Err("refusing to push symlink source".to_string());
         }
         let (staged_local, is_dir_stage, bytes, empty_dirs) = if src_meta.is_file() {
-            let (tmp, b) = stage_verified_regular_file(&spec.local_path)?;
+            let (tmp, b) = stage_verified_regular_file(&local_path)?;
             (tmp, false, b, Vec::new())
         } else if src_meta.is_dir() {
-            let (tmp, b, empties) = stage_verified_dir(&spec.local_path)?;
+            let (tmp, b, empties) = stage_verified_dir(&local_path)?;
             (tmp, true, b, empties)
         } else {
             return Err("local source is not a regular file or directory".to_string());
@@ -982,6 +933,14 @@ esac
         assert_eq!(std::fs::read(dl.join("dir_ok/note.txt")).unwrap(), b"ok-dir");
         let shell_log = std::fs::read_to_string(root.join("adb-shell.log")).unwrap_or_default();
         assert!(shell_log.contains("mkdir -p") && shell_log.contains("/payload/empty_sub'"));
+
+        let dir_link = host.join("link_to_dir");
+        std::os::unix::fs::symlink(dl.join("dir_ok"), &dir_link).unwrap();
+        let slash_link = PathBuf::from(format!("{}/", dir_link.display()));
+        assert!(worker.enqueue_push(PushJobSpec {
+            adb_path: adb_path.clone(), port: 5037, serial: "FAKE".into(),
+            folder: PhoneFolder::downloads(), local_path: slash_link,
+        }).is_err());
 
         let dir_bad = host.join("dir_bad");
         std::fs::create_dir_all(dir_bad.join("sub")).unwrap();

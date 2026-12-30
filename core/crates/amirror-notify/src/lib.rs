@@ -93,11 +93,12 @@ pub struct ReplyRecipient {
     pub token_issued_at_secs: u64,
 }
 
-fn has_forbidden_format_char(c: char) -> bool {
+pub(crate) fn has_forbidden_format_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{00AD}'
+                | '\u{061C}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
@@ -181,6 +182,7 @@ mod tests {
         assert!(!rec.can_reply(true, "hi", 2120));
         assert!(!rec.can_reply(true, "   ", 2001));
         assert!(!rec.can_reply(true, "hi\u{202E}spoof", 2001));
+        assert!(!rec.can_reply(true, "hi\u{061C}alm", 2001));
         assert!(!rec.can_reply(true, "\u{200B}hidden", 2001));
         let bad_title = ReplyRecipient {
             app: "com.example.chat".into(),

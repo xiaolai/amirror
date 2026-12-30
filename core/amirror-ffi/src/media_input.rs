@@ -139,10 +139,17 @@ pub(crate) fn handle_incoming_clipboard_with_meta(
     }
 
     let digest = sha256_hex(text.as_bytes());
+    let own_paste_active = g.active_paste_original.is_some() || g.pending_restore.is_some();
     if g.arbitrator
         .arbitrate_incoming(&digest, device_id, false, now_epoch_ms())
         != ArbitrationVerdict::Accept
     {
+        // Keep cache & generation current on origin-echo dedup (A -> B -> A),
+        // EXCEPT while our own paste restore is pending so its echo never cancels restore.
+        if !own_paste_active {
+            g.last_known_clipboard = Some(text.to_string());
+            g.generation = g.generation.wrapping_add(1);
+        }
         return false;
     }
     g.seq = g.seq.wrapping_add(1);

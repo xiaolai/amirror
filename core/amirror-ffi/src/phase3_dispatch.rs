@@ -19,7 +19,6 @@ use amirror_notify::{
     NotificationPolicy, ReplyRecipient,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -331,8 +330,12 @@ fn handle_notify_policy_check(raw: &Value) -> Result<Value, i32> {
     };
     let mirror_open = raw.get("mirror_window_open").and_then(Value::as_bool).unwrap_or(false);
     let adb_connected = raw.get("adb_connected").and_then(Value::as_bool).unwrap_or(false);
-    let granted = raw.get("lease_granted_at_secs").and_then(Value::as_u64).unwrap_or(0);
-    let now = raw.get("now_secs").and_then(Value::as_u64).unwrap_or(0);
+    let (Some(granted), Some(now)) = (
+        raw.get("lease_granted_at_secs").and_then(Value::as_u64),
+        raw.get("now_secs").and_then(Value::as_u64),
+    ) else {
+        return Ok(json!({ "ok": true, "should_poll": false }));
+    };
     let lease = NotificationLease { granted_at_secs: granted };
     Ok(json!({
         "ok": true,
@@ -344,9 +347,13 @@ fn handle_notify_reply_check(raw: &Value) -> Result<Value, i32> {
     let replies_enabled = raw.get("replies_enabled").and_then(Value::as_bool).unwrap_or(false);
     let app = raw.get("app").and_then(Value::as_str).unwrap_or("");
     let title = raw.get("title").and_then(Value::as_str).unwrap_or("");
-    let issued = raw.get("token_issued_at_secs").and_then(Value::as_u64).unwrap_or(0);
     let text = raw.get("text").and_then(Value::as_str).unwrap_or("");
-    let now = raw.get("now_secs").and_then(Value::as_u64).unwrap_or(0);
+    let (Some(issued), Some(now)) = (
+        raw.get("token_issued_at_secs").and_then(Value::as_u64),
+        raw.get("now_secs").and_then(Value::as_u64),
+    ) else {
+        return Ok(json!({ "ok": true, "allowed": false }));
+    };
     let rec = ReplyRecipient {
         app: app.to_string(),
         title: title.to_string(),
@@ -386,10 +393,24 @@ fn handle_notify_poll(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> 
     let apk_sha = raw.get("apk_sha256").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let instance = raw.get("instance").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let session = raw.get("session").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
-    let apps: BTreeSet<String> = string_vec(raw, "allowed_apps").into_iter().collect();
-    let replies = raw.get("replies_enabled").and_then(Value::as_bool).unwrap_or(false);
+    let policy = NotificationPolicy {
+        enabled: raw.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        replies_enabled: raw.get("replies_enabled").and_then(Value::as_bool).unwrap_or(false),
+        instance_id: Some(instance.to_string()),
+        allowed_apps: string_vec(raw, "allowed_apps").into_iter().collect(),
+    };
+    let mirror_open = raw.get("mirror_window_open").and_then(Value::as_bool).unwrap_or(true);
+    let adb_connected = raw.get("adb_connected").and_then(Value::as_bool).unwrap_or(false);
+    let (Some(granted), Some(now)) = (
+        raw.get("lease_granted_at_secs").and_then(Value::as_u64),
+        raw.get("now_secs").and_then(Value::as_u64),
+    ) else {
+        return Ok(json!({ "ok": false, "error": "missing lease timestamp" }));
+    };
+    let lease = NotificationLease { granted_at_secs: granted };
     match notify_poll_via_adb(
-        &h.adb, Path::new(adb_path), port, serial, hw_serial, apk_sha, instance, session, &apps, replies,
+        &h.adb, Path::new(adb_path), port, serial, hw_serial, apk_sha, instance, session,
+        &policy, mirror_open, adb_connected, &lease, now,
     ) {
         Ok(resp) => Ok(json!({ "ok": true, "poll": resp })),
         Err(e) => Ok(json!({ "ok": false, "error": e })),
@@ -437,8 +458,23 @@ fn handle_notify_reply(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
     let session = raw.get("session").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let token = raw.get("token").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let text = raw.get("text").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let replies = raw.get("replies_enabled").and_then(Value::as_bool).unwrap_or(false);
+    let app = raw.get("app").and_then(Value::as_str).unwrap_or("");
+    let title = raw.get("title").and_then(Value::as_str).unwrap_or("");
+    let (Some(issued), Some(now)) = (
+        raw.get("token_issued_at_secs").and_then(Value::as_u64),
+        raw.get("now_secs").and_then(Value::as_u64),
+    ) else {
+        return Ok(json!({ "ok": false, "error": "missing reply timestamp" }));
+    };
+    let recipient = ReplyRecipient {
+        app: app.to_string(),
+        title: title.to_string(),
+        token_issued_at_secs: issued,
+    };
     match notify_reply_via_adb(
-        &h.adb, Path::new(adb_path), port, serial, hw_serial, apk_sha, instance, session, token, text,
+        &h.adb, Path::new(adb_path), port, serial, hw_serial, apk_sha, instance, session, token,
+        &recipient, replies, now, text,
     ) {
         Ok(status) => Ok(json!({ "ok": true, "status": status })),
         Err(e) => Ok(json!({ "ok": false, "error": e })),
@@ -541,5 +577,11 @@ mod tests {
         assert_eq!(stay["next_owner"], 3);
         assert_eq!(stay["keep_helper_live"], true);
         assert_eq!(stay["reset_modifiers"], false);
+
+        // Missing notification timestamps MUST fail closed (never treated as fresh age=0).
+        let np = handle_notify_policy_check(&json!({ "enabled": true, "adb_connected": true })).unwrap();
+        assert_eq!(np["should_poll"], false);
+        let nr = handle_notify_reply_check(&json!({ "replies_enabled": true, "app": "com.x", "title": "A", "text": "hi" })).unwrap();
+        assert_eq!(nr["allowed"], false);
     }
 }

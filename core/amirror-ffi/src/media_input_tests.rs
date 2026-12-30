@@ -216,4 +216,36 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
         &live, "locked-text", "dev1", &[], None, false
     ));
     assert!(live.0.lock().unwrap().last_known_clipboard.is_none());
+
+    // A -> B -> A: origin-echo dedup updates last_known_clipboard & generation when no paste is pending.
+    let aba: ClipboardSync =
+        Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));
+    assert!(handle_incoming_clipboard_with_meta(&aba, "A", "dev1", &[], None, false));
+    assert!(handle_incoming_clipboard_with_meta(&aba, "B", "dev1", &[], None, false));
+    let gen_before_echo = aba.0.lock().unwrap().generation;
+    aba.0.lock().unwrap().arbitrator.record_sent_to(&sha256_hex(b"A"), "dev1", now_epoch_ms());
+    assert!(!handle_incoming_clipboard_with_meta(&aba, "A", "dev1", &[], None, false));
+    {
+        let g = aba.0.lock().unwrap();
+        assert_eq!(g.last_known_clipboard.as_deref(), Some("A"));
+        assert_eq!(g.generation, gen_before_echo.wrapping_add(1));
+    }
+
+    // Own-paste-restore: echo of our pasted temp text MUST NOT clobber cache/gen or cancel restore.
+    {
+        let mut g = aba.0.lock().unwrap();
+        g.last_known_clipboard = Some("orig".to_string());
+        g.generation = 10;
+        g.active_paste_original = Some(("orig".to_string(), 10, Instant::now() + Duration::from_secs(5)));
+        g.pending_restore = Some((10, 7, vec![1, 2, 3]));
+        g.arbitrator.record_sent_to(&sha256_hex(b"temp-cjk"), "dev1", now_epoch_ms());
+    }
+    assert!(!handle_incoming_clipboard_with_meta(&aba, "temp-cjk", "dev1", &[], None, false));
+    {
+        let g = aba.0.lock().unwrap();
+        assert_eq!(g.last_known_clipboard.as_deref(), Some("orig"));
+        assert_eq!(g.generation, 10);
+        assert!(g.pending_restore.is_some());
+        assert!(g.active_paste_original.is_some());
+    }
 }

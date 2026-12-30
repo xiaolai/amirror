@@ -165,8 +165,8 @@ pub fn build_reply_write_args(
     if !is_valid_uuid(instance) || !is_valid_uuid(session) || !is_valid_uuid(token) {
         return Err("instance, session, and token must be lowercase UUIDs".to_string());
     }
-    if text.trim().is_empty() || text.len() > MAX_REPLY_BYTES {
-        return Err("reply text must be non-blank and <= 4096 UTF-8 bytes".to_string());
+    if text.trim().is_empty() || text.len() > MAX_REPLY_BYTES || text.chars().any(crate::has_forbidden_format_char) {
+        return Err("reply text must be non-blank, <= 4096 UTF-8 bytes, without format/bidi chars".to_string());
     }
     Ok(vec![
         "content".to_string(),
@@ -316,11 +316,17 @@ pub fn notify_poll_via_adb(
     apk_sha256: &str,
     instance: &str,
     session: &str,
-    apps: &BTreeSet<String>,
-    replies_enabled: bool,
+    policy: &crate::NotificationPolicy,
+    mirror_window_open: bool,
+    adb_connected: bool,
+    lease: &crate::NotificationLease,
+    now_secs: u64,
 ) -> Result<BridgePollResponse, String> {
+    if !crate::should_poll(policy, mirror_window_open, adb_connected, lease, now_secs) {
+        return Err("notification poll denied by policy or expired lease".to_string());
+    }
     let user = current_user(adb, adb_path, port, serial)?;
-    let args = build_poll_read_args(&user, instance, session, apps, replies_enabled)?;
+    let args = build_poll_read_args(&user, instance, session, &policy.allowed_apps, policy.replies_enabled)?;
     let out = run_trusted(adb, adb_path, port, serial, hw_serial, &user, apk_sha256, &args, None)?;
     serde_json::from_slice(&out).map_err(|e| format!("invalid poll JSON: {e}"))
 }
@@ -371,8 +377,14 @@ pub fn notify_reply_via_adb(
     instance: &str,
     session: &str,
     token: &str,
+    recipient: &crate::ReplyRecipient,
+    replies_enabled: bool,
+    now_secs: u64,
     text: &str,
 ) -> Result<String, String> {
+    if !recipient.can_reply(replies_enabled, text, now_secs) {
+        return Err("notification reply denied by policy, format check, or expired token".to_string());
+    }
     let user = current_user(adb, adb_path, port, serial)?;
     let write_args = build_reply_write_args(&user, instance, session, token, text)?;
     let _ = run_trusted(
@@ -407,6 +419,7 @@ mod tests {
         let sess = "22222222-2222-4222-8222-222222222222";
         let tok = "33333333-3333-4333-8333-333333333333";
 
+        assert!(build_reply_write_args("0", inst, sess, tok, "hi\u{061C}alm").is_err());
         let cat = build_catalog_read_args("0");
         assert_eq!(cat[3], "content://local.adbmirror.notifications/v2/catalog");
 
