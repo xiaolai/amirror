@@ -115,7 +115,6 @@ struct MenuBarPanelView: View {
         }
 
         return Button {
-            state.selectedDeviceId = device.id
             state.showOrStartMirroring(device)
         } label: {
             HStack(spacing: AppleDesignTokens.space8) {

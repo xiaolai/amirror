@@ -105,6 +105,60 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel, galaxy, tablet]), .showHub)
     }
 
+    func testDeduplicatesSamePhoneUsbAndWifiPreferringUsb() {
+        let pixelUsb = AndroidDeviceRow(
+            id: "PIXELUSB01",
+            serial: "PIXELUSB01",
+            displayName: "Pixel 10a",
+            transportLabel: "USB",
+            online: true,
+            resolution: "Auto"
+        )
+        let hwMap = [
+            pixelUsb.serial: "HW-PIXEL-10A",
+            pixel.serial: "HW-PIXEL-10A",
+            galaxy.serial: "HW-GALAXY-S25",
+        ]
+
+        // USB-first order
+        XCTAssertEqual(
+            LaunchRoutingPolicy.distinctConnectableDevices([pixelUsb, pixel], hardwareSerials: hwMap),
+            [pixelUsb]
+        )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decide(devices: [pixelUsb, pixel], initialViewEnv: nil, hardwareSerials: hwMap),
+            .mirrorDevice(pixelUsb)
+        )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decideReopen(devices: [pixelUsb, pixel], hardwareSerials: hwMap),
+            .mirrorDevice(pixelUsb)
+        )
+
+        // Wi-Fi-first order still prefers USB
+        XCTAssertEqual(
+            LaunchRoutingPolicy.distinctConnectableDevices([pixel, pixelUsb], hardwareSerials: hwMap),
+            [pixelUsb]
+        )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decide(devices: [pixel, pixelUsb], initialViewEnv: nil, hardwareSerials: hwMap),
+            .mirrorDevice(pixelUsb)
+        )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decideReopen(devices: [pixel, pixelUsb], hardwareSerials: hwMap),
+            .mirrorDevice(pixelUsb)
+        )
+
+        // Two distinct physical phones still open Hub
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decide(devices: [pixel, pixelUsb, galaxy], initialViewEnv: nil, hardwareSerials: hwMap),
+            .showHub
+        )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decideReopen(devices: [pixel, pixelUsb, galaxy], hardwareSerials: hwMap),
+            .showHub
+        )
+    }
+
     func testNextSelectedDeviceIdKeyboardNavigationAndClamping() {
         let list = [pixel, galaxy, tablet]
         XCTAssertNil(LaunchRoutingPolicy.nextSelectedDeviceId(current: nil, devices: [], direction: .right))

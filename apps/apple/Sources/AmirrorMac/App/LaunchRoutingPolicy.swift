@@ -7,11 +7,36 @@ public enum LaunchRouteDecision: Equatable, Sendable {
 }
 
 public enum LaunchRoutingPolicy {
-    public static func decide(devices: [AndroidDeviceRow], initialViewEnv: String?) -> LaunchRouteDecision {
+    public static func distinctConnectableDevices(
+        _ devices: [AndroidDeviceRow],
+        hardwareSerials: [String: String] = [:]
+    ) -> [AndroidDeviceRow] {
+        var result: [AndroidDeviceRow] = []
+        var indexByKey: [String: Int] = [:]
+        for device in devices where device.online {
+            let rawHw = hardwareSerials[device.serial]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let key = rawHw.isEmpty ? device.serial : rawHw
+            if let existingIndex = indexByKey[key] {
+                if !isUsbTransport(result[existingIndex]) && isUsbTransport(device) {
+                    result[existingIndex] = device
+                }
+            } else {
+                indexByKey[key] = result.count
+                result.append(device)
+            }
+        }
+        return result
+    }
+
+    public static func decide(
+        devices: [AndroidDeviceRow],
+        initialViewEnv: String?,
+        hardwareSerials: [String: String] = [:]
+    ) -> LaunchRouteDecision {
         if let route = initialViewEnv, !route.isEmpty {
             return route == "mirror_cast" ? .stayInTray : .showHub
         }
-        let connectable = devices.filter(\.online)
+        let connectable = distinctConnectableDevices(devices, hardwareSerials: hardwareSerials)
         switch connectable.count {
         case 0:
             return .stayInTray
@@ -22,12 +47,20 @@ public enum LaunchRoutingPolicy {
         }
     }
 
-    public static func decideReopen(devices: [AndroidDeviceRow]) -> LaunchRouteDecision {
-        let connectable = devices.filter(\.online)
+    public static func decideReopen(
+        devices: [AndroidDeviceRow],
+        hardwareSerials: [String: String] = [:]
+    ) -> LaunchRouteDecision {
+        let connectable = distinctConnectableDevices(devices, hardwareSerials: hardwareSerials)
         if connectable.count == 1 {
             return .mirrorDevice(connectable[0])
         }
         return .showHub
+    }
+
+    private static func isUsbTransport(_ device: AndroidDeviceRow) -> Bool {
+        device.transportLabel == "USB"
+            || (!device.serial.contains(":") && !device.serial.contains("_adb-tls-connect"))
     }
 
     public static func nextSelectedDeviceId(

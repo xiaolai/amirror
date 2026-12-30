@@ -162,64 +162,72 @@ struct HubWindowView: View {
         let phones = state.devices.filter { !$0.isEmulator }
         let emulators = state.devices.filter(\.isEmulator)
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: AppleDesignTokens.space16) {
-                if emulators.isEmpty {
-                    LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
-                        ForEach(state.devices) { device in
-                            deviceCard(device)
-                        }
-                    }
-                } else {
-                    if !phones.isEmpty {
-                        sectionHeader("Phones and Tablets")
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space16) {
+                    if emulators.isEmpty {
                         LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
-                            ForEach(phones) { device in
+                            ForEach(state.devices) { device in
                                 deviceCard(device)
+                                    .id(device.id)
+                            }
+                        }
+                    } else {
+                        if !phones.isEmpty {
+                            sectionHeader("Phones and Tablets")
+                            LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
+                                ForEach(phones) { device in
+                                    deviceCard(device)
+                                        .id(device.id)
+                                }
+                            }
+                        }
+                        sectionHeader("Emulators")
+                        LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
+                            ForEach(emulators) { device in
+                                deviceCard(device)
+                                    .id(device.id)
                             }
                         }
                     }
-                    sectionHeader("Emulators")
-                    LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
-                        ForEach(emulators) { device in
-                            deviceCard(device)
-                        }
-                    }
                 }
+                .padding(AppleDesignTokens.space16)
             }
-            .padding(AppleDesignTokens.space16)
-        }
-        .background(AppleDesignTokens.windowBackground)
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: .down) { press in
-            let modifiers: EventModifiers = [.shift, .control, .option, .command]
-            guard press.modifiers.isDisjoint(with: modifiers), !orderedDevices.isEmpty else {
-                return .ignored
+            .background(AppleDesignTokens.windowBackground)
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: .down) { press in
+                let modifiers: EventModifiers = [.shift, .control, .option, .command]
+                guard press.modifiers.isDisjoint(with: modifiers), !orderedDevices.isEmpty else {
+                    return .ignored
+                }
+                let direction: HubGridDirection = switch press.key {
+                case .leftArrow: .left
+                case .rightArrow: .right
+                case .upArrow: .up
+                case .downArrow: .down
+                default: .right
+                }
+                if let next = LaunchRoutingPolicy.nextSelectedDeviceId(
+                    current: state.selectedDeviceId,
+                    devices: orderedDevices,
+                    direction: direction
+                ) {
+                    state.selectedDeviceId = next
+                    proxy.scrollTo(next, anchor: .center)
+                }
+                return .handled
             }
-            let direction: HubGridDirection = switch press.key {
-            case .leftArrow: .left
-            case .rightArrow: .right
-            case .upArrow: .up
-            case .downArrow: .down
-            default: .right
+            .onKeyPress(.return, phases: .down) { press in
+                let modifiers: EventModifiers = [.shift, .control, .option, .command]
+                guard press.modifiers.isDisjoint(with: modifiers),
+                      let device = state.selectedDevice,
+                      device.online || state.isDeviceMirroring(device) else {
+                    return .ignored
+                }
+                state.showOrStartMirroring(device)
+                return .handled
             }
-            state.selectedDeviceId = LaunchRoutingPolicy.nextSelectedDeviceId(
-                current: state.selectedDeviceId,
-                devices: orderedDevices,
-                direction: direction
-            )
-            return .handled
-        }
-        .onKeyPress(.return, phases: .down) { press in
-            let modifiers: EventModifiers = [.shift, .control, .option, .command]
-            guard press.modifiers.isDisjoint(with: modifiers),
-                  let device = state.selectedDevice,
-                  device.online || state.isDeviceMirroring(device) else {
-                return .ignored
-            }
-            state.showOrStartMirroring(device)
-            return .handled
         }
     }
 

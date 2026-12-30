@@ -27,8 +27,8 @@ enum AppleDesignTokens {
     static let hairlineStroke: CGFloat = 0.5
     static let cardBorderWidth: CGFloat = 1
     static let heroIconSize: CGFloat = 44
-    static let qrCodeSize: CGFloat = 180
-    static let qrCodePadding: CGFloat = 12
+    static let qrCodeSize: CGFloat = 148
+    static let qrCodePadding: CGFloat = 10
     static let progressBarWidth: CGFloat = 110
     static let badgeHorizontalPadding: CGFloat = 10
     static let badgeVerticalPadding: CGFloat = 4

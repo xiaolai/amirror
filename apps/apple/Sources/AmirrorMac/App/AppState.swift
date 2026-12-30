@@ -54,6 +54,7 @@ public final class AppState {
     }
     public var activeMirrorSerial: String?
     public private(set) var mirrorStateVersion = 0
+    public private(set) var resolvedHardwareSerials: [String: String] = [:]
     public var scanErrorMessage: String?
     public var noticeBannerMessage: String?
     public var statusMessage = "No Android device connected" {
@@ -516,7 +517,11 @@ public final class AppState {
             return nil
         }
         hasCompletedLaunchRouting = true
-        return LaunchRoutingPolicy.decide(devices: devices, initialViewEnv: initialViewEnv)
+        return LaunchRoutingPolicy.decide(
+            devices: devices,
+            initialViewEnv: initialViewEnv,
+            hardwareSerials: resolvedHardwareSerials
+        )
     }
 
     private func completeLaunchRoutingIfNeeded(
@@ -614,6 +619,7 @@ public final class AppState {
     public func refreshDevices() {
         if Self.isPreviewDevicesEnabled {
             let preview = Self.previewDevices()
+            resolvedHardwareSerials = [:]
             devices = preview
             if selectedDeviceId == nil {
                 selectedDeviceId = preview.first?.id
@@ -635,6 +641,7 @@ public final class AppState {
             return
         }
         guard let adbPath = Self.locateAdbPath() else {
+            resolvedHardwareSerials = [:]
             devices = []
             scanErrorMessage = "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
             statusMessage = scanErrorMessage ?? "No Android device connected (adb not found)"
@@ -643,11 +650,21 @@ public final class AppState {
         }
         isRefreshing = true
         Task.detached { [weak self] in
-            let outcome: Result<[AndroidDeviceRow], Error>
+            let outcome: Result<([AndroidDeviceRow], [String: String]), Error>
             do {
                 let res = try client.adbExec(adbPath: adbPath, args: ["devices", "-l"], timeoutMs: 5_000)
                 if res.ok, res.status == 0 {
-                    outcome = .success(AdbDeviceListParser.parse(String(decoding: res.stdout, as: UTF8.self)))
+                    let rows = AdbDeviceListParser.parse(String(decoding: res.stdout, as: UTF8.self))
+                    var hwMap: [String: String] = [:]
+                    let onlineRows = rows.filter(\.online)
+                    if onlineRows.count >= 2 {
+                        for row in onlineRows {
+                            if let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: row.serial) {
+                                hwMap[row.serial] = hw
+                            }
+                        }
+                    }
+                    outcome = .success((rows, hwMap))
                 } else {
                     let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     let msg = res.error ?? (errText.isEmpty ? "adb devices exited \(res.status ?? -1)" : errText)
@@ -660,9 +677,10 @@ public final class AppState {
                 guard let self else { return }
                 self.isRefreshing = false
                 switch outcome {
-                case let .success(rows):
+                case let .success((rows, hwMap)):
                     let prevScanErr = self.scanErrorMessage
                     self.scanErrorMessage = nil
+                    self.resolvedHardwareSerials = hwMap
                     self.devices = rows
                     if let sel = self.selectedDeviceId, !rows.contains(where: { $0.id == sel }) {
                         self.selectedDeviceId = rows.first?.id

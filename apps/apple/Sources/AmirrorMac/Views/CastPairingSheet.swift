@@ -6,7 +6,7 @@ struct CastPairingSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppleDesignTokens.space16) {
+        VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack {
                 Text("Helper Wi-Fi Cast")
                     .font(.title3)
@@ -89,7 +89,7 @@ struct CastPairingSheet: View {
                     .keyboardShortcut(.cancelAction)
             }
         }
-        .padding(AppleDesignTokens.space20)
+        .padding(AppleDesignTokens.space16)
         .frame(
             minWidth: AppleDesignTokens.sheetMinWidth,
             idealWidth: AppleDesignTokens.sheetIdealWidth,
