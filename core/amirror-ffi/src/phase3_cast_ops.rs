@@ -138,6 +138,11 @@ fn handle_listener_status(kernel_session_id: u64, raw: &Value) -> Result<Value, 
     }
 }
 
+fn req_coord(raw: &Value, key: &str) -> Result<u32, i32> {
+    let n = raw.get(key).and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    u32::try_from(n).map_err(|_| ERR_INVALID_ARG)
+}
+
 fn handle_send_gesture(kernel_session_id: u64, raw: &Value) -> Result<Value, i32> {
     let sid = raw.get("session_id").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
     if !owns_listener(kernel_session_id, sid) {
@@ -148,10 +153,10 @@ fn handle_send_gesture(kernel_session_id: u64, raw: &Value) -> Result<Value, i32
         Ok(g) => g,
         Err(e) => return Ok(json!({ "ok": false, "error": e })),
     };
-    let x0 = raw.get("x0").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let y0 = raw.get("y0").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let x1 = raw.get("x1").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let y1 = raw.get("y1").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let x0 = req_coord(raw, "x0")?;
+    let y0 = req_coord(raw, "y0")?;
+    let x1 = req_coord(raw, "x1")?;
+    let y1 = req_coord(raw, "y1")?;
     let reg = cast_registry()?;
     match reg.send_gesture(sid, gesture, x0, y0, x1, y1) {
         Ok(()) => Ok(json!({ "ok": true })),
@@ -295,6 +300,14 @@ mod tests {
             dispatch_cast_op(h2, "cast_send_clipboard_text", &json!({ "session_id": 777_001, "text": "x" })).unwrap(),
             Err(crate::media::ERR_NOT_FOUND)
         );
+        // Reject negative, non-numeric, and missing coordinates on owned listener.
+        for bad in [
+            json!({ "session_id": 777_001, "action": 1, "x0": -1, "y0": 0, "x1": 0, "y1": 0 }),
+            json!({ "session_id": 777_001, "action": 1, "x0": 1.5, "y0": 0, "x1": 0, "y1": 0 }),
+            json!({ "session_id": 777_001, "action": 1, "x0": 0, "y0": 0, "x1": 0 }),
+        ] {
+            assert_eq!(dispatch_cast_op(h1, "cast_send_gesture", &bad).unwrap(), Err(ERR_INVALID_ARG));
+        }
         let _ = dispatch_cast_op(
             h1,
             "cast_handoff_step",

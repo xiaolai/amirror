@@ -57,7 +57,7 @@ fn try_begin_commit(phase: &AtomicU8) -> bool {
         .is_ok()
 }
 
-fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
+fn copy_verified_regular_file(src: &Path, dst: &Path) -> Result<u64, String> {
     use std::ffi::CString;
     use std::fs::OpenOptions;
     use std::io::Read;
@@ -88,31 +88,72 @@ fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
     if !meta.is_file() {
         return Err("local source is not a regular file".to_string());
     }
-    let stage_path = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&stage_path)
+        .open(dst)
         .map_err(|e| format!("cannot create push staging file: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => {
-                let _ = std::fs::remove_file(&stage_path);
-                return Err(format!("read local source failed: {e}"));
-            }
-        };
-        if let Err(e) = io::Write::write_all(&mut writer, &buf[..n]) {
-            let _ = std::fs::remove_file(&stage_path);
-            return Err(format!("write push staging file failed: {e}"));
-        }
+        let n = reader.read(&mut buf).map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 { break; }
+        io::Write::write_all(&mut writer, &buf[..n]).map_err(|e| format!("write failed: {e}"))?;
         total = total.saturating_add(n as u64);
     }
-    Ok((stage_path, total))
+    Ok(total)
+}
+
+fn stage_verified_regular_file(src: &Path) -> Result<(PathBuf, u64), String> {
+    let stage = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
+    match copy_verified_regular_file(src, &stage) {
+        Ok(total) => Ok((stage, total)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&stage);
+            Err(e)
+        }
+    }
+}
+
+fn stage_dir_recursive(src: &Path, dst: &Path, total: &mut u64) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("inspect dir failed: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("refusing to push symlink or non-directory".to_string());
+    }
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dst)
+        .map_err(|e| format!("create staging dir failed: {e}"))?;
+    for entry in std::fs::read_dir(src).map_err(|e| format!("read dir failed: {e}"))? {
+        let entry = entry.map_err(|e| format!("read dir entry failed: {e}"))?;
+        let path = entry.path();
+        let child_dst = dst.join(entry.file_name());
+        let ft = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("inspect entry failed: {e}"))?
+            .file_type();
+        if ft.is_symlink() {
+            return Err("refusing to push symlink inside directory".to_string());
+        } else if ft.is_dir() {
+            stage_dir_recursive(&path, &child_dst, total)?;
+        } else if ft.is_file() {
+            *total = total.saturating_add(copy_verified_regular_file(&path, &child_dst)?);
+        } else {
+            return Err("unsupported entry inside pushed directory".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn stage_verified_dir(src: &Path) -> Result<(PathBuf, u64), String> {
+    let stage = std::env::temp_dir().join(format!(".amirror-push-{}", Uuid::new_v4()));
+    let mut total = 0u64;
+    if let Err(e) = stage_dir_recursive(src, &stage, &mut total) {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    Ok((stage, total))
 }
 
 enum WorkItem {
@@ -578,27 +619,30 @@ fn execute_push(
         if src_meta.file_type().is_symlink() {
             return Err("refusing to push symlink source".to_string());
         }
-        let staged_local = if src_meta.is_file() {
-            let (tmp, bytes) = stage_verified_regular_file(&spec.local_path)?;
-            if let Ok(mut st) = shared.lock() {
-                st.queue.update_progress(id, 0, Some(bytes));
-            }
-            Some(tmp)
+        let (staged_local, is_dir_stage, bytes) = if src_meta.is_file() {
+            let (tmp, b) = stage_verified_regular_file(&spec.local_path)?;
+            (tmp, false, b)
         } else if src_meta.is_dir() {
-            None
+            let (tmp, b) = stage_verified_dir(&spec.local_path)?;
+            (tmp, true, b)
         } else {
             return Err("local source is not a regular file or directory".to_string());
         };
-        struct TmpCleanup(Option<PathBuf>);
+        if let Ok(mut st) = shared.lock() {
+            st.queue.update_progress(id, 0, Some(bytes));
+        }
+        struct TmpCleanup(PathBuf, bool);
         impl Drop for TmpCleanup {
             fn drop(&mut self) {
-                if let Some(ref p) = self.0 {
-                    let _ = std::fs::remove_file(p);
-                }
+                let _ = if self.1 {
+                    std::fs::remove_dir_all(&self.0)
+                } else {
+                    std::fs::remove_file(&self.0)
+                };
             }
         }
-        let _tmp_guard = TmpCleanup(staged_local.clone());
-        let push_src = staged_local.as_deref().unwrap_or(&spec.local_path);
+        let _tmp_guard = TmpCleanup(staged_local.clone(), is_dir_stage);
+        let push_src = staged_local.as_path();
 
         let name = spec
             .local_path
@@ -720,7 +764,7 @@ case "$cmd" in
     src="$1"
     dst=$(printf '%s' "$2" | sed "s|/sdcard|{sdcard}|g")
     mkdir -p "$(dirname "$dst")"
-    cp "$src" "$dst"
+    cp -R "$src" "$dst"
     ;;
   *) exit 1 ;;
 esac
@@ -827,7 +871,7 @@ esac
         std::os::unix::fs::symlink(&outside, &local_link).unwrap();
         assert!(worker
             .enqueue_push(PushJobSpec {
-                adb_path,
+                adb_path: adb_path.clone(),
                 port: 5037,
                 serial: "FAKE".into(),
                 folder: PhoneFolder::downloads(),
@@ -935,6 +979,28 @@ esac
         let p2 = AtomicU8::new(PHASE_ACTIVE);
         assert!(try_cancel_phase(&p2));
         assert!(!try_begin_commit(&p2));
+
+        // 8. Dir push preserves empty subdir and rejects nested symlink.
+        let dir_ok = host.join("dir_ok");
+        std::fs::create_dir_all(dir_ok.join("empty_sub")).unwrap();
+        std::fs::write(dir_ok.join("note.txt"), b"ok-dir").unwrap();
+        let d_id = worker.enqueue_push(PushJobSpec {
+            adb_path: adb_path.clone(), port: 5037, serial: "FAKE".into(),
+            folder: PhoneFolder::downloads(), local_path: dir_ok,
+        }).unwrap();
+        assert_eq!(wait_terminal(&worker, &d_id).status, TransferStatus::Completed);
+        assert!(dl.join("dir_ok/empty_sub").is_dir());
+        assert_eq!(std::fs::read(dl.join("dir_ok/note.txt")).unwrap(), b"ok-dir");
+
+        let dir_bad = host.join("dir_bad");
+        std::fs::create_dir_all(dir_bad.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir_bad.join("sub/leak")).unwrap();
+        let db_id = worker.enqueue_push(PushJobSpec {
+            adb_path, port: 5037, serial: "FAKE".into(),
+            folder: PhoneFolder::downloads(), local_path: dir_bad,
+        }).unwrap();
+        assert!(matches!(wait_terminal(&worker, &db_id).status, TransferStatus::Failed { .. }));
+        assert!(!dl.join("dir_bad").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

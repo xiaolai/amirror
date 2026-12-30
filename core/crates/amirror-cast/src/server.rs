@@ -18,8 +18,22 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
 const MAX_EVENTS_BUFFERED: usize = 64;
+const MAX_EVENT_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// Allow `AMV\x01` (9 B) and `AMC\x01` (5 B) framing overhead above the 8 MiB media cap.
 const MAX_WIRE_FRAME_BYTES: u64 = CAST_MAX_MEDIA_BYTES + 9;
+
+fn ser_b64<S: serde::Serializer>(bytes: &[u8], ser: S) -> Result<S::Ok, S::Error> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | (*c.get(2).unwrap_or(&0) as u32);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if c.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    ser.serialize_str(&out)
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -37,6 +51,8 @@ pub enum CastServerEvent {
         clip_kind: u8,
         payload_len: usize,
         text: Option<String>,
+        #[serde(serialize_with = "ser_b64")]
+        payload: Vec<u8>,
     },
     VideoFrame {
         flags: u8,
@@ -45,13 +61,28 @@ pub enum CastServerEvent {
         payload_len: usize,
         is_config: bool,
         is_keyframe: bool,
+        #[serde(serialize_with = "ser_b64")]
+        payload: Vec<u8>,
     },
     JpegFrame {
         payload_len: usize,
+        #[serde(serialize_with = "ser_b64")]
+        payload: Vec<u8>,
     },
     Stopped {
         reason: String,
     },
+}
+
+impl CastServerEvent {
+    fn payload_bytes(&self) -> usize {
+        match self {
+            Self::Clipboard { payload, .. }
+            | Self::VideoFrame { payload, .. }
+            | Self::JpegFrame { payload, .. } => payload.len(),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -88,14 +119,22 @@ struct SessionShared {
     status: Option<CastStatusPacket>,
     stop_reason: Option<String>,
     events: VecDeque<CastServerEvent>,
+    queued_bytes: usize,
     outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 impl SessionShared {
     fn push_event(&mut self, ev: CastServerEvent) {
-        if self.events.len() >= MAX_EVENTS_BUFFERED {
-            self.events.pop_front();
+        let add = ev.payload_bytes();
+        while !self.events.is_empty()
+            && (self.events.len() >= MAX_EVENTS_BUFFERED
+                || self.queued_bytes.saturating_add(add) > MAX_EVENT_PAYLOAD_BYTES)
+        {
+            if let Some(old) = self.events.pop_front() {
+                self.queued_bytes = self.queued_bytes.saturating_sub(old.payload_bytes());
+            }
         }
+        self.queued_bytes = self.queued_bytes.saturating_add(add);
         self.events.push_back(ev);
     }
 }
@@ -210,6 +249,7 @@ impl CastSessionRegistry {
                 port: bound_port,
                 pin_hex,
             }]),
+            queued_bytes: 0,
             outbound_tx: None,
         }));
 
@@ -371,6 +411,7 @@ fn snapshot_from_shared(
 ) -> CastListenerSnapshot {
     let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
     let events = if drain_events {
+        g.queued_bytes = 0;
         g.events.drain(..).collect()
     } else {
         g.events.iter().cloned().collect()
@@ -624,20 +665,25 @@ async fn run_cast_accept_loop(
         }
         if let Ok(clip) = CastClipboardPacket::decode(&body) {
             let text = if clip.kind == crate::AMC_KIND_TEXT {
-                String::from_utf8(clip.payload.clone()).ok()
+                std::str::from_utf8(&clip.payload).ok().map(str::to_owned)
             } else {
                 None
             };
+            let payload_len = clip.payload.len();
             if let Ok(mut g) = shared.lock() {
                 g.push_event(CastServerEvent::Clipboard {
                     clip_kind: clip.kind,
-                    payload_len: clip.payload.len(),
+                    payload_len,
                     text,
+                    payload: clip.payload,
                 });
             }
             continue;
         }
         if let Ok(vid) = CastVideoPacket::decode(&body) {
+            let payload_len = vid.annex_b.len();
+            let is_config = vid.is_config();
+            let is_keyframe = vid.is_keyframe();
             if let Ok(mut g) = shared.lock() {
                 g.is_jpeg_mode = false;
                 g.frame_count = g.frame_count.saturating_add(1);
@@ -645,19 +691,22 @@ async fn run_cast_accept_loop(
                     flags: vid.flags,
                     width: vid.width,
                     height: vid.height,
-                    payload_len: vid.annex_b.len(),
-                    is_config: vid.is_config(),
-                    is_keyframe: vid.is_keyframe(),
+                    payload_len,
+                    is_config,
+                    is_keyframe,
+                    payload: vid.annex_b,
                 });
             }
             continue;
         }
         if is_valid_jpeg_frame(&body) {
+            let payload_len = body.len();
             if let Ok(mut g) = shared.lock() {
                 g.is_jpeg_mode = true;
                 g.frame_count = g.frame_count.saturating_add(1);
                 g.push_event(CastServerEvent::JpegFrame {
-                    payload_len: body.len(),
+                    payload_len,
+                    payload: body,
                 });
             }
             continue;
@@ -783,15 +832,23 @@ mod tests {
             let amc = CastClipboardPacket::for_text("hello-from-helper", false)
                 .unwrap()
                 .encode();
+            let amc_png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+            let amc_png = CastClipboardPacket {
+                kind: crate::AMC_KIND_IMAGE_PNG,
+                payload: amc_png_bytes.clone(),
+            }
+            .encode();
+            let annex_b = vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F];
             let amv = CastVideoPacket {
                 flags: AMV_FLAG_CONFIG | AMV_FLAG_KEYFRAME,
                 width: 1080,
                 height: 2400,
-                annex_b: vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F],
+                annex_b: annex_b.clone(),
             }
             .encode()
             .unwrap();
-            for pkt in [&ams, &amc, &amv] {
+            let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0x11, 0x22, 0x33, 0x44, 0xFF, 0xD9];
+            for pkt in [&ams, &amc, &amc_png, &amv] {
                 tls.write_all(&(pkt.len() as u32).to_be_bytes()).await.unwrap();
                 tls.write_all(pkt).await.unwrap();
             }
@@ -805,15 +862,34 @@ mod tests {
             assert!(st.events.iter().any(|e| matches!(e, CastServerEvent::Status { .. })));
             assert!(st.events.iter().any(|e| matches!(
                 e,
-                CastServerEvent::Clipboard { text: Some(t), .. } if t == "hello-from-helper"
+                CastServerEvent::Clipboard { clip_kind: 1, text: Some(t), payload, .. }
+                    if t == "hello-from-helper" && payload == b"hello-from-helper"
             )));
             assert!(st.events.iter().any(|e| matches!(
                 e,
-                CastServerEvent::VideoFrame { width: 1080, height: 2400, is_keyframe: true, .. }
+                CastServerEvent::Clipboard { clip_kind: 2, text: None, payload, .. }
+                    if payload == &amc_png_bytes
+            )));
+            assert!(st.events.iter().any(|e| matches!(
+                e,
+                CastServerEvent::VideoFrame { width: 1080, height: 2400, is_keyframe: true, payload, .. }
+                    if payload == &annex_b
             )));
 
             // H.264 view-only MUST reject gestures.
             assert!(reg.send_gesture(snap.session_id, CastGesture::Tap, 500, 500, 500, 500).is_err());
+
+            // JPEG control frame payload bytes are retained and drained.
+            tls.write_all(&(jpeg.len() as u32).to_be_bytes()).await.unwrap();
+            tls.write_all(&jpeg).await.unwrap();
+            tls.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let drained = reg.listener_status(snap.session_id, true).unwrap();
+            assert!(drained.events.iter().any(|e| matches!(
+                e,
+                CastServerEvent::JpegFrame { payload_len: 12, payload } if payload == &jpeg
+            )));
+            assert!(reg.listener_status(snap.session_id, false).unwrap().events.is_empty());
 
             // Server sends outgoing clipboard text (action=6) -> client reads exact packet.
             reg.send_clipboard_text(snap.session_id, "mac-clip").unwrap();
@@ -859,6 +935,7 @@ mod tests {
             status: None,
             stop_reason: None,
             events: VecDeque::new(),
+            queued_bytes: 0,
             outbound_tx: None,
         }));
         let task = reg.runtime.spawn(run_cast_accept_loop(

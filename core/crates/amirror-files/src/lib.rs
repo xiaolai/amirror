@@ -109,16 +109,28 @@ pub fn can_commit_transfer(contained: bool, dest_collision: bool, quit_locked: b
     ) == 1
 }
 
-/// Canonical NFC + case-insensitive key matching macOS APFS/HFS+ normalization behavior.
+/// Canonical NFC + case/alias-folded key (`ſ` -> `s`, `ß`/`ẞ` -> `ss`).
+pub fn normalize_collision_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.nfc().flat_map(|c| c.to_lowercase()) {
+        match ch {
+            '\u{017F}' => out.push('s'),
+            '\u{00DF}' | '\u{1E9E}' => out.push_str("ss"),
+            other => out.push(other),
+        }
+    }
+    out.nfc().collect()
+}
+
 pub fn canonical_filename_key(name: &str) -> String {
-    name.nfc().collect::<String>().to_lowercase()
+    normalize_collision_key(name)
 }
 
 pub fn has_case_collision(existing_names: &[String], candidate: &str) -> bool {
-    let target = canonical_filename_key(candidate);
+    let target = normalize_collision_key(candidate);
     let seen: BTreeSet<String> = existing_names
         .iter()
-        .map(|s| canonical_filename_key(s))
+        .map(|s| normalize_collision_key(s))
         .collect();
     seen.contains(&target)
 }
@@ -131,15 +143,23 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Builds an ADB `shell -T` command that resolves `/sdcard` via `cd -P` and rejects escapes.
+/// Builds an ADB `shell -T` command that rejects symlinks on every `/sdcard` component
+/// (even symlinks pointing inside `/sdcard`) and verifies `cd -P` stays under `$root`.
 pub fn contained_shell_args(folder: &PhoneFolder, action: &str) -> Result<Vec<String>, String> {
     if !folder.is_valid() {
         return Err("invalid folder name".to_string());
     }
-    let check = format!(
-        "root=$(cd -P {SDCARD_ROOT} && pwd -P) && cd -P {} || exit 1\n\
+    let mut check = format!("root=$(cd -P {SDCARD_ROOT} && pwd -P) && cur=\"$root\" || exit 1\n");
+    for seg in &folder.components {
+        let seg_q = shell_quote(seg);
+        check.push_str(&format!(
+            "next=\"$cur/\"{}\n[ ! -L \"$next\" ] || {{ echo 'Folder contains a symlink.' >&2; exit 1; }}\ncur=\"$next\"\n",
+            seg_q
+        ));
+    }
+    check.push_str(
+        "cd -P \"$cur\" || exit 1\n\
          case \"$PWD/\" in \"$root/\"*) ;; *) echo 'Folder is outside shared storage.' >&2; exit 1;; esac\n",
-        shell_quote(&folder.path())
     );
     Ok(vec!["shell".to_string(), "-T".to_string(), format!("{check}{action}")])
 }
@@ -410,6 +430,16 @@ mod tests {
         assert!(PhoneFolder::from_relative(" Download").is_err());
         assert!(PhoneFolder::from_relative("Download ").is_err());
         assert!(PhoneFolder::from_relative("DCIM/ Camera").is_err());
+
+        // Alias folding: ſ -> s, ß/ẞ -> ss.
+        assert_eq!(normalize_collision_key("Strau\u{00DF}.jpg"), normalize_collision_key("strauss.jpg"));
+        assert_eq!(normalize_collision_key("ſample.txt"), normalize_collision_key("Sample.txt"));
+        assert!(has_case_collision(&["Straße.txt".to_string()], "STRASSE.TXT"));
+
+        // Contained shell rejects symlink on every intermediate component.
+        let args = contained_shell_args(&PhoneFolder::from_relative("DCIM/Camera").unwrap(), "true").unwrap();
+        assert!(args[2].contains("[ ! -L \"$next\" ]"));
+        assert_eq!(args[2].matches("[ ! -L \"$next\" ]").count(), 2);
 
         // Manifest-level NFC collision check even when case_sensitive == true!
         let mut manifest = Vec::new();

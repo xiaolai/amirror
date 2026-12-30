@@ -37,6 +37,18 @@ pub(crate) fn launch_android_app(
     package: &str,
     display_id: u32,
 ) -> Result<LaunchAppReceipt, String> {
+    launch_android_app_with_liveness(adb, adb_path, port, serial, package, display_id, None)
+}
+
+pub(crate) fn launch_android_app_with_liveness(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    package: &str,
+    display_id: u32,
+    session_token: Option<(u64, u64)>,
+) -> Result<LaunchAppReceipt, String> {
     if !is_valid_android_package(package) {
         return Err("invalid Android package identifier".to_string());
     }
@@ -63,6 +75,11 @@ pub(crate) fn launch_android_app(
         let Some(component) = parse_launcher_component(&res_out, package) else {
             continue;
         };
+        if let Some((sid, tok)) = session_token {
+            if !crate::media::is_token_live(sid, tok) {
+                return Err("session stopped before am start".to_string());
+            }
+        }
         attempted = true;
         let start_args =
             build_am_start_args_with_category(serial, package, &component, display_id, category)?;
@@ -277,7 +294,15 @@ pub(crate) fn spawn_start_app_task(
         if !crate::media::is_token_live(session_id, token) {
             return;
         }
-        if let Err(err) = launch_android_app(&adb, &adb_path, port, &serial, &pkg, target_display) {
+        if let Err(err) = launch_android_app_with_liveness(
+            &adb,
+            &adb_path,
+            port,
+            &serial,
+            &pkg,
+            target_display,
+            Some((session_id, token)),
+        ) {
             if crate::media::is_token_live(session_id, token) {
                 crate::media_callbacks::emit_status(
                     session_id,

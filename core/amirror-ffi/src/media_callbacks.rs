@@ -510,23 +510,41 @@ pub(crate) fn rt_audio_producer_for_session(session_id: u64) -> Option<RtAudioPr
     if session_id == 0 {
         return None;
     }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
     RT_AUDIO_SLOTS.iter().enumerate().find_map(|(idx, slot)| {
-        let gen0 = slot.generation.load(Ordering::Acquire);
-        if (gen0 & 1) != 0 || slot.session_id.load(Ordering::Acquire) != session_id {
-            return None;
-        }
-        let ring = slot.storage.get()?.clone();
-        if slot.generation.load(Ordering::Acquire) == gen0
-            && slot.session_id.load(Ordering::Acquire) == session_id
-        {
-            Some(RtAudioProducer {
-                slot_idx: idx,
-                session_id,
-                expected_gen: gen0,
-                ring,
-            })
-        } else {
-            None
+        let mut spins = 0u32;
+        loop {
+            let gen0 = slot.generation.load(Ordering::Acquire);
+            if slot.session_id.load(Ordering::Acquire) != session_id {
+                return None;
+            }
+            if (gen0 & 1) != 0 {
+                // Retry briefly while clear_rt_audio_ring or release_rt_audio_slot completes.
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                spins = spins.saturating_add(1);
+                if spins > 64 {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+                continue;
+            }
+            let ring = slot.storage.get()?.clone();
+            if slot.generation.load(Ordering::Acquire) == gen0
+                && slot.session_id.load(Ordering::Acquire) == session_id
+            {
+                return Some(RtAudioProducer {
+                    slot_idx: idx,
+                    session_id,
+                    expected_gen: gen0,
+                    ring,
+                });
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
         }
     })
 }
