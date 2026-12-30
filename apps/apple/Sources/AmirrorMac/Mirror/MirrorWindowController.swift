@@ -279,6 +279,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return nil
         }
         item.target = self
+        item.isBordered = true
+        item.toolTip = item.label
         return item
     }
 

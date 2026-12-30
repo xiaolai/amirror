@@ -24,6 +24,18 @@ struct HubWindowView: View {
                 .padding(.vertical, AppleDesignTokens.space4)
                 .tag(device.id)
             }
+            .overlay {
+                if state.devices.isEmpty {
+                    VStack(spacing: AppleDesignTokens.space8) {
+                        Image(systemName: "cable.connector")
+                            .foregroundStyle(.secondary)
+                        Text("No Devices")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(AppleDesignTokens.space16)
+                }
+            }
             .navigationSplitViewColumnWidth(
                 min: AppleDesignTokens.sidebarMinWidth,
                 ideal: AppleDesignTokens.sidebarIdealWidth,

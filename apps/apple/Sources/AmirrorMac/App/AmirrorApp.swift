@@ -26,6 +26,10 @@ struct AmirrorApp: App {
                 }
         }
         .windowToolbarStyle(.unified)
+        .defaultSize(
+            width: AppleDesignTokens.hubIdealWidth,
+            height: AppleDesignTokens.hubIdealHeight
+        )
         .commands {
             CommandGroup(replacing: .textFormatting) {}
             CommandGroup(after: .newItem) {
@@ -54,6 +58,7 @@ struct AmirrorApp: App {
         Settings {
             SettingsView(state: state)
         }
+        .windowResizability(.contentSize)
 
         MenuBarExtra("amirror", systemImage: "rectangle.on.rectangle") {
             MenuBarPanelView(state: state)

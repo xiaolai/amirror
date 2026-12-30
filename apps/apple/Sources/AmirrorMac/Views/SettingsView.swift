@@ -33,10 +33,8 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(
-            minWidth: AppleDesignTokens.settingsWidth,
-            idealWidth: AppleDesignTokens.settingsWidth,
-            minHeight: AppleDesignTokens.settingsHeight,
-            idealHeight: AppleDesignTokens.settingsHeight
+            width: AppleDesignTokens.settingsWidth,
+            height: AppleDesignTokens.settingsHeight
         )
         .padding(AppleDesignTokens.space16)
     }
