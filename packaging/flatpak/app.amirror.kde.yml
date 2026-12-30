@@ -1,0 +1,64 @@
+app-id: app.amirror.kde
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: amirror
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  - --device=dri
+  - --filesystem=xdg-download
+  - --device=usb
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/amirror/cargo
+modules:
+  - name: opus
+    buildsystem: autotools
+    config-opts:
+      - --enable-shared
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+        sha256: REPLACE_WITH_VERIFIED_OPUS_SHA256
+  - name: amirror-core
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline -p amirror-ffi
+      - install -Dm755 target/release/libamirror_core.so /app/lib/libamirror_core.so
+    sources:
+      - type: dir
+        path: ../..
+  - name: amirror-launcher
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline --manifest-path apps/linux/launcher/Cargo.toml
+      - install -Dm755 apps/linux/launcher/target/release/amirror /app/bin/amirror
+    sources:
+      - type: dir
+        path: ../..
+  - name: amirror-qt
+    buildsystem: cmake
+    builddir: true
+    subdir: apps/linux/kde
+    config-opts:
+      - -G
+      - Unix Makefiles
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DAMIRROR_CORE_LIB_DIR=/app/lib
+    post-install:
+      - install -Dm644 /app/share/applications/app.amirror.desktop /app/share/applications/app.amirror.kde.desktop
+      - rm -f /app/share/applications/app.amirror.desktop
+      - sed -i 's/^Icon=app\.amirror$/Icon=app.amirror.kde/' /app/share/applications/app.amirror.kde.desktop
+      - install -Dm644 /app/share/icons/hicolor/scalable/apps/app.amirror.svg /app/share/icons/hicolor/scalable/apps/app.amirror.kde.svg
+      - rm -f /app/share/icons/hicolor/scalable/apps/app.amirror.svg
+    sources:
+      - type: dir
+        path: ../..

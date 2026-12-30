@@ -1,0 +1,48 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QString>
+#include <QVector>
+
+namespace amirror::kde {
+
+struct DeviceEntry {
+    QString serial;
+    QString displayName;
+    QString transportLabel;
+    bool online = false;
+    QString resolution;
+};
+
+class DeviceModel final : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+
+public:
+    enum Roles {
+        SerialRole = Qt::UserRole + 1,
+        DisplayNameRole,
+        TransportLabelRole,
+        OnlineRole,
+        ResolutionRole,
+    };
+
+    explicit DeviceModel(QObject* parent = nullptr);
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void setDevices(QVector<DeviceEntry> entries);
+    const DeviceEntry* entryAt(int row) const;
+    static QVector<DeviceEntry> parseAdbDevices(const QString& output);
+    static QVector<DeviceEntry> demoDevices();
+
+signals:
+    void countChanged();
+
+private:
+    QVector<DeviceEntry> entries_;
+};
+
+}  // namespace amirror::kde
