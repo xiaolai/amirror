@@ -94,6 +94,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
+    public private(set) var isRecording = false
     public var castControlsActive = false
     public var castScreenLocked = false
     public var clipboardLocallyDisabled = false
@@ -104,6 +105,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public var onClose: ((UInt64) -> Void)?
     public var onBecomeKey: ((UInt64) -> Void)?
+    public var onSessionStateChanged: (() -> Void)?
     public var onStatusMessage: ((String) -> Void)?
     public var onSessionConnected: ((UInt64) -> Void)?
     public var onFirstDecodedFrame: ((UInt64) -> Void)?
@@ -132,6 +134,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             width: MirrorMetrics.initialVideoWidth,
             height: MirrorMetrics.initialVideoHeight
         )
+        // faber-allow: chrome-native Aspect-locked Metal video mirror window requires AppKit NSWindow contentAspectRatio and direct HID responder
         let win = NSWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -252,8 +255,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         audioWanted = audioEnabled
         hasFiredFirstFrame = false
-        isSessionConnected = false
         isCastMode = false
+        setSessionConnected(false)
         showOverlay("Connecting…")
         relay.configure(
             onVideo: { [weak self] gen, meta, data in
@@ -301,7 +304,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let rel = retainedRelay
         retainedRelay = nil
         sessionActive = false
-        isSessionConnected = false
+        setSessionConnected(false)
         hasFiredFirstFrame = false
         manualClipboardGetPending = 0
         let shouldRelease = !sessionReleased && sid != 0 && sid != core.sessionId
@@ -360,10 +363,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard let kind = AmirrorCoreClient.StatusEvent(rawValue: event) else { return }
         switch kind {
         case .connecting:
-            isSessionConnected = false
+            setSessionConnected(false)
             showOverlay("Connecting…")
         case .connected:
-            isSessionConnected = true
+            setSessionConnected(true)
             hasFiredFirstFrame = false
             onSessionConnected?(mirrorSessionId)
             showOverlay("Waiting for video…")
@@ -393,11 +396,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             lastWatchdogOverlay = "Video stream undecodable"
             showOverlay("Video stream undecodable")
         case .reconnecting:
-            isSessionConnected = false
+            setSessionConnected(false)
             lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
-            isSessionConnected = false
+            setSessionConnected(false)
             audio.stop()
             releaseAllHeldKeys()
             showOverlay(lastWatchdogOverlay ?? "Disconnected")
@@ -437,9 +440,19 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         statusLabel.isHidden = text.isEmpty
     }
 
+    private func setSessionConnected(_ connected: Bool) {
+        guard isSessionConnected != connected else { return }
+        isSessionConnected = connected
+        onSessionStateChanged?()
+    }
+
+    func setSessionConnectedForTesting(_ connected: Bool) {
+        setSessionConnected(connected)
+    }
+
     public func enterCastMode(title: String) {
         isCastMode = true
-        isSessionConnected = true
+        setSessionConnected(true)
         window?.title = title
         showOverlay("Waiting for Helper video…")
     }

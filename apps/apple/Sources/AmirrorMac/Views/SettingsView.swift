@@ -100,6 +100,7 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("Keep Running in Menu Bar", isOn: $state.keepRunningInTray)
+                LabeledContent("Engine", value: state.coreStatus)
             }
         }
         .formStyle(.grouped)

@@ -39,12 +39,26 @@ public final class AppState {
             notificationClient?.syncPollingState()
         }
     }
-    public var showInspector = true
-    public var showAppsSheet = false
-    public var showFilesSheet = false
-    public var showCastSheet = false
+    public var activeSheet: ActiveHubSheet?
+    public var showAppsSheet: Bool {
+        get { activeSheet == .apps }
+        set { activeSheet = newValue ? .apps : (activeSheet == .apps ? nil : activeSheet) }
+    }
+    public var showFilesSheet: Bool {
+        get { activeSheet == .files }
+        set { activeSheet = newValue ? .files : (activeSheet == .files ? nil : activeSheet) }
+    }
+    public var showCastSheet: Bool {
+        get { activeSheet == .cast }
+        set { activeSheet = newValue ? .cast : (activeSheet == .cast ? nil : activeSheet) }
+    }
     public var activeMirrorSerial: String?
-    public var statusMessage = "No Android device connected"
+    public private(set) var mirrorStateVersion = 0
+    public var scanErrorMessage: String?
+    public var noticeBannerMessage: String?
+    public var statusMessage = "No Android device connected" {
+        didSet { updateNoticeBanner(from: statusMessage) }
+    }
     public var coreStatus = "Initializing"
 
     // Phase 3B state (AppLauncher, Files, Cast, Clipboard, Notifications, Updates)
@@ -62,7 +76,9 @@ public final class AppState {
     public var castListenerSessionId: UInt64?
     public var castPairingStatus = "Not listening"
     public var castVideoMode = "Idle"
-    public var clipboardStatusMessage = ""
+    public var clipboardStatusMessage = "" {
+        didSet { updateNoticeBanner(from: clipboardStatusMessage) }
+    }
     public var clipboardAgentAvailable: Bool
     public var notificationStatusSummary = "Off"
     public var notificationAllowedAppsText = ""
@@ -344,15 +360,122 @@ public final class AppState {
         return "aMirror-\(fmt.string(from: date))-\(screenshotCounter).png"
     }
 
+    public static var isPreviewDevicesEnabled: Bool {
+        ProcessInfo.processInfo.environment["AMIRROR_PREVIEW_DEVICES"] == "1"
+    }
+
+    public static func previewDevices() -> [AndroidDeviceRow] {
+        [
+            AndroidDeviceRow(
+                id: "192.0.2.42:5555",
+                serial: "192.0.2.42:5555",
+                displayName: "Pixel 10a",
+                transportLabel: "Wi-Fi",
+                online: true,
+                resolution: "Auto"
+            ),
+            AndroidDeviceRow(
+                id: "R5CY100001A",
+                serial: "R5CY100001A",
+                displayName: "Galaxy S25 Ultra",
+                transportLabel: "Offline",
+                online: false,
+                resolution: "offline"
+            ),
+        ]
+    }
+
+    public static func isActionableNotice(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed == "No Android device connected"
+            || trimmed == "No Android device connected (adb not found)"
+            || trimmed.hasSuffix("device ready")
+            || trimmed.hasSuffix("devices ready")
+            || trimmed.hasPrefix("Preparing ")
+            || trimmed.hasPrefix("Launching ")
+            || trimmed.hasPrefix("Sending text to ")
+            || trimmed.hasPrefix("Sending clipboard image to ")
+            || trimmed.hasPrefix("Capturing screenshot") {
+            return false
+        }
+        return true
+    }
+
+    private func updateNoticeBanner(from text: String) {
+        if Self.isActionableNotice(text) {
+            noticeBannerMessage = text
+        }
+    }
+
+    public func dismissNoticeBanner() {
+        noticeBannerMessage = nil
+    }
+
+    public func isDeviceMirroring(_ device: AndroidDeviceRow) -> Bool {
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+        }
+    }
+
+    public func hasMirrorWindow(_ device: AndroidDeviceRow) -> Bool {
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode
+        }
+    }
+
+    func bumpMirrorStateVersionForTesting() {
+        mirrorStateVersion &+= 1
+    }
+
+    public func showOrStartMirroring(_ device: AndroidDeviceRow) {
+        if let win = mirrorWindows.values.first(where: {
+            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+        }) {
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        startMirroring(device)
+    }
+
+    public func isDeviceRecording(_ device: AndroidDeviceRow) -> Bool {
+        mirrorWindows.values.contains { $0.deviceSerial == device.serial && $0.isRecording }
+    }
+
+    public func requestClipboardGet(for device: AndroidDeviceRow) {
+        guard let win = mirrorWindows.values.first(where: { $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected }) else {
+            statusMessage = "Open a mirror window for \(device.displayName) to fetch clipboard."
+            return
+        }
+        _ = win.requestClipboardGet()
+    }
+
     public func refreshDevices() {
+        if Self.isPreviewDevicesEnabled {
+            let preview = Self.previewDevices()
+            devices = preview
+            if selectedDeviceId == nil {
+                selectedDeviceId = preview.first?.id
+            }
+            scanErrorMessage = nil
+            statusMessage = "1 device ready"
+            noticeBannerMessage = nil
+            return
+        }
         guard !isRefreshing else { return }
         guard let client = coreClient else {
+            scanErrorMessage = "Core library unavailable"
             statusMessage = "Core library unavailable"
             return
         }
         guard let adbPath = Self.locateAdbPath() else {
             devices = []
-            statusMessage = "No Android device connected (adb not found)"
+            scanErrorMessage = "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
+            statusMessage = scanErrorMessage ?? "No Android device connected (adb not found)"
             return
         }
         isRefreshing = true
@@ -375,6 +498,8 @@ public final class AppState {
                 self.isRefreshing = false
                 switch outcome {
                 case let .success(rows):
+                    let prevScanErr = self.scanErrorMessage
+                    self.scanErrorMessage = nil
                     self.devices = rows
                     if let sel = self.selectedDeviceId, !rows.contains(where: { $0.id == sel }) {
                         self.selectedDeviceId = rows.first?.id
@@ -385,9 +510,14 @@ public final class AppState {
                     self.statusMessage = onlineCount == 0
                         ? "No Android device connected"
                         : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
+                    if prevScanErr != nil && self.noticeBannerMessage == prevScanErr {
+                        self.noticeBannerMessage = nil
+                    }
                     self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
                 case let .failure(err):
-                    self.statusMessage = Self.friendlyDeviceScanError(err)
+                    let friendly = Self.friendlyDeviceScanError(err)
+                    self.scanErrorMessage = friendly
+                    self.statusMessage = friendly
                 }
             }
         }
@@ -416,6 +546,10 @@ public final class AppState {
     }
 
     public func startTrackingDevices() {
+        if Self.isPreviewDevicesEnabled {
+            refreshDevices()
+            return
+        }
         guard trackerTask == nil else { return }
         trackerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -556,12 +690,15 @@ public final class AppState {
     func closeExistingMirrors(forSerial serial: String) {
         pendingStartTokens.removeValue(forKey: serial)
         let existingIds = sessionRouter.sessionIds(forSerial: serial)
+        var removedAny = false
         for id in existingIds {
             sessionAutosyncEnabled.remove(id)
             liveClipboardAgentSessions.remove(id)
             if let old = mirrorWindows.removeValue(forKey: id) {
+                removedAny = true
                 old.onClose = nil
                 old.onBecomeKey = nil
+                old.onSessionStateChanged = nil
                 old.stopAndDrain()
                 old.close()
             }
@@ -569,6 +706,9 @@ public final class AppState {
             sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
         }
         activeMirrorSerial = sessionRouter.activeSerial
+        if removedAny {
+            mirrorStateVersion &+= 1
+        }
         notificationClient?.syncPollingState()
     }
 
@@ -682,6 +822,9 @@ public final class AppState {
             sessionAutosyncEnabled.insert(sid)
         }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
+        controller.onSessionStateChanged = { [weak self] in
+            self?.mirrorStateVersion &+= 1
+        }
         controller.onSessionConnected = { [weak self] connectedSid in
             guard let self else { return }
             self.applyClipboardPrivacy(to: connectedSid)
@@ -712,12 +855,14 @@ public final class AppState {
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
             self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
+            self.mirrorStateVersion &+= 1
             self.syncMenuBar()
             self.notificationClient?.syncPollingState()
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
         activeMirrorSerial = sessionRouter.activeSerial
+        mirrorStateVersion &+= 1
         syncMenuBar()
         notificationClient?.syncPollingState()
         controller.showWindow(nil)
@@ -737,9 +882,11 @@ public final class AppState {
         castMirrorWindow = nil
         sessionRouter = MirrorSessionRouter()
         activeMirrorSerial = nil
+        mirrorStateVersion &+= 1
         for win in active {
             win.onClose = nil
             win.onBecomeKey = nil
+            win.onSessionStateChanged = nil
             win.stopAndDrain(waitForTeardown: true)
             win.close()
         }

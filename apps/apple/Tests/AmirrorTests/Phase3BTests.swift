@@ -384,4 +384,114 @@ final class Phase3BTests: XCTestCase {
         let stopObj = try XCTUnwrap(JSONSerialization.jsonObject(with: stopData) as? [String: Any])
         XCTAssertEqual(stopObj["ok"] as? Bool, true)
     }
+
+    @MainActor
+    func testHubSheetBindingAndActionableNoticeFilter() throws {
+        let suite = "local.adbmirror.hub.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertNil(state.activeSheet)
+        state.showCastSheet = true
+        XCTAssertEqual(state.activeSheet, .cast)
+        XCTAssertTrue(state.showCastSheet)
+        XCTAssertFalse(state.showFilesSheet)
+
+        state.showFilesSheet = true
+        XCTAssertEqual(state.activeSheet, .files)
+        XCTAssertFalse(state.showCastSheet)
+        state.showFilesSheet = false
+        XCTAssertNil(state.activeSheet)
+
+        // Routine idle/ready copy stays off the floating notice banner; real errors surface.
+        state.statusMessage = "1 device ready"
+        XCTAssertNil(state.noticeBannerMessage)
+        state.statusMessage = "Screenshot failed: invalid or incomplete PNG"
+        XCTAssertEqual(state.noticeBannerMessage, "Screenshot failed: invalid or incomplete PNG")
+        state.dismissNoticeBanner()
+        XCTAssertNil(state.noticeBannerMessage)
+    }
+
+    @MainActor
+    func testIsDeviceMirroringAndShowOrStartMirroringRespectConnectedState() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let suite = "local.adbmirror.mirrorstate.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let state = AppState(coreClient: client, defaults: defaults)
+        let dev = AndroidDeviceRow(
+            id: "SER_CONNECTED",
+            serial: "SER_CONNECTED",
+            displayName: "Pixel 10a",
+            transportLabel: "Offline",
+            online: false,
+            resolution: "offline"
+        )
+
+        let mainSid = client.allocMirrorSession()
+        let vdSid = client.allocMirrorSession()
+        let mainWin = MirrorWindowController(
+            title: "Pixel 10a",
+            deviceSerial: dev.serial,
+            displayId: 0,
+            client: client,
+            mirrorSessionId: mainSid
+        )
+        let vdWin = MirrorWindowController(
+            title: "Pixel 10a — Reader",
+            deviceSerial: dev.serial,
+            displayId: 2,
+            client: client,
+            mirrorSessionId: vdSid
+        )
+        defer {
+            mainWin.window?.orderOut(nil)
+            vdWin.window?.orderOut(nil)
+            state.mirrorWindows.removeAll()
+            _ = client.releaseMirrorSession(mainSid)
+            _ = client.releaseMirrorSession(vdSid)
+        }
+        state.mirrorWindows[mainSid] = mainWin
+        state.mirrorWindows[vdSid] = vdWin
+        mainWin.onSessionStateChanged = { [weak state] in
+            state?.bumpMirrorStateVersionForTesting()
+        }
+
+        // Disconnected windows must not count as active Mirroring or trigger show-existing,
+        // while hasMirrorWindow stays true so users can Disconnect/cancel reconnecting sessions.
+        XCTAssertTrue(state.hasMirrorWindow(dev))
+        XCTAssertFalse(state.isDeviceMirroring(dev))
+        state.showOrStartMirroring(dev)
+        XCTAssertEqual(state.statusMessage, "Pixel 10a is Offline")
+
+        // Cast-mode window must not count as active ADB mirroring.
+        let vBeforeCast = state.mirrorStateVersion
+        mainWin.enterCastMode(title: "Pixel 10a")
+        XCTAssertGreaterThan(state.mirrorStateVersion, vBeforeCast)
+        XCTAssertFalse(state.isDeviceMirroring(dev))
+
+        // Connected non-cast window counts as mirroring, bumps mirrorStateVersion, and brings existing window forward without teardown.
+        mainWin.exitCastMode()
+        mainWin.setSessionConnectedForTesting(false)
+        let vBeforeConnect = state.mirrorStateVersion
+        mainWin.setSessionConnectedForTesting(true)
+        XCTAssertGreaterThan(state.mirrorStateVersion, vBeforeConnect)
+        vdWin.setSessionConnectedForTesting(true)
+        XCTAssertTrue(state.isDeviceMirroring(dev))
+        XCTAssertTrue(state.hasMirrorWindow(dev))
+
+        state.statusMessage = "1 device ready"
+        state.showOrStartMirroring(dev)
+        XCTAssertEqual(state.mirrorWindows.count, 2)
+        XCTAssertNotNil(state.mirrorWindows[mainSid])
+        XCTAssertNotNil(state.mirrorWindows[vdSid])
+        XCTAssertTrue(state.pendingStartTokens.isEmpty)
+        XCTAssertEqual(state.statusMessage, "1 device ready")
+    }
 }
