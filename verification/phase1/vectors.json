@@ -1269,6 +1269,23 @@
       "tag": 12,
       "action": "fold_parity_width",
       "inputs": [
+        400,
+        900,
+        1080,
+        2640,
+        2650,
+        1056,
+        1066,
+        2590,
+        200000
+      ],
+      "expected": 400
+    },
+    {
+      "id": "am1-0102",
+      "tag": 12,
+      "action": "fold_parity_width",
+      "inputs": [
         0,
         900,
         1080,
@@ -1282,7 +1299,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0102",
+      "id": "am1-0103",
       "tag": 12,
       "action": "fold_parity_width",
       "inputs": [
@@ -1299,7 +1316,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0103",
+      "id": "am1-0104",
       "tag": 12,
       "action": "fold_parity_width",
       "inputs": [
@@ -1316,7 +1333,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0104",
+      "id": "am1-0105",
       "tag": 12,
       "action": "fold_parity_width",
       "inputs": [
@@ -1333,7 +1350,7 @@
       "expected": 198
     },
     {
-      "id": "am1-0105",
+      "id": "am1-0106",
       "tag": 13,
       "action": "zoom_clamp_content_height",
       "inputs": [
@@ -1344,7 +1361,7 @@
       "expected": 400
     },
     {
-      "id": "am1-0106",
+      "id": "am1-0107",
       "tag": 13,
       "action": "zoom_clamp_content_height",
       "inputs": [
@@ -1355,7 +1372,7 @@
       "expected": 862
     },
     {
-      "id": "am1-0107",
+      "id": "am1-0108",
       "tag": 13,
       "action": "zoom_clamp_content_height",
       "inputs": [
@@ -1366,7 +1383,7 @@
       "expected": 862
     },
     {
-      "id": "am1-0108",
+      "id": "am1-0109",
       "tag": 13,
       "action": "zoom_clamp_content_height",
       "inputs": [
@@ -1377,7 +1394,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0109",
+      "id": "am1-0110",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1389,7 +1406,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0110",
+      "id": "am1-0111",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1401,7 +1418,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0111",
+      "id": "am1-0112",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1413,7 +1430,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0112",
+      "id": "am1-0113",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1421,18 +1438,6 @@
         0,
         0,
         1
-      ],
-      "expected": 0
-    },
-    {
-      "id": "am1-0113",
-      "tag": 3,
-      "action": "track_next_suppress",
-      "inputs": [
-        0,
-        0,
-        1,
-        0
       ],
       "expected": 0
     },
@@ -1444,21 +1449,21 @@
         0,
         0,
         1,
-        1
+        0
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0115",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         0,
         0,
         1,
         1
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0116",
@@ -1466,9 +1471,9 @@
       "action": "track_allow_auto_mirror",
       "inputs": [
         0,
-        1,
         0,
-        0
+        1,
+        1
       ],
       "expected": 0
     },
@@ -1480,12 +1485,24 @@
         0,
         1,
         0,
-        1
+        0
       ],
       "expected": 0
     },
     {
       "id": "am1-0118",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
+      "inputs": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "am1-0119",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1497,7 +1514,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0119",
+      "id": "am1-0120",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1509,7 +1526,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0120",
+      "id": "am1-0121",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1521,7 +1538,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0121",
+      "id": "am1-0122",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1529,18 +1546,6 @@
         1,
         1,
         1
-      ],
-      "expected": 0
-    },
-    {
-      "id": "am1-0122",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
-      "inputs": [
-        1,
-        0,
-        0,
-        0
       ],
       "expected": 0
     },
@@ -1552,12 +1557,24 @@
         1,
         0,
         0,
-        1
+        0
       ],
       "expected": 0
     },
     {
       "id": "am1-0124",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
+      "inputs": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "am1-0125",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1569,7 +1586,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0125",
+      "id": "am1-0126",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1581,7 +1598,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0126",
+      "id": "am1-0127",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1593,7 +1610,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0127",
+      "id": "am1-0128",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1605,7 +1622,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0128",
+      "id": "am1-0129",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1617,21 +1634,9 @@
       "expected": 0
     },
     {
-      "id": "am1-0129",
+      "id": "am1-0130",
       "tag": 3,
       "action": "track_next_suppress",
-      "inputs": [
-        1,
-        1,
-        1,
-        1
-      ],
-      "expected": 0
-    },
-    {
-      "id": "am1-0130",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
       "inputs": [
         1,
         1,
@@ -1645,6 +1650,18 @@
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "am1-0132",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
+      "inputs": [
         2,
         0,
         0,
@@ -1653,7 +1670,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0132",
+      "id": "am1-0133",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1665,7 +1682,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0133",
+      "id": "am1-0134",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1675,18 +1692,6 @@
         1
       ],
       "expected": 0
-    },
-    {
-      "id": "am1-0134",
-      "tag": 3,
-      "action": "track_next_suppress",
-      "inputs": [
-        2,
-        0,
-        1,
-        0
-      ],
-      "expected": 1
     },
     {
       "id": "am1-0135",
@@ -1696,108 +1701,120 @@
         2,
         0,
         1,
-        1
+        0
       ],
       "expected": 1
     },
     {
       "id": "am1-0136",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         2,
         0,
         1,
         1
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0137",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         2,
-        1,
         0,
-        0
+        1,
+        1
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0138",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         2,
         1,
         0,
         0
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0139",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         2,
         1,
         0,
-        1
+        0
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0140",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         2,
         1,
         0,
         1
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0141",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         2,
         1,
-        1,
-        0
+        0,
+        1
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0142",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         2,
         1,
         1,
         0
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0143",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         2,
         1,
         1,
-        1
+        0
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0144",
+      "tag": 3,
+      "action": "track_next_suppress",
+      "inputs": [
+        2,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "am1-0145",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1809,7 +1826,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0145",
+      "id": "am1-0146",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1819,21 +1836,21 @@
         0
       ],
       "expected": 1
-    },
-    {
-      "id": "am1-0146",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
-      "inputs": [
-        3,
-        0,
-        0,
-        0
-      ],
-      "expected": 0
     },
     {
       "id": "am1-0147",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
+      "inputs": [
+        3,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "am1-0148",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1845,7 +1862,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0148",
+      "id": "am1-0149",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1855,18 +1872,6 @@
         1
       ],
       "expected": 0
-    },
-    {
-      "id": "am1-0149",
-      "tag": 3,
-      "action": "track_next_suppress",
-      "inputs": [
-        3,
-        0,
-        1,
-        0
-      ],
-      "expected": 1
     },
     {
       "id": "am1-0150",
@@ -1876,21 +1881,21 @@
         3,
         0,
         1,
-        1
+        0
       ],
       "expected": 1
     },
     {
       "id": "am1-0151",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         3,
         0,
         1,
         1
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0152",
@@ -1898,50 +1903,62 @@
       "action": "track_allow_auto_mirror",
       "inputs": [
         3,
-        1,
         0,
-        0
+        1,
+        1
       ],
       "expected": 0
     },
     {
       "id": "am1-0153",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         3,
         1,
         0,
-        1
+        0
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0154",
-      "tag": 4,
-      "action": "track_allow_auto_mirror",
+      "tag": 3,
+      "action": "track_next_suppress",
       "inputs": [
         3,
         1,
         0,
         1
       ],
-      "expected": 0
+      "expected": 1
     },
     {
       "id": "am1-0155",
-      "tag": 3,
-      "action": "track_next_suppress",
+      "tag": 4,
+      "action": "track_allow_auto_mirror",
       "inputs": [
         3,
         1,
-        1,
-        0
+        0,
+        1
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0156",
+      "tag": 3,
+      "action": "track_next_suppress",
+      "inputs": [
+        3,
+        1,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "am1-0157",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1953,7 +1970,7 @@
       "expected": 0
     },
     {
-      "id": "am1-0157",
+      "id": "am1-0158",
       "tag": 3,
       "action": "track_next_suppress",
       "inputs": [
@@ -1965,7 +1982,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0158",
+      "id": "am1-0159",
       "tag": 4,
       "action": "track_allow_auto_mirror",
       "inputs": [
@@ -1973,19 +1990,6 @@
         1,
         1,
         1
-      ],
-      "expected": 0
-    },
-    {
-      "id": "am1-0159",
-      "tag": 7,
-      "action": "reverse_cleanup_decision",
-      "inputs": [
-        0,
-        0,
-        0,
-        0,
-        0
       ],
       "expected": 0
     },
@@ -1998,7 +2002,7 @@
         0,
         0,
         0,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2010,7 +2014,7 @@
         0,
         0,
         0,
-        1,
+        0,
         1
       ],
       "expected": 0
@@ -2022,9 +2026,9 @@
       "inputs": [
         0,
         0,
-        1,
         0,
-        0
+        1,
+        1
       ],
       "expected": 0
     },
@@ -2037,7 +2041,7 @@
         0,
         1,
         0,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2049,8 +2053,8 @@
         0,
         0,
         1,
-        1,
-        0
+        0,
+        1
       ],
       "expected": 0
     },
@@ -2063,7 +2067,7 @@
         0,
         1,
         1,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2073,10 +2077,10 @@
       "action": "reverse_cleanup_decision",
       "inputs": [
         0,
+        0,
         1,
-        0,
-        0,
-        0
+        1,
+        1
       ],
       "expected": 0
     },
@@ -2089,7 +2093,7 @@
         1,
         0,
         0,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2101,8 +2105,8 @@
         0,
         1,
         0,
-        1,
-        0
+        0,
+        1
       ],
       "expected": 0
     },
@@ -2115,7 +2119,7 @@
         1,
         0,
         1,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2126,9 +2130,9 @@
       "inputs": [
         0,
         1,
-        1,
         0,
-        0
+        1,
+        1
       ],
       "expected": 0
     },
@@ -2141,7 +2145,7 @@
         1,
         1,
         0,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2153,8 +2157,8 @@
         0,
         1,
         1,
-        1,
-        0
+        0,
+        1
       ],
       "expected": 0
     },
@@ -2167,7 +2171,7 @@
         1,
         1,
         1,
-        1
+        0
       ],
       "expected": 0
     },
@@ -2176,13 +2180,13 @@
       "tag": 7,
       "action": "reverse_cleanup_decision",
       "inputs": [
+        0,
         1,
-        0,
-        0,
-        0,
-        0
+        1,
+        1,
+        1
       ],
-      "expected": 1
+      "expected": 0
     },
     {
       "id": "am1-0175",
@@ -2193,7 +2197,7 @@
         0,
         0,
         0,
-        1
+        0
       ],
       "expected": 1
     },
@@ -2205,8 +2209,8 @@
         1,
         0,
         0,
-        1,
-        0
+        0,
+        1
       ],
       "expected": 1
     },
@@ -2219,7 +2223,7 @@
         0,
         0,
         1,
-        1
+        0
       ],
       "expected": 1
     },
@@ -2230,9 +2234,9 @@
       "inputs": [
         1,
         0,
-        1,
         0,
-        0
+        1,
+        1
       ],
       "expected": 1
     },
@@ -2245,12 +2249,25 @@
         0,
         1,
         0,
-        1
+        0
       ],
       "expected": 1
     },
     {
       "id": "am1-0180",
+      "tag": 7,
+      "action": "reverse_cleanup_decision",
+      "inputs": [
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "am1-0181",
       "tag": 7,
       "action": "reverse_cleanup_decision",
       "inputs": [
@@ -2263,7 +2280,7 @@
       "expected": 1
     },
     {
-      "id": "am1-0181",
+      "id": "am1-0182",
       "tag": 7,
       "action": "reverse_cleanup_decision",
       "inputs": [
@@ -2276,19 +2293,6 @@
       "expected": 2
     },
     {
-      "id": "am1-0182",
-      "tag": 7,
-      "action": "reverse_cleanup_decision",
-      "inputs": [
-        1,
-        1,
-        0,
-        0,
-        1
-      ],
-      "expected": 2
-    },
-    {
       "id": "am1-0183",
       "tag": 7,
       "action": "reverse_cleanup_decision",
@@ -2296,13 +2300,26 @@
         1,
         1,
         0,
-        1,
+        0,
         1
       ],
       "expected": 2
     },
     {
       "id": "am1-0184",
+      "tag": 7,
+      "action": "reverse_cleanup_decision",
+      "inputs": [
+        1,
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "am1-0185",
       "tag": 7,
       "action": "reverse_cleanup_decision",
       "inputs": [
@@ -2315,22 +2332,12 @@
       "expected": 3
     },
     {
-      "id": "am1-0185",
-      "tag": 8,
-      "action": "zoom_next_step",
-      "inputs": [
-        0,
-        0
-      ],
-      "expected": 250
-    },
-    {
       "id": "am1-0186",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
         0,
-        244
+        0
       ],
       "expected": 250
     },
@@ -2340,7 +2347,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        245
+        244
       ],
       "expected": 250
     },
@@ -2350,7 +2357,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        324
+        245
       ],
       "expected": 250
     },
@@ -2360,7 +2367,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        325
+        324
       ],
       "expected": 250
     },
@@ -2370,7 +2377,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        330
+        325
       ],
       "expected": 250
     },
@@ -2380,7 +2387,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        335
+        330
       ],
       "expected": 250
     },
@@ -2390,9 +2397,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        336
+        335
       ],
-      "expected": 330
+      "expected": 250
     },
     {
       "id": "am1-0193",
@@ -2400,7 +2407,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        494
+        336
       ],
       "expected": 330
     },
@@ -2410,7 +2417,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        495
+        494
       ],
       "expected": 330
     },
@@ -2420,7 +2427,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        500
+        495
       ],
       "expected": 330
     },
@@ -2430,7 +2437,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        505
+        500
       ],
       "expected": 330
     },
@@ -2440,9 +2447,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        506
+        505
       ],
-      "expected": 500
+      "expected": 330
     },
     {
       "id": "am1-0198",
@@ -2450,7 +2457,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        664
+        506
       ],
       "expected": 500
     },
@@ -2460,7 +2467,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        665
+        664
       ],
       "expected": 500
     },
@@ -2470,7 +2477,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        675
+        665
       ],
       "expected": 500
     },
@@ -2480,9 +2487,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        676
+        675
       ],
-      "expected": 670
+      "expected": 500
     },
     {
       "id": "am1-0202",
@@ -2490,7 +2497,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        744
+        676
       ],
       "expected": 670
     },
@@ -2500,7 +2507,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        745
+        744
       ],
       "expected": 670
     },
@@ -2510,7 +2517,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        750
+        745
       ],
       "expected": 670
     },
@@ -2520,7 +2527,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        755
+        750
       ],
       "expected": 670
     },
@@ -2530,9 +2537,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        756
+        755
       ],
-      "expected": 750
+      "expected": 670
     },
     {
       "id": "am1-0207",
@@ -2540,7 +2547,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        994
+        756
       ],
       "expected": 750
     },
@@ -2550,7 +2557,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        995
+        994
       ],
       "expected": 750
     },
@@ -2560,9 +2567,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1006
+        995
       ],
-      "expected": 1000
+      "expected": 750
     },
     {
       "id": "am1-0210",
@@ -2570,7 +2577,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1244
+        1006
       ],
       "expected": 1000
     },
@@ -2580,7 +2587,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1245
+        1244
       ],
       "expected": 1000
     },
@@ -2590,7 +2597,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1250
+        1245
       ],
       "expected": 1000
     },
@@ -2600,7 +2607,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1255
+        1250
       ],
       "expected": 1000
     },
@@ -2610,9 +2617,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1256
+        1255
       ],
-      "expected": 1250
+      "expected": 1000
     },
     {
       "id": "am1-0215",
@@ -2620,7 +2627,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1494
+        1256
       ],
       "expected": 1250
     },
@@ -2630,7 +2637,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1495
+        1494
       ],
       "expected": 1250
     },
@@ -2640,7 +2647,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1500
+        1495
       ],
       "expected": 1250
     },
@@ -2650,7 +2657,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1505
+        1500
       ],
       "expected": 1250
     },
@@ -2660,9 +2667,9 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        1506
+        1505
       ],
-      "expected": 1500
+      "expected": 1250
     },
     {
       "id": "am1-0220",
@@ -2670,7 +2677,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        2000
+        1506
       ],
       "expected": 1500
     },
@@ -2680,7 +2687,7 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
-        2005
+        2000
       ],
       "expected": 1500
     },
@@ -2690,12 +2697,22 @@
       "action": "zoom_next_step",
       "inputs": [
         0,
+        2005
+      ],
+      "expected": 1500
+    },
+    {
+      "id": "am1-0223",
+      "tag": 8,
+      "action": "zoom_next_step",
+      "inputs": [
+        0,
         2006
       ],
       "expected": 2000
     },
     {
-      "id": "am1-0223",
+      "id": "am1-0224",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2705,7 +2722,7 @@
       "expected": 250
     },
     {
-      "id": "am1-0224",
+      "id": "am1-0225",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2715,7 +2732,7 @@
       "expected": 250
     },
     {
-      "id": "am1-0225",
+      "id": "am1-0226",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2725,7 +2742,7 @@
       "expected": 330
     },
     {
-      "id": "am1-0226",
+      "id": "am1-0227",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2735,7 +2752,7 @@
       "expected": 330
     },
     {
-      "id": "am1-0227",
+      "id": "am1-0228",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2745,7 +2762,7 @@
       "expected": 330
     },
     {
-      "id": "am1-0228",
+      "id": "am1-0229",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2755,7 +2772,7 @@
       "expected": 500
     },
     {
-      "id": "am1-0229",
+      "id": "am1-0230",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2765,7 +2782,7 @@
       "expected": 500
     },
     {
-      "id": "am1-0230",
+      "id": "am1-0231",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2775,7 +2792,7 @@
       "expected": 500
     },
     {
-      "id": "am1-0231",
+      "id": "am1-0232",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2785,7 +2802,7 @@
       "expected": 500
     },
     {
-      "id": "am1-0232",
+      "id": "am1-0233",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2795,7 +2812,7 @@
       "expected": 670
     },
     {
-      "id": "am1-0233",
+      "id": "am1-0234",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2805,7 +2822,7 @@
       "expected": 670
     },
     {
-      "id": "am1-0234",
+      "id": "am1-0235",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2815,7 +2832,7 @@
       "expected": 670
     },
     {
-      "id": "am1-0235",
+      "id": "am1-0236",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2825,7 +2842,7 @@
       "expected": 670
     },
     {
-      "id": "am1-0236",
+      "id": "am1-0237",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2835,7 +2852,7 @@
       "expected": 670
     },
     {
-      "id": "am1-0237",
+      "id": "am1-0238",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2845,7 +2862,7 @@
       "expected": 750
     },
     {
-      "id": "am1-0238",
+      "id": "am1-0239",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2855,7 +2872,7 @@
       "expected": 750
     },
     {
-      "id": "am1-0239",
+      "id": "am1-0240",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2865,7 +2882,7 @@
       "expected": 750
     },
     {
-      "id": "am1-0240",
+      "id": "am1-0241",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2875,7 +2892,7 @@
       "expected": 750
     },
     {
-      "id": "am1-0241",
+      "id": "am1-0242",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2885,7 +2902,7 @@
       "expected": 750
     },
     {
-      "id": "am1-0242",
+      "id": "am1-0243",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2895,7 +2912,7 @@
       "expected": 1000
     },
     {
-      "id": "am1-0243",
+      "id": "am1-0244",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2905,7 +2922,7 @@
       "expected": 1000
     },
     {
-      "id": "am1-0244",
+      "id": "am1-0245",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2915,7 +2932,7 @@
       "expected": 1000
     },
     {
-      "id": "am1-0245",
+      "id": "am1-0246",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2925,7 +2942,7 @@
       "expected": 1000
     },
     {
-      "id": "am1-0246",
+      "id": "am1-0247",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2935,7 +2952,7 @@
       "expected": 1000
     },
     {
-      "id": "am1-0247",
+      "id": "am1-0248",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2945,7 +2962,7 @@
       "expected": 1250
     },
     {
-      "id": "am1-0248",
+      "id": "am1-0249",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2955,7 +2972,7 @@
       "expected": 1250
     },
     {
-      "id": "am1-0249",
+      "id": "am1-0250",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2965,7 +2982,7 @@
       "expected": 1250
     },
     {
-      "id": "am1-0250",
+      "id": "am1-0251",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2975,7 +2992,7 @@
       "expected": 1250
     },
     {
-      "id": "am1-0251",
+      "id": "am1-0252",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2985,7 +3002,7 @@
       "expected": 1500
     },
     {
-      "id": "am1-0252",
+      "id": "am1-0253",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -2995,7 +3012,7 @@
       "expected": 1500
     },
     {
-      "id": "am1-0253",
+      "id": "am1-0254",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3005,7 +3022,7 @@
       "expected": 1500
     },
     {
-      "id": "am1-0254",
+      "id": "am1-0255",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3015,7 +3032,7 @@
       "expected": 1500
     },
     {
-      "id": "am1-0255",
+      "id": "am1-0256",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3025,7 +3042,7 @@
       "expected": 2000
     },
     {
-      "id": "am1-0256",
+      "id": "am1-0257",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3035,7 +3052,7 @@
       "expected": 2000
     },
     {
-      "id": "am1-0257",
+      "id": "am1-0258",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3045,7 +3062,7 @@
       "expected": 2000
     },
     {
-      "id": "am1-0258",
+      "id": "am1-0259",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3055,7 +3072,7 @@
       "expected": 2000
     },
     {
-      "id": "am1-0259",
+      "id": "am1-0260",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
@@ -3065,7 +3082,7 @@
       "expected": 2000
     },
     {
-      "id": "am1-0260",
+      "id": "am1-0261",
       "tag": 8,
       "action": "zoom_next_step",
       "inputs": [
