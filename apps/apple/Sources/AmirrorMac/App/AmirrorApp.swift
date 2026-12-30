@@ -46,9 +46,7 @@ struct AmirrorApp: App {
                     MenuBarActions.shared.perform = { cmd in
                         state.handleMenuCommand(cmd)
                     }
-                    if let menu = NSApp.mainMenu {
-                        MenuBarRepair.apply(to: menu, hasActiveMirror: state.activeMirrorSerial != nil)
-                    }
+                    state.syncMenuBar()
                 }
         }
         .windowToolbarStyle(.unified)

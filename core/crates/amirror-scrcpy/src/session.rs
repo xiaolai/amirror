@@ -92,10 +92,10 @@ pub struct VideoFrameMeta {
     pub color_space: ColorSpaceTag,
 }
 
-#[derive(Clone, Debug)]
 enum ControlCmd {
     Frame(Vec<u8>),
     Batch(Vec<Vec<u8>>),
+    FrameAck(Vec<u8>, oneshot::Sender<bool>),
 }
 
 /// Single-writer handle owning the send side of the `scrcpy` control socket.
@@ -140,14 +140,25 @@ impl ControlWriterHandle {
                     _ = &mut shutdown_rx => break,
                     res = async {
                         match cmd {
-                            ControlCmd::Frame(bytes) => writer.write_all(&bytes).await?,
+                            ControlCmd::Frame(bytes) => {
+                                writer.write_all(&bytes).await?;
+                                writer.flush().await
+                            }
                             ControlCmd::Batch(frames) => {
                                 for bytes in frames {
                                     writer.write_all(&bytes).await?;
                                 }
+                                writer.flush().await
+                            }
+                            ControlCmd::FrameAck(bytes, ack) => {
+                                let w = match writer.write_all(&bytes).await {
+                                    Ok(()) => writer.flush().await,
+                                    Err(e) => Err(e),
+                                };
+                                let _ = ack.send(w.is_ok());
+                                w
                             }
                         }
-                        writer.flush().await
                     } => res,
                 };
                 if write_res.is_err() {
@@ -174,6 +185,21 @@ impl ControlWriterHandle {
             .send(ControlCmd::Frame(bytes))
             .await
             .map_err(|_| "control channel closed")
+    }
+
+    /// Sends a frame and waits until the writer task finishes `write_all` + `flush`.
+    /// Call before `shutdown()` when a final frame (e.g. clipboard restore) must precede EOF.
+    pub async fn send_and_wait(&self, bytes: Vec<u8>, timeout: Duration) -> Result<(), &'static str> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        tokio::time::timeout(timeout, self.tx.send(ControlCmd::FrameAck(bytes, ack_tx)))
+            .await
+            .map_err(|_| "control send timeout")?
+            .map_err(|_| "control channel closed")?;
+        match tokio::time::timeout(timeout, ack_rx).await {
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => Err("control write failed"),
+            _ => Err("control ack timeout"),
+        }
     }
 
     pub fn try_send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {

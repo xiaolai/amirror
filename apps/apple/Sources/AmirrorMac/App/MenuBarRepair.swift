@@ -25,11 +25,11 @@ public enum MenuBarRepair {
         [.sendText, .getClipboard],
     ]
 
-    public static func apply(to main: NSMenu, hasActiveMirror: Bool) {
+    public static func apply(to main: NSMenu, hasActiveMirror: Bool, hasOnlineSelection: Bool = false) {
         removeFormatMenu(from: main)
-        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror)
-        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror)
-        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror)
+        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
+        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection)
+        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
         removeFormatMenu(from: main)
     }
 
@@ -52,7 +52,7 @@ public enum MenuBarRepair {
         return menu
     }
 
-    private static func ensure(_ ids: [MenuCommandID], in menu: NSMenu, enabled: Bool) {
+    private static func ensure(_ ids: [MenuCommandID], in menu: NSMenu, enabled: Bool, hasOnlineSelection: Bool) {
         var keepers: [NSMenuItem] = []
         for id in ids {
             let title = MenuCommandCatalog.title(id)
@@ -69,7 +69,8 @@ public enum MenuBarRepair {
             }
             keeper.representedObject = id.rawValue
             keeper.isHidden = false
-            keeper.isEnabled = enabled || id == .reconnectDevice
+            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot)
+            keeper.isEnabled = enabled || id == .reconnectDevice || standaloneOk
             applyShortcut(id, to: keeper)
             keepers.append(keeper)
         }
@@ -81,7 +82,7 @@ public enum MenuBarRepair {
         menu.update()
     }
 
-    private static func ensureDeviceMenu(in menu: NSMenu, enabled: Bool) {
+    private static func ensureDeviceMenu(in menu: NSMenu, enabled: Bool, hasOnlineSelection: Bool) {
         let flat = deviceCommands.flatMap { $0 }
         let missing = flat.contains { id in
             !menu.items.contains { $0.title == MenuCommandCatalog.title(id) }
@@ -91,12 +92,13 @@ public enum MenuBarRepair {
                 if groupIndex > 0 { menu.addItem(.separator()) }
                 for id in group {
                     let item = makeItem(id)
-                    item.isEnabled = enabled
+                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot)
+                    item.isEnabled = enabled || standaloneOk
                     menu.addItem(item)
                 }
             }
         } else {
-            ensure(flat, in: menu, enabled: enabled)
+            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection)
         }
     }
 

@@ -193,8 +193,12 @@ public final class AppState {
         static let keepRunningInTray = "appKeepRunningInTray"
     }
 
-    public var devices: [AndroidDeviceRow] = []
-    public var selectedDeviceId: String?
+    public var devices: [AndroidDeviceRow] = [] {
+        didSet { syncMenuBar() }
+    }
+    public var selectedDeviceId: String? {
+        didSet { syncMenuBar() }
+    }
     public var showInspector = true
     public var activeMirrorSerial: String?
     public var statusMessage = "No Android device connected"
@@ -677,7 +681,7 @@ public final class AppState {
             self.sessionRouter.becomeKey(sessionId: keySid)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
             if let menu = NSApp.mainMenu {
-                MenuBarRepair.apply(to: menu, hasActiveMirror: true)
+                MenuBarRepair.apply(to: menu, hasActiveMirror: true, hasOnlineSelection: self.selectedDevice?.online == true)
             }
         }
         controller.onClose = { [weak self] closedId in
@@ -688,16 +692,12 @@ public final class AppState {
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
             self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
-            if let menu = NSApp.mainMenu {
-                MenuBarRepair.apply(to: menu, hasActiveMirror: !self.mirrorWindows.isEmpty)
-            }
+            self.syncMenuBar()
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
         activeMirrorSerial = sessionRouter.activeSerial
-        if let menu = NSApp.mainMenu {
-            MenuBarRepair.apply(to: menu, hasActiveMirror: true)
-        }
+        syncMenuBar()
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
@@ -791,9 +791,20 @@ public final class AppState {
         }
     }
 
+    public func syncMenuBar() {
+        guard let menu = NSApp?.mainMenu else { return }
+        MenuBarRepair.apply(
+            to: menu,
+            hasActiveMirror: !mirrorWindows.isEmpty,
+            hasOnlineSelection: selectedDevice?.online == true
+        )
+    }
+
     private func promptSendText() {
-        let activeWindow = isHubKey ? nil : focusedMirrorWindow
         let fallbackDevice = selectedDevice
+        let activeWindow = isHubKey
+            ? fallbackDevice.flatMap { dev in mirrorWindows.values.first { $0.deviceSerial == dev.serial } }
+            : focusedMirrorWindow
         guard activeWindow != nil || (fallbackDevice?.online == true) else {
             statusMessage = "Connect an Android device before sending text"
             return

@@ -145,7 +145,7 @@ impl<T: Copy> CallbackSlot<T> {
     }
 }
 
-fn in_any_callback() -> bool {
+pub(crate) fn in_any_callback() -> bool {
     ACTIVE_CALLBACK_SIDS.with(|sids| !sids.borrow().is_empty())
 }
 
@@ -376,9 +376,13 @@ pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
 }
 
 
-pub(crate) fn clear_session_callbacks(session_id: u64) {
-    let _ = replace_callback_slot(video_cbs(), session_id, None);
-    let _ = replace_callback_slot(status_cbs(), session_id, None);
+pub(crate) fn clear_session_callbacks(session_id: u64) -> Result<(), i32> {
+    if in_any_callback() {
+        return Err(crate::media::ERR_INVALID_ARG);
+    }
+    replace_callback_slot(video_cbs(), session_id, None)?;
+    replace_callback_slot(status_cbs(), session_id, None)?;
+    Ok(())
 }
 
 pub(crate) fn rt_audio_ring_for_session(session_id: u64) -> Option<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>> {
@@ -511,6 +515,30 @@ mod tests {
         assert_eq!(t_unreg.join().expect("unreg join"), OK);
         assert!(exited.load(Ordering::Acquire), "unregister MUST drain in-flight video callback");
         t_emit.join().expect("emit join");
+
+        // (c) amirror_session_release from inside callback fails atomically (ERR_INVALID_ARG),
+        // keeping both callbacks installed and avoiding premature teardown/tombstone.
+        let rsid = 880_002u64;
+        let rel_rc = Arc::new(AtomicI32::new(99));
+        let v_hits = Arc::new(AtomicI32::new(0));
+        unsafe extern "C" fn rel_in_cb(sid: u64, _ev: u32, _c: i32, _m: *const u8, _l: usize, ud: *mut core::ffi::c_void) {
+            let rc = &*(ud as *const AtomicI32);
+            rc.store(crate::media::amirror_session_release(sid), Ordering::Release);
+        }
+        unsafe extern "C" fn count_video_cb(_pkt: *const AmirrorVideoPacket, ud: *mut core::ffi::c_void) {
+            (&*(ud as *const AtomicI32)).fetch_add(1, Ordering::AcqRel);
+        }
+        assert_eq!(amirror_set_video_callback(rsid, Some(count_video_cb), &*v_hits as *const _ as *mut _), OK);
+        assert_eq!(amirror_set_status_callback(rsid, Some(rel_in_cb), &*rel_rc as *const _ as *mut _), OK);
+        emit_status(rsid, 1, 0, "rel");
+        assert_eq!(rel_rc.load(Ordering::Acquire), crate::media::ERR_INVALID_ARG);
+        assert!(video_cbs().lock().unwrap().contains_key(&rsid));
+        assert!(status_cbs().lock().unwrap().contains_key(&rsid));
+        emit_video_frame(VideoFrameMeta { session_id: rsid, ..meta }, &[9]);
+        assert_eq!(v_hits.load(Ordering::Acquire), 1);
+        assert_eq!(crate::media::amirror_session_release(rsid), OK);
+        assert!(!video_cbs().lock().unwrap().contains_key(&rsid));
+        assert!(!status_cbs().lock().unwrap().contains_key(&rsid));
     }
 
 }

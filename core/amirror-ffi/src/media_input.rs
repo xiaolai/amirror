@@ -121,9 +121,7 @@ pub(crate) fn flush_pending_paste_restore(
         }
     });
     if let Some(f) = frame {
-        let _ = rt.block_on(async {
-            tokio::time::timeout(Duration::from_millis(80), writer.send(f)).await
-        });
+        let _ = rt.block_on(writer.send_and_wait(f, Duration::from_millis(250)));
     }
 }
 
@@ -836,5 +834,33 @@ mod tests {
         assert!(!should_execute_batch_restore(&sync2, gen_3, bid_3));
         rt.block_on(writer.shutdown());
         server.abort();
+
+        // Loopback TCP teardown test: flush_pending_paste_restore delivers frame before EOF.
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind2");
+        let addr = listener.local_addr().expect("addr2");
+        let peer_task = rt.spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut sock, _) = listener.accept().await.expect("accept2");
+            let mut got = Vec::new();
+            sock.read_to_end(&mut got).await.expect("read_to_end");
+            got
+        });
+        let client_sock = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("conn2");
+        let _enter = rt.enter();
+        let (flush_writer, _fr) = split_control_stream(client_sock);
+        drop(_enter);
+        let flush_sync: ClipboardSync =
+            Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
+        let expected = encode_set_clipboard(42, false, "restore-before-eof").expect("enc");
+        {
+            let mut g = flush_sync.0.lock().unwrap();
+            g.active_paste_batch_id = 7;
+            g.generation = 3;
+            g.pending_restore = Some((3, 7, expected.clone()));
+        }
+        flush_pending_paste_restore(&flush_sync, &flush_writer, &rt);
+        rt.block_on(flush_writer.shutdown());
+        let received = rt.block_on(peer_task).expect("peer");
+        assert_eq!(received, expected, "restore frame MUST reach TCP peer before EOF");
     }
 }

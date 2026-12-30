@@ -309,7 +309,8 @@ pub(crate) fn remove_reverse_tunnel(adb: &AdbClient, adb_path: &Path, port: u16,
 
 pub fn cleanup_session_media(session_id: u64) {
     let _ = stop_session_internal(session_id);
-    clear_session_callbacks(session_id);
+    // Called solely from void handle destructor `spina_kernel_close` (outside callbacks).
+    let _ = clear_session_callbacks(session_id);
     clear_rt_audio_ring(session_id);
 }
 
@@ -472,6 +473,9 @@ pub extern "C" fn amirror_session_alloc(parent_session_id: u64) -> u64 {
 #[no_mangle]
 pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
+        if crate::media_callbacks::in_any_callback() {
+            return ERR_INVALID_ARG;
+        }
         // Tombstone session BEFORE tearing down so a concurrent start cannot publish an orphan.
         mark_session_released(session_id);
         let taken = active_sessions()
@@ -481,7 +485,9 @@ pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
         if let Some(sess) = taken {
             teardown_session_owned(sess, session_id, true);
         }
-        clear_session_callbacks(session_id);
+        if let Err(code) = clear_session_callbacks(session_id) {
+            return code;
+        }
         clear_rt_audio_ring(session_id);
         let slot_opt = child_audio_slots()
             .lock()
