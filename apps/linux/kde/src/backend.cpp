@@ -59,14 +59,20 @@ KernelOwner::~KernelOwner() {
 
 AmirrorBackend::AmirrorBackend(bool demoMode, QObject* parent)
     : QObject(parent), demoMode_(demoMode) {
-    const bool ok = openKernel();
-    if (!ok) {
+    coreReady_ = openKernel();
+    if (!coreReady_) {
         statusText_ = QStringLiteral("Core kernel failed to initialize");
     }
     refreshDevices();
 }
 
 AmirrorBackend::~AmirrorBackend() {
+    alive_->store(false, std::memory_order_release);
+    if (activeWorker_) {
+        activeWorker_->wait();
+        delete activeWorker_;
+        activeWorker_ = nullptr;
+    }
     audioHook_.stop();
     closeKernel();
 }
@@ -172,6 +178,18 @@ void AmirrorBackend::setSelectedIndex(int idx) {
     selectedIndex_ = idx;
     emit selectedIndexChanged();
     emit selectedDeviceChanged();
+}
+
+void AmirrorBackend::setInitialSelectIndex(int idx) {
+    if (idx < 0) {
+        return;
+    }
+    if (deviceModel_.rowCount() > 0) {
+        setSelectedIndex(idx < deviceModel_.rowCount() ? idx : 0);
+        pendingInitialSelect_ = -1;
+    } else {
+        pendingInitialSelect_ = idx;
+    }
 }
 
 QString AmirrorBackend::selectedName() const {
@@ -322,12 +340,18 @@ int AmirrorBackend::i18nKeyCount() const {
 void AmirrorBackend::refreshDevices() {
     if (demoMode_) {
         deviceModel_.setDevices(DeviceModel::demoDevices());
-        if (selectedIndex_ < 0 && deviceModel_.rowCount() > 0) {
+        const int count = deviceModel_.rowCount();
+        if (pendingInitialSelect_ >= 0 && count > 0) {
+            selectedIndex_ = (pendingInitialSelect_ < count) ? pendingInitialSelect_ : 0;
+            pendingInitialSelect_ = -1;
+        } else if (selectedIndex_ < 0 && count > 0) {
             selectedIndex_ = 0;
         }
-        statusText_ = QStringLiteral("Core ABI v%1 ready • PipeWire %2 • Dynamic Qt6/KF6")
-                          .arg(kernelAbi_)
-                          .arg(pipeWireAvailable() ? QStringLiteral("linked") : QStringLiteral("unavailable"));
+        statusText_ = coreReady_
+            ? QStringLiteral("Core ABI v%1 ready • PipeWire %2 • Dynamic Qt6/KF6")
+                  .arg(kernelAbi_)
+                  .arg(pipeWireAvailable() ? QStringLiteral("linked") : QStringLiteral("unavailable"))
+            : QStringLiteral("Core kernel failed to initialize");
         emit selectedIndexChanged();
         emit selectedDeviceChanged();
         emit statusTextChanged();
@@ -336,6 +360,11 @@ void AmirrorBackend::refreshDevices() {
 
     if (!kernel_ || refreshInFlight_) {
         return;
+    }
+    if (activeWorker_) {
+        activeWorker_->wait();
+        delete activeWorker_;
+        activeWorker_ = nullptr;
     }
     refreshInFlight_ = true;
     statusText_ = QStringLiteral("Querying ADB devices asynchronously...");
@@ -349,48 +378,53 @@ void AmirrorBackend::refreshDevices() {
     };
     const QByteArray payload = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
     auto owner = kernel_;
-    QPointer<AmirrorBackend> self(this);
+    auto alive = alive_;
 
-    QThread* worker = QThread::create([owner, payload, self]() {
+    activeWorker_ = QThread::create([this, owner, alive, payload]() {
         const QByteArray raw = dispatchWithOwner(owner, payload);
         QString stdoutText;
         QString errText;
         const bool ok = AmirrorBackend::parseAdbExecResponse(raw, &stdoutText, &errText);
-        if (!self) {
+        if (!alive->load(std::memory_order_acquire)) {
             return;
         }
         QMetaObject::invokeMethod(
-            self,
-            [self, ok, stdoutText, errText]() {
-                if (!self) {
+            this,
+            [this, alive, ok, stdoutText, errText]() {
+                if (!alive->load(std::memory_order_acquire)) {
                     return;
                 }
-                self->refreshInFlight_ = false;
+                refreshInFlight_ = false;
                 if (!ok) {
-                    self->deviceModel_.setDevices({});
-                    self->selectedIndex_ = -1;
-                    self->statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
-                    emit self->selectedIndexChanged();
-                    emit self->selectedDeviceChanged();
-                    emit self->statusTextChanged();
-                    emit self->notificationRequested(QStringLiteral("ADB refresh failed."));
+                    deviceModel_.setDevices({});
+                    selectedIndex_ = -1;
+                    statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
+                    emit selectedIndexChanged();
+                    emit selectedDeviceChanged();
+                    emit statusTextChanged();
+                    emit notificationRequested(QStringLiteral("ADB refresh failed."));
                     return;
                 }
                 auto rows = DeviceModel::parseAdbDevices(stdoutText);
                 const int count = static_cast<int>(rows.size());
-                self->deviceModel_.setDevices(std::move(rows));
-                self->selectedIndex_ = count > 0 ? 0 : -1;
-                self->statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
-                emit self->selectedIndexChanged();
-                emit self->selectedDeviceChanged();
-                emit self->statusTextChanged();
-                emit self->notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
+                int nextIdx = -1;
+                if (count > 0) {
+                    const int preferred = (pendingInitialSelect_ >= 0) ? pendingInitialSelect_ : selectedIndex_;
+                    pendingInitialSelect_ = -1;
+                    nextIdx = (preferred >= 0 && preferred < count) ? preferred : 0;
+                }
+                deviceModel_.setDevices(std::move(rows));
+                selectedIndex_ = nextIdx;
+                statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+                emit selectedIndexChanged();
+                emit selectedDeviceChanged();
+                emit statusTextChanged();
+                emit notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
             },
             Qt::QueuedConnection
         );
     });
-    QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-    worker->start();
+    activeWorker_->start();
 }
 
 void AmirrorBackend::setAllTogglesOn() {

@@ -131,11 +131,20 @@ Kirigami.ScrollablePage {
             Kirigami.FormData.label: "Default sync mode:"
             model: ["Off", "Text Only", "Text & Images"]
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.clipboardSyncMode))
-            onActivated: amirrorBackend.clipboardSyncMode = values[currentIndex]
+            enabled: false
         }
 
         Controls.Label {
             Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 28
+            wrapMode: Text.WordWrap
+            color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+            text: "PHASE-2: Focused Wayland clipboard sync lands with live mirroring."
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 28
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
             text: amirrorBackend.clipboardPrivacyNote

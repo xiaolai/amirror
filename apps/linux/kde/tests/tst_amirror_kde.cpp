@@ -14,10 +14,11 @@ private slots:
             "4B190DLHN00214\tdevice usb:1-1 model:Pixel_10a transport_id:4\n"
             "203.0.113.10:5555\tdevice model:Galaxy_S25_Ultra transport_id:7\n"
             "emulator-5554\tdevice model:sdk_gphone64 transport_id:8\n"
+            "NOPE12345\tno permissions (missing udev rules?) usb:1-2 transport_id:10\n"
             "ZY22K98MNP\toffline transport_id:9\n"
         );
         const auto rows = amirror::kde::DeviceModel::parseAdbDevices(sample);
-        QCOMPARE(rows.size(), 4);
+        QCOMPARE(rows.size(), 5);
         QCOMPARE(rows[0].displayName, QStringLiteral("Pixel 10a"));
         QCOMPARE(rows[0].transportLabel, QStringLiteral("USB"));
         QCOMPARE(rows[0].resolution, QStringLiteral("Unknown"));
@@ -27,7 +28,10 @@ private slots:
         QCOMPARE(rows[2].transportLabel, QStringLiteral("Emulator"));
         QVERIFY(rows[2].online);
         QVERIFY(!rows[3].online);
-        QCOMPARE(rows[3].transportLabel, QStringLiteral("Offline"));
+        QCOMPARE(rows[3].transportLabel, QStringLiteral("No Permissions"));
+        QCOMPARE(rows[3].resolution, QStringLiteral("no permissions"));
+        QVERIFY(!rows[4].online);
+        QCOMPARE(rows[4].transportLabel, QStringLiteral("Offline"));
 
         QString outText;
         QString errText;

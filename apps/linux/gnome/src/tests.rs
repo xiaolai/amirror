@@ -15,10 +15,11 @@ List of devices attached
 4B190DLHN00214\tdevice usb:1-1 product:stallion model:Pixel_10a device:stallion transport_id:4
 203.0.113.10:5555\tdevice model:Galaxy_S25_Ultra transport_id:7
 emulator-5554\tdevice model:sdk_gphone64 transport_id:8
+NOPE12345\tno permissions (missing udev rules?) usb:1-2 transport_id:10
 ZY22K98MNP\toffline transport_id:9
 ";
     let rows = parse_adb_devices(sample);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].display_name, "Pixel 10a");
     assert_eq!(rows[0].transport_label, "USB");
     assert_eq!(rows[0].resolution, "Unknown");
@@ -28,7 +29,10 @@ ZY22K98MNP\toffline transport_id:9
     assert_eq!(rows[2].transport_label, "Emulator");
     assert!(rows[2].online);
     assert!(!rows[3].online);
-    assert_eq!(rows[3].transport_label, "Offline");
+    assert_eq!(rows[3].transport_label, "No Permissions");
+    assert_eq!(rows[3].resolution, "no permissions");
+    assert!(!rows[4].online);
+    assert_eq!(rows[4].transport_label, "Offline");
 
     assert!(parse_adb_exec_response(&serde_json::json!({
         "ok": true,

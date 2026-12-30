@@ -22,6 +22,7 @@ if [[ -n "${1:-}" ]]; then
   mkdir -p "${STAGE_DIR}"
 else
   STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/amirror-appdir.XXXXXX")"
+  chmod 0755 "${STAGE_DIR}"
   CLEAN_TMP_DIR="${STAGE_DIR}"
 fi
 
@@ -66,8 +67,10 @@ fi
 
 echo "Staged AppDir at ${STAGE_DIR} (${staged_shells} shell(s))."
 if command -v appimagetool >/dev/null 2>&1; then
+  mkdir -p "$(dirname "${OUT_APPIMAGE}")"
   ARCH=x86_64 appimagetool "${STAGE_DIR}" "${OUT_APPIMAGE}"
   echo "Built ${OUT_APPIMAGE}"
 else
-  echo "appimagetool not installed; AppDir ready for packaging."
+  trap - EXIT
+  echo "appimagetool not installed; preserved AppDir at ${STAGE_DIR} for packaging."
 fi

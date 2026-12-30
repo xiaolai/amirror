@@ -52,6 +52,14 @@ ldd "$qt_bin" | grep -q "libpipewire" || {
 echo "==> [KDE] Running CTest"
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --output-on-failure
 
+echo "==> [KDE] Offscreen QML screenshot smoke check"
+smoke_png="$(mktemp "${TMPDIR:-/tmp}/amirror-kde-smoke.XXXXXX.png")"
+trap 'rm -f "$smoke_png"' EXIT
+LIBGL_ALWAYS_SOFTWARE=1 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME="" QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
+  "$qt_bin" --demo --color-scheme=light --width=1160 --height=740 --select-device=0 --screenshot="$smoke_png"
+[[ -s "$smoke_png" ]] || { echo "FAIL: offscreen QML screenshot smoke produced empty/missing PNG" >&2; exit 1; }
+echo "OK offscreen QML smoke PNG: $(wc -c < "$smoke_png") bytes"
+
 echo "==> [KDE] Static audit (if available)"
 if [[ -n "${LEGION13_ROOT:-}" && -f "$LEGION13_ROOT/skills/linux-kde-ui-ux/scripts/audit_linux_kde.py" ]]; then
   python3 "$LEGION13_ROOT/skills/linux-kde-ui-ux/scripts/audit_linux_kde.py" apps/linux/kde --strict-tokens

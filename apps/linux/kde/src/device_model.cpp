@@ -71,10 +71,16 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
             continue;
         }
         const QString serial = parts.at(0);
-        const QString state = parts.at(1);
+        QString state = parts.at(1);
+        int metaStart = 2;
+        if (parts.size() >= 3 && parts.at(1) == QStringLiteral("no") &&
+            parts.at(2) == QStringLiteral("permissions")) {
+            state = QStringLiteral("no permissions");
+            metaStart = 3;
+        }
         const bool online = (state == QStringLiteral("device"));
         QString model = serial;
-        for (int i = 2; i < parts.size(); ++i) {
+        for (int i = metaStart; i < parts.size(); ++i) {
             const auto& tok = parts.at(i);
             if (tok.startsWith(QStringLiteral("model:"))) {
                 QString val = tok.mid(6);
@@ -93,6 +99,8 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
             } else {
                 transport = isWifi ? QStringLiteral("Wi-Fi") : QStringLiteral("USB");
             }
+        } else if (state == QStringLiteral("no permissions")) {
+            transport = QStringLiteral("No Permissions");
         } else {
             transport = state.left(1).toUpper() + state.mid(1);
         }

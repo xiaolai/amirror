@@ -5,10 +5,12 @@
 
 #include <QObject>
 #include <QString>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 
+class QThread;
 struct SpinaKernelHandle;
 
 namespace amirror::kde {
@@ -59,6 +61,7 @@ public:
     DeviceModel* deviceModel() { return &deviceModel_; }
     int selectedIndex() const { return selectedIndex_; }
     void setSelectedIndex(int idx);
+    void setInitialSelectIndex(int idx);
 
     QString selectedName() const;
     QString selectedSerial() const;
@@ -135,10 +138,14 @@ private:
     DeviceModel deviceModel_;
     PipeWireAudioHook audioHook_;
     bool demoMode_ = false;
+    bool coreReady_ = false;
     bool darkScheme_ = false;
     bool refreshInFlight_ = false;
     int selectedIndex_ = -1;
+    int pendingInitialSelect_ = -1;
     QString statusText_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    QThread* activeWorker_ = nullptr;
 
     std::shared_ptr<KernelOwner> kernel_;
     uint64_t sessionId_ = 0;

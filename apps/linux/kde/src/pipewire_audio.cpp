@@ -14,6 +14,7 @@ namespace {
 struct StreamContext {
     std::atomic<uint64_t> sessionId{0};
     std::atomic<bool>* armed = nullptr;
+    std::atomic<bool>* streaming = nullptr;
     pw_stream* stream = nullptr;
 };
 
@@ -26,11 +27,22 @@ void onStateChanged(
     const char*
 ) {
     auto* ctx = static_cast<StreamContext*>(userdata);
-    if (!ctx || !ctx->armed) {
+    if (!ctx) {
         return;
     }
-    if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
-        ctx->armed->store(false, std::memory_order_release);
+    if (state == PW_STREAM_STATE_STREAMING) {
+        if (ctx->streaming) {
+            ctx->streaming->store(true, std::memory_order_release);
+        }
+    } else if (state == PW_STREAM_STATE_PAUSED ||
+               state == PW_STREAM_STATE_UNCONNECTED ||
+               state == PW_STREAM_STATE_ERROR) {
+        if (ctx->streaming) {
+            ctx->streaming->store(false, std::memory_order_release);
+        }
+        if ((state == PW_STREAM_STATE_UNCONNECTED || state == PW_STREAM_STATE_ERROR) && ctx->armed) {
+            ctx->armed->store(false, std::memory_order_release);
+        }
     }
 }
 
@@ -92,6 +104,7 @@ bool PipeWireAudioHook::available() {
 }
 
 void PipeWireAudioHook::teardownLocked() {
+    streaming_.store(false, std::memory_order_release);
     armed_.store(false, std::memory_order_release);
     auto* loop = static_cast<pw_thread_loop*>(loop_);
     auto* stream = static_cast<pw_stream*>(stream_);
@@ -106,6 +119,7 @@ void PipeWireAudioHook::teardownLocked() {
     }
     g_streamCtx.stream = nullptr;
     g_streamCtx.armed = nullptr;
+    g_streamCtx.streaming = nullptr;
     loop_ = nullptr;
     stream_ = nullptr;
 }
@@ -137,6 +151,7 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
     );
 
     g_streamCtx.armed = &armed_;
+    g_streamCtx.streaming = &streaming_;
     auto* stream = pw_stream_new_simple(
         pw_thread_loop_get_loop(loop),
         "amirror-qt-device-audio",
@@ -147,6 +162,7 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
     if (!stream) {
         pw_thread_loop_destroy(loop);
         g_streamCtx.armed = nullptr;
+        g_streamCtx.streaming = nullptr;
         return -2;
     }
     loop_ = loop;

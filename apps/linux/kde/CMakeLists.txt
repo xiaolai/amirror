@@ -109,6 +109,7 @@ qt_add_resources(amirror-qt "spina_tokens_qrc"
 
 install(TARGETS amirror-qt RUNTIME DESTINATION bin)
 install(FILES data/app.amirror.desktop DESTINATION share/applications)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../gnome/data/app.amirror.svg" DESTINATION share/icons/hicolor/scalable/apps)
 
 enable_testing()
 

@@ -115,11 +115,21 @@ int main(int argc, char* argv[]) {
         backend.setAllTogglesOn();
     }
     backend.setDarkScheme(isDark);
+    if (scheme.isEmpty()) {
+        QObject::connect(
+            app.styleHints(),
+            &QStyleHints::colorSchemeChanged,
+            &backend,
+            [&backend](Qt::ColorScheme cs) {
+                backend.setDarkScheme(cs == Qt::ColorScheme::Dark);
+            }
+        );
+    }
     if (parser.isSet(selectOpt)) {
         bool ok = false;
         const int idx = parser.value(selectOpt).toInt(&ok);
         if (ok) {
-            backend.setSelectedIndex(idx);
+            backend.setInitialSelectIndex(idx);
         }
     }
 

@@ -105,15 +105,6 @@ impl AppPreferences {
             _ => 2,
         }
     }
-
-    pub fn set_clipboard_mode_index(&mut self, idx: u32) {
-        self.clipboard_sync_mode = match idx {
-            0 => "off",
-            1 => "textOnly",
-            _ => "textAndImages",
-        }
-        .to_string();
-    }
 }
 
 /// Parses `adb devices -l` stdout into normalized device rows.
@@ -129,10 +120,14 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
             continue;
         }
         let serial = parts[0];
-        let state = parts[1];
+        let (state, meta_start) = if parts.len() >= 3 && parts[1] == "no" && parts[2] == "permissions" {
+            ("no permissions", 3)
+        } else {
+            (parts[1], 2)
+        };
         let online = state == "device";
         let mut display_name = serial.to_string();
-        for token in &parts[2..] {
+        for token in &parts[meta_start..] {
             if let Some(model) = token.strip_prefix("model:") {
                 if !model.is_empty() {
                     display_name = model.replace('_', " ");
@@ -149,6 +144,8 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
             } else {
                 "USB".to_string()
             }
+        } else if state == "no permissions" {
+            "No Permissions".to_string()
         } else {
             let mut chars = state.chars();
             match chars.next() {

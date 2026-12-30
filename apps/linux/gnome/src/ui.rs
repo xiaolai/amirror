@@ -9,7 +9,7 @@ use crate::video_surface::build_video_stage;
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -35,6 +35,7 @@ fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
 struct AppUiState {
     devices: Vec<DeviceRow>,
     selected_index: Option<usize>,
+    pending_initial_select: Option<usize>,
     prefs: Rc<RefCell<AppPreferences>>,
     status_line: String,
 }
@@ -72,13 +73,16 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .select_device
         .filter(|&i| i < devices.len())
         .or_else(|| if !devices.is_empty() { Some(0) } else { None });
+    let pending_initial_select = if opts.demo { None } else { opts.select_device };
 
     let state = Rc::new(RefCell::new(AppUiState {
         devices,
         selected_index,
+        pending_initial_select,
         prefs: Rc::new(RefCell::new(initial_prefs)),
         status_line: initial_status,
     }));
+    let rebuilding = Rc::new(Cell::new(false));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -359,14 +363,16 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         let state = Rc::clone(&state);
         let device_list = device_list.clone();
         let render_detail = Rc::clone(&render_detail);
+        let rebuilding = Rc::clone(&rebuilding);
         Rc::new(move || {
-            while let Some(child) = device_list.first_child() {
-                device_list.remove(&child);
-            }
             let (rows_snapshot, sel_idx) = {
                 let st = state.borrow();
                 (st.devices.clone(), st.selected_index)
             };
+            rebuilding.set(true);
+            while let Some(child) = device_list.first_child() {
+                device_list.remove(&child);
+            }
             for dev in &rows_snapshot {
                 let row = gtk::ListBoxRow::new();
                 let hbox = gtk::Box::builder()
@@ -419,6 +425,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     device_list.select_row(Some(&row));
                 }
             }
+            state.borrow_mut().selected_index = sel_idx;
+            rebuilding.set(false);
             render_detail();
         })
     };
@@ -426,7 +434,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     {
         let state = Rc::clone(&state);
         let render_detail = Rc::clone(&render_detail);
+        let rebuilding = Rc::clone(&rebuilding);
         device_list.connect_row_selected(move |_, maybe_row| {
+            if rebuilding.get() {
+                return;
+            }
             let next_idx = maybe_row.map(|r| r.index().max(0) as usize);
             state.borrow_mut().selected_index = next_idx;
             render_detail();
@@ -481,8 +493,13 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     let rows = parse_adb_devices(&out);
                     let count = rows.len();
                     let mut st = state.borrow_mut();
+                    let preferred = st.pending_initial_select.take().or(st.selected_index);
                     st.devices = rows;
-                    st.selected_index = if count > 0 { Some(0) } else { None };
+                    st.selected_index = if count == 0 {
+                        None
+                    } else {
+                        preferred.filter(|&i| i < count).or(Some(0))
+                    };
                     st.status_line = format!("{count} device(s) detected via libamirror_core");
                     drop(st);
                     rebuild();

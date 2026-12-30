@@ -44,11 +44,15 @@ static void on_state_changed(
     (void)old_state;
     (void)error;
     AmirrorPwState *st = (AmirrorPwState *)userdata;
-    if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
-        atomic_store_explicit(&st->active, 0, memory_order_release);
-        atomic_store_explicit(&st->armed, 0, memory_order_release);
-    } else if (state == PW_STREAM_STATE_STREAMING) {
+    if (state == PW_STREAM_STATE_STREAMING) {
         atomic_store_explicit(&st->active, 1, memory_order_release);
+    } else if (state == PW_STREAM_STATE_PAUSED ||
+               state == PW_STREAM_STATE_UNCONNECTED ||
+               state == PW_STREAM_STATE_ERROR) {
+        atomic_store_explicit(&st->active, 0, memory_order_release);
+        if (state == PW_STREAM_STATE_UNCONNECTED || state == PW_STREAM_STATE_ERROR) {
+            atomic_store_explicit(&st->armed, 0, memory_order_release);
+        }
     }
 }
 
@@ -112,7 +116,7 @@ int32_t amirror_pw_audio_available(void) {
 }
 
 int32_t amirror_pw_audio_running(void) {
-    return atomic_load_explicit(&g_pw.armed, memory_order_acquire) ? 1 : 0;
+    return atomic_load_explicit(&g_pw.active, memory_order_acquire) ? 1 : 0;
 }
 
 int32_t amirror_pw_audio_start(uint64_t session_id) {

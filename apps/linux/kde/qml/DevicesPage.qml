@@ -101,17 +101,21 @@ Kirigami.ScrollablePage {
             text: amirrorBackend.waylandClipboardNotice
         }
 
-        RowLayout {
+        GridLayout {
+            readonly property bool isNarrow: devicesPage.availableWidth < Kirigami.Units.gridUnit * 32
             Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
+            columns: isNarrow ? 1 : 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.largeSpacing
 
             // Device list column
             Rectangle {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 15
-                Layout.minimumWidth: Kirigami.Units.gridUnit * 12
-                Layout.fillHeight: true
+                Layout.fillWidth: parent.isNarrow
+                Layout.preferredWidth: parent.isNarrow ? -1 : Kirigami.Units.gridUnit * 15
+                Layout.minimumWidth: parent.isNarrow ? 0 : Kirigami.Units.gridUnit * 12
+                Layout.fillHeight: !parent.isNarrow
                 Layout.alignment: Qt.AlignTop
-                implicitHeight: Kirigami.Units.gridUnit * 30
+                implicitHeight: parent.isNarrow ? Kirigami.Units.gridUnit * 12 : Kirigami.Units.gridUnit * 30
                 radius: Kirigami.Units.cornerRadius
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkSurface : SpinaTokens.lightBackground
                 border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
@@ -276,7 +280,22 @@ Kirigami.ScrollablePage {
 
                             Controls.Label {
                                 Layout.alignment: Qt.AlignHCenter
-                                text: amirrorBackend.selectedOnline ? "PHASE-2: Video Decoder Unprobed" : "Device Offline"
+                                text: {
+                                    if (amirrorBackend.selectedSerial.length === 0) {
+                                        return "No Android device connected";
+                                    }
+                                    if (amirrorBackend.selectedOnline) {
+                                        return "PHASE-2: Video Decoder Unprobed";
+                                    }
+                                    const st = amirrorBackend.selectedResolution.toLowerCase();
+                                    if (st === "unauthorized") {
+                                        return "Device Unauthorized";
+                                    }
+                                    if (st === "no permissions") {
+                                        return "No Permissions (udev rules)";
+                                    }
+                                    return "Device Offline";
+                                }
                                 font.bold: true
                                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                                 horizontalAlignment: Text.AlignHCenter
@@ -287,15 +306,28 @@ Kirigami.ScrollablePage {
                                 wrapMode: Text.WordWrap
                                 horizontalAlignment: Text.AlignHCenter
                                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                                text: amirrorBackend.selectedOnline
-                                    ? amirrorBackend.selectedResolution + " • " + (
-                                        !amirrorBackend.audioEnabled
-                                            ? "Audio off"
-                                            : (amirrorBackend.pipeWireRunning
-                                                ? "PipeWire RT running"
-                                                : "Audio enabled (standby)")
-                                    )
-                                    : "Reconnect USB or Wi-Fi ADB to resume."
+                                text: {
+                                    if (amirrorBackend.selectedSerial.length === 0) {
+                                        return amirrorBackend.statusText;
+                                    }
+                                    if (amirrorBackend.selectedOnline) {
+                                        return amirrorBackend.selectedResolution + " • " + (
+                                            !amirrorBackend.audioEnabled
+                                                ? "Audio off"
+                                                : (amirrorBackend.pipeWireRunning
+                                                    ? "PipeWire RT running"
+                                                    : "Audio enabled (standby)")
+                                        );
+                                    }
+                                    const st = amirrorBackend.selectedResolution.toLowerCase();
+                                    if (st === "unauthorized") {
+                                        return "Accept the USB debugging prompt on the handset.";
+                                    }
+                                    if (st === "no permissions") {
+                                        return "Install Android udev rules or reconnect with ADB permissions.";
+                                    }
+                                    return "Reconnect USB or Wi-Fi ADB to resume.";
+                                }
                             }
                         }
                     }
