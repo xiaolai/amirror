@@ -19,6 +19,14 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         online: true,
         resolution: "Auto"
     )
+    private let tablet = AndroidDeviceRow(
+        id: "TABLET01",
+        serial: "TABLET01",
+        displayName: "Pixel Tablet",
+        transportLabel: "Wi-Fi",
+        online: true,
+        resolution: "Auto"
+    )
     private let offlineDevice = AndroidDeviceRow(
         id: "OFFLINE01",
         serial: "OFFLINE01",
@@ -71,6 +79,10 @@ final class LaunchRoutingPolicyTests: XCTestCase {
             LaunchRoutingPolicy.decide(devices: [pixel, offlineDevice, galaxy], initialViewEnv: nil),
             .showHub
         )
+        XCTAssertEqual(
+            LaunchRoutingPolicy.decide(devices: [pixel, galaxy, tablet], initialViewEnv: nil),
+            .showHub
+        )
     }
 
     func testDecideInitialViewEnvOverrides() {
@@ -90,6 +102,54 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel]), .mirrorDevice(pixel))
         XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [offlineDevice, pixel]), .mirrorDevice(pixel))
         XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel, galaxy]), .showHub)
+        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel, galaxy, tablet]), .showHub)
+    }
+
+    func testNextSelectedDeviceIdKeyboardNavigationAndClamping() {
+        let list = [pixel, galaxy, tablet]
+        XCTAssertNil(LaunchRoutingPolicy.nextSelectedDeviceId(current: nil, devices: [], direction: .right))
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: nil, devices: list, direction: .right), pixel.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: "missing", devices: list, direction: .down), pixel.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .left), pixel.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .up), pixel.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .right), galaxy.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: galaxy.id, devices: list, direction: .down), tablet.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .right), tablet.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .down), tablet.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .left), galaxy.id)
+        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: galaxy.id, devices: list, direction: .up), pixel.id)
+    }
+
+    @MainActor
+    func testTransientScanFailureDoesNotConsumeLaunchRoutingAndRecovers() throws {
+        let suite = "local.adbmirror.test.retry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let oneDeviceState = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertNil(oneDeviceState.consumeLaunchRoute(scanSucceeded: false, initialViewEnv: nil))
+        oneDeviceState.devices = [pixel]
+        XCTAssertEqual(
+            oneDeviceState.consumeLaunchRoute(scanSucceeded: true, initialViewEnv: nil),
+            .mirrorDevice(pixel)
+        )
+        oneDeviceState.devices = [pixel, galaxy]
+        XCTAssertNil(oneDeviceState.consumeLaunchRoute(scanSucceeded: true, initialViewEnv: nil))
+
+        let hubState = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertNil(hubState.consumeLaunchRoute(scanSucceeded: false, initialViewEnv: nil))
+        hubState.devices = [pixel, galaxy]
+        XCTAssertEqual(
+            hubState.consumeLaunchRoute(scanSucceeded: true, initialViewEnv: nil),
+            .showHub
+        )
+
+        let overrideState = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertEqual(
+            overrideState.consumeLaunchRoute(scanSucceeded: false, initialViewEnv: "apps"),
+            .showHub
+        )
+        XCTAssertNil(overrideState.consumeLaunchRoute(scanSucceeded: true, initialViewEnv: nil))
     }
 
     @MainActor

@@ -499,11 +499,34 @@ public final class AppState {
         startTrackingDevices()
     }
 
-    private func completeLaunchRoutingIfNeeded() {
-        guard !hasCompletedLaunchRouting else { return }
+    static func shouldCompleteLaunchRouting(scanSucceeded: Bool, initialViewEnv: String?) -> Bool {
+        if let route = initialViewEnv, !route.isEmpty {
+            return true
+        }
+        return scanSucceeded
+    }
+
+    @discardableResult
+    func consumeLaunchRoute(
+        scanSucceeded: Bool,
+        initialViewEnv: String? = ProcessInfo.processInfo.environment["AMIRROR_INITIAL_VIEW"]
+    ) -> LaunchRouteDecision? {
+        guard !hasCompletedLaunchRouting else { return nil }
+        guard Self.shouldCompleteLaunchRouting(scanSucceeded: scanSucceeded, initialViewEnv: initialViewEnv) else {
+            return nil
+        }
         hasCompletedLaunchRouting = true
-        let initialViewEnv = ProcessInfo.processInfo.environment["AMIRROR_INITIAL_VIEW"]
-        switch LaunchRoutingPolicy.decide(devices: devices, initialViewEnv: initialViewEnv) {
+        return LaunchRoutingPolicy.decide(devices: devices, initialViewEnv: initialViewEnv)
+    }
+
+    private func completeLaunchRoutingIfNeeded(
+        scanSucceeded: Bool,
+        initialViewEnv: String? = ProcessInfo.processInfo.environment["AMIRROR_INITIAL_VIEW"]
+    ) {
+        guard let decision = consumeLaunchRoute(scanSucceeded: scanSucceeded, initialViewEnv: initialViewEnv) else {
+            return
+        }
+        switch decision {
         case .stayInTray:
             if initialViewEnv == "mirror_cast" {
                 openPreviewCastMirrorIfRequested()
@@ -601,21 +624,21 @@ public final class AppState {
                 ? "No Android device connected"
                 : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
             noticeBannerMessage = nil
-            completeLaunchRoutingIfNeeded()
+            completeLaunchRoutingIfNeeded(scanSucceeded: true)
             return
         }
         guard !isRefreshing else { return }
         guard let client = coreClient else {
             scanErrorMessage = "Core library unavailable"
             statusMessage = "Core library unavailable"
-            completeLaunchRoutingIfNeeded()
+            completeLaunchRoutingIfNeeded(scanSucceeded: false)
             return
         }
         guard let adbPath = Self.locateAdbPath() else {
             devices = []
             scanErrorMessage = "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
             statusMessage = scanErrorMessage ?? "No Android device connected (adb not found)"
-            completeLaunchRoutingIfNeeded()
+            completeLaunchRoutingIfNeeded(scanSucceeded: false)
             return
         }
         isRefreshing = true
@@ -654,12 +677,13 @@ public final class AppState {
                         self.noticeBannerMessage = nil
                     }
                     self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
+                    self.completeLaunchRoutingIfNeeded(scanSucceeded: true)
                 case let .failure(err):
                     let friendly = Self.friendlyDeviceScanError(err)
                     self.scanErrorMessage = friendly
                     self.statusMessage = friendly
+                    self.completeLaunchRoutingIfNeeded(scanSucceeded: false)
                 }
-                self.completeLaunchRoutingIfNeeded()
             }
         }
     }

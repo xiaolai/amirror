@@ -29,4 +29,29 @@ public enum LaunchRoutingPolicy {
         }
         return .showHub
     }
+
+    public static func nextSelectedDeviceId(
+        current: String?,
+        devices: [AndroidDeviceRow],
+        direction: HubGridDirection
+    ) -> String? {
+        guard let first = devices.first else { return nil }
+        guard let current, let index = devices.firstIndex(where: { $0.id == current }) else {
+            return first.id
+        }
+        let nextIndex: Int = switch direction {
+        case .left, .up:
+            max(0, index - 1)
+        case .right, .down:
+            min(devices.count - 1, index + 1)
+        }
+        return devices[nextIndex].id
+    }
+}
+
+public enum HubGridDirection: Equatable, Sendable {
+    case left
+    case right
+    case up
+    case down
 }

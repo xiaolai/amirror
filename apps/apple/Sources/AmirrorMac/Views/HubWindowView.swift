@@ -152,6 +152,12 @@ struct HubWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var orderedDevices: [AndroidDeviceRow] {
+        let phones = state.devices.filter { !$0.isEmulator }
+        let emulators = state.devices.filter(\.isEmulator)
+        return emulators.isEmpty ? state.devices : (phones + emulators)
+    }
+
     private var deviceGrid: some View {
         let phones = state.devices.filter { !$0.isEmulator }
         let emulators = state.devices.filter(\.isEmulator)
@@ -186,6 +192,25 @@ struct HubWindowView: View {
         .background(AppleDesignTokens.windowBackground)
         .focusable()
         .focusEffectDisabled()
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: .down) { press in
+            let modifiers: EventModifiers = [.shift, .control, .option, .command]
+            guard press.modifiers.isDisjoint(with: modifiers), !orderedDevices.isEmpty else {
+                return .ignored
+            }
+            let direction: HubGridDirection = switch press.key {
+            case .leftArrow: .left
+            case .rightArrow: .right
+            case .upArrow: .up
+            case .downArrow: .down
+            default: .right
+            }
+            state.selectedDeviceId = LaunchRoutingPolicy.nextSelectedDeviceId(
+                current: state.selectedDeviceId,
+                devices: orderedDevices,
+                direction: direction
+            )
+            return .handled
+        }
         .onKeyPress(.return, phases: .down) { press in
             let modifiers: EventModifiers = [.shift, .control, .option, .command]
             guard press.modifiers.isDisjoint(with: modifiers),
