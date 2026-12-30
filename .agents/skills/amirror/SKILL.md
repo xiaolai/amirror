@@ -33,7 +33,7 @@ cargo test --locked --offline --workspace
 # 2. Apple FFI + SwiftPM verification (set AMIRROR_REQUIRE_OPUS=1 when static libopus.a is present)
 bash scripts/verify-apple.sh
 
-# 3. Full universal macOS + optional Android Helper bundle build (outputs to ./dist/ by default)
+# 3. Full universal macOS + Android Helper bundle build (outputs to ./dist/ by default; requires JDK 21 + Android SDK)
 bash scripts/package-macos.sh
 # With signing & notarization env vars (auto-enables AMIRROR_REQUIRE_SPARKLE=1):
 # ADB_MIRROR_SIGN_IDENTITY="Developer ID Application: ..." ADB_MIRROR_NOTARY_PROFILE="..." bash scripts/package-macos.sh
