@@ -1,0 +1,761 @@
+// aMirror v2 Phase 2 Core Deterministic Contracts (Task #3709, T2_FORMAL)
+//
+// 1. scrcpy-server 5.0.1 device-message framer (NO 256 KB buffer wipe!)
+//    Msg types:    0 = CLIPBOARD (4B BE len, max 262130 = (1 << 18) - 14)
+//                  1 = ACK_CLIPBOARD (exact 9B = 1 + 8 BE sequence)
+//                  2 = UHID_OUTPUT (1B type + 2B id + 2B BE len, max 4096)
+//                  other = UNKNOWN_TYPE (fail-closed stream teardown)
+//    Status codes: 0 = INCOMPLETE, 1 = OK_CLIPBOARD, 2 = OK_ACK_CLIPBOARD,
+//                  3 = OK_UHID_OUTPUT, 4 = INVALID_LENGTH, 5 = UNKNOWN_TYPE
+//    Action codes: 0 = WAIT_MORE, 1 = DISPATCH_AND_ADVANCE, 2 = TEARDOWN_FAIL_CLOSED
+//
+// 2. keyboard_mode_fsm: UHID 6KRO -> SDK INJECT_KEYCODE fallback + key hygiene
+//    Mode codes:   0 = UHID, 1 = SDK
+//    Cached UHID:  0 = UNKNOWN, 1 = SUPPORTED, 2 = UNSUPPORTED (per ro.serialno)
+//    Events:       0 = NOOP, 1 = PROBE_OK, 2 = PROBE_FAIL, 3 = RUNTIME_UHID_ERR,
+//                  4 = KEY_DOWN, 5 = KEY_UP, 6 = CAPSLOCK_FLAGS_CHANGED,
+//                  7 = CMD_DOWN, 8 = CMD_UP, 9 = DISCONNECT, 10 = RECONNECT,
+//                  11 = FOCUS_LOSS
+//    Key emits:    0 = NONE, 1 = KEY_DOWN_ONLY, 2 = KEY_UP_ONLY,
+//                  3 = SYNTH_KEY_DOWN_THEN_UP, 4 = CAPSLOCK_TOGGLE_DOWN_UP,
+//                  5 = RELEASE_ALL_RESET_MODS
+//
+// 3. reconnect_and_vui_color:
+//    Reconnect backoff: min(15, 1 << min(attempts, 4)) seconds, deadline 600s
+//    Reconnect events:  0 = RETRY_FAILED, 1 = FIRST_DECODED_FRAME,
+//                       2 = UHID_FALLBACK_RETRY, 3 = WAIT_TICK
+//    Reconnect actions: 0 = STOP_DEADLINE_EXCEEDED, 1 = RETRY_WITH_BACKOFF,
+//                       2 = CONNECTED_RESET, 3 = RETRY_UHID_FALLBACK, 4 = WAIT
+//    ColorSpaceTag:     matrix * 2 + full_range (matrix: 0=BT601, 1=BT709, 2=BT2020;
+//                       full_range: 0=LIMITED, 1=FULL) -> codes 0..5
+//    Video hdr status:  0 = INCOMPLETE, 1 = CONFIG_PACKET (bit63),
+//                       2 = KEYFRAME_PACKET (bit62), 3 = DELTA_FRAME_PACKET,
+//                       4 = INVALID_SIZE (0 or > 4_000_000)
+//    Watchdog codes:    0 = DECODED_OK, 1 = WAITING, 2 = NO_DATA, 3 = UNDECODABLE
+//
+// 4. mp4_recording_verify: ISO BMFF / fMP4 box integrity & fragment recovery
+//    Box status:        0 = OK_BOX, 1 = TRUNCATED_HEADER,
+//                       2 = INVALID_SIZE, 3 = OVERFLOW_OR_TRUNCATED_BODY
+//    Recording class:   0 = EMPTY, 1 = COMPLETE, 2 = PARTIAL_RECOVERABLE, 3 = CORRUPT
+
+// ---------------------------------------------------------------------------
+// Contract 1: scrcpy_device_msg_parse
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn scrcpy_device_msg_status(
+    buf_len: u64,
+    msg_type: u64,
+    len_field: u64
+) -> u64
+    ensures { result ≤ 5 }
+    ensures { buf_len ≡ 0 → result ≡ 0 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 0) × (buf_len < 5) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (262130 < len_field) → result ≡ 4 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (len_field ≤ 262130) × (buf_len - 5 < len_field) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (len_field ≤ 262130) × (len_field ≤ buf_len - 5) → result ≡ 1 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 1) × (buf_len < 9) → result ≡ 0 }
+    ensures { (9 ≤ buf_len) × (msg_type ≡ 1) → result ≡ 2 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 2) × (buf_len < 5) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (4096 < len_field) → result ≡ 4 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (len_field ≤ 4096) × (buf_len - 5 < len_field) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (len_field ≤ 4096) × (len_field ≤ buf_len - 5) → result ≡ 3 }
+    ensures { (1 ≤ buf_len) × (3 ≤ msg_type) → result ≡ 5 }
+    ensures { result ≡ 5 → (1 ≤ buf_len) × (3 ≤ msg_type) }
+{
+    if buf_len == 0 {
+        0
+    } else if msg_type == 0 {
+        if buf_len < 5 {
+            0
+        } else if 262130 < len_field {
+            4
+        } else if buf_len - 5 < len_field {
+            0
+        } else {
+            1
+        }
+    } else if msg_type == 1 {
+        if buf_len < 9 {
+            0
+        } else {
+            2
+        }
+    } else if msg_type == 2 {
+        if buf_len < 5 {
+            0
+        } else if 4096 < len_field {
+            4
+        } else if buf_len - 5 < len_field {
+            0
+        } else {
+            3
+        }
+    } else {
+        5
+    }
+}
+
+#[total]
+pub fn scrcpy_device_msg_consumed(
+    buf_len: u64,
+    msg_type: u64,
+    len_field: u64
+) -> u64
+    ensures { result ≤ buf_len }
+    ensures { result ≤ 262135 }
+    ensures { buf_len ≡ 0 → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (len_field ≤ 262130) × (len_field ≤ buf_len - 5) → result ≡ 5 + len_field }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (262130 < len_field) → result ≡ 0 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 0) × (buf_len < 5) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 0) × (len_field ≤ 262130) × (buf_len - 5 < len_field) → result ≡ 0 }
+    ensures { (9 ≤ buf_len) × (msg_type ≡ 1) → result ≡ 9 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 1) × (buf_len < 9) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (len_field ≤ 4096) × (len_field ≤ buf_len - 5) → result ≡ 5 + len_field }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (4096 < len_field) → result ≡ 0 }
+    ensures { (1 ≤ buf_len) × (msg_type ≡ 2) × (buf_len < 5) → result ≡ 0 }
+    ensures { (5 ≤ buf_len) × (msg_type ≡ 2) × (len_field ≤ 4096) × (buf_len - 5 < len_field) → result ≡ 0 }
+    ensures { (1 ≤ buf_len) × (3 ≤ msg_type) → result ≡ 0 }
+{
+    if buf_len == 0 {
+        0
+    } else if msg_type == 0 {
+        if buf_len < 5 {
+            0
+        } else if 262130 < len_field {
+            0
+        } else if buf_len - 5 < len_field {
+            0
+        } else {
+            5 + len_field
+        }
+    } else if msg_type == 1 {
+        if buf_len < 9 {
+            0
+        } else {
+            9
+        }
+    } else if msg_type == 2 {
+        if buf_len < 5 {
+            0
+        } else if 4096 < len_field {
+            0
+        } else if buf_len - 5 < len_field {
+            0
+        } else {
+            5 + len_field
+        }
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn scrcpy_device_msg_action(status: u64) -> u64
+    ensures { result ≤ 2 }
+    ensures { status ≡ 0 → result ≡ 0 }
+    ensures { status ≡ 1 → result ≡ 1 }
+    ensures { status ≡ 2 → result ≡ 1 }
+    ensures { status ≡ 3 → result ≡ 1 }
+    ensures { 4 ≤ status → result ≡ 2 }
+    ensures { result ≡ 2 → 4 ≤ status }
+{
+    if status == 0 {
+        0
+    } else if status <= 3 {
+        1
+    } else {
+        2
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 2: keyboard_mode_fsm
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn kb_next_mode(mode: u64, cached_uhid: u64, event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { event ≡ 2 → result ≡ 1 }
+    ensures { event ≡ 3 → result ≡ 1 }
+    ensures { cached_uhid ≡ 2 → result ≡ 1 }
+    ensures { (event ≡ 1) × (¬ (cached_uhid ≡ 2)) → result ≡ 0 }
+    ensures { (¬ (event ≡ 1)) × (¬ (event ≡ 2)) × (¬ (event ≡ 3)) × (¬ (cached_uhid ≡ 2)) × (mode ≡ 0) → result ≡ 0 }
+    ensures { (¬ (event ≡ 1)) × (¬ (event ≡ 2)) × (¬ (event ≡ 3)) × (¬ (cached_uhid ≡ 2)) × (¬ (mode ≡ 0)) → result ≡ 1 }
+{
+    if (event == 2) | (event == 3) {
+        1
+    } else if cached_uhid == 2 {
+        1
+    } else if event == 1 {
+        0
+    } else if mode == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+#[total]
+pub fn kb_next_cached_uhid(cached_uhid: u64, event: u64) -> u64
+    ensures { result ≤ 2 }
+    ensures { event ≡ 2 → result ≡ 2 }
+    ensures { event ≡ 3 → result ≡ 2 }
+    ensures { cached_uhid ≡ 2 → result ≡ 2 }
+    ensures { (event ≡ 1) × (¬ (cached_uhid ≡ 2)) → result ≡ 1 }
+    ensures { (¬ (event ≡ 1)) × (¬ (event ≡ 2)) × (¬ (event ≡ 3)) × (cached_uhid ≡ 1) → result ≡ 1 }
+    ensures { (¬ (event ≡ 1)) × (¬ (event ≡ 2)) × (¬ (event ≡ 3)) × (cached_uhid ≡ 0) → result ≡ 0 }
+    ensures { (¬ (event ≡ 1)) × (¬ (event ≡ 2)) × (¬ (event ≡ 3)) × (3 ≤ cached_uhid) → result ≡ 0 }
+{
+    if (event == 2) | (event == 3) {
+        2
+    } else if cached_uhid == 2 {
+        2
+    } else if event == 1 {
+        1
+    } else if cached_uhid == 1 {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn kb_next_cmd_held(cmd_held: u64, event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { event ≡ 7 → result ≡ 1 }
+    ensures { event ≡ 8 → result ≡ 0 }
+    ensures { event ≡ 2 → result ≡ 0 }
+    ensures { event ≡ 3 → result ≡ 0 }
+    ensures { event ≡ 9 → result ≡ 0 }
+    ensures { event ≡ 10 → result ≡ 0 }
+    ensures { event ≡ 11 → result ≡ 0 }
+    ensures { (event ≤ 1) × (cmd_held ≡ 0) → result ≡ 0 }
+    ensures { (event ≤ 1) × (¬ (cmd_held ≡ 0)) → result ≡ 1 }
+    ensures { (4 ≤ event) × (event ≤ 6) × (cmd_held ≡ 0) → result ≡ 0 }
+    ensures { (4 ≤ event) × (event ≤ 6) × (¬ (cmd_held ≡ 0)) → result ≡ 1 }
+    ensures { (12 ≤ event) × (cmd_held ≡ 0) → result ≡ 0 }
+    ensures { (12 ≤ event) × (¬ (cmd_held ≡ 0)) → result ≡ 1 }
+{
+    if event == 7 {
+        1
+    } else if (event == 8) | (event == 2) | (event == 3) | (event == 9) | (event == 10) | (event == 11) {
+        0
+    } else if cmd_held == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+#[total]
+pub fn kb_next_held_keys(held_keys: u64, cmd_held: u64, event: u64) -> u64
+    ensures { event ≡ 2 → result ≡ 0 }
+    ensures { event ≡ 3 → result ≡ 0 }
+    ensures { event ≡ 9 → result ≡ 0 }
+    ensures { event ≡ 10 → result ≡ 0 }
+    ensures { event ≡ 11 → result ≡ 0 }
+    ensures { (event ≡ 4) × (¬ (cmd_held ≡ 0)) → result ≡ held_keys }
+    ensures { (event ≡ 4) × (cmd_held ≡ 0) × (held_keys < 4294967295) → result ≡ held_keys + 1 }
+    ensures { (event ≡ 4) × (cmd_held ≡ 0) × (4294967295 ≤ held_keys) → result ≡ held_keys }
+    ensures { (event ≡ 5) × (0 < held_keys) → result ≡ held_keys - 1 }
+    ensures { (event ≡ 5) × (held_keys ≡ 0) → result ≡ 0 }
+    ensures { event ≡ 6 → result ≡ held_keys }
+    ensures { event ≤ 1 → result ≡ held_keys }
+    ensures { (7 ≤ event) × (event ≤ 8) → result ≡ held_keys }
+    ensures { 12 ≤ event → result ≡ held_keys }
+{
+    if (event == 2) | (event == 3) | (event == 9) | (event == 10) | (event == 11) {
+        0
+    } else if event == 4 {
+        if cmd_held != 0 {
+            held_keys
+        } else if held_keys < 4294967295 {
+            held_keys + 1
+        } else {
+            held_keys
+        }
+    } else if event == 5 {
+        if 0 < held_keys {
+            held_keys - 1
+        } else {
+            0
+        }
+    } else {
+        held_keys
+    }
+}
+
+#[total]
+pub fn kb_release_all(event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { event ≡ 2 → result ≡ 1 }
+    ensures { event ≡ 3 → result ≡ 1 }
+    ensures { event ≡ 9 → result ≡ 1 }
+    ensures { event ≡ 10 → result ≡ 1 }
+    ensures { event ≡ 11 → result ≡ 1 }
+    ensures { event ≤ 1 → result ≡ 0 }
+    ensures { (4 ≤ event) × (event ≤ 8) → result ≡ 0 }
+    ensures { 12 ≤ event → result ≡ 0 }
+{
+    if (event == 2) | (event == 3) | (event == 9) | (event == 10) | (event == 11) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn kb_schedule_uhid_reconnect(mode: u64, cached_uhid: u64, event: u64) -> u64
+    ensures { result ≤ 1 }
+    ensures { (event ≡ 2) × (mode ≡ 0) × (¬ (cached_uhid ≡ 2)) → result ≡ 1 }
+    ensures { (event ≡ 3) × (mode ≡ 0) × (¬ (cached_uhid ≡ 2)) → result ≡ 1 }
+    ensures { ¬ (mode ≡ 0) → result ≡ 0 }
+    ensures { cached_uhid ≡ 2 → result ≡ 0 }
+    ensures { event ≤ 1 → result ≡ 0 }
+    ensures { 4 ≤ event → result ≡ 0 }
+    ensures { result ≡ 1 → (mode ≡ 0) × (¬ (cached_uhid ≡ 2)) × (2 ≤ event) × (event ≤ 3) }
+{
+    if ((event == 2) | (event == 3)) & (mode == 0) & (cached_uhid != 2) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn kb_key_emit(cmd_held: u64, event: u64) -> u64
+    ensures { result ≤ 5 }
+    ensures { (event ≡ 4) × (cmd_held ≡ 0) → result ≡ 1 }
+    ensures { (event ≡ 4) × (¬ (cmd_held ≡ 0)) → result ≡ 3 }
+    ensures { event ≡ 5 → result ≡ 2 }
+    ensures { event ≡ 6 → result ≡ 4 }
+    ensures { event ≡ 2 → result ≡ 5 }
+    ensures { event ≡ 3 → result ≡ 5 }
+    ensures { event ≡ 9 → result ≡ 5 }
+    ensures { event ≡ 10 → result ≡ 5 }
+    ensures { event ≡ 11 → result ≡ 5 }
+    ensures { event ≤ 1 → result ≡ 0 }
+    ensures { (7 ≤ event) × (event ≤ 8) → result ≡ 0 }
+    ensures { 12 ≤ event → result ≡ 0 }
+{
+    if (event == 2) | (event == 3) | (event == 9) | (event == 10) | (event == 11) {
+        5
+    } else if event == 4 {
+        if cmd_held == 0 {
+            1
+        } else {
+            3
+        }
+    } else if event == 5 {
+        2
+    } else if event == 6 {
+        4
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 3: reconnect_and_vui_color
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn reconnect_backoff_secs(attempts: u64) -> u64
+    ensures { (1 ≤ result) × (result ≤ 15) }
+    ensures { attempts ≡ 0 → result ≡ 1 }
+    ensures { attempts ≡ 1 → result ≡ 2 }
+    ensures { attempts ≡ 2 → result ≡ 4 }
+    ensures { attempts ≡ 3 → result ≡ 8 }
+    ensures { 4 ≤ attempts → result ≡ 15 }
+{
+    if attempts == 0 {
+        1
+    } else if attempts == 1 {
+        2
+    } else if attempts == 2 {
+        4
+    } else if attempts == 3 {
+        8
+    } else {
+        15
+    }
+}
+
+#[total]
+pub fn reconnect_next_attempts(attempts: u64, event: u64) -> u64
+    ensures { event ≡ 1 → result ≡ 0 }
+    ensures { event ≡ 2 → result ≡ attempts }
+    ensures { 3 ≤ event → result ≡ attempts }
+    ensures { (event ≡ 0) × (attempts < 4294967295) → result ≡ attempts + 1 }
+    ensures { (event ≡ 0) × (4294967295 ≤ attempts) → result ≡ attempts }
+{
+    if event == 1 {
+        0
+    } else if event == 0 {
+        if attempts < 4294967295 {
+            attempts + 1
+        } else {
+            attempts
+        }
+    } else {
+        attempts
+    }
+}
+
+#[total]
+pub fn reconnect_decision(elapsed_secs: u64, event: u64) -> u64
+    ensures { result ≤ 4 }
+    ensures { event ≡ 1 → result ≡ 2 }
+    ensures { (¬ (event ≡ 1)) × (600 ≤ elapsed_secs) → result ≡ 0 }
+    ensures { (event ≡ 0) × (elapsed_secs < 600) → result ≡ 1 }
+    ensures { (event ≡ 2) × (elapsed_secs < 600) → result ≡ 3 }
+    ensures { (3 ≤ event) × (elapsed_secs < 600) → result ≡ 4 }
+    ensures { result ≡ 0 → (¬ (event ≡ 1)) × (600 ≤ elapsed_secs) }
+{
+    if event == 1 {
+        2
+    } else if 600 <= elapsed_secs {
+        0
+    } else if event == 0 {
+        1
+    } else if event == 2 {
+        3
+    } else {
+        4
+    }
+}
+
+#[total]
+pub fn vui_color_tag(matrix_coeffs: u64, height: u64, full_range_flag: u64) -> u64
+    ensures { result ≤ 5 }
+    ensures { (matrix_coeffs ≡ 1) × (full_range_flag ≡ 0) → result ≡ 2 }
+    ensures { (matrix_coeffs ≡ 1) × (¬ (full_range_flag ≡ 0)) → result ≡ 3 }
+    ensures { (matrix_coeffs ≡ 5) × (full_range_flag ≡ 0) → result ≡ 0 }
+    ensures { (matrix_coeffs ≡ 5) × (¬ (full_range_flag ≡ 0)) → result ≡ 1 }
+    ensures { (matrix_coeffs ≡ 6) × (full_range_flag ≡ 0) → result ≡ 0 }
+    ensures { (matrix_coeffs ≡ 6) × (¬ (full_range_flag ≡ 0)) → result ≡ 1 }
+    ensures { (matrix_coeffs ≡ 9) × (full_range_flag ≡ 0) → result ≡ 4 }
+    ensures { (matrix_coeffs ≡ 9) × (¬ (full_range_flag ≡ 0)) → result ≡ 5 }
+    ensures { (matrix_coeffs ≡ 10) × (full_range_flag ≡ 0) → result ≡ 4 }
+    ensures { (matrix_coeffs ≡ 10) × (¬ (full_range_flag ≡ 0)) → result ≡ 5 }
+    ensures { (matrix_coeffs ≡ 0) × (720 ≤ height) × (full_range_flag ≡ 0) → result ≡ 2 }
+    ensures { (matrix_coeffs ≡ 0) × (720 ≤ height) × (¬ (full_range_flag ≡ 0)) → result ≡ 3 }
+    ensures { (matrix_coeffs ≡ 0) × (height < 720) × (full_range_flag ≡ 0) → result ≡ 0 }
+    ensures { (matrix_coeffs ≡ 0) × (height < 720) × (¬ (full_range_flag ≡ 0)) → result ≡ 1 }
+    ensures { (matrix_coeffs ≡ 2) × (720 ≤ height) × (full_range_flag ≡ 0) → result ≡ 2 }
+    ensures { (matrix_coeffs ≡ 2) × (height < 720) × (full_range_flag ≡ 0) → result ≡ 0 }
+    ensures { (11 ≤ matrix_coeffs) × (720 ≤ height) × (full_range_flag ≡ 0) → result ≡ 2 }
+    ensures { (11 ≤ matrix_coeffs) × (height < 720) × (¬ (full_range_flag ≡ 0)) → result ≡ 1 }
+{
+    let matrix = if matrix_coeffs == 1 {
+        1
+    } else if (matrix_coeffs == 5) | (matrix_coeffs == 6) {
+        0
+    } else if (matrix_coeffs == 9) | (matrix_coeffs == 10) {
+        2
+    } else if 720 <= height {
+        1
+    } else {
+        0
+    };
+    let range = if full_range_flag == 0 { 0 } else { 1 };
+    matrix * 2 + range
+}
+
+#[total]
+pub fn scrcpy_video_hdr_classify(buf_len: u64, pts_and_flags: u64, pkt_size: u64) -> u64
+    ensures { result ≤ 4 }
+    ensures { buf_len < 12 → result ≡ 0 }
+    ensures { (12 ≤ buf_len) × (pkt_size ≡ 0) → result ≡ 4 }
+    ensures { (12 ≤ buf_len) × (4000000 < pkt_size) → result ≡ 4 }
+    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (buf_len - 12 < pkt_size) → result ≡ 0 }
+    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (9223372036854775808 ≤ pts_and_flags) → result ≡ 1 }
+    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (4611686018427387904 ≤ pts_and_flags) × (pts_and_flags < 9223372036854775808) → result ≡ 2 }
+    ensures { (12 ≤ buf_len) × (1 ≤ pkt_size) × (pkt_size ≤ 4000000) × (pkt_size ≤ buf_len - 12) × (pts_and_flags < 4611686018427387904) → result ≡ 3 }
+{
+    if buf_len < 12 {
+        0
+    } else if (pkt_size == 0) | (4000000 < pkt_size) {
+        4
+    } else if buf_len - 12 < pkt_size {
+        0
+    } else if 9223372036854775808 <= pts_and_flags {
+        1
+    } else if 4611686018427387904 <= pts_and_flags {
+        2
+    } else {
+        3
+    }
+}
+
+#[total]
+pub fn first_frame_watchdog(packets_received: u64, decoded_frames: u64, timed_out: u64) -> u64
+    ensures { result ≤ 3 }
+    ensures { 0 < decoded_frames → result ≡ 0 }
+    ensures { (decoded_frames ≡ 0) × (timed_out ≡ 0) → result ≡ 1 }
+    ensures { (decoded_frames ≡ 0) × (¬ (timed_out ≡ 0)) × (packets_received ≡ 0) → result ≡ 2 }
+    ensures { (decoded_frames ≡ 0) × (¬ (timed_out ≡ 0)) × (0 < packets_received) → result ≡ 3 }
+    ensures { result ≡ 2 → (decoded_frames ≡ 0) × (¬ (timed_out ≡ 0)) × (packets_received ≡ 0) }
+    ensures { result ≡ 3 → (decoded_frames ≡ 0) × (¬ (timed_out ≡ 0)) × (0 < packets_received) }
+{
+    if 0 < decoded_frames {
+        0
+    } else if timed_out == 0 {
+        1
+    } else if packets_received == 0 {
+        2
+    } else {
+        3
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contract 4: mp4_recording_verify
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn mp4_box_parse_status(remaining: u64, size32: u64, size64: u64) -> u64
+    ensures { result ≤ 3 }
+    ensures { remaining < 8 → result ≡ 1 }
+    ensures { (8 ≤ remaining) × (size32 ≡ 0) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (size32 ≡ 1) × (remaining < 16) → result ≡ 1 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (size64 < 16) → result ≡ 2 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (remaining < size64) → result ≡ 3 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (size64 ≤ remaining) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (2 ≤ size32) × (size32 < 8) → result ≡ 2 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (remaining < size32) → result ≡ 3 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (size32 ≤ remaining) → result ≡ 0 }
+{
+    if remaining < 8 {
+        1
+    } else if size32 == 0 {
+        0
+    } else if size32 == 1 {
+        if remaining < 16 {
+            1
+        } else if size64 < 16 {
+            2
+        } else if remaining < size64 {
+            3
+        } else {
+            0
+        }
+    } else if size32 < 8 {
+        2
+    } else if remaining < size32 {
+        3
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn mp4_box_consumed(remaining: u64, size32: u64, size64: u64) -> u64
+    ensures { result ≤ remaining }
+    ensures { remaining < 8 → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (size32 ≡ 0) → result ≡ remaining }
+    ensures { (8 ≤ remaining) × (size32 ≡ 1) × (remaining < 16) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (size64 < 16) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (remaining < size64) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (size64 ≤ remaining) → result ≡ size64 }
+    ensures { (8 ≤ remaining) × (2 ≤ size32) × (size32 < 8) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (remaining < size32) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (size32 ≤ remaining) → result ≡ size32 }
+{
+    if remaining < 8 {
+        0
+    } else if size32 == 0 {
+        remaining
+    } else if size32 == 1 {
+        if remaining < 16 {
+            0
+        } else if size64 < 16 {
+            0
+        } else if remaining < size64 {
+            0
+        } else {
+            size64
+        }
+    } else if size32 < 8 {
+        0
+    } else if remaining < size32 {
+        0
+    } else {
+        size32
+    }
+}
+
+#[total]
+pub fn mp4_box_header_len(remaining: u64, size32: u64, size64: u64) -> u64
+    ensures { remaining < 8 → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (size32 ≡ 0) → result ≡ 8 }
+    ensures { (8 ≤ remaining) × (size32 ≡ 1) × (remaining < 16) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (size64 < 16) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (remaining < size64) → result ≡ 0 }
+    ensures { (16 ≤ remaining) × (size32 ≡ 1) × (16 ≤ size64) × (size64 ≤ remaining) → result ≡ 16 }
+    ensures { (8 ≤ remaining) × (2 ≤ size32) × (size32 < 8) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (remaining < size32) → result ≡ 0 }
+    ensures { (8 ≤ remaining) × (8 ≤ size32) × (size32 ≤ remaining) → result ≡ 8 }
+    ensures { result ≤ remaining }
+{
+    if remaining < 8 {
+        0
+    } else if size32 == 0 {
+        8
+    } else if size32 == 1 {
+        if remaining < 16 {
+            0
+        } else if size64 < 16 {
+            0
+        } else if remaining < size64 {
+            0
+        } else {
+            16
+        }
+    } else if size32 < 8 {
+        0
+    } else if remaining < size32 {
+        0
+    } else {
+        8
+    }
+}
+
+#[total]
+pub fn mp4_classify_recording(
+    file_len: u64,
+    has_ftyp: u64,
+    has_moov: u64,
+    has_mdat: u64,
+    complete_fragments: u64,
+    hit_parse_error: u64
+) -> u64
+    ensures { result ≤ 3 }
+    ensures { file_len ≡ 0 → result ≡ 0 }
+    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) → result ≡ 1 }
+    ensures { (0 < file_len) × (¬ (hit_parse_error ≡ 0)) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (0 < complete_fragments) → result ≡ 2 }
+    ensures { (0 < file_len) × (hit_parse_error ≡ 0) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (has_mdat ≡ 0) × (0 < complete_fragments) → result ≡ 2 }
+    ensures { (0 < file_len) × (¬ (has_moov ≡ 1)) → result ≡ 3 }
+    ensures { (0 < file_len) × (¬ (has_ftyp ≡ 1)) × (¬ (hit_parse_error ≡ 0)) → result ≡ 3 }
+    ensures { (0 < file_len) × (¬ (has_ftyp ≡ 1)) × (¬ (has_mdat ≡ 1)) → result ≡ 3 }
+    ensures { (0 < file_len) × (complete_fragments ≡ 0) × (¬ (hit_parse_error ≡ 0)) → result ≡ 3 }
+    ensures { (0 < file_len) × (complete_fragments ≡ 0) × (¬ (has_mdat ≡ 1)) → result ≡ 3 }
+    ensures { result ≡ 1 → (0 < file_len) × (hit_parse_error ≡ 0) × (has_moov ≡ 1) × (has_mdat ≡ 1) }
+    ensures { result ≡ 2 → (0 < file_len) × (has_ftyp ≡ 1) × (has_moov ≡ 1) × (0 < complete_fragments) }
+{
+    if file_len == 0 {
+        0
+    } else if (hit_parse_error == 0) & (has_moov == 1) & (has_mdat == 1) {
+        1
+    } else if (has_ftyp == 1) & (has_moov == 1) & (0 < complete_fragments) {
+        2
+    } else {
+        3
+    }
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", scrcpy_device_msg_status(a, b, c));
+        } else if tag == 2 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", scrcpy_device_msg_consumed(a, b, c));
+        } else if tag == 3 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", scrcpy_device_msg_action(a));
+        } else if tag == 4 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_next_mode(a, b, c));
+        } else if tag == 5 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_next_cached_uhid(a, b));
+        } else if tag == 6 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_next_cmd_held(a, b));
+        } else if tag == 7 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_next_held_keys(a, b, c));
+        } else if tag == 8 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_release_all(a));
+        } else if tag == 9 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_schedule_uhid_reconnect(a, b, c));
+        } else if tag == 10 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", kb_key_emit(a, b));
+        } else if tag == 11 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", reconnect_backoff_secs(a));
+        } else if tag == 12 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", reconnect_next_attempts(a, b));
+        } else if tag == 13 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", reconnect_decision(a, b));
+        } else if tag == 14 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", vui_color_tag(a, b, c));
+        } else if tag == 15 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", scrcpy_video_hdr_classify(a, b, c));
+        } else if tag == 16 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", first_frame_watchdog(a, b, c));
+        } else if tag == 17 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", mp4_box_parse_status(a, b, c));
+        } else if tag == 18 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", mp4_box_consumed(a, b, c));
+        } else if tag == 19 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", mp4_box_header_len(a, b, c));
+        } else if tag == 20 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", mp4_classify_recording(a, b, c, d, e, f));
+        }
+    }
+}

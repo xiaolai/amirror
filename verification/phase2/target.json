@@ -1,0 +1,166 @@
+{
+  "target": "amirror_p2",
+  "crate": "amirror_p2",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 20,
+  "ensures_clauses": 202,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_sha256": "247c6d00a712bd1bd879fa40d7e996a6732a95f3be1f4d49af3f52a1151fbf28",
+  "oracle_completed_at": "2026-12-30T03:27:11.279376Z",
+  "vectors_frozen_at": "2026-12-30T03:27:33.877411Z",
+  "oracle_scenarios_total": 185,
+  "oracle_scenarios_passed": 185,
+  "oracle_traces_total": 5,
+  "oracle_traces_passed": 5,
+  "binary_sha256": "b73e4381b11acce94ed78fe6a1f4a22a7852f6980630af2c8674ef725119161d",
+  "vectors_sha256": "f8df6496f14ff9e927706c25dde5cce932e36874703e86ec88c81f197ddc8c4d",
+  "vector_count": 646,
+  "inputs": {
+    "BUILD.bazel": "1a1740e626b1016226979425895d6691fbabee560403562aa20ac154a947ff96",
+    "src/main.rt": "8e26400f7398bc1c4ca3de9a3ca6bc2eb9a9b02aaa17bf89ec6f3fa10bfdf2aa",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_msg_drop_clipboard_cap",
+      "invariant": "AMIRROR_P2_CLIPBOARD_CAP_262130",
+      "fn": "scrcpy_device_msg_status",
+      "old": "        } else if 262130 < len_field {\n            4",
+      "new": "        } else if 1048576 < len_field {\n            4",
+      "title": "Clipboard message length cap relaxed past 262130 bytes",
+      "caught_by_antt": true,
+      "diagnostic": "error: `scrcpy_device_msg_status` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_msg_drop_unknown_type_fail_closed",
+      "invariant": "AMIRROR_P2_UNKNOWN_TYPE_TEARDOWN",
+      "fn": "scrcpy_device_msg_status",
+      "old": "    } else {\n        5\n    }",
+      "new": "    } else {\n        0\n    }",
+      "title": "Unknown scrcpy device message type stops failing closed",
+      "caught_by_antt": true,
+      "diagnostic": "error: `scrcpy_device_msg_status` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_msg_action_skip_teardown",
+      "invariant": "AMIRROR_P2_ACTION_TEARDOWN",
+      "fn": "scrcpy_device_msg_action",
+      "old": "    } else {\n        2\n    }",
+      "new": "    } else {\n        0\n    }",
+      "title": "INVALID_LENGTH / UNKNOWN_TYPE waits instead of tearing down",
+      "caught_by_antt": true,
+      "diagnostic": "error: `scrcpy_device_msg_action` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_kb_cache_late_probe_override",
+      "invariant": "AMIRROR_P2_UHID_CACHE_STICKY",
+      "fn": "kb_next_cached_uhid",
+      "old": "    } else if cached_uhid == 2 {\n        2",
+      "new": "    } else if cached_uhid == 2 {\n        1",
+      "title": "Sticky UNSUPPORTED UHID cache downgraded to SUPPORTED",
+      "caught_by_antt": true,
+      "diagnostic": "error: `kb_next_cached_uhid` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_kb_cmd_key_increments_held",
+      "invariant": "AMIRROR_P2_CMD_KEY_SYNTH_UP",
+      "fn": "kb_next_held_keys",
+      "old": "        if cmd_held != 0 {\n            held_keys",
+      "new": "        if cmd_held != 0 {\n            if held_keys < 4294967295 { held_keys + 1 } else { held_keys }",
+      "title": "Cmd+key grows held_keys instead of synthetic immediate key-up",
+      "caught_by_antt": true,
+      "diagnostic": "error: `kb_next_held_keys` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_kb_disconnect_skip_release_all",
+      "invariant": "AMIRROR_P2_DISCONNECT_RELEASE_ALL",
+      "fn": "kb_release_all",
+      "old": "    if (event == 2) | (event == 3) | (event == 9) | (event == 10) | (event == 11) {\n        1",
+      "new": "    if (event == 2) | (event == 3) | (event == 10) | (event == 11) {\n        1",
+      "title": "DISCONNECT skips release_all",
+      "caught_by_antt": true,
+      "diagnostic": "error: `kb_release_all` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_kb_uhid_reconnect_storm",
+      "invariant": "AMIRROR_P2_SINGLE_UHID_RECONNECT",
+      "fn": "kb_schedule_uhid_reconnect",
+      "old": "    if ((event == 2) | (event == 3)) & (mode == 0) & (cached_uhid != 2) {",
+      "new": "    if ((event == 2) | (event == 3)) & (mode == 0) {",
+      "title": "UHID error schedules reconnect even when already cached UNSUPPORTED",
+      "caught_by_antt": true,
+      "diagnostic": "error: `kb_schedule_uhid_reconnect` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_backoff_uncapped_16",
+      "invariant": "AMIRROR_P2_BACKOFF_CAP_15",
+      "fn": "reconnect_backoff_secs",
+      "old": "    } else {\n        15\n    }",
+      "new": "    } else {\n        16\n    }",
+      "title": "Exponential backoff exceeds 15s cap",
+      "caught_by_antt": true,
+      "diagnostic": "error: `reconnect_backoff_secs` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_uhid_fallback_penalizes_attempts",
+      "invariant": "AMIRROR_P2_UHID_NO_BACKOFF_PENALTY",
+      "fn": "reconnect_next_attempts",
+      "old": "    } else if event == 0 {\n        if attempts < 4294967295 {",
+      "new": "    } else if (event == 0) | (event == 2) {\n        if attempts < 4294967295 {",
+      "title": "UHID fallback retry increments backoff failure counter",
+      "caught_by_antt": true,
+      "diagnostic": "error: `reconnect_next_attempts` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_reconnect_ignore_600s_deadline",
+      "invariant": "AMIRROR_P2_DEADLINE_600S",
+      "fn": "reconnect_decision",
+      "old": "    } else if 600 <= elapsed_secs {\n        0",
+      "new": "    } else if 900 <= elapsed_secs {\n        0",
+      "title": "Reconnect loop runs past 600s deadline",
+      "caught_by_antt": true,
+      "diagnostic": "error: `reconnect_decision` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc11_vui_hardcode_bt601_for_1080p",
+      "invariant": "AMIRROR_P2_VUI_720P_BT709",
+      "fn": "vui_color_tag",
+      "old": "    } else if 720 <= height {\n        1",
+      "new": "    } else if 720 <= height {\n        0",
+      "title": "Unspecified 720p/1080p VUI hardcoded to BT.601 instead of BT.709",
+      "caught_by_antt": true,
+      "diagnostic": "error: `vui_color_tag` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc12_vhdr_drop_4mb_guard",
+      "invariant": "AMIRROR_P2_VIDEO_PKT_4MB_CAP",
+      "fn": "scrcpy_video_hdr_classify",
+      "old": "    } else if (pkt_size == 0) | (4000000 < pkt_size) {\n        4",
+      "new": "    } else if (pkt_size == 0) | (8000000 < pkt_size) {\n        4",
+      "title": "scrcpy 12B video packet header drops 4_000_000-byte guard",
+      "caught_by_antt": true,
+      "diagnostic": "error: `scrcpy_video_hdr_classify` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc13_mp4_box_skip_size_lt_8_check",
+      "invariant": "AMIRROR_P2_MP4_BOX_HEADER_CHECK",
+      "fn": "mp4_box_parse_status",
+      "old": "    } else if size32 < 8 {\n        2",
+      "new": "    } else if size32 < 4 {\n        2",
+      "title": "MP4 box parser accepts size < 8 header length",
+      "caught_by_antt": true,
+      "diagnostic": "error: `mp4_box_parse_status` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc14_mp4_partial_without_ftyp",
+      "invariant": "AMIRROR_P2_MP4_PARTIAL_REQUIRES_FTYP",
+      "fn": "mp4_classify_recording",
+      "old": "    } else if (has_ftyp == 1) & (has_moov == 1) & (0 < complete_fragments) {\n        2",
+      "new": "    } else if (has_moov == 1) & (0 < complete_fragments) {\n        2",
+      "title": "Truncated MP4 missing ftyp falsely classified PARTIAL_RECOVERABLE",
+      "caught_by_antt": true,
+      "diagnostic": "error: `mp4_classify_recording` has goals that its tactic doesn't prove"
+    }
+  ]
+}
