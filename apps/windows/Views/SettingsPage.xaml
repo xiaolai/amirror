@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Amirror.Windows.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Padding="24,20" Spacing="12" MaxWidth="900" HorizontalAlignment="Left">
+            <StackPanel Spacing="2" Margin="0,0,0,6">
+                <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock Text="Defaults seeded from Spina contract schema_v1.json." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+
+            <TextBlock Text="Mirroring" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+
+            <controls:SettingsCard Header="Video quality" Description="Negotiates H.264/HEVC bitrate and max dimension (AV1 is PHASE-2).">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7F4;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox
+                    x:Name="VideoQualityCombo"
+                    Width="170"
+                    SelectedValuePath="Tag"
+                    SelectedValue="{x:Bind ViewModel.VideoQuality, Mode=TwoWay}"
+                    AutomationProperties.AutomationId="VideoQualityCombo"
+                    AutomationProperties.Name="Video quality">
+                    <ComboBoxItem Content="Low Latency" Tag="LowLatency" />
+                    <ComboBoxItem Content="Balanced" Tag="Balanced" />
+                    <ComboBoxItem Content="High Detail" Tag="HighDetail" />
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Frame rate limit" Description="Maximum frames per second requested from scrcpy-server.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE916;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox
+                    x:Name="FpsCombo"
+                    Width="170"
+                    SelectedValue="{x:Bind SelectedFpsTag, Mode=TwoWay}"
+                    SelectedValuePath="Tag"
+                    AutomationProperties.AutomationId="FpsCombo"
+                    AutomationProperties.Name="Frame rate limit">
+                    <ComboBoxItem Content="30 fps" Tag="30" />
+                    <ComboBoxItem Content="60 fps" Tag="60" />
+                    <ComboBoxItem Content="120 fps" Tag="120" />
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Forward device audio" Description="{x:Bind ViewModel.AudioStatus, Mode=OneWay}">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE767;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.AudioEnabled, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="AudioToggle"
+                    AutomationProperties.Name="Forward device audio" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Reconnect automatically" Description="Retry dropped ADB or Wi-Fi Cast connections with backoff.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE72C;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.AutoReconnect, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="AutoReconnectToggle"
+                    AutomationProperties.Name="Reconnect automatically" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Keep phone screen awake" Description="Prevent Android display sleep during active mirror sessions.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE706;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.KeepScreenAwake, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="KeepAwakeToggle"
+                    AutomationProperties.Name="Keep phone screen awake" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Direct HID key mode (Games / WASD)" Description="Use UHID 6KRO keyboard injection with SDK fallback.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE765;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.DirectHidKeyMode, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="DirectHidToggle"
+                    AutomationProperties.Name="Direct HID key mode" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Clipboard Privacy" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+
+            <InfoBar
+                IsOpen="{x:Bind ViewModel.ShowClipboardAgentWarning, Mode=OneWay}"
+                IsClosable="False"
+                Severity="Warning"
+                Title="ClipboardAgent Not Active"
+                Message="{x:Bind ViewModel.ClipboardStatus, Mode=OneWay}" />
+
+            <controls:SettingsCard Header="Default sync mode" Description="Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE77F;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox
+                    Width="170"
+                    SelectedValuePath="Tag"
+                    SelectedValue="{x:Bind ViewModel.ClipboardSyncMode, Mode=TwoWay}"
+                    AutomationProperties.AutomationId="ClipboardModeCombo"
+                    AutomationProperties.Name="Clipboard sync mode">
+                    <ComboBoxItem Content="Off" Tag="off" />
+                    <ComboBoxItem Content="Text Only" Tag="textOnly" />
+                    <ComboBoxItem Content="Text &amp; Images" Tag="textAndImages" />
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+
+            <controls:SettingsCard Header="Show alerts while mirror is closed" Description="{x:Bind ViewModel.NotificationStatus, Mode=OneWay}">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xEA8F;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.NotificationsEnabled, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="NotificationsToggle"
+                    AutomationProperties.Name="Show alerts while mirror is closed" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Allow inline replies" Description="Uses 120s scoped reply tokens from BridgeProvider v2.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8BD;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.NotificationRepliesEnabled, Mode=TwoWay}"
+                    IsEnabled="{x:Bind ViewModel.NotificationsEnabled, Mode=OneWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="RepliesToggle"
+                    AutomationProperties.Name="Allow inline replies" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Allowed packages" Description="Comma-separated Android package IDs permitted for BridgeProvider polling.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE71C;" />
+                </controls:SettingsCard.HeaderIcon>
+                <TextBox
+                    Width="280"
+                    PlaceholderText="e.g. com.slack, org.mozilla.firefox"
+                    Text="{x:Bind ViewModel.NotificationAllowedApps, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    IsEnabled="{x:Bind ViewModel.NotificationsEnabled, Mode=OneWay}"
+                    AutomationProperties.AutomationId="AllowedPackagesBox"
+                    AutomationProperties.Name="Allowed Android packages" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Updates &amp; General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+
+            <controls:SettingsCard Header="WinGet / App Installer" Description="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE896;" />
+                </controls:SettingsCard.HeaderIcon>
+                <Border Style="{StaticResource BadgePillStyle}">
+                    <TextBlock Text="PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" />
+                </Border>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Keep running in background" Description="Preserve single-instance state after closing main Hub.">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7E8;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    IsOn="{x:Bind ViewModel.KeepRunningInTray, Mode=TwoWay}"
+                    OnContent="On"
+                    OffContent="Off"
+                    AutomationProperties.AutomationId="TrayToggle"
+                    AutomationProperties.Name="Keep running in background" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

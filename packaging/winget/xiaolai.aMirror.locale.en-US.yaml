@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: xiaolai.aMirror
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: xiaolai
+PublisherUrl: https://github.com/xiaolai/amirror
+PublisherSupportUrl: https://github.com/xiaolai/amirror/issues
+PackageName: aMirror
+PackageUrl: https://github.com/xiaolai/amirror
+License: ISC
+LicenseUrl: https://github.com/xiaolai/amirror/blob/main/LICENSE
+ShortDescription: Native Android mirroring and control powered by the shared Rust amirror-core kernel.
+Description: >-
+  aMirror v2 pairs a thin WinUI 3 Fluent 2 desktop shell with the pure-Rust amirror-core workspace
+  for ADB device discovery, zero-copy mirroring surfaces, privacy-gated clipboard sync, safe
+  /sdcard file transfer, and Helper Wi-Fi Cast pairing.
+Tags:
+  - android
+  - adb
+  - scrcpy
+  - mirroring
+  - winui3
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

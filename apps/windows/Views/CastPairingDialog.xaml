@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="Amirror.Windows.Views.CastPairingDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Pair Android Helper (Wi-Fi Cast)"
+    PrimaryButtonText="Validate Pairing URL"
+    CloseButtonText="Close"
+    DefaultButton="Primary"
+    PrimaryButtonClick="OnValidateClick">
+    <StackPanel Spacing="12" MinWidth="420">
+        <TextBlock
+            Text="Paste an amirror://pair?v=1&amp;... URL from the Android Helper app. Validation runs directly inside Rust amirror-cast."
+            Style="{StaticResource BodyTextBlockStyle}"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            TextWrapping="Wrap" />
+        <TextBox
+            x:Name="PairingUrlBox"
+            Header="Pairing URL"
+            PlaceholderText="amirror://pair?v=1&amp;host=...&amp;port=...&amp;pin=...&amp;token=..."
+            Text="{x:Bind PairingUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            AutomationProperties.AutomationId="CastPairingUrlBox"
+            AutomationProperties.Name="Helper Cast pairing URL" />
+        <InfoBar
+            x:Name="ResultBar"
+            IsOpen="False"
+            IsClosable="False"
+            Severity="Informational"
+            Message="" />
+    </StackPanel>
+</ContentDialog>
