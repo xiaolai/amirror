@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "variances": [
+    {
+      "id": "linux.wayland.unfocused_clipboard",
+      "platform": "linux",
+      "files": ["apps/linux/README.md"],
+      "contract_key": "wayland_clipboard_notice",
+      "reason": "Wayland compositor security policy forbids background clipboard reads when the window is unfocused; fail-closed to focused/manual sync.",
+      "permanent": true
+    },
+    {
+      "id": "linux.wayland.global_shortcuts",
+      "platform": "linux",
+      "files": ["apps/linux/README.md"],
+      "contract_key": "wayland_shortcuts_notice",
+      "reason": "Wayland restricts global hotkeys unless the desktop provides the XDG GlobalShortcuts portal; fail-closed to button-only trigger.",
+      "permanent": true
+    }
+  ]
+}

@@ -40,4 +40,11 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   -o "$stage/Phase2Smoke"
 "$stage/Phase2Smoke"
 
+echo "==> 15b. macOS DefaultsWiringSmoke (MirrorProfile.read -> GlobalMirrorDefaults + override precedence)"
+xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/Mirroring/MirrorProfile.swift \
+  tests/macos/DefaultsWiringSmoke.swift \
+  -o "$stage/DefaultsWiringSmoke"
+"$stage/DefaultsWiringSmoke"
+
 echo "ALL WAVE 4 PHASE 2 HEADLESS VERIFICATION CHECKS PASSED."

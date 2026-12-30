@@ -19,7 +19,6 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
     private var reapplyZoom = false
     private var resetPointer: (() -> Void)?
     private var closeInput: (() -> Void)?
-    private var helperModel: String = ""
     private var helperControlsActive = true
     private var helperSwitchToADB: (() -> Void)?
     private var helperSend: ((CastGesture, CastPoint, CastPoint) -> Void)?
@@ -104,7 +103,6 @@ final class MirrorWindow: NSWindow, NSWindowDelegate {
             self.rememberedZoom = rememberedZoom
         }
         lastBackend = .helper
-        helperModel = model
         helperSwitchToADB = switchToADB
         helperSend = send
         helperControlsActive = controlsActive

@@ -292,19 +292,9 @@ struct MirrorInputTarget: Sendable {
     let arguments: [String]
 
     init?(environment: [String: String] = ProcessInfo.processInfo.environment,
-          virtualDisplay: Data? = nil, executable: URL? = Bundle.main.executableURL) {
-        let display: Int32
-        if let virtualDisplay {
-            // Standalone requires a positive ID from the host pipe, even if an environment
-            // display ID exists. A closed or malformed pipe never falls back to the phone.
-            guard let record = String(data: virtualDisplay, encoding: .utf8), record.last == "\n",
-                  let id = Int32(record.dropLast()), id > 0, record == "\(id)\n" else { return nil }
-            display = id
-        } else {
-            guard environment["ADB_MIRROR_STANDALONE_INPUT"] != "1",
-                  let id = environment["ADB_MIRROR_DISPLAY_ID"], let value = Int32(id), value >= 0 else { return nil }
-            display = value
-        }
+          executable: URL? = Bundle.main.executableURL) {
+        guard let id = environment["ADB_MIRROR_DISPLAY_ID"], let value = Int32(id), value >= 0 else { return nil }
+        let display = value
         guard let adb = environment["ADB"], adb.hasPrefix("/"),
               let serial = environment["ADB_MIRROR_SERIAL"], !serial.isEmpty,
               let socket = environment["ADB_SERVER_SOCKET"], socket.hasPrefix("tcp:127.0.0.1:"),

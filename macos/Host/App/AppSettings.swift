@@ -1,36 +1,5 @@
 import SwiftUI
 
-enum GlobalMirrorDefaults {
-    static let qualityKey = "amirror.defaults.videoQuality"
-    static let fpsKey = "amirror.defaults.fps"
-    static let audioKey = "amirror.defaults.audio"
-    static let reconnectKey = "amirror.defaults.reconnect"
-    static let clipboardModeKey = "amirror.defaults.clipboardSyncMode"
-
-    static func defaultProfile(defaults: UserDefaults = .standard) -> MirrorProfile {
-        var profile = MirrorProfile()
-        if let rawQuality = defaults.string(forKey: qualityKey),
-           let quality = VideoQuality(rawValue: rawQuality) {
-            profile.quality = quality
-        }
-        let fps = defaults.integer(forKey: fpsKey)
-        if [15, 30, 60, 90, 120].contains(fps) {
-            profile.fps = fps
-        }
-        if defaults.object(forKey: audioKey) != nil {
-            profile.audio = defaults.bool(forKey: audioKey)
-        }
-        if defaults.object(forKey: reconnectKey) != nil {
-            profile.reconnect = defaults.bool(forKey: reconnectKey)
-        }
-        if let rawClip = defaults.string(forKey: clipboardModeKey),
-           let mode = ClipboardSyncMode(rawValue: rawClip) {
-            profile.clipboardSyncMode = mode
-        }
-        return profile
-    }
-}
-
 @MainActor
 struct AppSettingsView: View {
     let updates: AppUpdates

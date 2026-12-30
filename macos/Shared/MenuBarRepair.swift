@@ -38,17 +38,6 @@ enum MenuBarRepair {
         fillEmptyMenus(in: main)
     }
 
-    /// Cmd+= does not match a menu item whose key equivalent is "+". Invoke Zoom In directly.
-    @discardableResult
-    static func performUnshiftedZoomIn(key: String?, command: Bool, shift: Bool, option: Bool, control: Bool) -> Bool {
-        guard command, !shift, !option, !control, key == "=" || key == "+" else { return false }
-        guard let main = NSApp?.mainMenu, let view = main.item(withTitle: MenuCommandCatalog.viewMenu)?.submenu,
-              let item = view.item(withTitle: MenuCommandCatalog.title(.zoomIn)) else { return false }
-        guard item.isEnabled, let action = item.action else { return true }
-        NSApp.sendAction(action, to: item.target, from: item)
-        return true
-    }
-
     private static func removeFormatMenu(from main: NSMenu) {
         var removed = false
         for item in main.items where item.title == "Format" || item.submenu?.title == "Format" {

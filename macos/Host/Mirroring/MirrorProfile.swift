@@ -13,21 +13,6 @@ enum VideoQuality: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum DeviceFrameStyle: String, Codable, CaseIterable {
-    case plain, auto, phone, pixel, flip, book, tablet
-    var title: String {
-        switch self {
-        case .auto: "Match device"
-        case .phone: "Phone"
-        case .pixel: "Pixel"
-        case .flip: "Flip phone"
-        case .book: "Book foldable"
-        case .tablet: "Tablet"
-        case .plain: "No frame"
-        }
-    }
-}
-
 enum ClipboardSyncMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case off
     case textOnly
@@ -76,7 +61,6 @@ struct MirrorProfile: Codable, Equatable {
             }
         }
     }
-    private var frameStyle: DeviceFrameStyle?
     private var keepScreenAwake: Bool?
     /// Last View-menu zoom as a fraction of the phone's native resolution. Nil means fit the screen.
     var windowZoom: Double?
@@ -92,7 +76,6 @@ struct MirrorProfile: Codable, Equatable {
         reconnect = try container.decodeIfPresent(Bool.self, forKey: .reconnect) ?? true
         clipboardMode = try container.decodeIfPresent(ClipboardSyncMode.self, forKey: .clipboardMode)
         syncClipboard = try container.decodeIfPresent(Bool.self, forKey: .syncClipboard)
-        frameStyle = try container.decodeIfPresent(DeviceFrameStyle.self, forKey: .frameStyle)
         keepScreenAwake = try container.decodeIfPresent(Bool.self, forKey: .keepScreenAwake)
         windowZoom = try container.decodeIfPresent(Double.self, forKey: .windowZoom)
     }
@@ -102,13 +85,8 @@ struct MirrorProfile: Codable, Equatable {
         set { keepScreenAwake = newValue ? true : nil }
     }
 
-    var preferredFrame: DeviceFrameStyle {
-        get { frameStyle ?? .plain }
-        set { frameStyle = newValue }
-    }
-
     func requiresViewerRestart(from previous: Self) -> Bool {
-        preferredFrame != previous.preferredFrame || display != previous.display ||
+        display != previous.display ||
             quality != previous.quality || fps != previous.fps ||
             sharedClipboard != previous.sharedClipboard || audio != previous.audio
     }
@@ -125,16 +103,49 @@ struct MirrorProfile: Codable, Equatable {
         return options
     }
 
-    static func read(_ id: String) -> Self {
-        guard let data = UserDefaults.standard.data(forKey: "mirror.profile." + id),
-              let profile = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+    static func read(_ id: String, defaults: UserDefaults = .standard) -> Self {
+        guard let data = defaults.data(forKey: "mirror.profile." + id),
+              let profile = try? JSONDecoder().decode(Self.self, from: data) else {
+            return GlobalMirrorDefaults.defaultProfile(defaults: defaults)
+        }
         return profile
     }
 
-    func save(_ id: String) {
+    func save(_ id: String, defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: "mirror.profile." + id)
+            defaults.set(data, forKey: "mirror.profile." + id)
         }
+    }
+}
+
+enum GlobalMirrorDefaults {
+    static let qualityKey = "amirror.defaults.videoQuality"
+    static let fpsKey = "amirror.defaults.fps"
+    static let audioKey = "amirror.defaults.audio"
+    static let reconnectKey = "amirror.defaults.reconnect"
+    static let clipboardModeKey = "amirror.defaults.clipboardSyncMode"
+
+    static func defaultProfile(defaults: UserDefaults = .standard) -> MirrorProfile {
+        var profile = MirrorProfile()
+        if let rawQuality = defaults.string(forKey: qualityKey),
+           let quality = VideoQuality(rawValue: rawQuality) {
+            profile.quality = quality
+        }
+        let fps = defaults.integer(forKey: fpsKey)
+        if [15, 30, 60, 90, 120].contains(fps) {
+            profile.fps = fps
+        }
+        if defaults.object(forKey: audioKey) != nil {
+            profile.audio = defaults.bool(forKey: audioKey)
+        }
+        if defaults.object(forKey: reconnectKey) != nil {
+            profile.reconnect = defaults.bool(forKey: reconnectKey)
+        }
+        if let rawClip = defaults.string(forKey: clipboardModeKey),
+           let mode = ClipboardSyncMode(rawValue: rawClip) {
+            profile.clipboardSyncMode = mode
+        }
+        return profile
     }
 }
 

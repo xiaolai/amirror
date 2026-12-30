@@ -26,6 +26,8 @@ xcrun swiftc -swift-version 6 -parse-as-library \
 
 echo "==> 8. macOS ConnectionSmoke (headless)"
 xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/App/AdaptiveGlass.swift \
+  macos/Host/App/AppleDesignTokens.swift \
   macos/Host/App/Metrics.swift \
   macos/Host/Cast/CastAddress.swift \
   macos/Host/Cast/CastIdentity.swift \

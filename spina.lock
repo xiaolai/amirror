@@ -1,0 +1,84 @@
+{
+  "lock_schema_version": 2,
+  "spina_version": "0.6.0",
+  "contract_sha256": "66ef9928fd738bea08d5c32458d20d25d3ff7111ac92d94b180411e2fde64c0c",
+  "docs_sha256": "6d87a4ca38d4774290b8a454785553db8142ec9675c55b09dfde666bc54f31ce",
+  "domains": {
+    "tokens_sha256": "37dbddc320fc160413f3ff6efe7e11a80d737fe3994c1d3190ef40deb7f0446c",
+    "i18n_sha256": "e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+    "adaptive_sha256": "4922cc0546d8c20d0358c3df22517f14e8ee2734b90713b37938dbd673ac9e45",
+    "abi_sha256": "fdd1b6279992f5487ed97e8ed8eb8e9c2665e6d4108833954d3f453662878c18",
+    "schema_sha256": "eb494ed71d9f2e7af215d1e66a350ab193ea07f5eaacdbaeb376b55eceec6e3a",
+    "variances_sha256": "eb21047121509a12bdfce1afed7840c399c88e2010de337b8608ad8caf413064"
+  },
+  "contracts": {
+    "contracts/abi.json": "58e95341eade9aee40489bd62183149e8a445ab1b9914ab6646e61a60844ef8b",
+    "contracts/adaptive.json": "b3e5578725221bc66dfb94a94c1595b7f4e3b0060c2555b05bdfaaebf89b11f3",
+    "contracts/brand.json": "2a4f843b116e09d19cb6b8794faad972f07e381aff270808f40a9ac50740badd",
+    "contracts/coverage.json": "b4888130fe43cfa2324d89479d01f5bcf358fa815b5a53ffbd21ba444dbd9f76",
+    "contracts/i18n/en.json": "22e0ea4bd15e287824bbe18d1c6f096ef3222ddba83e2f09ca0ae373cde37d12",
+    "contracts/i18n/zh-Hans.json": "2cfb4796eb28dd3202ad53985f65fef61d8ddb09369d3f135251c29fdb4632f7",
+    "contracts/schema_v1.json": "b9009636b209d93c1d17f86c84b42f6ef4a99fe9a7503dd733ebd77fc21d6790",
+    "contracts/surfaces.json": "6e1eb35b0703eba3530eee8c99938a74e463b869b0ff01b787578ec3eec11e5d",
+    "contracts/tokens.json": "027a4cd1e8e10aa68c701d54d80ac85ba4acfc1158540d9b254eb67336709003",
+    "contracts/variances.json": "5d24d8bbf3df8f391f5417806664dc262291ece877da7e5bfe873eb2588ea869"
+  },
+  "docs": {
+    "contracts/ui-spec/README.md": "1317cb151fc342e24866f5594d215c4185d893becf05988075aebbbdd8ffb31d"
+  },
+  "paths": {
+    "apple": "macos",
+    "android": "android",
+    "harmony": "harmony",
+    "windows": "apps/windows",
+    "linux": "apps/linux",
+    "web": "web",
+    "core": "core",
+    "core_rt": "core-rt",
+    "daemon": "daemon"
+  },
+  "ui_spec_compilers": {
+    "linux_kde": {
+      "entry": "scripts/gen-kde-tokens.mjs",
+      "entry_sha256": "0f92cdbb83b013076319aa1910505d4e31eb3631c7f103caf64a563831d334d5",
+      "inputs_sha256": "d4fd8f49133bf5bd6470c65296e2d567d60b63241b74adce2069bc82c31e8262",
+      "outputs": {
+        "apps/linux/kde/generated/SpinaTokens.generated.qml": "e1b8514e9c22364bcace0f867809097573a7a5e51a8780ab5371df9df27a143a",
+        "apps/linux/kde/generated/qmldir": "459bc0627d7b081cdf59a7f448d98f9fc7717025388981cd23bff839b57862f6",
+        "apps/linux/kde/generated/spina_adaptive.generated.hpp": "0cd733867b87be04dc30505e184ddb7a5a243bee644ca643adfd7e3b6ffffea4",
+        "apps/linux/kde/generated/spina_tokens.generated.hpp": "00039a59f0a919cffc2740dd39afbe82c5024981d9e084132a77966cf60c03a9"
+      }
+    }
+  },
+  "generated": {
+    "android/generated/SpinaAdaptive.generated.kt": "48d1bba97ae9f025accd56a88818c823009bb3f03e94f1a03b74ef43eea41955",
+    "android/generated/SpinaDefaults.generated.kt": "8e7d80b6fe9ecd8bb5cc916caf8ccd33622c1359374213b9c7f9cc549a060c8b",
+    "android/generated/SpinaKernelBridge.generated.kt": "b03ed84635b41c7f18cd54782401e969cc62ea7ecfb2fdaf338bd42ac4d3c309",
+    "android/generated/SpinaTokens.generated.kt": "851b9dcdebe20563bc45b751ed3e96c285f9b684a3d7e77e7421787243afee8d",
+    "android/generated/res/values-b+zh+Hans/strings.xml": "eee2c51be35cea1f5baabb726032d456f41580d7ed4c4b29611ab7f03b46debd",
+    "android/generated/res/values/strings.xml": "7df93b14ef4e420a2eff39c32647c5ea62c7984d162922dfd30c8bf666383934",
+    "apps/linux/generated/po/en.po": "d6ea5392e03273cbb46ba57f3f55294a7f4a548fd9fec99cf03b3fc2b0fa9003",
+    "apps/linux/generated/po/zh-Hans.po": "974e29383f3c2d563c6f1a68f575e873646a187cec335c296e2cc4f6ec40ee19",
+    "apps/linux/generated/spina-adaptive.generated.css": "198754a5faa69593ea0cc8a27138b3a25f146454d77176dbd5280333a9a76908",
+    "apps/linux/generated/spina-tokens.generated.css": "8696f2d0f435989d6819d7e282a9afb89dd7ee55b606e81c6df000d43ee861bf",
+    "apps/linux/generated/spina_adaptive.rs": "5837e089c33c1e21b41c2d8c3fa5b785714565eb98987bac7ab2039c8c72d68d",
+    "apps/linux/generated/spina_defaults.rs": "6a310744a666638f57a6ca1a0c18fb28aaacdce8b9f26f858775209e5a43e1d5",
+    "apps/windows/Generated/SpinaAdaptive.generated.cs": "5fdfb27462fff5ed9fd68816d4467a15b205b365707bd4bb5afbc730d48027da",
+    "apps/windows/Generated/SpinaDefaults.g.cs": "d8d293b74157ea56cea54c32b2743b4abebf27b949e5a634928ddd9f8b42f445",
+    "apps/windows/Generated/SpinaKernelBridge.g.cs": "3742cfe2118f601fbe5594a237d2a8d31a7ed72e4f335bac304e5057f0ad0c7e",
+    "apps/windows/Generated/SpinaKernelBridge.props": "0b32b4ec10bbe80a1717b8ce17e33fd29c81cadac675441b7ca52cc456951e7d",
+    "apps/windows/Generated/SpinaTokens.generated.xaml": "d962d41ef66a1562f4a5c2dce4dcc798d507285e6fa515b25465998fd872d703",
+    "apps/windows/Generated/Strings/en-US/Resources.resw": "d724c0e527509182cc4923a88f40b4e8d7012763cb442c258787d126f00c309b",
+    "apps/windows/Generated/Strings/zh-Hans/Resources.resw": "e82041097dc3accdd813ccabe1ac9be39fcc28fae5e854949c4e3d2837765cda",
+    "core/generated/spina_defaults.rs": "6a310744a666638f57a6ca1a0c18fb28aaacdce8b9f26f858775209e5a43e1d5",
+    "core/include/spina_kernel.h": "be60b7a490530b15041291c90bd8f422034e196c9c53a73b26f308ca5090527b",
+    "generated/ffi-coverage.json": "f852a844ef24d4c27a140e424e666bd772a8d64a692ba3017d4737a92c385a8a",
+    "generated/manifest.json": "3ef386371e8f55bf8589fc55a32e091ca2972b19b46bc852c8237903409bd180",
+    "macos/Generated/Localizable.xcstrings": "ed6a8b64fa064875bacfadfbd68316c60840a78ff506b2eb369801f06fe1b6b6",
+    "macos/Generated/SpinaAdaptive.generated.swift": "ada53a3d6b5d06640318a73f7bd2ec287e2bc645339cc031708347ead7db7ec1",
+    "macos/Generated/SpinaDefaults.generated.swift": "975f0e24071a0a9f3595a9c0e2684b0aa91880bcf320bac93d0e8bb1d577744e",
+    "macos/Generated/SpinaKernelBridge.generated.swift": "56f05ae2589d78cba96c8fa4b7306dd209cf99a2732284e7df85cb646f08b061",
+    "macos/Generated/SpinaTokens.generated.swift": "807e41058c200732fed53c790e9d904fadf2cc24581a3884990fe99a29d7a5e9"
+  },
+  "prebuilt_artifacts": {}
+}

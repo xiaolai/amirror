@@ -33,20 +33,6 @@ struct ADBEndpoint: Equatable, Hashable, Sendable {
     }
 }
 
-enum ConnectMethod: String, CaseIterable {
-    case qr, nearby, usb, pair, connect
-
-    var title: Text {
-        switch self {
-        case .qr: Text("ADB QR")
-        case .nearby: Text("Nearby")
-        case .usb: Text("USB")
-        case .pair: Text("Pair with code")
-        case .connect: Text("Connect")
-        }
-    }
-}
-
 enum UnifiedQRMode: String, CaseIterable {
     case helper, adb
 

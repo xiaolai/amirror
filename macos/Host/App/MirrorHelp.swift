@@ -32,7 +32,7 @@ struct MirrorHelp: View {
         Topic(title: "Mirror with Android Helper", entries: [
             .init("Choose Connect with Android Helper, scan the Mac’s pairing code with amirror Helper, and approve screen sharing on Android."),
             .init("Enable amirror remote controls in Android Accessibility settings and allow controls for the session to use clicks, drags, Back, Home, and Recent Apps."),
-            .init("Use the mirror toolbar to show the phone frame or keep the window on top. Open Mac Controls with ⇧⌘K, or close the mirror window to stop sharing.")
+            .init("Use the mirror toolbar to keep the window on top. Open Mac Controls with ⇧⌘K, or close the mirror window to stop sharing.")
         ]),
         Topic(title: "Use a mirror", entries: [
             .init("Return to the device list", shortcut: "⌘1 in amirror"),
@@ -45,13 +45,12 @@ struct MirrorHelp: View {
             .init("Copying text on a mirrored phone updates the Mac clipboard. To paste Mac text on that phone, click its input field and press Left ⌘V. With multiple mirrors open, each phone can update the Mac clipboard."),
             .init("To send text without opening a mirror, choose Send Text… in the device menu. Assign Control–Option–Command–V to one device to copy Mac text there from any app. Each phone’s Mirror Settings controls clipboard sync."),
             .init("Mac Input is the default. Click an Android text field and type with your usual Mac input source. Committed text replaces the phone clipboard and is pasted into the mirrored display."),
-            .init("Choose Android Keys for games, password fields or fields that reject paste. Use the mirror toolbar’s Keyboard menu or the title-bar picker in a separate app window. If inline composition is unavailable, focus the Android field and choose Open Typing Panel… from the Keyboard menu."),
+            .init("Choose Android Keys for games, password fields or fields that reject paste. Use the mirror toolbar’s Keyboard menu to switch modes."),
             .init("Use Keep on Top to float this mirror. Phone Screen Off keeps mirroring while the physical display sleeps."),
             .init("In Mirror Settings, enable Keep phone screen awake while mirroring to prevent idle sleep, even on battery. It applies the next time the device mirror opens. You can still turn the screen off manually, and Android policy can limit the timeout."),
-            .init("Back, Home, Recent Apps and All Apps act on the phone shown in the window. All Apps opens the launcher’s app drawer when supported. Use the buttons along the right edge for volume and power."),
-            .init("Mirrors open without a frame by default. Click the phone icon to show or hide the frame for this window. To remember a style, choose it in the device’s Mirror Settings."),
+            .init("Back, Home, Recent Apps and All Apps act on the phone shown in the window. All Apps opens the launcher’s app drawer when supported. Use Mac Controls for volume and power."),
             .init("Use the menu bar to switch phones. Each device has its own mirror window."),
-            .init("Choose Keyboard → Focus Android Display to return keyboard input to the phone. Mac Controls includes volume and power when the phone frame is hidden.")
+            .init("Choose Keyboard → Focus Android Display to return keyboard input to the phone.")
         ]),
         Topic(title: "Foldable phones", entries: [
             .init("Choose Follow active screen to mirror the outer screen of a closed Razr. On other devices the mirror follows the uniquely awake built-in display when available. Choose a specific display in Mirror Settings to pin it."),

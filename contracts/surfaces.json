@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "surfaces": ["hub", "mirror", "settings", "files", "apps", "cast", "help"],
+  "commands": []
+}

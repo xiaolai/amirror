@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "app_version": "2.0.0-alpha.0",
+  "settings": {
+    "mirror_video_quality": {
+      "owner": "core",
+      "type": "string",
+      "default": "Balanced",
+      "enum": ["Low bandwidth", "Balanced", "High quality", "Native resolution"]
+    },
+    "mirror_fps": {
+      "owner": "core",
+      "type": "int",
+      "default": 60,
+      "minimum": 15,
+      "maximum": 120
+    },
+    "mirror_audio_enabled": {
+      "owner": "core",
+      "type": "bool",
+      "default": true
+    },
+    "mirror_display_id": {
+      "owner": "core",
+      "type": "int",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 255
+    },
+    "mirror_auto_reconnect": {
+      "owner": "core",
+      "type": "bool",
+      "default": true
+    },
+    "mirror_clipboard_sync_mode": {
+      "owner": "core",
+      "type": "string",
+      "default": "textAndImages",
+      "enum": ["off", "textOnly", "textAndImages"]
+    },
+    "mirror_keep_phone_screen_awake": {
+      "owner": "core",
+      "type": "bool",
+      "default": false
+    },
+    "mirror_window_zoom": {
+      "owner": "shell",
+      "type": "float",
+      "default": null,
+      "nullable": true,
+      "minimum": 0.1,
+      "maximum": 8.0
+    },
+    "app_keep_running_in_tray": {
+      "owner": "shell",
+      "type": "bool",
+      "default": false
+    },
+    "media_abi_version": {
+      "owner": "core",
+      "type": "int",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1
+    },
+    "max_clipboard_bytes": {
+      "owner": "core",
+      "type": "int",
+      "default": 262130,
+      "minimum": 1,
+      "maximum": 262130
+    }
+  }
+}

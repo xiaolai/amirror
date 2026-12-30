@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "control_plane": {
+    "name": "cabi-bytes",
+    "version": 1,
+    "header": "core/include/spina_kernel.h",
+    "symbols": [
+      "spina_kernel_abi_version",
+      "spina_kernel_open",
+      "spina_kernel_dispatch",
+      "spina_kernel_snapshot",
+      "spina_kernel_poll_effects",
+      "spina_kernel_close",
+      "spina_buf_free"
+    ]
+  },
+  "data_plane": {
+    "name": "amirror_media",
+    "version": 1,
+    "header": "core/amirror-ffi/include/amirror_media.h",
+    "symbols": [
+      "amirror_media_abi_version",
+      "amirror_audio_read"
+    ]
+  }
+}

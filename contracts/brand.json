@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "app_name": "amirror",
+  "display_name": "amirror",
+  "bundle_id": "local.adbmirror.mac",
+  "desktop_id": "app.amirror.desktop",
+  "license": "ISC"
+}

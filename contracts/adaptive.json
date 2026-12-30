@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "postures": ["flat", "tabletop", "book"],
+  "compact_height_max": 480,
+  "tiers": [
+    {
+      "id": "cover",
+      "min_width": 0,
+      "pane_count": 1,
+      "density": "compact",
+      "gutter": 12,
+      "min_touch_target": 48,
+      "nav_pattern": "bottom_bar_single_pane"
+    },
+    {
+      "id": "compact",
+      "min_width": 375,
+      "pane_count": 1,
+      "density": "regular",
+      "gutter": 16,
+      "min_touch_target": 48,
+      "nav_pattern": "bottom_bar_single_pane"
+    },
+    {
+      "id": "medium_fold",
+      "min_width": 600,
+      "pane_count": 2,
+      "density": "regular",
+      "gutter": 20,
+      "min_touch_target": 48,
+      "nav_pattern": "navigation_rail_two_pane"
+    },
+    {
+      "id": "expanded",
+      "min_width": 840,
+      "pane_count": 2,
+      "density": "comfortable",
+      "gutter": 24,
+      "min_touch_target": 48,
+      "nav_pattern": "split_view_two_pane"
+    },
+    {
+      "id": "wide",
+      "min_width": 1200,
+      "pane_count": 3,
+      "density": "comfortable",
+      "gutter": 24,
+      "min_touch_target": 48,
+      "nav_pattern": "permanent_sidebar_three_pane"
+    }
+  ]
+}

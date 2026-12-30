@@ -85,65 +85,6 @@ private final class MirrorVideoLayerView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private struct MirrorHUDCardSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: MirrorMetrics.hudCornerRadius, style: .continuous)
-        if reduceTransparency {
-            content.background(.regularMaterial, in: shape)
-        } else if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
-    }
-}
-
-private struct MirrorGlassButtonModifier: ViewModifier {
-    let prominent: Bool
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            if prominent {
-                content.buttonStyle(.borderedProminent)
-            } else {
-                content.buttonStyle(.bordered)
-            }
-        } else if #available(macOS 26, *) {
-            if prominent {
-                content.buttonStyle(.glassProminent)
-            } else {
-                content.buttonStyle(.glass)
-            }
-        } else {
-            if prominent {
-                content.buttonStyle(.borderedProminent)
-            } else {
-                content.buttonStyle(.bordered)
-            }
-        }
-    }
-}
-
-private struct MirrorGlassActionContainer<Content: View>: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        if reduceTransparency {
-            content()
-        } else if #available(macOS 26, *) {
-            GlassEffectContainer(spacing: MirrorMetrics.hudButtonSpacing) {
-                content()
-            }
-        } else {
-            content()
-        }
-    }
-}
-
 private struct MirrorTransitionHUD: View {
     let transition: MirrorTransition?
 
@@ -166,7 +107,7 @@ private struct MirrorTransitionHUD: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if transition.onRetry != nil || transition.onCancel != nil {
-                    MirrorGlassActionContainer {
+                    AdaptiveGlassContainer {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: MirrorMetrics.hudButtonSpacing) {
                                 if let onCancel = transition.onCancel {
@@ -174,14 +115,14 @@ private struct MirrorTransitionHUD: View {
                                         Text(transition.cancelTitle ?? "Cancel")
                                             .fixedSize()
                                     }
-                                    .modifier(MirrorGlassButtonModifier(prominent: false))
+                                    .adaptiveGlassButton(prominent: false)
                                 }
                                 if let onRetry = transition.onRetry {
                                     Button(action: onRetry) {
                                         Text(transition.retryTitle ?? "Retry")
                                             .fixedSize()
                                     }
-                                    .modifier(MirrorGlassButtonModifier(prominent: true))
+                                    .adaptiveGlassButton(prominent: true)
                                 }
                             }
                             VStack(spacing: MirrorMetrics.hudButtonSpacing) {
@@ -190,14 +131,14 @@ private struct MirrorTransitionHUD: View {
                                         Text(transition.retryTitle ?? "Retry")
                                             .frame(maxWidth: .infinity)
                                     }
-                                    .modifier(MirrorGlassButtonModifier(prominent: true))
+                                    .adaptiveGlassButton(prominent: true)
                                 }
                                 if let onCancel = transition.onCancel {
                                     Button(role: .cancel, action: onCancel) {
                                         Text(transition.cancelTitle ?? "Cancel")
                                             .frame(maxWidth: .infinity)
                                     }
-                                    .modifier(MirrorGlassButtonModifier(prominent: false))
+                                    .adaptiveGlassButton(prominent: false)
                                 }
                             }
                         }
@@ -206,7 +147,7 @@ private struct MirrorTransitionHUD: View {
             }
             .padding(MirrorMetrics.hudPadding)
             .frame(maxWidth: MirrorMetrics.hudMaxWidth)
-            .modifier(MirrorHUDCardSurface())
+            .adaptiveGlass(in: RoundedRectangle(cornerRadius: MirrorMetrics.hudCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(transition.message)
         }
@@ -227,21 +168,6 @@ struct MirrorStatusBadge {
     }
 }
 
-private struct MirrorStatusBadgeSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: MirrorMetrics.badgeCornerRadius, style: .continuous)
-        if reduceTransparency {
-            content.background(.regularMaterial, in: shape)
-        } else if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
-    }
-}
-
 private struct MirrorStatusBadgeView: View {
     let badge: MirrorStatusBadge?
 
@@ -252,13 +178,13 @@ private struct MirrorStatusBadgeView: View {
                     .font(.caption.weight(.medium))
                 if let actionTitle = badge.actionTitle, let onAction = badge.onAction {
                     Button(actionTitle, action: onAction)
-                        .modifier(MirrorGlassButtonModifier(prominent: false))
+                        .adaptiveGlassButton(prominent: false)
                         .controlSize(.mini)
                 }
             }
             .padding(.horizontal, MirrorMetrics.badgePaddingHorizontal)
             .padding(.vertical, MirrorMetrics.badgePaddingVertical)
-            .modifier(MirrorStatusBadgeSurface())
+            .adaptiveGlass(in: RoundedRectangle(cornerRadius: MirrorMetrics.badgeCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
         }
     }

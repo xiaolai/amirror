@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "outputs": [
+    {
+      "path": "android/generated/SpinaAdaptive.generated.kt",
+      "domain": "adaptive"
+    },
+    {
+      "path": "android/generated/SpinaDefaults.generated.kt",
+      "domain": "schema"
+    },
+    {
+      "path": "android/generated/SpinaKernelBridge.generated.kt",
+      "domain": "abi"
+    },
+    {
+      "path": "android/generated/SpinaTokens.generated.kt",
+      "domain": "tokens"
+    },
+    {
+      "path": "android/generated/res/values-b+zh+Hans/strings.xml",
+      "domain": "i18n"
+    },
+    {
+      "path": "android/generated/res/values/strings.xml",
+      "domain": "i18n"
+    },
+    {
+      "path": "apps/linux/generated/po/en.po",
+      "domain": "i18n"
+    },
+    {
+      "path": "apps/linux/generated/po/zh-Hans.po",
+      "domain": "i18n"
+    },
+    {
+      "path": "apps/linux/generated/spina-adaptive.generated.css",
+      "domain": "adaptive"
+    },
+    {
+      "path": "apps/linux/generated/spina-tokens.generated.css",
+      "domain": "tokens"
+    },
+    {
+      "path": "apps/linux/generated/spina_adaptive.rs",
+      "domain": "adaptive"
+    },
+    {
+      "path": "apps/linux/generated/spina_defaults.rs",
+      "domain": "schema"
+    },
+    {
+      "path": "apps/windows/Generated/SpinaAdaptive.generated.cs",
+      "domain": "adaptive"
+    },
+    {
+      "path": "apps/windows/Generated/SpinaDefaults.g.cs",
+      "domain": "schema"
+    },
+    {
+      "path": "apps/windows/Generated/SpinaKernelBridge.g.cs",
+      "domain": "abi"
+    },
+    {
+      "path": "apps/windows/Generated/SpinaKernelBridge.props",
+      "domain": "abi"
+    },
+    {
+      "path": "apps/windows/Generated/SpinaTokens.generated.xaml",
+      "domain": "tokens"
+    },
+    {
+      "path": "apps/windows/Generated/Strings/en-US/Resources.resw",
+      "domain": "i18n"
+    },
+    {
+      "path": "apps/windows/Generated/Strings/zh-Hans/Resources.resw",
+      "domain": "i18n"
+    },
+    {
+      "path": "core/generated/spina_defaults.rs",
+      "domain": "schema"
+    },
+    {
+      "path": "core/include/spina_kernel.h",
+      "domain": "abi"
+    },
+    {
+      "path": "generated/ffi-coverage.json",
+      "domain": "abi"
+    },
+    {
+      "path": "generated/manifest.json",
+      "domain": "manifest"
+    },
+    {
+      "path": "macos/Generated/Localizable.xcstrings",
+      "domain": "i18n"
+    },
+    {
+      "path": "macos/Generated/SpinaAdaptive.generated.swift",
+      "domain": "adaptive"
+    },
+    {
+      "path": "macos/Generated/SpinaDefaults.generated.swift",
+      "domain": "schema"
+    },
+    {
+      "path": "macos/Generated/SpinaKernelBridge.generated.swift",
+      "domain": "abi"
+    },
+    {
+      "path": "macos/Generated/SpinaTokens.generated.swift",
+      "domain": "tokens"
+    }
+  ]
+}

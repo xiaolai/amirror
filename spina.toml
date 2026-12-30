@@ -1,0 +1,128 @@
+schema_version = 1
+spina_version = "0.6.0"
+app_name = "amirror"
+archetype = "inproc"
+platforms = ["macos", "windows", "linux", "android"]
+
+[core]
+bridge = "cabi-bytes"
+audio_rt = true
+timeline_diff = "none"
+
+[contracts]
+tokens = "dtcg-extended"
+i18n = "json"
+schema = "json-lossless"
+include = ["contracts/adaptive.json", "contracts/surfaces.json", "contracts/brand.json", "contracts/variances.json", "contracts/abi.json", "contracts/coverage.json"]
+
+[adaptive]
+enabled = true
+contract = "contracts/adaptive.json"
+compact_height_max = 480
+
+[guards]
+ratchet_file = "spina.ratchet.json"
+leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"
+
+[paths]
+apple = "macos"
+android = "android"
+windows = "apps/windows"
+linux = "apps/linux"
+core = "core"
+core_rt = "core-rt"
+
+[targets]
+linux = "rust"
+
+[renderers.macos]
+consumption_check = "warn"
+test_cmd = "bash tests/phase3-verify.sh"
+
+[renderers.windows]
+consumption_check = "warn"
+test_cmd = "pwsh -File scripts/verify-windows.ps1"
+
+[renderers.linux]
+consumption_check = "warn"
+test_cmd = "bash scripts/verify-linux-gnome.sh && bash scripts/verify-linux-kde.sh"
+
+[renderers.android]
+consumption_check = "warn"
+test_cmd = "bash android/build-helpers.sh --verify"
+
+[ui_spec]
+dir = "contracts/ui-spec"
+
+[ui_spec.compilers.linux_kde]
+entry = "scripts/gen-kde-tokens.mjs"
+command = "node scripts/gen-kde-tokens.mjs"
+inputs = ["contracts/tokens.json", "contracts/adaptive.json", "contracts/i18n/en.json", "contracts/i18n/zh-Hans.json"]
+outputs = ["apps/linux/kde/generated/SpinaTokens.generated.qml", "apps/linux/kde/generated/qmldir", "apps/linux/kde/generated/spina_tokens.generated.hpp", "apps/linux/kde/generated/spina_adaptive.generated.hpp"]
+
+[evidence]
+strict = false
+
+[evidence_targets.macos_native]
+command = "bash tests/phase3-verify.sh"
+platform = "macos"
+variant = "appkit-swiftui"
+scope = "native"
+os = ["darwin"]
+tool_probes = ["swift", "cargo", "xcrun"]
+require_abi = true
+result_mode = "exit"
+timeout_sec = 600
+
+[evidence_targets.windows_native]
+command = "pwsh -File scripts/verify-windows.ps1 --native"
+platform = "windows"
+variant = "winui3"
+scope = "native"
+os = ["win32"]
+tool_probes = ["dotnet", "cargo"]
+require_abi = true
+result_mode = "exit"
+timeout_sec = 900
+
+[evidence_targets.linux_gnome]
+command = "bash scripts/verify-linux-gnome.sh --native"
+platform = "linux"
+variant = "gnome"
+scope = "native"
+os = ["linux"]
+tool_probes = ["cargo", "pkg-config"]
+require_abi = false
+result_mode = "exit"
+timeout_sec = 600
+
+[evidence_targets.linux_kde]
+command = "bash scripts/verify-linux-kde.sh --native"
+platform = "linux"
+variant = "kde"
+scope = "native"
+os = ["linux"]
+tool_probes = ["cmake", "ninja", "cargo"]
+require_abi = false
+result_mode = "exit"
+timeout_sec = 600
+
+[evidence_targets.android_helpers]
+command = "bash android/build-helpers.sh --test"
+platform = "android"
+variant = "helpers"
+scope = "native"
+os = ["darwin"]
+tool_probes = ["gradle", "javac"]
+require_abi = false
+result_mode = "exit"
+timeout_sec = 600
+
+[ownership]
+enabled = false
+
+[journal]
+enabled = true
+dir = ".spina/journal"
+cache_dir = ".spina/cache"
+strict = false

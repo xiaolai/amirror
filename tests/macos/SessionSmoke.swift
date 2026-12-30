@@ -69,7 +69,6 @@ struct SessionSmoke {
         precondition(MirrorProfile.read(id) == settings && settings.arguments.contains("--no-audio"))
         var equivalent = MirrorProfile()
         equivalent.sharedClipboard = true
-        equivalent.preferredFrame = .plain
         precondition(!equivalent.requiresViewerRestart(from: MirrorProfile()))
         equivalent.reconnect = false
         equivalent.keepsPhoneScreenAwake = true

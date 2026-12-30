@@ -1,16 +1,14 @@
 import AppKit
 import IOKit.hidsystem
-import ObjectiveC
 
 @MainActor
 final class ViewerKeyboardInput: NSObject {
     enum Session {
-        case fullDevice, standalone
+        case fullDevice
 
         var preference: String {
             switch self {
             case .fullDevice: "fullDeviceKeyboardMode"
-            case .standalone: "standaloneKeyboardMode"
             }
         }
     }
@@ -44,14 +42,11 @@ final class ViewerKeyboardInput: NSObject {
     private static let leftOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELALTKEYMASK))
     private static let rightOption = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICERALTKEYMASK))
     private static let escapeCharacter = 0x1B
-    private static var eventRoutingInstalled = false
     private let preferences = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard
     private let session: Session
     private weak var window: NSWindow?
     private weak var previousResponder: NSResponder?
     private let editor = InlineMirrorTextView()
-    private let accessory = NSTitlebarAccessoryViewController()
-    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private(set) var mode = Mode.mac
     private(set) var inputStatus: String? = "Waiting for Android Display…"
     var supportsMacInput: Bool { delivery != nil || sendDirectASCII != nil }
@@ -62,50 +57,10 @@ final class ViewerKeyboardInput: NSObject {
     var modeChanged: ((Mode) -> Void)?
     var makeControlsMenu: (() -> NSMenu)?
     private let feedback: ViewerFeedback
-    private var binding: Task<Void, Never>?
     private var delivery: MirrorTextDelivery?
     private var capturedKeys: [UInt16: EventRoute] = [:]
     private var openingControls = false
     private var focusAfterControls = false
-
-    // SDL3Application translates keys before calling AppKit's sendEvent, where
-    // local monitors run. Intercept at SDL's entry point so composition is exclusive.
-    static func installEventRouting(_ route: @escaping (NSEvent) -> EventRoute) -> Bool {
-        if eventRoutingInstalled { return true }
-        let selector = #selector(NSApplication.sendEvent(_:))
-        guard let app = NSApp, let cls = NSClassFromString("SDL3Application"), app.isKind(of: cls),
-              let method = class_getInstanceMethod(cls, selector),
-              let parent = class_getSuperclass(cls),
-              let appKitMethod = class_getInstanceMethod(parent, selector) else { return false }
-        typealias SendEvent = @convention(c) (AnyObject, Selector, NSEvent) -> Void
-        let original = unsafeBitCast(method_getImplementation(method), to: SendEvent.self)
-        let appKit = unsafeBitCast(method_getImplementation(appKitMethod), to: SendEvent.self)
-        let block: @convention(block) (AnyObject, NSEvent) -> Void = { app, event in
-            MainActor.assumeIsolated {
-                switch route(event) {
-                case .sdl: original(app, selector, event)
-                case .sdlShortcut: original(app, selector, shortcutEvent(event))
-                case .appKit: appKit(app, selector, event)
-                case .consumed: break
-                }
-            }
-        }
-        // Install on SDL's class so KVO subclasses inherit the same hook.
-        class_replaceMethod(cls, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
-        eventRoutingInstalled = true
-        return true
-    }
-
-    private static func shortcutEvent(_ event: NSEvent) -> NSEvent {
-        // Keep SDL's physical modifier state. Its text translator should see H,
-        // for example, rather than the Option-produced character ˙.
-        guard let characters = event.charactersIgnoringModifiers, event.characters != characters else { return event }
-        return NSEvent.keyEvent(with: event.type, location: event.locationInWindow,
-                                modifierFlags: event.modifierFlags, timestamp: event.timestamp,
-                                windowNumber: event.windowNumber, context: nil, characters: characters,
-                                charactersIgnoringModifiers: characters, isARepeat: event.isARepeat,
-                                keyCode: event.keyCode) ?? event
-    }
 
     init(window: NSWindow, session: Session, feedback: ViewerFeedback,
          target: MirrorInputTarget? = MirrorInputTarget()) {
@@ -114,17 +69,6 @@ final class ViewerKeyboardInput: NSObject {
         self.feedback = feedback
         super.init()
         mode = Mode(rawValue: preferences.integer(forKey: session.preference)) ?? .mac
-        if session == .standalone {
-            picker.addItems(withTitles: Mode.allCases.map(\.title))
-            picker.controlSize = .small
-            picker.target = self
-            picker.action = #selector(selectModeFromPicker)
-            picker.setAccessibilityLabel("Keyboard input mode")
-            updatePicker()
-            accessory.layoutAttribute = .right
-            accessory.view = picker
-            window.addTitlebarAccessoryViewController(accessory)
-        }
 
         editor.configurePlainTextInput()
         editor.setAccessibilityLabel("Android text input")
@@ -139,66 +83,27 @@ final class ViewerKeyboardInput: NSObject {
             editor.anchor = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
             editor.resizePreedit()
         }
-        switch session {
-        case .fullDevice:
-            bindTarget(target)
-        case .standalone:
-            binding = Task.detached(priority: .userInitiated) { [weak self] in
-                let record = FileHandle.standardInput.readDataToEndOfFile()
-                guard !Task.isCancelled else { return }
-                await self?.bindTarget(MirrorInputTarget(virtualDisplay: record))
-            }
-        }
+        bindTarget(target)
     }
 
     func close() {
-        binding?.cancel()
         delivery?.stop()
         delivery = nil
         editor.send = nil
         resignedKey()
         editor.removeFromSuperview()
-        if let window, let index = window.titlebarAccessoryViewControllers.firstIndex(of: accessory) {
-            window.removeTitlebarAccessoryViewController(at: index)
-        }
         NotificationCenter.default.removeObserver(self)
     }
 
     private func bindTarget(_ target: MirrorInputTarget?) {
-        guard !Task.isCancelled else { return }
-        binding = nil
         if let target {
             delivery = MirrorTextDelivery(target: target, feedback: feedback)
             inputStatus = nil
-            updatePicker()
             focusEditorIfReady()
         } else {
             inputStatus = "Mac Input Unavailable"
             applyMode(.android, remember: false)
         }
-    }
-
-    private func updatePicker() {
-        guard session == .standalone else { return }
-        picker.autoenablesItems = false
-        picker.item(at: Mode.mac.rawValue)?.isEnabled = supportsMacInput
-        picker.item(at: Mode.android.rawValue)?.isEnabled = true
-        let statusIndex = Mode.allCases.count
-        if picker.numberOfItems > statusIndex { picker.removeItem(at: statusIndex) }
-        if let inputStatus {
-            picker.addItem(withTitle: inputStatus)
-            picker.item(at: statusIndex)?.isEnabled = false
-        }
-        let displayStatus = inputStatus != nil && (mode == .mac || binding == nil)
-        picker.selectItem(at: displayStatus ? statusIndex : mode.rawValue)
-        picker.toolTip = [inputStatus, Self.modeHelp, Self.controlsHelp].compactMap { $0 }.joined(separator: "\n")
-        picker.setAccessibilityHelp(picker.toolTip)
-        picker.sizeToFit()
-    }
-
-    @objc private func selectModeFromPicker() {
-        guard let selection = Mode(rawValue: picker.indexOfSelectedItem) else { return }
-        selectMode(selection)
     }
 
     func selectMode(_ selection: Mode) {
@@ -208,7 +113,6 @@ final class ViewerKeyboardInput: NSObject {
 
     private func applyMode(_ selection: Mode, remember: Bool) {
         mode = selection
-        updatePicker()
         if remember { preferences.set(mode.rawValue, forKey: session.preference) }
         modeChanged?(mode)
         if mode == .android {
@@ -378,11 +282,6 @@ final class ViewerKeyboardInput: NSObject {
             return leftOption ? .sdlShortcut : .sdl
         }
         if modifiers == .command, key == "q" {
-            if session == .standalone {
-                capturedKeys[event.keyCode] = .consumed
-                window.performClose(nil)
-                return .consumed
-            }
             capturedKeys[event.keyCode] = .consumed
             return .appKit
         }

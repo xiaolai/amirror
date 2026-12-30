@@ -1,0 +1,474 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "action_connect_device": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接设备"
+          }
+        }
+      }
+    },
+    "action_disconnect": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断开连接"
+          }
+        }
+      }
+    },
+    "action_keep_on_top": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep on Top"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶窗口"
+          }
+        }
+      }
+    },
+    "action_open_apps": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Apps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开应用"
+          }
+        }
+      }
+    },
+    "action_phone_screen_off": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone Screen Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "熄灭手机屏幕"
+          }
+        }
+      }
+    },
+    "action_reconnect": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连接"
+          }
+        }
+      }
+    },
+    "action_rotate": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rotate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旋转"
+          }
+        }
+      }
+    },
+    "action_screenshot": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take Screenshot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截屏"
+          }
+        }
+      }
+    },
+    "action_send_text": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送文本"
+          }
+        }
+      }
+    },
+    "action_transfer_files": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输文件"
+          }
+        }
+      }
+    },
+    "app_name": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "amirror"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "amirror"
+          }
+        }
+      }
+    },
+    "clipboard_privacy_note": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码管理器隐藏剪贴内容、临时剪贴项、Android 敏感内容以及锁屏期间的变更不会被同步。"
+          }
+        }
+      }
+    },
+    "nav_devices": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Devices"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备"
+          }
+        }
+      }
+    },
+    "nav_help": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Help"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮助"
+          }
+        }
+      }
+    },
+    "nav_settings": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置"
+          }
+        }
+      }
+    },
+    "settings_audio": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forward device audio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转发设备音频"
+          }
+        }
+      }
+    },
+    "settings_auto_reconnect": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect automatically after connection loss"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接断开后自动重连"
+          }
+        }
+      }
+    },
+    "settings_clipboard_mode": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default sync mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认同步模式"
+          }
+        }
+      }
+    },
+    "settings_fps": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frame rate limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帧率上限"
+          }
+        }
+      }
+    },
+    "settings_video_quality": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video quality"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频画质"
+          }
+        }
+      }
+    },
+    "status_connecting": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接..."
+          }
+        }
+      }
+    },
+    "status_phone_locked": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone locked — unlock to resume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机已锁定，解锁后恢复"
+          }
+        }
+      }
+    },
+    "status_reconnecting": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新连接..."
+          }
+        }
+      }
+    },
+    "status_view_only": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅查看"
+          }
+        }
+      }
+    },
+    "wayland_clipboard_notice": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wayland only allows clipboard sync while amirror is focused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wayland 仅允许在 amirror 窗口获得焦点时同步剪贴板。"
+          }
+        }
+      }
+    },
+    "wayland_shortcuts_notice": {
+      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global shortcuts require desktop portal support on Wayland."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wayland 全局快捷键需要桌面 Portal 支持。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

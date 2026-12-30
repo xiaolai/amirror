@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "strict": false,
+  "capabilities": [
+    {
+      "id": "core.session.defaults",
+      "surface": "hub",
+      "description": "Canonical mirror profile defaults and control-plane ABI surface",
+      "required": true,
+      "implemented": true,
+      "evidence_level": "native",
+      "require_abi": false,
+      "scopes": [
+        {
+          "platform": "macos",
+          "variant": "appkit-swiftui",
+          "supported": true,
+          "targets": ["macos_native"]
+        },
+        {
+          "platform": "windows",
+          "variant": "winui3",
+          "supported": true,
+          "targets": ["windows_native"]
+        },
+        {
+          "platform": "linux",
+          "variant": "gnome",
+          "supported": true,
+          "targets": ["linux_gnome"]
+        },
+        {
+          "platform": "linux",
+          "variant": "kde",
+          "supported": true,
+          "targets": ["linux_kde"]
+        },
+        {
+          "platform": "android",
+          "variant": "helpers",
+          "supported": true,
+          "targets": ["android_helpers"]
+        }
+      ]
+    },
+    {
+      "id": "clipboard.background_sync",
+      "surface": "mirror",
+      "description": "Background clipboard synchronization while mirror window is unfocused",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "require_abi": false,
+      "scopes": [
+        {
+          "platform": "macos",
+          "variant": "appkit-swiftui",
+          "supported": true,
+          "targets": ["macos_native"]
+        },
+        {
+          "platform": "windows",
+          "variant": "winui3",
+          "supported": true,
+          "targets": ["windows_native"]
+        },
+        {
+          "platform": "linux",
+          "variant": "gnome",
+          "supported": false,
+          "reason": "Wayland forbids unfocused background clipboard reads; syncs on focus or manual send only."
+        },
+        {
+          "platform": "linux",
+          "variant": "kde",
+          "supported": false,
+          "reason": "Wayland forbids unfocused background clipboard reads; syncs on focus or manual send only."
+        }
+      ]
+    },
+    {
+      "id": "input.global_shortcut",
+      "surface": "mirror",
+      "description": "System-wide Send Text hotkey outside focused mirror window",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "require_abi": false,
+      "scopes": [
+        {
+          "platform": "macos",
+          "variant": "appkit-swiftui",
+          "supported": true,
+          "targets": ["macos_native"]
+        },
+        {
+          "platform": "windows",
+          "variant": "winui3",
+          "supported": true,
+          "targets": ["windows_native"]
+        },
+        {
+          "platform": "linux",
+          "variant": "gnome",
+          "supported": false,
+          "reason": "Wayland restricts global hotkeys unless XDG GlobalShortcuts portal is available."
+        },
+        {
+          "platform": "linux",
+          "variant": "kde",
+          "supported": false,
+          "reason": "Wayland restricts global hotkeys unless XDG GlobalShortcuts portal is available."
+        }
+      ]
+    }
+  ]
+}

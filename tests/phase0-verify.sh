@@ -6,6 +6,8 @@ trap 'rm -rf "$stage"' EXIT
 
 echo "==> 1. macOS Phase 0 Policy Smoke (headless)"
 xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/App/AdaptiveGlass.swift \
+  macos/Host/App/AppleDesignTokens.swift \
   macos/Host/App/Metrics.swift \
   macos/Host/App/TerminationPolicy.swift \
   macos/Host/Cast/CastListener.swift \
@@ -20,6 +22,8 @@ xcrun swiftc -swift-version 6 -parse-as-library \
 
 echo "==> 2. macOS SessionSmoke (headless)"
 xcrun swiftc -swift-version 6 -parse-as-library \
+  macos/Host/App/AdaptiveGlass.swift \
+  macos/Host/App/AppleDesignTokens.swift \
   macos/Host/App/Metrics.swift \
   macos/Host/Cast/CastAddress.swift \
   macos/Host/Cast/CastIdentity.swift \

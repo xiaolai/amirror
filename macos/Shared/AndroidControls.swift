@@ -37,14 +37,6 @@ struct AndroidControls: Sendable {
         self.display = display
     }
 
-    init?(environment env: [String: String] = ProcessInfo.processInfo.environment) {
-        guard let adb = env["ADB"], adb.hasPrefix("/"), let serial = env["ADB_MIRROR_SERIAL"], !serial.isEmpty,
-              let portText = env["ADB_SERVER_SOCKET"].flatMap({ Self.match($0, #"^tcp:127\.0\.0\.1:(\d+)$"#) }),
-              let port = Int(portText), (1...65535).contains(port),
-              let display = Int(env["ADB_MIRROR_DISPLAY_ID"] ?? "0"), display >= 0 else { return nil }
-        self.init(adbPath: adb, serial: serial, serverPort: port, display: display)
-    }
-
     struct Failure: LocalizedError {
         let reason: String
         var errorDescription: String? { reason }
