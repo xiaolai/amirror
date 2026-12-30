@@ -6,8 +6,8 @@
     <Border
         Style="{StaticResource SectionCardStyle}"
         Background="{ThemeResource LayerFillColorAltBrush}"
-        MinHeight="170"
-        Padding="12">
+        MinHeight="{StaticResource DSStageMinHeight}"
+        Padding="{StaticResource DSPaddingMd}">
         <Grid>
             <!-- Real SwapChainPanel reserved for D3D11VA NV12 presentation -->
             <SwapChainPanel
@@ -20,11 +20,11 @@
                 x:Name="EmptyOverlay"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                Spacing="6"
-                MaxWidth="460">
+                Spacing="{StaticResource DSSpaceSmTight}"
+                MaxWidth="{StaticResource DSStageEmptyMaxWidth}">
                 <FontIcon
                     Glyph="&#xE8EA;"
-                    FontSize="30"
+                    FontSize="{StaticResource DSFontSizeIconXl}"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     HorizontalAlignment="Center" />
                 <TextBlock
@@ -41,7 +41,7 @@
                     HorizontalAlignment="Center"
                     TextAlignment="Center"
                     TextWrapping="Wrap" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource DSSpaceSm}" Margin="{StaticResource DSMarginTopSm}">
                     <Border Style="{StaticResource BadgePillStyle}">
                         <TextBlock Text="Awaiting Stream (H.264 / HEVC)" Style="{StaticResource CaptionTextBlockStyle}" />
                     </Border>

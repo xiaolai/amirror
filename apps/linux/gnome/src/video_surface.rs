@@ -1,6 +1,7 @@
 //! Zero-copy video stage placeholder probing GTK 4.14+ `GdkDmabufTextureBuilder`
 //! and rendering a crisp native frame viewport ready for VA-API NV12/DMABuf frames.
 
+use crate::ds_tokens;
 use crate::model::DeviceRow;
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -23,37 +24,37 @@ pub fn build_video_stage(
 ) -> gtk::Box {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
+        .spacing(ds_tokens::SPACE_MD)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .hexpand(true)
         .vexpand(true)
-        .margin_top(20)
-        .margin_bottom(20)
-        .margin_start(20)
-        .margin_end(20)
+        .margin_top(ds_tokens::SPACE_XL)
+        .margin_bottom(ds_tokens::SPACE_XL)
+        .margin_start(ds_tokens::SPACE_XL)
+        .margin_end(ds_tokens::SPACE_XL)
         .build();
 
     let viewport = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
+        .spacing(ds_tokens::SPACE_10)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
-        .width_request(300)
-        .height_request(420)
+        .width_request(ds_tokens::VIEWPORT_WIDTH)
+        .height_request(ds_tokens::VIEWPORT_HEIGHT)
         .build();
     viewport.add_css_class("amirror-device-viewport");
 
     let inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
+        .spacing(ds_tokens::SPACE_10)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .vexpand(true)
-        .margin_top(28)
-        .margin_bottom(28)
-        .margin_start(20)
-        .margin_end(20)
+        .margin_top(ds_tokens::SPACE_STAGE_Y)
+        .margin_bottom(ds_tokens::SPACE_STAGE_Y)
+        .margin_start(ds_tokens::SPACE_XL)
+        .margin_end(ds_tokens::SPACE_XL)
         .build();
 
     let icon_name = if device.map(|d| d.online).unwrap_or(false) {

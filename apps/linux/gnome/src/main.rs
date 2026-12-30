@@ -1,6 +1,7 @@
 //! Entry point for `amirror-gtk` (GNOME GTK 4 / Libadwaita 1.5+ shell).
 
 mod core_ffi;
+mod ds_tokens;
 mod model;
 mod portal;
 mod settings_dialog;

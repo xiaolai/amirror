@@ -2,6 +2,7 @@
 //! + `AdwBreakpoint` + `AdwHeaderBar` + `AdwToastOverlay` + `AdwStatusPage`).
 
 use crate::core_ffi::{pipewire_audio_available, pipewire_audio_running, CoreKernel};
+use crate::ds_tokens;
 use crate::model::{demo_devices, parse_adb_devices, AppPreferences, DeviceRow, LaunchOptions};
 use crate::portal::{detect_display_server, DisplayServer, WAYLAND_CLIPBOARD_NOTICE};
 use crate::settings_dialog::present_preferences_dialog;
@@ -89,8 +90,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .title("amirror")
         .default_width(opts.width)
         .default_height(opts.height)
-        .width_request(360)
-        .height_request(420)
+        .width_request(ds_tokens::WINDOW_MIN_WIDTH)
+        .height_request(ds_tokens::WINDOW_MIN_HEIGHT)
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -132,11 +133,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     // Sidebar footer showing honest Wayland notice.
     let wayland_note_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_top(10)
-        .margin_bottom(12)
+        .spacing(ds_tokens::SPACE_SM)
+        .margin_start(ds_tokens::SPACE_MD)
+        .margin_end(ds_tokens::SPACE_MD)
+        .margin_top(ds_tokens::SPACE_10)
+        .margin_bottom(ds_tokens::SPACE_MD)
         .build();
     let lock_icon = gtk::Image::builder()
         .icon_name("channel-secure-symbolic")
@@ -171,6 +172,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .tooltip_text("Toggle device sidebar")
         .active(true)
         .build();
+    sidebar_toggle.update_property(&[gtk::accessible::Property::Label("Toggle device sidebar")]);
     sidebar_toggle.bind_property("active", &split_view, "show-sidebar")
         .bidirectional()
         .sync_create()
@@ -184,15 +186,18 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .icon_name("view-refresh-symbolic")
         .tooltip_text("Refresh Android devices (Ctrl+R)")
         .build();
+    refresh_btn.update_property(&[gtk::accessible::Property::Label("Refresh Android devices")]);
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
         .tooltip_text("PHASE-2: Staged ADB file transfer queue not yet wired on Linux")
         .sensitive(false)
         .build();
+    send_file_btn.update_property(&[gtk::accessible::Property::Label("Send file (unavailable)")]);
     let prefs_btn = gtk::Button::builder()
         .icon_name("preferences-system-symbolic")
         .tooltip_text("Preferences (Ctrl+,)")
         .build();
+    prefs_btn.update_property(&[gtk::accessible::Property::Label("Preferences")]);
 
     let menu = gtk::gio::Menu::new();
     menu.append(Some("Send Text (Focused Window)"), Some("win.send-text"));
@@ -203,6 +208,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .tooltip_text("Primary menu")
         .menu_model(&menu)
         .build();
+    menu_btn.update_property(&[gtk::accessible::Property::Label("Primary menu")]);
 
     content_header.pack_end(&menu_btn);
     content_header.pack_end(&prefs_btn);
@@ -246,11 +252,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
 
                 let body = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
-                    .spacing(12)
-                    .margin_start(20)
-                    .margin_end(20)
-                    .margin_top(16)
-                    .margin_bottom(16)
+                    .spacing(ds_tokens::SPACE_MD)
+                    .margin_start(ds_tokens::SPACE_XL)
+                    .margin_end(ds_tokens::SPACE_XL)
+                    .margin_top(ds_tokens::SPACE_LG)
+                    .margin_bottom(ds_tokens::SPACE_LG)
                     .hexpand(true)
                     .vexpand(true)
                     .build();
@@ -258,7 +264,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 // Top status strip
                 let chips = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
-                    .spacing(8)
+                    .spacing(ds_tokens::SPACE_SM)
                     .halign(gtk::Align::Center)
                     .build();
                 chips.append(&make_chip(if device.online { "Connected" } else { "Offline" }));
@@ -280,7 +286,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 // Primary action bar (honestly fail-closed while PHASE-2 live session wiring is pending)
                 let actions = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
-                    .spacing(10)
+                    .spacing(ds_tokens::SPACE_10)
                     .halign(gtk::Align::Center)
                     .build();
 
@@ -377,11 +383,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 let row = gtk::ListBoxRow::new();
                 let hbox = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
-                    .spacing(10)
-                    .margin_start(10)
-                    .margin_end(10)
-                    .margin_top(8)
-                    .margin_bottom(8)
+                    .spacing(ds_tokens::SPACE_10)
+                    .margin_start(ds_tokens::SPACE_10)
+                    .margin_end(ds_tokens::SPACE_10)
+                    .margin_top(ds_tokens::SPACE_SM)
+                    .margin_bottom(ds_tokens::SPACE_SM)
                     .build();
                 let dot = gtk::Image::builder()
                     .icon_name(if dev.online {
@@ -399,7 +405,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
 
                 let vbox = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
-                    .spacing(2)
+                    .spacing(ds_tokens::SPACE_2XS)
                     .build();
                 let title = gtk::Label::builder()
                     .label(&dev.display_name)

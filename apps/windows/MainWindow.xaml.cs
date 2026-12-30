@@ -4,6 +4,7 @@ using Amirror.Windows.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace Amirror.Windows;
 
@@ -45,10 +46,12 @@ public sealed partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(themeOverride)) return;
 
         var normalized = themeOverride.Trim().ToLowerInvariant();
+        var isHighContrast = false;
         if (normalized is "highcontrast" or "hc")
         {
             var a11y = new global::Windows.UI.ViewManagement.AccessibilitySettings();
-            if (!a11y.HighContrast)
+            isHighContrast = a11y.HighContrast;
+            if (!isHighContrast)
             {
                 if (!string.IsNullOrWhiteSpace(screenshotOutputPath))
                 {
@@ -63,25 +66,41 @@ public sealed partial class MainWindow : Window
         var isDark = normalized is "dark" or "highcontrast" or "hc";
         RootGrid.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
 
+        var themeKey = isHighContrast ? "HighContrast" : (isDark ? "Dark" : "Light");
         var tb = AppWindow.TitleBar;
-        if (isDark)
+        tb.ButtonForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonForegroundBrush");
+        tb.ButtonInactiveForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveForegroundBrush");
+        tb.ButtonHoverForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverForegroundBrush");
+        tb.ButtonHoverBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverBackgroundBrush");
+        tb.ButtonBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonBackgroundBrush");
+        tb.ButtonInactiveBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveBackgroundBrush");
+    }
+
+    private static global::Windows.UI.Color? ResolveThemeBrushColor(string themeKey, string resourceKey)
+    {
+        return FindThemeBrushColor(Application.Current.Resources, themeKey, resourceKey);
+    }
+
+    private static global::Windows.UI.Color? FindThemeBrushColor(ResourceDictionary dict, string themeKey, string resourceKey)
+    {
+        if (dict.ThemeDictionaries.TryGetValue(themeKey, out var themeObj) &&
+            themeObj is ResourceDictionary themeDict &&
+            themeDict.TryGetValue(resourceKey, out var value) &&
+            value is SolidColorBrush brush)
         {
-            tb.ButtonForegroundColor = global::Windows.UI.Color.FromArgb(255, 245, 245, 245);
-            tb.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(255, 165, 165, 165);
-            tb.ButtonHoverForegroundColor = global::Windows.UI.Color.FromArgb(255, 255, 255, 255);
-            tb.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(32, 255, 255, 255);
-            tb.ButtonBackgroundColor = global::Windows.UI.Color.FromArgb(0, 0, 0, 0);
-            tb.ButtonInactiveBackgroundColor = global::Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            return brush.Color;
         }
-        else
+
+        foreach (var merged in dict.MergedDictionaries)
         {
-            tb.ButtonForegroundColor = global::Windows.UI.Color.FromArgb(255, 28, 28, 30);
-            tb.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(255, 120, 120, 120);
-            tb.ButtonHoverForegroundColor = global::Windows.UI.Color.FromArgb(255, 0, 0, 0);
-            tb.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(24, 0, 0, 0);
-            tb.ButtonBackgroundColor = global::Windows.UI.Color.FromArgb(0, 0, 0, 0);
-            tb.ButtonInactiveBackgroundColor = global::Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            var found = FindThemeBrushColor(merged, themeKey, resourceKey);
+            if (found is not null)
+            {
+                return found;
+            }
         }
+
+        return null;
     }
 
     private void NavigateTo(NavSection section, bool recordHistory = true)

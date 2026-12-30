@@ -5,7 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Amirror.Windows.Controls"
     xmlns:core="using:Amirror.Windows.Core">
-    <Grid Padding="24,16" RowSpacing="12">
+    <Grid Padding="{StaticResource DSPagePaddingCompact}" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -14,20 +14,20 @@
         </Grid.RowDefinitions>
 
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-            <StackPanel Spacing="2">
+            <StackPanel Spacing="{StaticResource DSSpace2Xs}">
                 <TextBlock Text="Devices" Style="{StaticResource TitleTextBlockStyle}" />
                 <TextBlock
                     Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                     Style="{StaticResource BodyTextBlockStyle}"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
                     Click="OnRefreshClick"
                     AutomationProperties.AutomationId="RefreshDevicesButton"
                     AutomationProperties.Name="Refresh Devices">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                        <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
                         <TextBlock Text="Refresh" />
                     </StackPanel>
                 </Button>
@@ -36,8 +36,8 @@
                     Style="{StaticResource AccentButtonStyle}"
                     AutomationProperties.AutomationId="PairHelperButton"
                     AutomationProperties.Name="Pair Helper via Wi-Fi Cast">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE701;" FontSize="14" />
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                        <FontIcon Glyph="&#xE701;" FontSize="{StaticResource DSFontSizeIconSm}" />
                         <TextBlock Text="Pair Helper" />
                     </StackPanel>
                 </Button>
@@ -55,7 +55,7 @@
         <Border Grid.Row="2" Style="{StaticResource SectionCardStyle}" Padding="0">
             <Grid RowDefinitions="Auto,*">
                 <Grid
-                    Padding="28,10,16,10"
+                    Padding="{StaticResource DSDevicesHeaderPadding}"
                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
@@ -70,7 +70,7 @@
                 <ListView
                     x:Name="DevicesListView"
                     Grid.Row="1"
-                    MaxHeight="196"
+                    MaxHeight="{StaticResource DSDeviceListMaxHeight}"
                     ItemsSource="{x:Bind ViewModel.Devices, Mode=OneWay}"
                     SelectedItem="{x:Bind ViewModel.SelectedDevice, Mode=TwoWay}"
                     SelectionMode="Single"
@@ -78,9 +78,9 @@
                     AutomationProperties.Name="Discovered Android devices">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="core:AndroidDeviceRow">
-                            <Grid Padding="12,8,0,8" ColumnDefinitions="2*,1.4*,0.9*,0.9*,0.9*">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE8EA;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            <Grid Padding="{StaticResource DSDevicesRowPadding}" ColumnDefinitions="2*,1.4*,0.9*,0.9*,0.9*">
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8EA;" FontSize="{StaticResource DSFontSizeIconMd}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <TextBlock Text="{x:Bind DisplayName, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <TextBlock Grid.Column="1" Text="{x:Bind Serial, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

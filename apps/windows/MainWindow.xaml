@@ -35,7 +35,7 @@
             <TitleBar.Content>
                 <AutoSuggestBox
                     x:Name="SearchBox"
-                    Width="280"
+                    Width="{StaticResource DSInputWidthWide}"
                     PlaceholderText="Filter devices"
                     QueryIcon="Find"
                     Text="{x:Bind ViewModel.SearchQuery, Mode=TwoWay}"
@@ -136,28 +136,28 @@
                 <Border
                     x:Name="InspectorPanel"
                     Grid.Column="1"
-                    Width="272"
+                    Width="{StaticResource DSInspectorWidth}"
                     Visibility="Visible"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1,0,0,0">
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel Padding="16" Spacing="12">
+                        <StackPanel Padding="{StaticResource DSPaddingLg}" Spacing="{StaticResource DSSpaceMd}">
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="Inspector" Style="{StaticResource SubtitleTextBlockStyle}" />
                                 <Button
                                     Grid.Column="1"
                                     Click="OnInspectorToggleClick"
-                                    Padding="6"
+                                    Padding="{StaticResource DSPaddingXs}"
                                     AutomationProperties.AutomationId="CloseInspectorButton"
                                     AutomationProperties.Name="Close Inspector"
                                     ToolTipService.ToolTip="Close Inspector">
-                                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                                    <FontIcon Glyph="&#xE711;" FontSize="{StaticResource DSFontSizeCaptionIcon}" />
                                 </Button>
                             </Grid>
 
-                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
-                                <StackPanel Spacing="6">
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
+                                <StackPanel Spacing="{StaticResource DSSpaceSmTight}">
                                     <TextBlock Text="Runtime" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock Text="{x:Bind ViewModel.CoreStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
                                     <TextBlock Text="{x:Bind ViewModel.AudioStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
@@ -165,8 +165,8 @@
                                 </StackPanel>
                             </Border>
 
-                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
-                                <StackPanel Spacing="6">
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
+                                <StackPanel Spacing="{StaticResource DSSpaceSmTight}">
                                     <TextBlock Text="Defaults (Spina)" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="Quality" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -194,8 +194,8 @@
                                 Title="Privacy Guard"
                                 Message="ClipboardAgent absent: stock scrcpy auto-sync stays paused." />
 
-                            <Border Style="{StaticResource SectionCardStyle}" Padding="12">
-                                <StackPanel Spacing="4">
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
+                                <StackPanel Spacing="{StaticResource DSSpaceXs}">
                                     <TextBlock Text="Updates" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock Text="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>

@@ -5,13 +5,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Padding="24,20" Spacing="12" MaxWidth="900" HorizontalAlignment="Left">
-            <StackPanel Spacing="2" Margin="0,0,0,6">
+        <StackPanel Padding="{StaticResource DSPagePadding}" Spacing="{StaticResource DSSpaceMd}" MaxWidth="{StaticResource DSSettingsMaxWidth}" HorizontalAlignment="Left">
+            <StackPanel Spacing="{StaticResource DSSpace2Xs}" Margin="{StaticResource DSMarginBottomSm}">
                 <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
                 <TextBlock Text="Defaults seeded from Spina contract schema_v1.json." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
-            <TextBlock Text="Mirroring" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <TextBlock Text="Mirroring" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopSm}" />
 
             <controls:SettingsCard Header="Video quality" Description="Negotiates H.264/HEVC bitrate and max dimension (AV1 is PHASE-2).">
                 <controls:SettingsCard.HeaderIcon>
@@ -19,7 +19,7 @@
                 </controls:SettingsCard.HeaderIcon>
                 <ComboBox
                     x:Name="VideoQualityCombo"
-                    Width="170"
+                    Width="{StaticResource DSControlWidthCompact}"
                     SelectedValuePath="Tag"
                     SelectedValue="{x:Bind ViewModel.VideoQuality, Mode=TwoWay}"
                     AutomationProperties.AutomationId="VideoQualityCombo"
@@ -36,7 +36,7 @@
                 </controls:SettingsCard.HeaderIcon>
                 <ComboBox
                     x:Name="FpsCombo"
-                    Width="170"
+                    Width="{StaticResource DSControlWidthCompact}"
                     SelectedValue="{x:Bind SelectedFpsTag, Mode=TwoWay}"
                     SelectedValuePath="Tag"
                     AutomationProperties.AutomationId="FpsCombo"
@@ -96,7 +96,7 @@
                     AutomationProperties.Name="Direct HID key mode" />
             </controls:SettingsCard>
 
-            <TextBlock Text="Clipboard Privacy" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+            <TextBlock Text="Clipboard Privacy" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
             <InfoBar
                 IsOpen="{x:Bind ViewModel.ShowClipboardAgentWarning, Mode=OneWay}"
@@ -110,7 +110,7 @@
                     <FontIcon Glyph="&#xE77F;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ComboBox
-                    Width="170"
+                    Width="{StaticResource DSControlWidthCompact}"
                     SelectedValuePath="Tag"
                     SelectedValue="{x:Bind ViewModel.ClipboardSyncMode, Mode=TwoWay}"
                     AutomationProperties.AutomationId="ClipboardModeCombo"
@@ -121,7 +121,7 @@
                 </ComboBox>
             </controls:SettingsCard>
 
-            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
             <controls:SettingsCard Header="Show alerts while mirror is closed" Description="PHASE-2: BridgeProvider v2 polling is not wired on Windows yet.">
                 <controls:SettingsCard.HeaderIcon>
@@ -154,7 +154,7 @@
                     <FontIcon Glyph="&#xE71C;" />
                 </controls:SettingsCard.HeaderIcon>
                 <TextBox
-                    Width="280"
+                    Width="{StaticResource DSInputWidthWide}"
                     PlaceholderText="e.g. com.slack, org.mozilla.firefox"
                     Text="{x:Bind ViewModel.NotificationAllowedApps, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                     IsEnabled="False"
@@ -162,7 +162,7 @@
                     AutomationProperties.Name="Allowed Android packages (PHASE-2)" />
             </controls:SettingsCard>
 
-            <TextBlock Text="Updates &amp; General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+            <TextBlock Text="Updates &amp; General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
             <controls:SettingsCard Header="WinGet / App Installer" Description="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}">
                 <controls:SettingsCard.HeaderIcon>

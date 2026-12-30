@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="DSTitleBarButtonForegroundBrush" Color="#FF1C1C1E" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveForegroundBrush" Color="#FF787878" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverForegroundBrush" Color="#FF000000" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverBackgroundBrush" Color="#18000000" />
+            <SolidColorBrush x:Key="DSTitleBarButtonBackgroundBrush" Color="#00000000" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveBackgroundBrush" Color="#00000000" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="DSTitleBarButtonForegroundBrush" Color="#FFF5F5F5" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveForegroundBrush" Color="#FFA5A5A5" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverForegroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverBackgroundBrush" Color="#20FFFFFF" />
+            <SolidColorBrush x:Key="DSTitleBarButtonBackgroundBrush" Color="#00000000" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveBackgroundBrush" Color="#00000000" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="DSTitleBarButtonForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveForegroundBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="DSTitleBarButtonHoverBackgroundBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="DSTitleBarButtonBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="DSTitleBarButtonInactiveBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <!-- Spacing scale -->
+    <x:Double x:Key="DSSpace2Xs">2</x:Double>
+    <x:Double x:Key="DSSpaceXs">4</x:Double>
+    <x:Double x:Key="DSSpaceSmTight">6</x:Double>
+    <x:Double x:Key="DSSpaceSm">8</x:Double>
+    <x:Double x:Key="DSSpaceMd">12</x:Double>
+
+    <!-- Padding and margin tokens -->
+    <Thickness x:Key="DSPaddingXs">6</Thickness>
+    <Thickness x:Key="DSPaddingMd">12</Thickness>
+    <Thickness x:Key="DSPaddingLg">16</Thickness>
+    <Thickness x:Key="DSPagePadding">24,20,24,20</Thickness>
+    <Thickness x:Key="DSPagePaddingCompact">24,16,24,16</Thickness>
+    <Thickness x:Key="DSTableHeaderPadding">16,10,16,10</Thickness>
+    <Thickness x:Key="DSTableRowPadding">4,10,4,10</Thickness>
+    <Thickness x:Key="DSTableRowPaddingCompact">4,8,4,8</Thickness>
+    <Thickness x:Key="DSDevicesHeaderPadding">28,10,16,10</Thickness>
+    <Thickness x:Key="DSDevicesRowPadding">12,8,0,8</Thickness>
+    <Thickness x:Key="DSMarginTopSm">0,8,0,0</Thickness>
+    <Thickness x:Key="DSMarginTopMd">0,12,0,0</Thickness>
+    <Thickness x:Key="DSMarginBottomSm">0,0,0,6</Thickness>
+
+    <!-- Icon and glyph font sizes -->
+    <x:Double x:Key="DSFontSizeCaptionIcon">12</x:Double>
+    <x:Double x:Key="DSFontSizeIconSm">14</x:Double>
+    <x:Double x:Key="DSFontSizeIconMd">16</x:Double>
+    <x:Double x:Key="DSFontSizeIconLg">26</x:Double>
+    <x:Double x:Key="DSFontSizeIconXl">30</x:Double>
+
+    <!-- Component dimensions -->
+    <x:Double x:Key="DSControlWidthCompact">170</x:Double>
+    <x:Double x:Key="DSStageMinHeight">170</x:Double>
+    <x:Double x:Key="DSDeviceListMaxHeight">196</x:Double>
+    <x:Double x:Key="DSInspectorWidth">272</x:Double>
+    <x:Double x:Key="DSInputWidthWide">280</x:Double>
+    <x:Double x:Key="DSDialogMinWidth">420</x:Double>
+    <x:Double x:Key="DSStageEmptyMaxWidth">460</x:Double>
+    <x:Double x:Key="DSSettingsMaxWidth">900</x:Double>
+
+    <!-- Grid row heights -->
+    <GridLength x:Key="DSTransferQueueHeight">180</GridLength>
+    <GridLength x:Key="DSShortcutsSectionHeight">240</GridLength>
+</ResourceDictionary>

@@ -46,6 +46,7 @@
     <Page Include="Views\HelpPage.xaml" />
     <Page Include="Views\CastPairingDialog.xaml" />
     <Page Include="Generated\SpinaTokens.generated.xaml" Link="Generated\SpinaTokens.generated.xaml" />
+    <Page Include="Tokens.xaml" />
   </ItemGroup>
 
   <ItemGroup>
