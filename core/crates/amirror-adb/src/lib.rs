@@ -99,7 +99,7 @@ async fn write_pipe_no_sigpipe(pipe: &mut ChildStdin, data: &[u8]) -> io::Result
             }
         }
 
-        let dup_fd = unsafe { libc::dup(pipe.as_raw_fd()) };
+        let dup_fd = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
         if dup_fd < 0 {
             return Err(io::Error::last_os_error());
         }
