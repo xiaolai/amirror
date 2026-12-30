@@ -109,3 +109,121 @@ fn clear_discards_buffered_samples() {
     ring.clear();
     assert_eq!(ring.available_samples(), 0);
 }
+
+#[test]
+fn concurrent_clear_never_resurrects_discarded_audio() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let ring = Arc::new(SpscAudioRing::<128>::new(1).expect("valid ring"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let r_prod = Arc::clone(&ring);
+    let s_prod = Arc::clone(&stop);
+
+    std::thread::scope(|scope| {
+        let producer = scope.spawn(move || {
+            let chunk = [0.5_f32; 16];
+            for iter in 0..4_000 {
+                let _ = r_prod.write_interleaved(&chunk);
+                if iter % 3 == 0 {
+                    r_prod.clear();
+                }
+            }
+            // Final quiesced clear leaves zero buffered samples.
+            r_prod.clear();
+            s_prod.store(true, Ordering::Release);
+        });
+
+        let r_cons = Arc::clone(&ring);
+        let s_cons = Arc::clone(&stop);
+        let consumer = scope.spawn(move || {
+            let mut out = [0.0_f32; 8];
+            while !s_cons.load(Ordering::Acquire) {
+                let live = r_cons.read_interleaved(&mut out);
+                assert!(live <= out.len());
+                assert!(live % 2 == 0);
+                // Discarded chunks must be zero-filled.
+                for s in &out[live..] {
+                    assert_eq!(*s, 0.0);
+                }
+            }
+        });
+
+        producer.join().expect("producer finished");
+        consumer.join().expect("consumer finished");
+    });
+
+    assert_eq!(ring.available_samples(), 0);
+    let mut after = [1.0_f32; 8];
+    assert_eq!(ring.read_interleaved(&mut after), 0);
+    assert_eq!(after, [0.0; 8]);
+}
+
+#[test]
+fn mute_ramp_progresses_during_underruns() {
+    let ring = SpscAudioRing::<8>::new(4).expect("valid ring");
+    ring.set_muted(true);
+
+    // Render 4 silent frames while ring is completely empty.
+    let mut silence = [1.0_f32; 8];
+    assert_eq!(ring.read_interleaved(&mut silence), 0);
+    assert_eq!(silence, [0.0; 8]);
+    assert_eq!(ring.underrun_count(), 1);
+
+    // When live PCM resumes, mute has already reached 0.0 so zero audio leaks.
+    assert_eq!(ring.write_interleaved(&[1.0, -1.0, 1.0, -1.0]), 4);
+    let mut resumed = [1.0_f32; 4];
+    assert_eq!(ring.read_interleaved(&mut resumed), 4);
+    assert_eq!(resumed, [0.0; 4]);
+    assert_eq!(ring.take_peak(), 0.0);
+}
+
+#[test]
+fn linear_ramp_is_invariant_to_callback_boundaries() {
+    let expected = [1.5_f32, 1.5, 1.0, 1.0, 0.5, 0.5, 0.0, 0.0];
+
+    let prepare = || {
+        let ring = SpscAudioRing::<16>::new(4).expect("valid ring");
+        // Bring gain up to 2.0 first.
+        ring.set_gain(2.0);
+        assert_eq!(ring.write_interleaved(&[1.0; 8]), 8);
+        let mut warmup = [0.0_f32; 8];
+        assert_eq!(ring.read_interleaved(&mut warmup), 8);
+        // Now queue 4 frames of 1.0 and mute.
+        assert_eq!(ring.write_interleaved(&[1.0; 8]), 8);
+        ring.set_muted(true);
+        ring
+    };
+
+    // 1 x 4 frames
+    let r1 = prepare();
+    let mut one_shot = [0.0_f32; 8];
+    assert_eq!(r1.read_interleaved(&mut one_shot), 8);
+
+    // 2 x 2 frames
+    let r2 = prepare();
+    let mut two_chunks = [0.0_f32; 8];
+    assert_eq!(r2.read_interleaved(&mut two_chunks[..4]), 4);
+    assert_eq!(r2.read_interleaved(&mut two_chunks[4..]), 4);
+
+    // 4 x 1 frame
+    let r4 = prepare();
+    let mut four_chunks = [0.0_f32; 8];
+    for frame in 0..4 {
+        let start = frame * 2;
+        assert_eq!(r4.read_interleaved(&mut four_chunks[start..start + 2]), 2);
+    }
+
+    for (label, actual) in [
+        ("1x4", one_shot),
+        ("2x2", two_chunks),
+        ("4x1", four_chunks),
+    ] {
+        for (idx, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (a - e).abs() < 1e-6,
+                "{label}[{idx}]: expected {e}, got {a}"
+            );
+        }
+    }
+}

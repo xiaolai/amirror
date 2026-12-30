@@ -47,6 +47,9 @@ pub struct SpscAudioRing<const SAMPLES: usize> {
     target_gain_bits: AtomicU32,
     muted: AtomicBool,
     current_gain_bits: AtomicU32,
+    ramp_target_bits: AtomicU32,
+    ramp_step_bits: AtomicU32,
+    ramp_remaining: AtomicUsize,
     ramp_step_frames: AtomicUsize,
     peak_bits: AtomicU32,
     underrun_count: AtomicUsize,
@@ -65,6 +68,9 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
             target_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             muted: AtomicBool::new(false),
             current_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            ramp_target_bits: AtomicU32::new(1.0_f32.to_bits()),
+            ramp_step_bits: AtomicU32::new(0.0_f32.to_bits()),
+            ramp_remaining: AtomicUsize::new(0),
             ramp_step_frames: AtomicUsize::new(ramp_frames.max(1)),
             peak_bits: AtomicU32::new(0),
             underrun_count: AtomicUsize::new(0),
@@ -111,17 +117,27 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
     /// Returns the number of readable interleaved samples currently buffered.
     #[inline]
     pub fn available_samples(&self) -> usize {
-        let w = self.write_idx.load(Ordering::Acquire);
         let r = self.read_idx.load(Ordering::Acquire);
+        let w = self.write_idx.load(Ordering::Acquire);
         w.wrapping_sub(r).min(SAMPLES)
     }
 
-    /// Clears queued audio by advancing the read pointer to the current write pointer.
-    /// Intended for producer-side or quiesced resets only.
+    /// Lock-free discard of currently buffered samples.
+    /// Advances `read_idx` with a CAS loop so a concurrent `read_interleaved` cannot
+    /// overwrite the clear and resurrect discarded audio.
     #[inline]
     pub fn clear(&self) {
         let w = self.write_idx.load(Ordering::Acquire);
-        self.read_idx.store(w, Ordering::Release);
+        let mut r = self.read_idx.load(Ordering::Acquire);
+        while w != r && w.wrapping_sub(r) <= SAMPLES {
+            match self
+                .read_idx
+                .compare_exchange_weak(r, w, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(actual) => r = actual,
+            }
+        }
     }
 
     /// Producer side: pushes as many complete stereo sample pairs as fit without blocking.
@@ -159,14 +175,15 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
 
     /// Consumer (RT audio thread): reads interleaved stereo samples into `out`, applying
     /// click-free linear gain/mute ramping, updating the peak meter, and filling any underrun
-    /// tail with silence (`0.0`). Always fills `out` completely.
-    /// Returns the number of live (non-underrun) samples pulled from the ring.
+    /// tail with silence (`0.0`). Always fills `out` completely and advances the gain ramp
+    /// across all output frames (including silent/underrun frames).
+    /// Returns the number of live (non-underrun) samples committed from the ring.
     pub fn read_interleaved(&self, out: &mut [f32]) -> usize {
-        let r = self.read_idx.load(Ordering::Relaxed);
+        let r = self.read_idx.load(Ordering::Acquire);
         let w = self.write_idx.load(Ordering::Acquire);
         let available = w.wrapping_sub(r).min(SAMPLES) & !1usize;
         let total = out.len() & !1usize;
-        let live = available.min(total);
+        let mut live = available.min(total);
         let mask = SAMPLES.wrapping_sub(1);
 
         let target_gain = if self.muted.load(Ordering::Acquire) {
@@ -175,20 +192,22 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
             sanitize_gain(f32::from_bits(self.target_gain_bits.load(Ordering::Acquire)))
         };
         let mut cur_gain = sanitize_gain(f32::from_bits(self.current_gain_bits.load(Ordering::Relaxed)));
-        let ramp_frames = self.ramp_step_frames.load(Ordering::Acquire).max(1) as f32;
-        let inv_ramp = 1.0 / ramp_frames;
-        let max_delta = (target_gain - cur_gain).abs();
-        let step_per_frame = if max_delta > 0.0 {
-            (1.0_f32 * inv_ramp).max(max_delta * inv_ramp)
-        } else {
-            0.0
-        };
+        let mut ramp_target = sanitize_gain(f32::from_bits(self.ramp_target_bits.load(Ordering::Relaxed)));
+        let mut ramp_step = f32::from_bits(self.ramp_step_bits.load(Ordering::Relaxed));
+        let mut ramp_remaining = self.ramp_remaining.load(Ordering::Relaxed);
+
+        if target_gain != ramp_target {
+            let ramp_frames = self.ramp_step_frames.load(Ordering::Acquire).max(1);
+            ramp_target = target_gain;
+            ramp_step = (target_gain - cur_gain).abs() * (1.0 / (ramp_frames as f32));
+            ramp_remaining = ramp_frames;
+        }
 
         let mut peak = 0.0_f32;
         let mut pos = 0usize;
 
         while pos < live {
-            cur_gain = advance_gain(cur_gain, target_gain, step_per_frame);
+            advance_ramp(&mut cur_gain, ramp_target, ramp_step, &mut ramp_remaining);
             if let (Some(slot_l), Some(out_l)) = (self.slots.get(r.wrapping_add(pos) & mask), out.get_mut(pos)) {
                 let s = sanitize_sample(f32::from_bits(slot_l.load(Ordering::Relaxed))) * cur_gain;
                 *out_l = s;
@@ -209,8 +228,21 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
             pos = pos.wrapping_add(2);
         }
 
-        if live > 0 {
-            self.read_idx.store(r.wrapping_add(live), Ordering::Release);
+        // Commit read_idx via CAS so a concurrent producer clear() cannot be overwritten.
+        if live > 0
+            && self
+                .read_idx
+                .compare_exchange(r, r.wrapping_add(live), Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            live = 0;
+            peak = 0.0;
+        }
+
+        // Advance ramp across silent/underrun frames too so mute finishes even during silence.
+        while pos < total {
+            advance_ramp(&mut cur_gain, ramp_target, ramp_step, &mut ramp_remaining);
+            pos = pos.wrapping_add(2);
         }
 
         if live < out.len() {
@@ -225,6 +257,9 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
         }
 
         self.current_gain_bits.store(cur_gain.to_bits(), Ordering::Release);
+        self.ramp_target_bits.store(ramp_target.to_bits(), Ordering::Release);
+        self.ramp_step_bits.store(ramp_step.to_bits(), Ordering::Release);
+        self.ramp_remaining.store(ramp_remaining, Ordering::Release);
         // IEEE-754 finite non-negative f32 preserves order under unsigned bit comparison.
         if peak.is_finite() && peak > 0.0 {
             self.peak_bits.fetch_max(peak.to_bits(), Ordering::AcqRel);
@@ -234,15 +269,17 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
 }
 
 #[inline]
-fn advance_gain(current: f32, target: f32, step: f32) -> f32 {
-    if step <= 0.0 {
-        return target;
+fn advance_ramp(current: &mut f32, target: f32, step: f32, remaining: &mut usize) {
+    if *remaining == 0 {
+        *current = target;
+        return;
     }
-    if current < target {
-        (current + step).min(target)
-    } else if current > target {
-        (current - step).max(target)
-    } else {
-        target
+    *remaining = remaining.saturating_sub(1);
+    if *remaining == 0 {
+        *current = target;
+    } else if *current < target {
+        *current = (*current + step).min(target);
+    } else if *current > target {
+        *current = (*current - step).max(target);
     }
 }
