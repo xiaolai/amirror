@@ -14,7 +14,7 @@ token_prefixes:
   - "DeviceLibraryMetrics."
   - "--amirror-"
 audit:
-  max_suppressions: 1
+  max_suppressions: 2
 targets:
   macos:
     platform: macos

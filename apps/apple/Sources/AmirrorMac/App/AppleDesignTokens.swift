@@ -36,10 +36,13 @@ enum AppleDesignTokens {
     static let sizeColumnMinWidth: CGFloat = 68
 
     // Window and panel sizing
-    static let hubMinWidth: CGFloat = 360
-    static let hubIdealWidth: CGFloat = 400
-    static let hubMinHeight: CGFloat = 380
-    static let hubIdealHeight: CGFloat = 560
+    static let hubMinWidth: CGFloat = 520
+    static let hubIdealWidth: CGFloat = 600
+    static let hubMinHeight: CGFloat = 320
+    static let hubIdealHeight: CGFloat = 380
+    static let hubCardMinWidth: CGFloat = 240
+    static let hubCardMaxWidth: CGFloat = 340
+    static let hubCardPadding: CGFloat = 12
     static let rowVerticalPadding: CGFloat = 6
     static let sheetMinWidth: CGFloat = 560
     static let sheetIdealWidth: CGFloat = 680

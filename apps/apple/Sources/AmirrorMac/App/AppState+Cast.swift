@@ -359,12 +359,17 @@ extension AppState {
             }
             self.syncMenuBar()
             self.notificationClient?.syncPollingState()
+            self.onWindowVisibilityChanged?()
         }
         castMirrorWindow = controller
         mirrorWindows[controller.mirrorSessionId] = controller
         sessionRouter.register(sessionId: controller.mirrorSessionId, serial: controller.deviceSerial, displayId: 0)
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         controller.showWindow(nil)
         NSApp.activate()
+        onWindowVisibilityChanged?()
         return controller
     }
 

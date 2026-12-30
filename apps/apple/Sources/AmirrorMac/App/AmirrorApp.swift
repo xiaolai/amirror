@@ -4,11 +4,76 @@ import SwiftUI
 @MainActor
 final class AppDelegateState {
     static let shared = AppDelegateState()
-    var keepRunningInTray: Bool = SpinaDefaults.appKeepRunningInTray
+    var keepRunningInTray: Bool = true
+    var state: AppState?
     var onTerminate: (() -> Void)?
 }
 
+@MainActor
 final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
+    private var hubWindowController: HubWindowController?
+    private var observingWindows = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if let menu = NSApp.mainMenu {
+            MenuBarRepair.apply(to: menu, hasActiveMirror: false)
+        }
+        let state = AppDelegateState.shared.state ?? {
+            let created = AppState()
+            AppDelegateState.shared.state = created
+            return created
+        }()
+        let hub = HubWindowController(state: state)
+        hub.onVisibilityChange = { [weak self] closingWindow in
+            self?.updateDockVisibility(excluding: closingWindow)
+        }
+        hubWindowController = hub
+        state.onOpenHubWindow = { [weak self] in
+            self?.hubWindowController?.showAndActivate()
+        }
+        state.onWindowVisibilityChanged = { [weak self] in
+            self?.updateDockVisibility()
+        }
+
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
+        observingWindows = true
+
+        state.performLaunchBootstrap()
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        updateDockVisibility(excluding: notification.object as? NSWindow)
+    }
+
+    @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
+        updateDockVisibility()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, let state = AppDelegateState.shared.state else { return true }
+        switch LaunchRoutingPolicy.decideReopen(devices: state.devices) {
+        case let .mirrorDevice(device):
+            state.selectedDeviceId = device.id
+            state.showOrStartMirroring(device)
+        case .showHub, .stayInTray:
+            state.openHubWindow()
+        }
+        return true
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         !AppDelegateState.shared.keepRunningInTray
     }
@@ -27,18 +92,53 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            AppDelegateState.shared.onTerminate?()
+        if observingWindows {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+            observingWindows = false
         }
+        AppDelegateState.shared.onTerminate?()
+    }
+
+    private func updateDockVisibility(excluding closingWindow: NSWindow? = nil) {
+        let hubWindow = hubWindowController?.window
+        let hasVisibleAppWindow = NSApp.windows.contains { window in
+            guard window !== closingWindow else { return false }
+            return Self.isAppContentWindow(window, hubWindow: hubWindow)
+        }
+        let targetPolicy: NSApplication.ActivationPolicy = hasVisibleAppWindow ? .regular : .accessory
+        if NSApp.activationPolicy() != targetPolicy {
+            NSApp.setActivationPolicy(targetPolicy)
+        }
+    }
+
+    private static func isAppContentWindow(_ window: NSWindow, hubWindow: NSWindow?) -> Bool {
+        guard window.isVisible || window.isMiniaturized else { return false }
+        if let hubWindow, window === hubWindow { return true }
+        if window.windowController is MirrorWindowController { return true }
+        let className = NSStringFromClass(type(of: window))
+        if className.contains("StatusBar") || className.contains("MenuBarExtra") {
+            return false
+        }
+        guard window.level == .normal, window.styleMask.contains(.titled) else { return false }
+        let identifier = window.identifier?.rawValue ?? ""
+        if window.title == "aMirror Settings"
+            || identifier.localizedCaseInsensitiveContains("settings") {
+            return true
+        }
+        return window.canBecomeMain
     }
 }
 
 @main
 struct AmirrorApp: App {
     @NSApplicationDelegateAdaptor(AmirrorAppDelegate.self) private var appDelegate
-    @State private var state = AppState()
+    private let state: AppState
 
     init() {
+        let shared = AppState()
+        AppDelegateState.shared.state = shared
+        self.state = shared
         Task { @MainActor in
             if let menu = NSApp.mainMenu {
                 MenuBarRepair.apply(to: menu, hasActiveMirror: false)
@@ -47,27 +147,11 @@ struct AmirrorApp: App {
     }
 
     var body: some Scene {
-        Window("aMirror", id: "hub") {
-            HubWindowView(state: state)
-                .task {
-                    state.startTrackingDevices()
-                    applyInitialRouteIfRequested()
-                }
-                .onAppear {
-                    AppDelegateState.shared.onTerminate = {
-                        state.shutdownAllSessions()
-                    }
-                    MenuBarActions.shared.perform = { cmd in
-                        state.handleMenuCommand(cmd)
-                    }
-                    state.syncMenuBar()
-                }
+        Settings {
+            SettingsView(state: state)
+                .navigationTitle("aMirror Settings")
         }
-        .windowToolbarStyle(.unified)
-        .defaultSize(
-            width: AppleDesignTokens.hubIdealWidth,
-            height: AppleDesignTokens.hubIdealHeight
-        )
+        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .textFormatting) {}
             CommandGroup(after: .appInfo) {
@@ -78,14 +162,17 @@ struct AmirrorApp: App {
             CommandGroup(after: .newItem) {
                 Button("Pair Helper…") {
                     state.showCastSheet = true
+                    state.openHubWindow()
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 Button("Apps…") {
                     state.showAppsSheet = true
+                    state.openHubWindow()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Files…") {
                     state.showFilesSheet = true
+                    state.openHubWindow()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
@@ -132,44 +219,9 @@ struct AmirrorApp: App {
             }
         }
 
-        Settings {
-            SettingsView(state: state)
-                .navigationTitle("aMirror Settings")
-        }
-        .windowResizability(.contentSize)
-
         MenuBarExtra("aMirror", systemImage: "rectangle.on.rectangle") {
             MenuBarPanelView(state: state)
         }
         .menuBarExtraStyle(.window)
-    }
-
-    @MainActor
-    private func applyInitialRouteIfRequested() {
-        let env = ProcessInfo.processInfo.environment
-        guard let route = env["AMIRROR_INITIAL_VIEW"], !route.isEmpty else { return }
-        switch route {
-        case "hub_no_inspector", "hub_inspector":
-            NSApp.activate()
-        case "apps":
-            state.activeSheet = .apps
-            NSApp.activate()
-        case "files":
-            state.activeSheet = .files
-            NSApp.activate()
-        case "cast":
-            state.activeSheet = .cast
-            NSApp.activate()
-        case "mirror_cast":
-            if let client = state.coreClient {
-                let win = MirrorWindowController(title: "Pixel 10a", deviceSerial: "preview", displayId: 0, client: client)
-                win.enterCastMode(title: "Pixel 10a")
-                win.directHidKeyMode = state.directHidKeyMode
-                win.showWindow(nil)
-                NSApp.activate()
-            }
-        default:
-            break
-        }
     }
 }

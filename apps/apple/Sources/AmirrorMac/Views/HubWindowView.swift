@@ -3,12 +3,24 @@ import SwiftUI
 struct HubWindowView: View {
     @Bindable var state: AppState
 
+    private var deviceGridColumns: [GridItem] {
+        [
+            GridItem(
+                .adaptive(
+                    minimum: AppleDesignTokens.hubCardMinWidth,
+                    maximum: AppleDesignTokens.hubCardMaxWidth
+                ),
+                spacing: AppleDesignTokens.space12
+            ),
+        ]
+    }
+
     var body: some View {
         Group {
             if state.devices.isEmpty {
                 emptyLibrary
             } else {
-                deviceList
+                deviceGrid
             }
         }
         .frame(
@@ -74,8 +86,8 @@ struct HubWindowView: View {
                         Button("Check for Updates…", systemImage: "arrow.down.circle") {
                             state.checkForUpdates()
                         }
-                        SettingsLink {
-                            Label("Settings…", systemImage: "gearshape")
+                        Button("Settings…", systemImage: "gearshape") {
+                            state.openSettingsWindow()
                         }
                     }
                 }
@@ -140,34 +152,40 @@ struct HubWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var deviceList: some View {
+    private var deviceGrid: some View {
         let phones = state.devices.filter { !$0.isEmulator }
         let emulators = state.devices.filter(\.isEmulator)
 
-        return List(selection: $state.selectedDeviceId) {
-            if emulators.isEmpty {
-                ForEach(state.devices) { device in
-                    deviceRow(device)
-                        .tag(device.id)
-                }
-            } else {
-                if !phones.isEmpty {
-                    Section("Phones and Tablets") {
-                        ForEach(phones) { device in
-                            deviceRow(device)
-                                .tag(device.id)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: AppleDesignTokens.space16) {
+                if emulators.isEmpty {
+                    LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
+                        ForEach(state.devices) { device in
+                            deviceCard(device)
+                        }
+                    }
+                } else {
+                    if !phones.isEmpty {
+                        sectionHeader("Phones and Tablets")
+                        LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
+                            ForEach(phones) { device in
+                                deviceCard(device)
+                            }
+                        }
+                    }
+                    sectionHeader("Emulators")
+                    LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
+                        ForEach(emulators) { device in
+                            deviceCard(device)
                         }
                     }
                 }
-                Section("Emulators") {
-                    ForEach(emulators) { device in
-                        deviceRow(device)
-                            .tag(device.id)
-                    }
-                }
             }
+            .padding(AppleDesignTokens.space12)
         }
-        .listStyle(.inset)
+        .background(AppleDesignTokens.windowBackground)
+        .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.return, phases: .down) { press in
             let modifiers: EventModifiers = [.shift, .control, .option, .command]
             guard press.modifiers.isDisjoint(with: modifiers),
@@ -180,9 +198,17 @@ struct HubWindowView: View {
         }
     }
 
-    private func deviceRow(_ device: AndroidDeviceRow) -> some View {
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, AppleDesignTokens.space4)
+    }
+
+    private func deviceCard(_ device: AndroidDeviceRow) -> some View {
         let isActive = state.isDeviceMirroring(device)
         let isRecording = state.isDeviceRecording(device)
+        let isSelected = state.selectedDeviceId == device.id
         let symbol = device.isEmulator ? "macwindow" : "smartphone"
         let dotColor: Color = if isRecording {
             .red
@@ -195,54 +221,43 @@ struct HubWindowView: View {
             "Recording"
         } else if isActive {
             "Mirroring"
-        } else if device.online {
-            device.transportLabel
         } else {
             device.transportLabel
         }
 
-        return HStack(spacing: AppleDesignTokens.space10) {
-            Image(systemName: symbol)
-                .font(.title3)
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(device.online ? Color.accentColor : Color.secondary)
-                .frame(width: AppleDesignTokens.rowIconSize, height: AppleDesignTokens.rowIconSize)
-                .background(
-                    RoundedRectangle(cornerRadius: AppleDesignTokens.radiusSmall, style: .continuous)
-                        .fill((device.online ? Color.accentColor : Color.secondary).opacity(AppleDesignTokens.rowIconTintOpacity))
-                )
-                .accessibilityHidden(true)
+        return VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
+            HStack(spacing: AppleDesignTokens.space10) {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(device.online || isActive ? Color.accentColor : Color.secondary)
+                    .frame(width: AppleDesignTokens.rowIconSize, height: AppleDesignTokens.rowIconSize)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppleDesignTokens.radiusSmall, style: .continuous)
+                            .fill((device.online || isActive ? Color.accentColor : Color.secondary).opacity(AppleDesignTokens.rowIconTintOpacity))
+                    )
+                    .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
-                Text(device.displayName)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-                    .help(device.displayName)
-                HStack(spacing: AppleDesignTokens.space6) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(
-                            width: AppleDesignTokens.statusDotSize,
-                            height: AppleDesignTokens.statusDotSize
-                        )
-                        .accessibilityHidden(true)
-                    Text(statusText)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
+                    Text(device.displayName)
+                        .font(.body.weight(.semibold))
                         .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: AppleDesignTokens.space6) {
-                if isActive || device.online {
-                    Button(isActive ? "Show" : "Mirror") {
-                        state.selectedDeviceId = device.id
-                        state.showOrStartMirroring(device)
+                        .help(device.displayName)
+                    HStack(spacing: AppleDesignTokens.space6) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(
+                                width: AppleDesignTokens.statusDotSize,
+                                height: AppleDesignTokens.statusDotSize
+                            )
+                            .accessibilityHidden(true)
+                        Text(statusText)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .adaptiveGlassButton(prominent: !isActive)
-                    .controlSize(.small)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Menu {
                     deviceActionMenuItems(for: device, isActive: isActive)
@@ -261,8 +276,51 @@ struct HubWindowView: View {
                 .help("Device actions")
                 .accessibilityLabel("Device actions")
             }
+
+            HStack(spacing: AppleDesignTokens.space8) {
+                Text(device.serial)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: AppleDesignTokens.space8)
+
+                if isActive || device.online {
+                    Button(isActive ? "Show" : "Mirror") {
+                        state.selectedDeviceId = device.id
+                        state.showOrStartMirroring(device)
+                    }
+                    .adaptiveGlassButton(prominent: !isActive)
+                    .controlSize(.small)
+                }
+            }
+            .frame(minHeight: AppleDesignTokens.controlHeight)
         }
-        .padding(.vertical, AppleDesignTokens.rowVerticalPadding)
+        .padding(AppleDesignTokens.hubCardPadding)
+        .background(
+            RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(AppleDesignTokens.rowIconTintOpacity) : AppleDesignTokens.controlBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium, style: .continuous)
+                .strokeBorder(
+                    isSelected ? Color.accentColor : AppleDesignTokens.separatorColor,
+                    lineWidth: isSelected ? 1 : AppleDesignTokens.hairlineStroke
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium, style: .continuous))
+        .onTapGesture(count: 2) {
+            state.selectedDeviceId = device.id
+            if device.online || isActive {
+                state.showOrStartMirroring(device)
+            }
+        }
+        .onTapGesture(count: 1) {
+            state.selectedDeviceId = device.id
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(device.displayName), \(statusText)")
     }
 
     @ViewBuilder

@@ -86,6 +86,9 @@ public final class AppState {
 
     let defaults: UserDefaults
     private var isRefreshing = false
+    private var hasCompletedLaunchRouting = false
+    public var onOpenHubWindow: (() -> Void)?
+    public var onWindowVisibilityChanged: (() -> Void)?
     var pendingStartTokens: [String: UUID] = [:]
     private var trackerTask: Task<Void, Never>?
     var filePollTask: Task<Void, Never>?
@@ -263,7 +266,7 @@ public final class AppState {
         self.automaticUpdateChecks = defaults.bool(forKey: Keys.automaticUpdateChecks)
         let tray = defaults.object(forKey: Keys.keepRunningInTray) != nil
             ? defaults.bool(forKey: Keys.keepRunningInTray)
-            : SpinaDefaults.appKeepRunningInTray
+            : true
         self.keepRunningInTray = tray
         AppDelegateState.shared.keepRunningInTray = tray
 
@@ -299,6 +302,10 @@ public final class AppState {
 
     public var hasOpenMirrorWindow: Bool {
         !mirrorWindows.isEmpty
+    }
+
+    public var hasOpenAppWindow: Bool {
+        !mirrorWindows.isEmpty || castMirrorWindow != nil
     }
 
     public var selectedDevice: AndroidDeviceRow? {
@@ -360,12 +367,37 @@ public final class AppState {
         return "aMirror-\(fmt.string(from: date))-\(screenshotCounter).png"
     }
 
-    public static var isPreviewDevicesEnabled: Bool {
-        ProcessInfo.processInfo.environment["AMIRROR_PREVIEW_DEVICES"] == "1"
+    public static var previewDeviceMode: String? {
+        let mode = ProcessInfo.processInfo.environment["AMIRROR_PREVIEW_DEVICES"]
+        return (mode == "1" || mode == "2") ? mode : nil
     }
 
-    public static func previewDevices() -> [AndroidDeviceRow] {
-        [
+    public static var isPreviewDevicesEnabled: Bool {
+        previewDeviceMode != nil
+    }
+
+    public static func previewDevices(mode: String? = previewDeviceMode) -> [AndroidDeviceRow] {
+        if mode == "2" {
+            return [
+                AndroidDeviceRow(
+                    id: "192.0.2.42:5555",
+                    serial: "192.0.2.42:5555",
+                    displayName: "Pixel 10a",
+                    transportLabel: "Wi-Fi",
+                    online: true,
+                    resolution: "Auto"
+                ),
+                AndroidDeviceRow(
+                    id: "R5CY100001A",
+                    serial: "R5CY100001A",
+                    displayName: "Galaxy S25",
+                    transportLabel: "USB",
+                    online: true,
+                    resolution: "Auto"
+                ),
+            ]
+        }
+        return [
             AndroidDeviceRow(
                 id: "192.0.2.42:5555",
                 serial: "192.0.2.42:5555",
@@ -430,13 +462,115 @@ public final class AppState {
         mirrorStateVersion &+= 1
     }
 
+    public func openHubWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        onOpenHubWindow?()
+        NSApp.activate()
+        onWindowVisibilityChanged?()
+    }
+
+    public func openSettingsWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.activate()
+        if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            if let appMenu = NSApp.mainMenu?.items.first?.submenu,
+               let settingsItem = appMenu.items.first(where: {
+                   $0.keyEquivalent == "," && $0.keyEquivalentModifierMask.contains(.command)
+               }),
+               let action = settingsItem.action {
+                NSApp.sendAction(action, to: settingsItem.target, from: nil)
+            }
+        }
+        onWindowVisibilityChanged?()
+    }
+
+    public func performLaunchBootstrap() {
+        AppDelegateState.shared.onTerminate = { [weak self] in
+            self?.shutdownAllSessions()
+        }
+        MenuBarActions.shared.perform = { [weak self] cmd in
+            self?.handleMenuCommand(cmd)
+        }
+        syncMenuBar()
+        startTrackingDevices()
+    }
+
+    private func completeLaunchRoutingIfNeeded() {
+        guard !hasCompletedLaunchRouting else { return }
+        hasCompletedLaunchRouting = true
+        let initialViewEnv = ProcessInfo.processInfo.environment["AMIRROR_INITIAL_VIEW"]
+        switch LaunchRoutingPolicy.decide(devices: devices, initialViewEnv: initialViewEnv) {
+        case .stayInTray:
+            if initialViewEnv == "mirror_cast" {
+                openPreviewCastMirrorIfRequested()
+            } else {
+                onWindowVisibilityChanged?()
+            }
+        case let .mirrorDevice(device):
+            selectedDeviceId = device.id
+            showOrStartMirroring(device)
+            onWindowVisibilityChanged?()
+        case .showHub:
+            switch initialViewEnv {
+            case "apps":
+                activeSheet = .apps
+            case "files":
+                activeSheet = .files
+            case "cast":
+                activeSheet = .cast
+            default:
+                break
+            }
+            openHubWindow()
+        }
+    }
+
+    private func openPreviewCastMirrorIfRequested() {
+        guard let client = coreClient else {
+            onWindowVisibilityChanged?()
+            return
+        }
+        let win = MirrorWindowController(title: "Pixel 10a", deviceSerial: "preview", displayId: 0, client: client)
+        win.enterCastMode(title: "Pixel 10a")
+        win.directHidKeyMode = directHidKeyMode
+        let sid = win.mirrorSessionId
+        if sid != 0 {
+            mirrorWindows[sid] = win
+            castMirrorWindow = win
+            win.onClose = { [weak self] closedId in
+                guard let self else { return }
+                self.mirrorWindows.removeValue(forKey: closedId)
+                if self.castMirrorWindow?.mirrorSessionId == closedId {
+                    self.castMirrorWindow = nil
+                }
+                self.mirrorStateVersion &+= 1
+                self.syncMenuBar()
+                self.onWindowVisibilityChanged?()
+            }
+        }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        win.showWindow(nil)
+        NSApp.activate()
+        onWindowVisibilityChanged?()
+    }
+
     public func showOrStartMirroring(_ device: AndroidDeviceRow) {
         if let win = mirrorWindows.values.first(where: {
             $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
         }) {
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
             win.showWindow(nil)
             win.window?.makeKeyAndOrderFront(nil)
             NSApp.activate()
+            onWindowVisibilityChanged?()
             return
         }
         startMirroring(device)
@@ -461,21 +595,27 @@ public final class AppState {
             if selectedDeviceId == nil {
                 selectedDeviceId = preview.first?.id
             }
+            let onlineCount = preview.filter(\.online).count
             scanErrorMessage = nil
-            statusMessage = "1 device ready"
+            statusMessage = onlineCount == 0
+                ? "No Android device connected"
+                : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
             noticeBannerMessage = nil
+            completeLaunchRoutingIfNeeded()
             return
         }
         guard !isRefreshing else { return }
         guard let client = coreClient else {
             scanErrorMessage = "Core library unavailable"
             statusMessage = "Core library unavailable"
+            completeLaunchRoutingIfNeeded()
             return
         }
         guard let adbPath = Self.locateAdbPath() else {
             devices = []
             scanErrorMessage = "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
             statusMessage = scanErrorMessage ?? "No Android device connected (adb not found)"
+            completeLaunchRoutingIfNeeded()
             return
         }
         isRefreshing = true
@@ -519,6 +659,7 @@ public final class AppState {
                     self.scanErrorMessage = friendly
                     self.statusMessage = friendly
                 }
+                self.completeLaunchRoutingIfNeeded()
             }
         }
     }
@@ -708,6 +849,7 @@ public final class AppState {
         activeMirrorSerial = sessionRouter.activeSerial
         if removedAny {
             mirrorStateVersion &+= 1
+            onWindowVisibilityChanged?()
         }
         notificationClient?.syncPollingState()
     }
@@ -858,6 +1000,7 @@ public final class AppState {
             self.mirrorStateVersion &+= 1
             self.syncMenuBar()
             self.notificationClient?.syncPollingState()
+            self.onWindowVisibilityChanged?()
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
@@ -865,9 +1008,13 @@ public final class AppState {
         mirrorStateVersion &+= 1
         syncMenuBar()
         notificationClient?.syncPollingState()
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
+        onWindowVisibilityChanged?()
     }
 
     public func shutdownAllSessions() {

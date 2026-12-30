@@ -2,7 +2,6 @@ import SwiftUI
 
 struct MenuBarPanelView: View {
     @Bindable var state: AppState
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
@@ -23,20 +22,7 @@ struct MenuBarPanelView: View {
             } else {
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
                     ForEach(state.devices) { device in
-                        Button {
-                            state.startMirroring(device)
-                        } label: {
-                            HStack {
-                                Image(systemName: "smartphone")
-                                Text(device.displayName)
-                                Spacer()
-                                Text(device.transportLabel)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(!device.online)
+                        deviceRow(device)
                     }
                     if state.statusMessage.localizedCaseInsensitiveContains("fail")
                         || state.statusMessage.localizedCaseInsensitiveContains("cannot")
@@ -54,24 +40,109 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            HStack {
-                Button("Open Hub") {
-                    openWindow(id: "hub")
-                    NSApp.activate()
+            VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Button("Open Hub") {
+                        state.openHubWindow()
+                    }
+                    .adaptiveGlassButton()
+
+                    Button("Pair Helper…") {
+                        state.activeSheet = .cast
+                        state.openHubWindow()
+                    }
+                    .adaptiveGlassButton()
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        state.refreshDevices()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(
+                                width: AppleDesignTokens.iconButtonTarget,
+                                height: AppleDesignTokens.iconButtonTarget
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Refresh devices")
+                    .accessibilityLabel("Refresh")
                 }
-                .adaptiveGlassButton()
-                Spacer()
-                Button("Updates") {
-                    state.checkForUpdates()
+
+                HStack(spacing: AppleDesignTokens.space12) {
+                    Button("Settings…") {
+                        state.openSettingsWindow()
+                    }
+                    .buttonStyle(.borderless)
+
+                    Button("Updates") {
+                        state.checkForUpdates()
+                    }
+                    .buttonStyle(.borderless)
+
+                    Spacer(minLength: 0)
+
+                    Button("Quit") {
+                        NSApp.terminate(nil)
+                    }
+                    .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
-                Button("Quit") {
-                    NSApp.terminate(nil)
-                }
-                .buttonStyle(.borderless)
+                .font(.callout)
             }
         }
         .padding(AppleDesignTokens.space12)
         .frame(width: AppleDesignTokens.menuBarPanelWidth)
+    }
+
+    private func deviceRow(_ device: AndroidDeviceRow) -> some View {
+        let isActive = state.isDeviceMirroring(device)
+        let isRecording = state.isDeviceRecording(device)
+        let symbol = device.isEmulator ? "macwindow" : "smartphone"
+        let dotColor: Color = if isRecording {
+            .red
+        } else if isActive || device.online {
+            .green
+        } else {
+            .secondary
+        }
+        let statusText: String = if isRecording {
+            "Recording"
+        } else if isActive {
+            "Mirroring"
+        } else {
+            device.transportLabel
+        }
+
+        return Button {
+            state.selectedDeviceId = device.id
+            state.showOrStartMirroring(device)
+        } label: {
+            HStack(spacing: AppleDesignTokens.space8) {
+                Image(systemName: symbol)
+                    .foregroundStyle(device.online || isActive ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+                Text(device.displayName)
+                    .lineLimit(1)
+                Spacer(minLength: AppleDesignTokens.space8)
+                HStack(spacing: AppleDesignTokens.space4) {
+                    if isRecording || isActive {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(
+                                width: AppleDesignTokens.statusDotSize,
+                                height: AppleDesignTokens.statusDotSize
+                            )
+                            .accessibilityHidden(true)
+                    }
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(isRecording ? .red : (isActive ? .green : .secondary))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(!device.online && !isActive)
     }
 }
