@@ -459,21 +459,32 @@ final class Phase3BTests: XCTestCase {
         }
         state.mirrorWindows[mainSid] = mainWin
         state.mirrorWindows[vdSid] = vdWin
+        mainWin.onSessionStateChanged = { [weak state] in
+            state?.bumpMirrorStateVersionForTesting()
+        }
 
-        // Disconnected windows must not count as active Mirroring or trigger show-existing.
+        // Disconnected windows must not count as active Mirroring or trigger show-existing,
+        // while hasMirrorWindow stays true so users can Disconnect/cancel reconnecting sessions.
+        XCTAssertTrue(state.hasMirrorWindow(dev))
         XCTAssertFalse(state.isDeviceMirroring(dev))
         state.showOrStartMirroring(dev)
         XCTAssertEqual(state.statusMessage, "Pixel 10a is Offline")
 
         // Cast-mode window must not count as active ADB mirroring.
+        let vBeforeCast = state.mirrorStateVersion
         mainWin.enterCastMode(title: "Pixel 10a")
+        XCTAssertGreaterThan(state.mirrorStateVersion, vBeforeCast)
         XCTAssertFalse(state.isDeviceMirroring(dev))
 
-        // Connected non-cast window counts as mirroring and brings existing window forward without teardown.
+        // Connected non-cast window counts as mirroring, bumps mirrorStateVersion, and brings existing window forward without teardown.
         mainWin.exitCastMode()
+        mainWin.setSessionConnectedForTesting(false)
+        let vBeforeConnect = state.mirrorStateVersion
         mainWin.setSessionConnectedForTesting(true)
+        XCTAssertGreaterThan(state.mirrorStateVersion, vBeforeConnect)
         vdWin.setSessionConnectedForTesting(true)
         XCTAssertTrue(state.isDeviceMirroring(dev))
+        XCTAssertTrue(state.hasMirrorWindow(dev))
 
         state.statusMessage = "1 device ready"
         state.showOrStartMirroring(dev)

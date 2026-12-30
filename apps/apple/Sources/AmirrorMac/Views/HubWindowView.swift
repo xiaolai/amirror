@@ -318,7 +318,7 @@ struct HubWindowView: View {
             Button("Disconnect", systemImage: "xmark.circle") {
                 state.closeExistingMirrors(forSerial: device.serial)
             }
-            .disabled(!isActive)
+            .disabled(!state.hasMirrorWindow(device))
         }
     }
 }

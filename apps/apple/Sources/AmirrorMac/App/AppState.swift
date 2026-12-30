@@ -53,6 +53,7 @@ public final class AppState {
         set { activeSheet = newValue ? .cast : (activeSheet == .cast ? nil : activeSheet) }
     }
     public var activeMirrorSerial: String?
+    public private(set) var mirrorStateVersion = 0
     public var scanErrorMessage: String?
     public var noticeBannerMessage: String?
     public var statusMessage = "No Android device connected" {
@@ -412,9 +413,21 @@ public final class AppState {
     }
 
     public func isDeviceMirroring(_ device: AndroidDeviceRow) -> Bool {
-        mirrorWindows.values.contains {
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains {
             $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
         }
+    }
+
+    public func hasMirrorWindow(_ device: AndroidDeviceRow) -> Bool {
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode
+        }
+    }
+
+    func bumpMirrorStateVersionForTesting() {
+        mirrorStateVersion &+= 1
     }
 
     public func showOrStartMirroring(_ device: AndroidDeviceRow) {
@@ -677,12 +690,15 @@ public final class AppState {
     func closeExistingMirrors(forSerial serial: String) {
         pendingStartTokens.removeValue(forKey: serial)
         let existingIds = sessionRouter.sessionIds(forSerial: serial)
+        var removedAny = false
         for id in existingIds {
             sessionAutosyncEnabled.remove(id)
             liveClipboardAgentSessions.remove(id)
             if let old = mirrorWindows.removeValue(forKey: id) {
+                removedAny = true
                 old.onClose = nil
                 old.onBecomeKey = nil
+                old.onSessionStateChanged = nil
                 old.stopAndDrain()
                 old.close()
             }
@@ -690,6 +706,9 @@ public final class AppState {
             sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
         }
         activeMirrorSerial = sessionRouter.activeSerial
+        if removedAny {
+            mirrorStateVersion &+= 1
+        }
         notificationClient?.syncPollingState()
     }
 
@@ -803,6 +822,9 @@ public final class AppState {
             sessionAutosyncEnabled.insert(sid)
         }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
+        controller.onSessionStateChanged = { [weak self] in
+            self?.mirrorStateVersion &+= 1
+        }
         controller.onSessionConnected = { [weak self] connectedSid in
             guard let self else { return }
             self.applyClipboardPrivacy(to: connectedSid)
@@ -833,12 +855,14 @@ public final class AppState {
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
             self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
             self.activeMirrorSerial = self.sessionRouter.activeSerial
+            self.mirrorStateVersion &+= 1
             self.syncMenuBar()
             self.notificationClient?.syncPollingState()
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
         activeMirrorSerial = sessionRouter.activeSerial
+        mirrorStateVersion &+= 1
         syncMenuBar()
         notificationClient?.syncPollingState()
         controller.showWindow(nil)
@@ -858,9 +882,11 @@ public final class AppState {
         castMirrorWindow = nil
         sessionRouter = MirrorSessionRouter()
         activeMirrorSerial = nil
+        mirrorStateVersion &+= 1
         for win in active {
             win.onClose = nil
             win.onBecomeKey = nil
+            win.onSessionStateChanged = nil
             win.stopAndDrain(waitForTeardown: true)
             win.close()
         }
