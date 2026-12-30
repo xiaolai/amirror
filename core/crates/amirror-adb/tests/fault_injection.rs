@@ -404,15 +404,102 @@ async fn env_sanitization_strips_socket_and_dyld_vars() {
 }
 
 #[test]
+fn early_cancel_before_register_prevents_adb_spawn() {
+    let dir = temp_dir("early_cancel");
+    let marker = dir.join("spawned");
+    let fake = write_fake_adb(
+        &dir,
+        "adb",
+        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    );
+    let client = AdbClient::new().expect("client");
+    assert!(client.cancel_request(901));
+    let req = AdbRequest::new(fake, 5037, vec!["version".to_string()]);
+    let resp = client.exec_blocking_with_id(901, &req);
+    assert!(resp.cancelled, "expected cancelled, got {resp:?}");
+    assert!(!resp.success());
+    assert!(!marker.exists(), "adb should never have spawned after early cancel");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn track_devices_stop_start_port_change_preserves_epoch_and_suppression() {
+    let dir = temp_dir("track_persist");
+    let count_file = dir.join("count");
+    let log_file = dir.join("ports.log");
+    fs::write(&count_file, "0").expect("init count");
+    let script = format!(
+        "#!/bin/sh\n\
+         echo \"$*\" >> '{1}'\n\
+         c=$(cat '{0}')\n\
+         c=$((c + 1))\n\
+         echo \"$c\" > '{0}'\n\
+         printf '0010R3CR1234\\tdevice\\n'\n\
+         if [ \"$c\" -eq 1 ]; then\n\
+           exit 0\n\
+         fi\n\
+         exec /bin/sleep 5\n",
+        count_file.display(),
+        log_file.display()
+    );
+    let fake = write_fake_adb(&dir, "adb", &script);
+    let client = AdbClient::new().expect("client");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let (tx1, mut rx1) = mpsc::channel(16);
+        client.start_track_devices(fake.clone(), 5037, tx1);
+        let ev1 = tokio::time::timeout(Duration::from_secs(3), rx1.recv())
+            .await
+            .expect("ev1 timeout")
+            .expect("ev1");
+        assert_eq!(ev1.epoch, 0);
+        let eof = tokio::time::timeout(Duration::from_secs(3), rx1.recv())
+            .await
+            .expect("eof timeout")
+            .expect("eof");
+        assert!(eof.restarted);
+        assert!(eof.epoch >= 1);
+        assert!(eof.suppress_auto_mirror);
+
+        // Stop stream 1 and restart on a new port; persisted state MUST survive!
+        client.stop_track_devices();
+        let st = client.track_state();
+        assert!(st.epoch >= 1 && st.suppress_auto_mirror, "lost track state: {st:?}");
+
+        let (tx2, mut rx2) = mpsc::channel(16);
+        client.start_track_devices(fake, 5038, tx2);
+        let ev2 = tokio::time::timeout(Duration::from_secs(4), rx2.recv())
+            .await
+            .expect("ev2 timeout")
+            .expect("ev2");
+        assert!(!ev2.restarted);
+        assert!(ev2.epoch >= eof.epoch, "epoch regressed: {} < {}", ev2.epoch, eof.epoch);
+        assert!(!ev2.suppress_auto_mirror);
+        assert!(!ev2.allow_auto_mirror, "false auto-mirror on port-change baseline!");
+        client.stop_track_devices();
+    });
+    let log = fs::read_to_string(&log_file).expect("log");
+    assert!(log.contains("-P 5037") && log.contains("-P 5038"), "log={log}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn sigpipe_default_disposition_does_not_kill_host_process() {
     if std::env::var_os("AMIRROR_SIGPIPE_INNER").is_some() {
+        // Set SIG_DFL AFTER Rust stdlib startup so SIGPIPE is genuinely default disposition.
+        unsafe {
+            let prev = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            assert_ne!(prev, libc::SIG_ERR);
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("rt");
         rt.block_on(async {
             let dir = temp_dir("sigpipe_inner");
-            // 1. PropertyConnection child emits delimiter and exits immediately.
             let prop_fake = write_fake_adb(&dir, "adb_prop", "#!/bin/sh\nprintf 'ok\\0'\nexit 0\n");
             let (mut conn, data) = PropertyConnection::open(
                 prop_fake,
@@ -429,7 +516,6 @@ fn sigpipe_default_disposition_does_not_kill_host_process() {
             assert!(!conn.responds(Duration::from_secs(1)).await);
             conn.close().await;
 
-            // 2. 1 MiB stdin write into child that exits immediately must return without SIGPIPE death.
             let dead_fake = write_fake_adb(&dir, "adb_dead", "#!/bin/sh\nexit 0\n");
             let mut req = AdbRequest::new(dead_fake, 5037, vec!["pair".to_string()]);
             req.stdin_data = Some(vec![b'x'; 1_048_576]);
@@ -441,20 +527,14 @@ fn sigpipe_default_disposition_does_not_kill_host_process() {
         return;
     }
 
-    use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().expect("current_exe");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--exact")
+    let status = std::process::Command::new(exe)
+        .arg("--exact")
         .arg("sigpipe_default_disposition_does_not_kill_host_process")
         .arg("--nocapture")
-        .env("AMIRROR_SIGPIPE_INNER", "1");
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-            Ok(())
-        });
-    }
-    let status = cmd.status().expect("spawn sigpipe child");
+        .env("AMIRROR_SIGPIPE_INNER", "1")
+        .status()
+        .expect("spawn sigpipe child");
     assert!(
         status.success(),
         "child died under SIG_DFL SIGPIPE (status={status:?})"

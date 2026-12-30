@@ -32,11 +32,13 @@ final class DeviceCatalog {
             isScanning = false
         }
         do {
-            let updated = try await DeviceDiscovery.scan(
+            let snapshot = try await DeviceDiscovery.scanSnapshot()
+            guard !Task.isCancelled else { return }
+            // Re-apply dedup_select_transport on @MainActor against live active/pinned transports at commit time.
+            let updated = snapshot.resolve(
                 activeTransportSerials: sessions.activeTransportSerials,
                 pinnedTransportSerials: sessions.pinnedTransportSerials
             )
-            guard !Task.isCancelled else { return }
             devices = updated
             sessions.sync(updated)
             onDevicesUpdated?(updated)

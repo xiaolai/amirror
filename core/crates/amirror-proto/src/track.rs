@@ -126,11 +126,15 @@ impl Default for TrackFrameParser {
 
 impl TrackFrameParser {
     pub fn new() -> Self {
+        Self::from_state(0, 0, false)
+    }
+
+    pub fn from_state(epoch: u64, prev_device_count: u64, suppress_auto_mirror: bool) -> Self {
         Self {
             buf: Vec::new(),
-            epoch: 0,
-            prev_device_count: 0,
-            suppress_auto_mirror: 0,
+            epoch,
+            prev_device_count,
+            suppress_auto_mirror: u64::from(suppress_auto_mirror),
         }
     }
 

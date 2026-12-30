@@ -385,60 +385,81 @@ enum DeviceDiscovery {
         return device
     }
 
-    private static func devices(_ links: [Discovered],
-                                activeTransportSerials: Set<String> = [],
-                                pinnedTransportSerials: Set<String> = []) -> [MirrorDevice] {
+    struct ScanSnapshot: Sendable {
+        fileprivate struct Candidate: Sendable {
+            let identity: String
+            let name: String
+            let frameModel: String
+            let serial: String
+            let serverPort: Int
+            let state: String
+            let wireless: Bool
+            let emulator: Bool
+            let connection: String
+        }
+
+        fileprivate let candidates: [Candidate]
+
+        func resolve(activeTransportSerials: Set<String> = [],
+                     pinnedTransportSerials: Set<String> = []) -> [MirrorDevice] {
+            DeviceDiscovery.deduplicate(
+                candidates,
+                activeTransportSerials: activeTransportSerials,
+                pinnedTransportSerials: pinnedTransportSerials
+            )
+        }
+    }
+
+    private static func deduplicate(_ links: [ScanSnapshot.Candidate],
+                                    activeTransportSerials: Set<String> = [],
+                                    pinnedTransportSerials: Set<String> = []) -> [MirrorDevice] {
         let groups = Dictionary(grouping: links, by: \.identity)
         let items = groups.compactMap { identity, matches -> MirrorDevice? in
             // Prefer online, active/pinned wireless sessions, then USB via Rust dedup_select_transport.
             let preSorted = matches.sorted {
-                let a = $0.link, b = $1.link
-                if a.serverPort != b.serverPort { return a.serverPort < b.serverPort }
-                return a.serial < b.serial
+                if $0.serverPort != $1.serverPort { return $0.serverPort < $1.serverPort }
+                return $0.serial < $1.serial
             }
             guard var best = preSorted.first else { return nil }
             for candidate in preSorted.dropFirst() {
-                let a = best.link
-                let b = candidate.link
                 let decision = AmirrorCoreBridge.dedupSelectTransport(
                     sameSerial: true,
-                    aOnline: a.state == "device",
-                    aIsUSB: !a.wireless,
-                    aActiveMirror: activeTransportSerials.contains(a.serial),
-                    aPinned: pinnedTransportSerials.contains(a.serial),
-                    bOnline: b.state == "device",
-                    bIsUSB: !b.wireless,
-                    bActiveMirror: activeTransportSerials.contains(b.serial),
-                    bPinned: pinnedTransportSerials.contains(b.serial)
+                    aOnline: best.state == "device",
+                    aIsUSB: !best.wireless,
+                    aActiveMirror: activeTransportSerials.contains(best.serial),
+                    aPinned: pinnedTransportSerials.contains(best.serial),
+                    bOnline: candidate.state == "device",
+                    bIsUSB: !candidate.wireless,
+                    bActiveMirror: activeTransportSerials.contains(candidate.serial),
+                    bPinned: pinnedTransportSerials.contains(candidate.serial)
                 )
                 if decision == 2 {
                     best = candidate
                 }
             }
-            let link = best.link
-            let online = link.state == "device"
-            let both = preSorted.contains { $0.link.state == "device" && $0.link.wireless }
-                && preSorted.contains { $0.link.state == "device" && !$0.link.wireless }
-            var parts = [both ? "USB + Wireless" : link.connection]
-            if link.emulator || !online { parts.append(link.serial) }
+            let online = best.state == "device"
+            let both = preSorted.contains { $0.state == "device" && $0.wireless }
+                && preSorted.contains { $0.state == "device" && !$0.wireless }
+            var parts = [both ? "USB + Wireless" : best.connection]
+            if best.emulator || !online { parts.append(best.serial) }
             if !online {
-                switch link.state {
+                switch best.state {
                 case "unauthorized", "authorizing":
                     parts.append("Unlock the device and approve this Mac’s debugging key")
-                case "offline" where link.wireless:
+                case "offline" where best.wireless:
                     parts.append("Offline. Check wireless debugging, then retry in Connect Device")
-                case "offline" where !link.emulator:
+                case "offline" where !best.emulator:
                     parts.append("Offline. Unlock the device and reconnect the USB cable")
                 case "bootloader":
                     parts.append("Restart into Android, then enable USB debugging")
                 case "sideload", "recovery":
                     parts.append("Exit recovery and restart into Android to mirror")
                 default:
-                    parts.append(link.state.capitalized)
+                    parts.append(best.state.capitalized)
                 }
             }
             return MirrorDevice(id: identity, name: best.name, detail: parts.joined(separator: " · "),
-                                serial: link.serial, port: link.serverPort, online: online, isEmulator: link.emulator,
+                                serial: best.serial, port: best.serverPort, online: online, isEmulator: best.emulator,
                                 frameModel: best.frameModel.isEmpty ? best.name : best.frameModel)
         }
         let counts = Dictionary(grouping: items, by: \.name)
@@ -454,23 +475,15 @@ enum DeviceDiscovery {
         }
     }
 
-    static func scan(activeTransportSerials: Set<String> = [],
-                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
+    static func scanSnapshot() async throws -> ScanSnapshot {
         let adb = URL(fileURLWithPath: adbPath)
         guard FileManager.default.isExecutableFile(atPath: adb.path) else {
             throw DiscoveryError(message: "ADB is missing. Reinstall amirror from the complete app bundle.")
         }
-        return try await scan(
-            adb: adb,
-            ports: activePorts(),
-            activeTransportSerials: activeTransportSerials,
-            pinnedTransportSerials: pinnedTransportSerials
-        )
+        return try await scanSnapshot(adb: adb, ports: activePorts())
     }
 
-    static func scan(adb: URL, ports: [Int], now: ContinuousClock.Instant = .now,
-                     activeTransportSerials: Set<String> = [],
-                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
+    static func scanSnapshot(adb: URL, ports: [Int], now: ContinuousClock.Instant = .now) async throws -> ScanSnapshot {
         var rows: [Transport] = []
         var lastError: DiscoveryError?
         var responded = false
@@ -502,8 +515,29 @@ enum DeviceDiscovery {
             return matches
         }
         await cache.store(discovered.compactMap { $0.1 }, generation: generation)
-        return devices(
-            discovered.map { $0.0 },
+        return ScanSnapshot(candidates: discovered.map { entry in
+            let d = entry.0
+            return ScanSnapshot.Candidate(
+                identity: d.identity, name: d.name, frameModel: d.frameModel,
+                serial: d.link.serial, serverPort: d.link.serverPort,
+                state: d.link.state, wireless: d.link.wireless,
+                emulator: d.link.emulator, connection: d.link.connection
+            )
+        })
+    }
+
+    static func scan(activeTransportSerials: Set<String> = [],
+                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
+        try await scanSnapshot().resolve(
+            activeTransportSerials: activeTransportSerials,
+            pinnedTransportSerials: pinnedTransportSerials
+        )
+    }
+
+    static func scan(adb: URL, ports: [Int], now: ContinuousClock.Instant = .now,
+                     activeTransportSerials: Set<String> = [],
+                     pinnedTransportSerials: Set<String> = []) async throws -> [MirrorDevice] {
+        try await scanSnapshot(adb: adb, ports: ports, now: now).resolve(
             activeTransportSerials: activeTransportSerials,
             pinnedTransportSerials: pinnedTransportSerials
         )

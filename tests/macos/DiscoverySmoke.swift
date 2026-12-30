@@ -108,6 +108,14 @@ struct DiscoverySmoke {
         )
         precondition(idleBoth.count == 1 && idleBoth[0].serial == "phone-a",
                      "idle USB did not win over idle Wi-Fi: \(idleBoth)")
+        // Mid-scan race: scan starts while idle, Wi-Fi begins mirroring before commit.
+        try ("1 phone-a 7 usb\n").write(to: state, atomically: true, encoding: .utf8)
+        let midScan = try await DeviceDiscovery.scanSnapshot(
+            adb: adb, ports: [5037], now: start.advanced(by: .seconds(104))
+        )
+        let committedActive = midScan.resolve(activeTransportSerials: ["fixture:5555"], pinnedTransportSerials: [])
+        precondition(committedActive.count == 1 && committedActive[0].serial == "fixture:5555",
+                     "mid-scan Wi-Fi mirror was overwritten by USB on commit: \(committedActive)")
         _ = activeWifi
     }
 }

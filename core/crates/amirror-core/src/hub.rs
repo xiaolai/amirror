@@ -203,6 +203,8 @@ impl DeviceHubState {
                 "suppress_auto_mirror": self.suppress_auto_mirror != 0,
             }),
             HubCommand::TrackReset => {
+                self.adb.reset_track_state();
+                self.track_rx = None;
                 self.adb_server_epoch = 0;
                 self.prev_device_count = 0;
                 self.suppress_auto_mirror = 0;
@@ -250,11 +252,19 @@ impl DeviceHubState {
                 })
             }
             HubCommand::TrackStreamStart { adb_path, port } => {
+                let persisted = self.adb.track_state();
+                self.adb_server_epoch = persisted.epoch;
+                self.prev_device_count = persisted.prev_device_count;
+                self.suppress_auto_mirror = u64::from(persisted.suppress_auto_mirror);
                 let (tx, rx) = mpsc::channel(64);
                 self.track_rx = Some(rx);
                 self.adb
                     .start_track_devices(PathBuf::from(adb_path), port, tx);
-                serde_json::json!({ "ok": true })
+                serde_json::json!({
+                    "ok": true,
+                    "epoch": persisted.epoch,
+                    "suppress_auto_mirror": persisted.suppress_auto_mirror,
+                })
             }
             HubCommand::TrackStreamStop => {
                 self.adb.stop_track_devices();

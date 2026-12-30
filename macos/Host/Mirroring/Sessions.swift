@@ -126,13 +126,14 @@ final class MirrorSessions {
     @ObservationIgnored private var processes: [String: Process] = [:] {
         didSet { viewerProcessesChanged?() }
     }
+    @ObservationIgnored private var activeViewerSerials: [String: String] = [:]
 
     var activeTransportSerials: Set<String> {
-        Set(active.compactMap { knownDevices[$0]?.serial })
+        Set(activeViewerSerials.values)
     }
 
     var pinnedTransportSerials: Set<String> {
-        Set(recording.union(adbHandoffs.keys).compactMap { knownDevices[$0]?.serial })
+        Set(recording.compactMap { activeViewerSerials[$0] }).union(adbHandoffs.values.map(\.device.serial))
     }
 
     var hasViewerProcess: Bool { processes.values.contains { $0.isRunning } }
@@ -297,6 +298,7 @@ final class MirrorSessions {
             if replacingHelper { adbHandoffs[id]?.file = file }
             else { showingDisplay[id] = display }
             processes[id] = child
+            activeViewerSerials[id] = device.serial
             started[id] = .now
             active.insert(id)
             if !replacingHelper, let file { files[id] = file; recording.insert(id) }
@@ -561,6 +563,7 @@ final class MirrorSessions {
         showingDisplay.removeValue(forKey: id)
         transports.removeValue(forKey: id)?.stop()
         processes.removeValue(forKey: id)
+        activeViewerSerials.removeValue(forKey: id)
         if helperStops[id] == nil { active.remove(id) }
         if let failure = finishRecording(id) {
             report("Recording could not be saved. \(failure.reason)", for: device, recoveryFile: failure.recoveryFile)
@@ -946,6 +949,7 @@ final class MirrorSessions {
         let closing = transitions
         // Termination callbacks cannot run on the main actor until this method returns.
         processes.removeAll()
+        activeViewerSerials.removeAll()
         active.removeAll()
         showingDisplay.removeAll()
         started.removeAll()

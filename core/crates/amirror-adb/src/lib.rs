@@ -58,27 +58,91 @@ async fn write_pipe_no_sigpipe(pipe: &mut ChildStdin, data: &[u8]) -> io::Result
     }
     #[cfg(target_os = "linux")]
     {
-        // Scope-block SIGPIPE on this worker thread and drain any pending signal before unmasking.
-        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-        let blocked = unsafe {
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGPIPE);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) == 0
-        };
-        let res = pipe.write_all(data).await;
-        let _ = pipe.flush().await;
-        if blocked {
-            unsafe {
-                let ts = libc::timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0,
+        use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+        use tokio::io::unix::AsyncFd;
+
+        // RAII guard masking SIGPIPE strictly around synchronous non-blocking write(2) calls
+        // (never held across `.await`).
+        struct SigpipeGuard {
+            set: libc::sigset_t,
+            old: libc::sigset_t,
+            blocked: bool,
+        }
+        impl SigpipeGuard {
+            fn block() -> Self {
+                let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+                let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+                let blocked = unsafe {
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, libc::SIGPIPE);
+                    libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) == 0
                 };
-                let _ = libc::sigtimedwait(&set, std::ptr::null_mut(), &ts);
-                let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                Self { set, old, blocked }
             }
         }
-        res
+        impl Drop for SigpipeGuard {
+            fn drop(&mut self) {
+                if self.blocked {
+                    unsafe {
+                        let ts = libc::timespec {
+                            tv_sec: 0,
+                            tv_nsec: 0,
+                        };
+                        let _ = libc::sigtimedwait(&self.set, std::ptr::null_mut(), &ts);
+                        let _ = libc::pthread_sigmask(
+                            libc::SIG_SETMASK,
+                            &self.old,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                }
+            }
+        }
+
+        let dup_fd = unsafe { libc::dup(pipe.as_raw_fd()) };
+        if dup_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };
+        let flags = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_GETFL) };
+        if flags >= 0 {
+            let _ = unsafe {
+                libc::fcntl(owned.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+            };
+        }
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(owned, tokio::io::Interest::WRITABLE) }?;
+        let mut offset = 0;
+        while offset < data.len() {
+            let mut ready = async_fd.writable().await?;
+            match ready.try_io(|inner| {
+                let _guard = SigpipeGuard::block();
+                let n = unsafe {
+                    libc::write(
+                        inner.get_ref().as_raw_fd(),
+                        data[offset..].as_ptr().cast::<libc::c_void>(),
+                        data.len() - offset,
+                    )
+                };
+                if n < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(n as usize)
+                }
+            }) {
+                Ok(Ok(0)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write whole buffer to adb stdin",
+                    ));
+                }
+                Ok(Ok(n)) => offset += n,
+                Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(Err(e)) => return Err(e),
+                Err(_would_block) => continue,
+            }
+        }
+        Ok(())
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -615,15 +679,68 @@ struct ManagedBgChild {
     child: Child,
 }
 
+#[derive(Default)]
+struct CancelRegistry {
+    inflight: BTreeMap<u64, Arc<CancelToken>>,
+    pending: BTreeSet<u64>,
+}
+
+impl CancelRegistry {
+    fn register(&mut self, request_id: u64) -> Arc<CancelToken> {
+        let token = Arc::new(CancelToken::default());
+        if self.pending.remove(&request_id) {
+            token.cancel();
+        }
+        self.inflight.insert(request_id, Arc::clone(&token));
+        token
+    }
+
+    fn finish(&mut self, request_id: u64) {
+        self.inflight.remove(&request_id);
+        self.pending.remove(&request_id);
+    }
+
+    fn cancel(&mut self, request_id: u64) -> bool {
+        if let Some(token) = self.inflight.get(&request_id) {
+            token.cancel();
+            return true;
+        }
+        if self.pending.len() >= 1024 {
+            let _ = self.pending.pop_first();
+        }
+        self.pending.insert(request_id);
+        true
+    }
+
+    fn cancel_all(&mut self) {
+        for token in self.inflight.values() {
+            token.cancel();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrackState {
+    pub epoch: u64,
+    pub prev_device_count: u64,
+    pub suppress_auto_mirror: bool,
+}
+
+#[derive(Default)]
+struct TrackController {
+    generation: u64,
+    state: TrackState,
+    stop_tx: Option<watch::Sender<bool>>,
+}
+
 /// Thread-safe handle to the sole `tokio`-backed `AdbClient` actor.
 pub struct AdbClient {
     runtime: Option<tokio::runtime::Runtime>,
     next_id: AtomicU64,
     bg_children: Arc<Mutex<BTreeMap<u64, ManagedBgChild>>>,
     prop_conns: Arc<Mutex<BTreeMap<u64, PropertyConnection>>>,
-    cancel_requests: Arc<std::sync::Mutex<BTreeMap<u64, Arc<CancelToken>>>>,
-    pending_cancels: Arc<std::sync::Mutex<BTreeSet<u64>>>,
-    track_stop: Arc<std::sync::Mutex<Option<watch::Sender<bool>>>>,
+    cancels: Arc<std::sync::Mutex<CancelRegistry>>,
+    track_ctrl: Arc<std::sync::Mutex<TrackController>>,
 }
 
 impl AdbClient {
@@ -639,9 +756,8 @@ impl AdbClient {
             next_id: AtomicU64::new(1),
             bg_children: Arc::new(Mutex::new(BTreeMap::new())),
             prop_conns: Arc::new(Mutex::new(BTreeMap::new())),
-            cancel_requests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            pending_cancels: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
-            track_stop: Arc::new(std::sync::Mutex::new(None)),
+            cancels: Arc::new(std::sync::Mutex::new(CancelRegistry::default())),
+            track_ctrl: Arc::new(std::sync::Mutex::new(TrackController::default())),
         })
     }
 
@@ -654,44 +770,42 @@ impl AdbClient {
     }
 
     pub fn exec_blocking_with_id(&self, request_id: u64, req: &AdbRequest) -> AdbResponse {
-        let token = Arc::new(CancelToken::default());
-        {
-            if let Ok(mut pending) = self.pending_cancels.lock() {
-                if pending.remove(&request_id) {
-                    token.cancel();
-                }
-            }
-            if let Ok(mut map) = self.cancel_requests.lock() {
-                map.insert(request_id, Arc::clone(&token));
-            }
-        }
+        let token = self
+            .cancels
+            .lock()
+            .map(|mut reg| reg.register(request_id))
+            .unwrap_or_else(|_| Arc::new(CancelToken::default()));
         let resp = self
             .runtime()
             .block_on(exec_adb_cancellable(req, Some(token)));
-        if let Ok(mut map) = self.cancel_requests.lock() {
-            map.remove(&request_id);
-        }
-        if let Ok(mut pending) = self.pending_cancels.lock() {
-            pending.remove(&request_id);
+        if let Ok(mut reg) = self.cancels.lock() {
+            reg.finish(request_id);
         }
         resp
     }
 
     pub fn cancel_request(&self, request_id: u64) -> bool {
-        if let Ok(map) = self.cancel_requests.lock() {
-            if let Some(token) = map.get(&request_id) {
-                token.cancel();
-                return true;
+        self.cancels
+            .lock()
+            .map(|mut reg| reg.cancel(request_id))
+            .unwrap_or(false)
+    }
+
+    pub fn track_state(&self) -> TrackState {
+        self.track_ctrl
+            .lock()
+            .map(|c| c.state)
+            .unwrap_or_default()
+    }
+
+    pub fn reset_track_state(&self) {
+        if let Ok(mut ctrl) = self.track_ctrl.lock() {
+            if let Some(tx) = ctrl.stop_tx.take() {
+                let _ = tx.send(true);
             }
+            ctrl.generation = ctrl.generation.saturating_add(1);
+            ctrl.state = TrackState::default();
         }
-        if let Ok(mut pending) = self.pending_cancels.lock() {
-            if pending.len() > 1024 {
-                pending.clear();
-            }
-            pending.insert(request_id);
-            return true;
-        }
-        false
     }
 
     pub async fn exec(&self, req: &AdbRequest) -> AdbResponse {
@@ -961,16 +1075,39 @@ impl AdbClient {
         F: Fn() -> u16 + Send + Sync + 'static,
     {
         let (stop_tx, mut stop_rx) = watch::channel(false);
-        if let Ok(mut slot) = self.track_stop.lock() {
-            if let Some(prev) = slot.replace(stop_tx) {
+        let (my_gen, initial_state) = {
+            let mut ctrl = self
+                .track_ctrl
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = ctrl.stop_tx.replace(stop_tx) {
                 let _ = prev.send(true);
             }
-        }
+            ctrl.generation = ctrl.generation.saturating_add(1);
+            (ctrl.generation, ctrl.state)
+        };
 
+        let track_ctrl = Arc::clone(&self.track_ctrl);
         let port_provider = Arc::new(port_provider);
         self.runtime().spawn(async move {
-            let mut parser = TrackFrameParser::new();
+            let mut parser = TrackFrameParser::from_state(
+                initial_state.epoch,
+                initial_state.prev_device_count,
+                initial_state.suppress_auto_mirror,
+            );
             let mut attempt: u32 = 0;
+
+            let persist_state = |ctrl_arc: &Arc<std::sync::Mutex<TrackController>>, p: &TrackFrameParser| {
+                if let Ok(mut ctrl) = ctrl_arc.lock() {
+                    if ctrl.generation == my_gen {
+                        ctrl.state = TrackState {
+                            epoch: p.epoch(),
+                            prev_device_count: p.prev_device_count(),
+                            suppress_auto_mirror: p.suppress_auto_mirror(),
+                        };
+                    }
+                }
+            };
 
             while !*stop_rx.borrow() {
                 let port = port_provider();
@@ -1012,6 +1149,7 @@ impl AdbClient {
                                     Ok(0) | Err(_) => break 'stream,
                                     Ok(n) => {
                                         for event in parser.feed(&chunk[..n]) {
+                                            persist_state(&track_ctrl, &parser);
                                             match event {
                                                 TrackFrameEvent::Snapshot {
                                                     payload,
@@ -1068,6 +1206,7 @@ impl AdbClient {
                         suppress_auto_mirror,
                     } = parser.on_eof_or_restart()
                     {
+                        persist_state(&track_ctrl, &parser);
                         let _ = tx
                             .send(TrackNotification {
                                 snapshot: String::new(),
@@ -1095,10 +1234,11 @@ impl AdbClient {
     }
 
     pub fn stop_track_devices(&self) {
-        if let Ok(mut slot) = self.track_stop.lock() {
-            if let Some(tx) = slot.take() {
+        if let Ok(mut ctrl) = self.track_ctrl.lock() {
+            if let Some(tx) = ctrl.stop_tx.take() {
                 let _ = tx.send(true);
             }
+            ctrl.generation = ctrl.generation.saturating_add(1);
         }
     }
 
@@ -1107,10 +1247,8 @@ impl AdbClient {
             return;
         }
         self.stop_track_devices();
-        if let Ok(map) = self.cancel_requests.lock() {
-            for token in map.values() {
-                token.cancel();
-            }
+        if let Ok(mut reg) = self.cancels.lock() {
+            reg.cancel_all();
         }
         let bg = Arc::clone(&self.bg_children);
         let props = Arc::clone(&self.prop_conns);
@@ -1139,10 +1277,8 @@ impl Drop for AdbClient {
             self.shutdown_all();
         } else {
             self.stop_track_devices();
-            if let Ok(map) = self.cancel_requests.lock() {
-                for token in map.values() {
-                    token.cancel();
-                }
+            if let Ok(mut reg) = self.cancels.lock() {
+                reg.cancel_all();
             }
             if let Ok(mut bg) = self.bg_children.try_lock() {
                 for entry in bg.values_mut() {
