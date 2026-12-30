@@ -155,8 +155,54 @@ extension AppState {
         }
         castListenerSessionId = nil
         castConnectedDeviceId = nil
+        castBoundSerial = nil
+        castHandoffTargetSerial = nil
         castListenerPort = 0
         castVideoMode = "Idle"
+    }
+
+    public func matchesActiveCastDevice(serial: String, hardwareId: String? = nil) -> Bool {
+        guard castListenerSessionId != nil, castMirrorWindow != nil else { return false }
+        return Self.castDeviceMatches(
+            adbSerial: serial,
+            hardwareId: hardwareId,
+            castDeviceId: castConnectedDeviceId,
+            boundAdbSerial: castBoundSerial
+        )
+    }
+
+    public nonisolated static func castDeviceMatches(
+        adbSerial: String,
+        hardwareId: String?,
+        castDeviceId: String?,
+        boundAdbSerial: String?
+    ) -> Bool {
+        guard !adbSerial.isEmpty else { return false }
+        if let bound = boundAdbSerial, !bound.isEmpty {
+            if adbSerial == bound || hardwareId == bound { return true }
+        }
+        if let devId = castDeviceId, !devId.isEmpty {
+            if adbSerial == devId || hardwareId == devId { return true }
+        }
+        return false
+    }
+
+    public func sendCastClipboardText(_ text: String) {
+        guard let sid = castListenerSessionId, let client = coreClient else {
+            statusMessage = "Helper cast listener is not connected"
+            return
+        }
+        Task.detached { [weak self] in
+            let data = try? client.dispatchJSON([
+                "op": "cast_send_clipboard_text",
+                "session_id": sid,
+                "text": text,
+            ])
+            let ok = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
+            await MainActor.run {
+                self?.statusMessage = ok ? "Sent text to Helper" : "Helper rejected text clipboard"
+            }
+        }
     }
 
     private func startCastPolling(sessionId: UInt64) {
@@ -215,6 +261,7 @@ extension AppState {
                         return
                     }
                     castConnectedDeviceId = devId
+                    castBoundSerial = expectedTarget
                 }
                 castMirrorWindow?.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 castMirrorWindow?.window?.title = devName
@@ -276,6 +323,9 @@ extension AppState {
             return nil
         }
         controller.enterCastMode(title: "Android Helper Cast")
+        controller.onStatusMessage = { [weak self] msg in
+            self?.statusMessage = msg
+        }
         controller.onCastGesture = { [weak self] action, x0, y0, x1, y1 in
             self?.sendCastGesture(castSessionId: castSessionId, action: action, x0: x0, y0: y0, x1: x1, y1: y1)
         }
@@ -345,8 +395,19 @@ extension AppState {
         }
     }
 
-    func stepCastHandoff(event: String, adbReady: Bool, helperLive: Bool) {
+    func stepCastHandoff(
+        event: String,
+        adbReady: Bool,
+        helperLive: Bool,
+        targetSerial: String? = nil,
+        hardwareId: String? = nil
+    ) {
         guard let client = coreClient else { return }
+        if event == "adb_first_frame" || event == "adb_begin_probe" {
+            guard let targetSerial, matchesActiveCastDevice(serial: targetSerial, hardwareId: hardwareId) else {
+                return
+            }
+        }
         let key = castHandoffKey ?? "default"
         guard let data = try? client.dispatchJSON([
             "op": "cast_handoff_step",
@@ -364,7 +425,9 @@ extension AppState {
         if resetMods {
             for win in mirrorWindows.values { win.releaseAllHeldKeys() }
         }
-        if !keepLive && event == "adb_first_frame" {
+        if !keepLive && event == "adb_first_frame",
+           let targetSerial,
+           matchesActiveCastDevice(serial: targetSerial, hardwareId: hardwareId) {
             castPairingStatus = "Handed off seamlessly to ADB mirror"
             castMirrorWindow?.exitCastMode()
             castMirrorWindow?.close()

@@ -127,7 +127,7 @@ struct AmirrorApp: App {
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
                 Button("Send Image Clipboard") {
-                    state.pushClipboardImageToSelectedDevice()
+                    state.pushClipboardImageToFocusedOrSelectedDevice()
                 }
             }
         }

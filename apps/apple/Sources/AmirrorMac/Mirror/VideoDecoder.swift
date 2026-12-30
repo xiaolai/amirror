@@ -29,6 +29,7 @@ public final class VideoDecoder: @unchecked Sendable {
     private var currentIsHevc = false
     private var currentFullRange = false
     private let onFrame: @Sendable (DecodedVideoFrame) -> Void
+    public var onDecoded: (@Sendable () -> Void)?
     public var onError: (@Sendable (String) -> Void)?
 
     public static func preferredPixelFormat(fullRange: Bool) -> OSType {
@@ -188,7 +189,8 @@ public final class VideoDecoder: @unchecked Sendable {
         let context = BoxedDecodeContext(
             ptsUs: meta.ptsUs,
             colorSpace: meta.colorSpace,
-            callback: onFrame
+            callback: onFrame,
+            onDecoded: onDecoded
         )
         let refcon = Unmanaged.passRetained(context).toOpaque()
         var flagsOut: VTDecodeInfoFlags = []
@@ -295,6 +297,7 @@ public final class VideoDecoder: @unchecked Sendable {
             ptsUs: ctx.ptsUs,
             colorSpace: ctx.colorSpace
         )
+        ctx.onDecoded?()
         ctx.callback(frame)
     }
 
@@ -331,10 +334,17 @@ private final class BoxedDecodeContext {
     let ptsUs: UInt64
     let colorSpace: VideoColorSpaceTag
     let callback: @Sendable (DecodedVideoFrame) -> Void
+    let onDecoded: (@Sendable () -> Void)?
 
-    init(ptsUs: UInt64, colorSpace: VideoColorSpaceTag, callback: @escaping @Sendable (DecodedVideoFrame) -> Void) {
+    init(
+        ptsUs: UInt64,
+        colorSpace: VideoColorSpaceTag,
+        callback: @escaping @Sendable (DecodedVideoFrame) -> Void,
+        onDecoded: (@Sendable () -> Void)? = nil
+    ) {
         self.ptsUs = ptsUs
         self.colorSpace = colorSpace
         self.callback = callback
+        self.onDecoded = onDecoded
     }
 }

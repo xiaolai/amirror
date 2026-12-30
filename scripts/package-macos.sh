@@ -96,11 +96,15 @@ elif [[ -f packaging/sparkle-distribution.sh ]]; then
     echo "==> WARNING: packaging/sparkle-distribution.sh failed; continuing without Sparkle" >&2
   fi
 fi
+require_sparkle="${AMIRROR_REQUIRE_SPARKLE:-0}"
+if [[ -n "${ADB_MIRROR_SIGN_IDENTITY:-}" || ${#notary_args[@]} -gt 0 ]]; then
+  require_sparkle=1
+fi
 if [[ -n "$sparkle_fw" && -f "$sparkle_fw/Sparkle" ]]; then
   echo "==> Embedding Sparkle.framework from $sparkle_fw"
   ditto "$sparkle_fw" "$bundle/Contents/Frameworks/Sparkle.framework"
-elif [[ "${AMIRROR_REQUIRE_SPARKLE:-0}" == "1" ]]; then
-  echo "FAIL: AMIRROR_REQUIRE_SPARKLE=1 but Sparkle.framework was not found" >&2
+elif [[ "$require_sparkle" == "1" ]]; then
+  echo "FAIL: Sparkle.framework required for signed/notarized release (or AMIRROR_REQUIRE_SPARKLE=1)" >&2
   exit 1
 else
   echo "==> WARNING: Sparkle.framework not present; skipping embed/sign"

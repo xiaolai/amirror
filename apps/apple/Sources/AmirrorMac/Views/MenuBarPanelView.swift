@@ -47,6 +47,12 @@ struct MenuBarPanelView: View {
                         .foregroundStyle(.red)
                 }
             }
+            if !state.updateStatusSummary.isEmpty {
+                Text(state.updateStatusSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
             Divider()
             HStack {
                 Button("Open Hub") {

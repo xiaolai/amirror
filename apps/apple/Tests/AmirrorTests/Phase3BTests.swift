@@ -165,6 +165,42 @@ final class Phase3BTests: XCTestCase {
         XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: false).get())
     }
 
+    func testNotificationAllowedAppsPersistsAndPopulatesPollRequest() throws {
+        let suite = "local.adbmirror.notify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let parsed = NotificationBridgeClient.parseAllowedPackages("com.slack, org.mozilla.firefox invalid, com.slack")
+        XCTAssertEqual(parsed, ["com.slack", "org.mozilla.firefox"])
+        NotificationBridgeClient.saveAllowedApps(parsed, defaults: defaults, deviceKey: "SER_N1")
+        let loaded = NotificationBridgeClient.loadAllowedApps(defaults: defaults, deviceKey: "SER_N1")
+        let req = NotificationBridgeClient.buildPollRequest(
+            adbPath: "/opt/homebrew/bin/adb", serial: "SER_N1", hwSerial: "HW_N1",
+            apkSha256: String(repeating: "a", count: 64),
+            instance: "00000000-0000-0000-0000-000000000001",
+            session: "00000000-0000-0000-0000-000000000002",
+            repliesEnabled: true, allowedApps: loaded, leaseGrantedAtSecs: 100, nowSecs: 105
+        )
+        XCTAssertEqual(req["allowed_apps"] as? [String], ["com.slack", "org.mozilla.firefox"])
+    }
+
+    @MainActor
+    func testCastDeviceMatchingAndDefaultClipboardAutosyncGuard() throws {
+        // Opening ADB mirror for Phone B MUST NOT close Phone A's live Helper Cast!
+        XCTAssertFalse(AppState.castDeviceMatches(adbSerial: "PHONE_B", hardwareId: "HW_B", castDeviceId: "cast-phone-a", boundAdbSerial: "HW_A"))
+        XCTAssertTrue(AppState.castDeviceMatches(adbSerial: "192.0.2.5:5555", hardwareId: "HW_A", castDeviceId: "cast-phone-a", boundAdbSerial: "HW_A"))
+        XCTAssertFalse(AppState.castDeviceMatches(adbSerial: "PHONE_B", hardwareId: "HW_B", castDeviceId: "cast-phone-a", boundAdbSerial: nil))
+
+        let suite = "local.adbmirror.agent.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertFalse(state.clipboardAgentAvailable)
+        let cfg = try state.buildSessionConfigJSON(adbPath: "/usr/bin/adb", serial: "DEV1", serverJarPath: "/tmp/scrcpy-server")
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: cfg) as? [String: Any])
+        XCTAssertEqual(obj["clipboard_autosync"] as? Bool, false)
+    }
+
     @MainActor
     func testUpdateManagerCaskroomCheckAndHonestLocalBuildStatus() throws {
         let fm = FileManager.default
@@ -221,7 +257,9 @@ final class Phase3BTests: XCTestCase {
         XCTAssertEqual(badCast["ok"] as? Bool, false)
 
         // Private LAN IPv4 listener starts real rustls P-256 server and stops cleanly!
-        let testLanIP = try XCTUnwrap(AppState.detectPrivateLANIPv4(), "host should have a non-loopback private LAN IPv4")
+        guard let testLanIP = AppState.detectPrivateLANIPv4() else {
+            throw XCTSkip("No non-loopback private LAN IPv4 available on this host")
+        }
         XCTAssertNotEqual(testLanIP, "127.0.0.1")
         let goodCastData = try client.dispatchJSON([
             "op": "cast_start_listener",

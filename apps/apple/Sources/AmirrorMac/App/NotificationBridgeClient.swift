@@ -156,6 +156,62 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         }
     }
 
+    public nonisolated static let allowedAppsStoragePrefix = "amirror.notifyAllowedApps.v1."
+
+    public nonisolated static func parseAllowedPackages(_ raw: String) -> [String] {
+        var out: [String] = []
+        for token in raw.split(whereSeparator: { $0 == "," || $0.isWhitespace || $0.isNewline }) {
+            let pkg = String(token).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard pkg.contains("."),
+                  pkg.split(separator: ".").allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) }),
+                  !out.contains(pkg) else { continue }
+            out.append(pkg)
+        }
+        return out
+    }
+
+    public nonisolated static func loadAllowedApps(defaults: UserDefaults, deviceKey: String) -> [String] {
+        let key = allowedAppsStoragePrefix + deviceKey
+        return defaults.stringArray(forKey: key) ?? []
+    }
+
+    public nonisolated static func saveAllowedApps(_ apps: [String], defaults: UserDefaults, deviceKey: String) {
+        let key = allowedAppsStoragePrefix + deviceKey
+        defaults.set(apps, forKey: key)
+    }
+
+    public nonisolated static func buildPollRequest(
+        adbPath: String,
+        serial: String,
+        hwSerial: String?,
+        apkSha256: String,
+        instance: String,
+        session: String,
+        repliesEnabled: Bool,
+        allowedApps: [String],
+        leaseGrantedAtSecs: UInt64,
+        nowSecs: UInt64
+    ) -> [String: Any] {
+        var req: [String: Any] = [
+            "op": "notify_poll",
+            "adb_path": adbPath,
+            "port": 5037,
+            "serial": serial,
+            "apk_sha256": apkSha256,
+            "instance": instance,
+            "session": session,
+            "enabled": true,
+            "replies_enabled": repliesEnabled,
+            "allowed_apps": allowedApps,
+            "mirror_window_open": false,
+            "adb_connected": true,
+            "lease_granted_at_secs": leaseGrantedAtSecs,
+            "now_secs": nowSecs,
+        ]
+        if let hwSerial { req["hw_serial"] = hwSerial }
+        return req
+    }
+
     private func configureUserNotificationCenterIfAvailable() {
         guard Self.isAppBundleEnvironment(), !authorizedCenter else { return }
         authorizedCenter = true
@@ -211,9 +267,15 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         let sid = sessionId
         let repliesEnabled = state.notificationRepliesEnabled
         let existingCatalog = cachedCatalog[dev.serial]
+        let savedAllowedApps = Self.loadAllowedApps(defaults: state.defaults, deviceKey: dev.serial)
+        guard !savedAllowedApps.isEmpty else {
+            state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."
+            return
+        }
 
         let outcome: Result<(NotificationCatalogSnapshot, [PolledNotificationEvent]), AmirrorMessageError> = await Task.detached {
             let hw = AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
+            let allowedApps = savedAllowedApps
             let catalog: NotificationCatalogSnapshot
             if let existingCatalog {
                 catalog = existingCatalog
@@ -250,23 +312,18 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             guard catalog.access else {
                 return .failure(AmirrorMessageError("Grant notification listener access on Android"))
             }
-            var pollReq: [String: Any] = [
-                "op": "notify_poll",
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": dev.serial,
-                "apk_sha256": digest,
-                "instance": catalog.instance,
-                "session": sid,
-                "enabled": true,
-                "replies_enabled": repliesEnabled,
-                "allowed_apps": [] as [String],
-                "mirror_window_open": false,
-                "adb_connected": true,
-                "lease_granted_at_secs": activeGranted,
-                "now_secs": Self.nowEpochSecs(),
-            ]
-            if let hw { pollReq["hw_serial"] = hw }
+            let pollReq = Self.buildPollRequest(
+                adbPath: adbPath,
+                serial: dev.serial,
+                hwSerial: hw,
+                apkSha256: digest,
+                instance: catalog.instance,
+                session: sid,
+                repliesEnabled: repliesEnabled,
+                allowedApps: allowedApps,
+                leaseGrantedAtSecs: activeGranted,
+                nowSecs: Self.nowEpochSecs()
+            )
             guard let pData = try? client.dispatchJSON(pollReq),
                   let pObj = (try? JSONSerialization.jsonObject(with: pData)) as? [String: Any],
                   pObj["ok"] as? Bool == true,

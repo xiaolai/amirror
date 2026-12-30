@@ -143,7 +143,11 @@ extension AppState {
         let text = field.stringValue
         guard !text.isEmpty else { return }
         if let activeWindow {
-            activeWindow.injectText(text)
+            if activeWindow.isCastMode {
+                sendCastClipboardText(text)
+            } else {
+                activeWindow.injectText(text)
+            }
             return
         }
         guard case let .hubTransient(serial) = target,

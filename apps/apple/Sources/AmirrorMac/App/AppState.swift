@@ -35,6 +35,7 @@ public final class AppState {
     public var selectedDeviceId: String? {
         didSet {
             syncMenuBar()
+            loadNotificationAllowedAppsForSelectedDevice()
             notificationClient?.syncPollingState()
         }
     }
@@ -64,6 +65,7 @@ public final class AppState {
     public var clipboardStatusMessage = ""
     public var clipboardAgentAvailable: Bool
     public var notificationStatusSummary = "Off"
+    public var notificationAllowedAppsText = ""
     public var updateStatusSummary = "Local build — Sparkle framework not embedded"
 
     let defaults: UserDefaults
@@ -74,7 +76,11 @@ public final class AppState {
     var castPollTask: Task<Void, Never>?
     var castMirrorWindow: MirrorWindowController?
     var castConnectedDeviceId: String?
+    var castBoundSerial: String?
     var castHandoffKey: String?
+    var castHandoffTargetSerial: String?
+    var sessionAutosyncEnabled: Set<UInt64> = []
+    var liveClipboardAgentSessions: Set<UInt64> = []
     var screenLockObservers: [NSObjectProtocol] = []
     var notificationClient: NotificationBridgeClient?
     let updateManager: UpdateManager
@@ -155,11 +161,14 @@ public final class AppState {
         }
     }
 
+    /// Never treats bundled `amirror-clipboard-agent.jar` existence on disk as an active
+    /// privacy filter; returns true only when a live verified ClipboardAgent session is active.
     public static func detectBundledClipboardAgent(bundle: Bundle = .main) -> Bool {
-        guard let url = bundle.url(forResource: "amirror-clipboard-agent", withExtension: "jar") else {
-            return false
-        }
-        return FileManager.default.fileExists(atPath: url.path)
+        false
+    }
+
+    public func hasVerifiedClipboardAgent(for sessionId: UInt64) -> Bool {
+        liveClipboardAgentSessions.contains(sessionId)
     }
 
     public static func isMacScreenLocked() -> Bool {
@@ -261,6 +270,7 @@ public final class AppState {
         }
         self.loadAppFavorites()
         self.loadPersistedTrustedCastDevices()
+        self.loadNotificationAllowedAppsForSelectedDevice()
         self.seedTrustedCastDevicesIntoKernel()
         self.registerScreenLockObservers()
         let bridge = NotificationBridgeClient(state: self)
@@ -487,7 +497,7 @@ public final class AppState {
         )
         let hasAgent = agentOverride ?? self.clipboardAgentAvailable
         // Honest wire boundary: stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE
-        // metadata, so keep clipboard_autosync false unless ClipboardAgent is present.
+        // metadata, so keep clipboard_autosync false unless a live verified ClipboardAgent is active.
         let safeAutosync = hasAgent && effectiveClipMode != "off"
         var dict: [String: Any] = [
             "adb_path": adbPath,
@@ -524,6 +534,8 @@ public final class AppState {
         pendingStartTokens.removeValue(forKey: serial)
         let existingIds = sessionRouter.sessionIds(forSerial: serial)
         for id in existingIds {
+            sessionAutosyncEnabled.remove(id)
+            liveClipboardAgentSessions.remove(id)
             if let old = mirrorWindows.removeValue(forKey: id) {
                 old.onClose = nil
                 old.onBecomeKey = nil
@@ -622,7 +634,9 @@ public final class AppState {
         if replaceExisting {
             closeExistingMirrors(forSerial: device.serial)
         }
-        if castListenerSessionId != nil && castConnectedDeviceId != nil {
+        let matchesCast = replaceExisting && matchesActiveCastDevice(serial: device.serial, hardwareId: hardwareId)
+        if matchesCast {
+            castHandoffTargetSerial = device.serial
             stepCastHandoff(event: "adb_begin_probe", adbReady: false, helperLive: true)
         }
 
@@ -638,16 +652,22 @@ public final class AppState {
             return
         }
         controller.directHidKeyMode = directHidKeyMode
+        controller.clipboardLocallyDisabled = (clipboardSyncMode == "off")
         let sid = controller.mirrorSessionId
+        if let obj = try? JSONSerialization.jsonObject(with: cfgJSON) as? [String: Any],
+           obj["clipboard_autosync"] as? Bool == true {
+            sessionAutosyncEnabled.insert(sid)
+        }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
         controller.onSessionConnected = { [weak self] connectedSid in
             guard let self else { return }
             self.applyClipboardPrivacy(to: connectedSid)
         }
+        let mirrorHardwareId = hardwareId
         controller.onFirstDecodedFrame = { [weak self] _ in
             guard let self else { return }
-            if self.castListenerSessionId != nil {
-                self.stepCastHandoff(event: "adb_first_frame", adbReady: true, helperLive: self.castMirrorWindow != nil)
+            if self.matchesActiveCastDevice(serial: device.serial, hardwareId: mirrorHardwareId) {
+                self.stepCastHandoff(event: "adb_first_frame", adbReady: true, helperLive: self.castMirrorWindow != nil, targetSerial: device.serial, hardwareId: mirrorHardwareId)
             }
         }
         controller.onBecomeKey = { [weak self] keySid in
@@ -658,6 +678,8 @@ public final class AppState {
         }
         controller.onClose = { [weak self] closedId in
             guard let self else { return }
+            self.sessionAutosyncEnabled.remove(closedId)
+            self.liveClipboardAgentSessions.remove(closedId)
             if let closed = self.mirrorWindows.removeValue(forKey: closedId) {
                 self.pendingStartTokens.removeValue(forKey: closed.deviceSerial)
                 if closed === self.castMirrorWindow {

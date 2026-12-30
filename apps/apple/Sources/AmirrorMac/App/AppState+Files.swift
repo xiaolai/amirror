@@ -139,6 +139,9 @@ extension AppState {
             ])
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
+            if let locked = obj?["quit_locked"] as? Bool {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(locked)
+            }
             let err = obj?["error"] as? String ?? "pull rejected"
             await MainActor.run {
                 guard let self else { return }
@@ -188,6 +191,9 @@ extension AppState {
             ])
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
+            if let locked = obj?["quit_locked"] as? Bool {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(locked)
+            }
             let err = obj?["error"] as? String ?? "push rejected"
             await MainActor.run {
                 guard let self else { return }
@@ -309,12 +315,25 @@ extension AppState {
         guard let qObj = (try? JSONSerialization.jsonObject(with: qData)) as? [String: Any],
               qObj["ok"] as? Bool == true,
               let jobId = qObj["id"] as? String else {
+            if let qObj = (try? JSONSerialization.jsonObject(with: qData)) as? [String: Any],
+               let locked = qObj["quit_locked"] as? Bool {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(locked)
+            }
             let err = (try? JSONSerialization.jsonObject(with: qData) as? [String: Any])?["error"] as? String
             throw NSError(
                 domain: "local.adbmirror.files",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: err ?? "Could not enqueue pull for \(remoteName)"]
             )
+        }
+        ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true)
+        defer {
+            if let sData = try? client.dispatchJSON(["op": "files_queue_status"]),
+               let sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any] {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(sObj["quit_locked"] as? Bool ?? false)
+            } else {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(false)
+            }
         }
 
         let deadline = Date().addingTimeInterval(300)

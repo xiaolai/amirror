@@ -51,7 +51,7 @@ enum AppleDesignTokens {
     static let sheetMinHeight: CGFloat = 440
     static let sheetIdealHeight: CGFloat = 520
     static let settingsWidth: CGFloat = 580
-    static let settingsHeight: CGFloat = 820
+    static let settingsHeight: CGFloat = 880
     static let menuBarPanelWidth: CGFloat = 280
 
     // Semantic adaptive surfaces

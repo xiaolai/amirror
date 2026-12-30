@@ -63,9 +63,15 @@ public final class UpdateManager: NSObject {
     private let environment: [String: String]
     private var sparkleBundle: Bundle?
     private var sparkleController: NSObject?
+    private var sparkleActivated = false
     public private(set) var channel: UpdateInstallChannel
     public private(set) var isChecking = false
     public var onStatusChange: ((String) -> Void)?
+
+    public var supportsAutomaticChecks: Bool {
+        if case .sparkleEmbedded = channel { return sparkleActivated }
+        return false
+    }
 
     public init(
         bundleURL: URL = Bundle.main.bundleURL,
@@ -180,7 +186,7 @@ public final class UpdateManager: NSObject {
             if feedURL.isEmpty || !hasPublicKey {
                 return "Sparkle framework embedded (missing SUFeedURL or SUPublicEDKey)"
             }
-            return "Sparkle updater active"
+            return sparkleActivated ? "Sparkle updater active" : "Sparkle framework embedded (inactive)"
         case .localBuild:
             return "Local build — Sparkle framework not embedded"
         }
@@ -212,7 +218,9 @@ public final class UpdateManager: NSObject {
         let fn = unsafeBitCast(imp, to: InitIMP.self)
         let controller = fn(obj, initSel, true, nil, nil).takeRetainedValue()
         sparkleController = controller
+        sparkleActivated = true
         setSparkleAutomaticChecks(automaticChecks)
+        onStatusChange?(statusSummary)
     }
 
     public func setSparkleAutomaticChecks(_ enabled: Bool) {

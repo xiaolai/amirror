@@ -56,12 +56,25 @@ struct SettingsView: View {
                 Toggle("Show Alerts While Mirror Is Closed", isOn: $state.notificationsEnabled)
                 Toggle("Allow Inline Replies", isOn: $state.notificationRepliesEnabled)
                     .disabled(!state.notificationsEnabled)
+                TextField("Allowed Packages (comma-separated)", text: $state.notificationAllowedAppsText)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(!state.notificationsEnabled || state.selectedDevice == nil)
+                    .onSubmit { state.saveNotificationAllowedAppsFromText(normalizeField: true) }
+                    .onChange(of: state.notificationAllowedAppsText) { _, _ in
+                        state.saveNotificationAllowedAppsFromText(normalizeField: false)
+                    }
                 Text(state.notificationStatusSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Section("Updates & General") {
                 Toggle("Check for Updates Daily", isOn: $state.automaticUpdateChecks)
+                    .disabled(!state.updateManager.supportsAutomaticChecks)
+                if !state.updateManager.supportsAutomaticChecks {
+                    Text("Automatic daily checks require embedded Sparkle updater.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HStack(spacing: AppleDesignTokens.space8) {
                     Text(state.updateStatusSummary)
                         .font(.caption)

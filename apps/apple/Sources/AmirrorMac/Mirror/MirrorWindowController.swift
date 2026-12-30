@@ -95,6 +95,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public private(set) var isCastMode = false
     public var castControlsActive = false
     public var castScreenLocked = false
+    public var clipboardLocallyDisabled = false
     public var directHidKeyMode: Bool = false {
         didSet { videoView.directHidKeyMode = directHidKeyMode }
     }
@@ -186,6 +187,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 self?.onStatusMessage?(msg)
             }
         }
+        self.decoder.onDecoded = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.sessionActive, !self.isCastMode, !self.hasFiredFirstFrame else { return }
+                self.hasFiredFirstFrame = true
+                self.onFirstDecodedFrame?(self.mirrorSessionId)
+            }
+        }
 
         let bar = NSToolbar(identifier: Self.toolbarIdentifier)
         bar.delegate = self
@@ -242,10 +250,6 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 Task { @MainActor in
                     guard self.relay.isValid(generation: gen) else { return }
                     self.submitEncodedPacket(meta: meta, data: data)
-                    if !meta.isConfig && !self.hasFiredFirstFrame {
-                        self.hasFiredFirstFrame = true
-                        self.onFirstDecodedFrame?(self.mirrorSessionId)
-                    }
                 }
             },
             onStatus: { [weak self] gen, event, code, message in
@@ -359,7 +363,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 }
             }
         case .clipboard:
-            if !message.isEmpty {
+            if !clipboardLocallyDisabled && !message.isEmpty {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(message, forType: .string)

@@ -26,6 +26,25 @@ extension AppState {
         ]
     }
 
+    public func loadNotificationAllowedAppsForSelectedDevice() {
+        guard let serial = selectedDevice?.serial else {
+            notificationAllowedAppsText = ""
+            return
+        }
+        let saved = NotificationBridgeClient.loadAllowedApps(defaults: defaults, deviceKey: serial)
+        notificationAllowedAppsText = saved.joined(separator: ", ")
+    }
+
+    public func saveNotificationAllowedAppsFromText(normalizeField: Bool = false) {
+        guard let serial = selectedDevice?.serial else { return }
+        let parsed = NotificationBridgeClient.parseAllowedPackages(notificationAllowedAppsText)
+        NotificationBridgeClient.saveAllowedApps(parsed, defaults: defaults, deviceKey: serial)
+        if normalizeField {
+            notificationAllowedAppsText = parsed.joined(separator: ", ")
+        }
+        notificationClient?.syncPollingState()
+    }
+
     public func loadAppFavorites() {
         guard let data = defaults.data(forKey: Self.appFavoritesStorageKey),
               let decoded = try? JSONDecoder().decode([AppFavoriteEntry].self, from: data) else {
@@ -171,15 +190,26 @@ extension AppState {
 
     public func applyClipboardPrivacy(to sessionId: UInt64) {
         guard let client = coreClient else { return }
-        let hasAgent = clipboardAgentAvailable
+        let hasAgent = hasVerifiedClipboardAgent(for: sessionId)
         let modeCode: UInt32 = hasAgent ? Self.clipboardModeCode(clipboardSyncMode) : 0
         let locked = Self.isMacScreenLocked()
+        if let win = mirrorWindows[sessionId] {
+            win.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent
+        }
         _ = client.setClipboardPrivacy(sessionId: sessionId, syncMode: modeCode, screenLocked: locked)
     }
 
     public func applyClipboardPrivacyToAllMirrors() {
+        var needsReconnect = false
         for sid in mirrorWindows.keys {
             applyClipboardPrivacy(to: sid)
+            if clipboardSyncMode == "off" && sessionAutosyncEnabled.contains(sid) {
+                needsReconnect = true
+            }
+        }
+        if needsReconnect {
+            clipboardStatusMessage = "Clipboard off locally — reconnect active mirror to stop on-device scrcpy autosync."
+            statusMessage = clipboardStatusMessage
         }
     }
 
@@ -237,9 +267,11 @@ extension AppState {
         return obj["allowed"] as? Bool == true
     }
 
-    private static func readNormalizedPasteboardPNG() -> Result<Data, AmirrorMessageError> {
+    private static func readNormalizedPasteboardPNG(expectedChangeCount: Int) -> Result<Data, AmirrorMessageError> {
         let pb = NSPasteboard.general
-        let initialChange = pb.changeCount
+        guard pb.changeCount == expectedChangeCount else {
+            return .failure(AmirrorMessageError("Mac clipboard changed after privacy check. Copy again and retry."))
+        }
         let supported: [NSPasteboard.PasteboardType] = [
             .png, .tiff,
             NSPasteboard.PasteboardType(UTType.jpeg.identifier),
@@ -252,7 +284,7 @@ extension AppState {
               !rawData.isEmpty else {
             return .failure(AmirrorMessageError("Copy an image on the Mac first."))
         }
-        guard initialChange == pb.changeCount else {
+        guard pb.changeCount == expectedChangeCount else {
             return .failure(AmirrorMessageError("Mac clipboard changed while reading. Copy again and retry."))
         }
         guard rawData.count <= maxClipboardImageSourceBytes else {
@@ -268,20 +300,68 @@ extension AppState {
         return .success(png)
     }
 
+    /// Resolves focused mirror window first (never sending A's clipboard image to Hub-selected B).
+    public func pushClipboardImageToFocusedOrSelectedDevice() {
+        let focused = focusedMirrorWindow.map {
+            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
+        }
+        let openList = mirrorWindows.values.map {
+            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
+        }
+        let target = Self.resolveSendTextTarget(
+            isHubKey: isHubKey,
+            focusedMirror: focused,
+            hubSelectedSerial: selectedDevice?.serial,
+            hubSelectedOnline: selectedDevice?.online == true,
+            openMirrors: openList
+        )
+        let targetSerial: String
+        let targetDisplay: String
+        switch target {
+        case let .mirrorSession(_, serial, connected):
+            guard connected else {
+                clipboardStatusMessage = "Focused mirror window is not connected."
+                statusMessage = clipboardStatusMessage
+                return
+            }
+            targetSerial = serial
+            targetDisplay = devices.first(where: { $0.serial == serial })?.displayName ?? serial
+        case let .hubTransient(serial):
+            targetSerial = serial
+            targetDisplay = devices.first(where: { $0.serial == serial })?.displayName ?? serial
+        case .none:
+            clipboardStatusMessage = "Connect an online Android device first."
+            return
+        }
+        pushClipboardImage(toSerial: targetSerial, displayName: targetDisplay)
+    }
+
     /// Uploads the current Mac clipboard image to Android via 3A `clip_push_image` (`UploadProvider`).
     public func pushClipboardImageToSelectedDevice() {
+        guard let dev = selectedDevice, dev.online else {
+            clipboardStatusMessage = "Connect an online Android device first."
+            return
+        }
+        pushClipboardImage(toSerial: dev.serial, displayName: dev.displayName)
+    }
+
+    private func pushClipboardImage(toSerial serial: String, displayName: String) {
         guard clipboardSyncMode == "textAndImages" else {
             clipboardStatusMessage = "Select Text & Images mode in Settings first."
             return
         }
+        // Snapshot changeCount BEFORE privacy inspection to close the TOCTOU window.
+        let initialChangeCount = NSPasteboard.general.changeCount
         guard checkClipboardPrivacyForSync(isImage: true) else {
             clipboardStatusMessage = "Blocked by clipboard privacy policy."
             return
         }
-        guard let dev = selectedDevice, dev.online,
-              let client = coreClient,
-              let adbPath = Self.locateAdbPath() else {
-            clipboardStatusMessage = "Connect an online Android device first."
+        guard NSPasteboard.general.changeCount == initialChangeCount else {
+            clipboardStatusMessage = "Mac clipboard changed during privacy check. Copy again and retry."
+            return
+        }
+        guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
+            clipboardStatusMessage = "Core library or adb unavailable."
             return
         }
         guard let apkURL = Self.bundledImageClipboardHelperURL(),
@@ -290,15 +370,19 @@ extension AppState {
             return
         }
         let pngData: Data
-        switch Self.readNormalizedPasteboardPNG() {
+        switch Self.readNormalizedPasteboardPNG(expectedChangeCount: initialChangeCount) {
         case let .success(d): pngData = d
         case let .failure(err):
             clipboardStatusMessage = err.message
             return
         }
+        guard NSPasteboard.general.changeCount == initialChangeCount else {
+            clipboardStatusMessage = "Mac clipboard changed before upload. Copy again and retry."
+            return
+        }
         let apkSha = SHA256.hash(data: apkData).map { String(format: "%02x", $0) }.joined()
         let b64 = pngData.base64EncodedString()
-        clipboardStatusMessage = "Sending clipboard image to \(dev.displayName)…"
+        clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
         Task.detached { [weak self] in
             // Validate PNG structure via 3A Rust validator before invoking ADB.
             guard let vData = try? client.dispatchJSON(["op": "clip_image_validate", "png_b64": b64]),
@@ -307,12 +391,12 @@ extension AppState {
                 await MainActor.run { self?.clipboardStatusMessage = "Invalid PNG clipboard payload." }
                 return
             }
-            let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
+            let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: serial)
             var req: [String: Any] = [
                 "op": "clip_push_image",
                 "adb_path": adbPath,
                 "port": 5037,
-                "serial": dev.serial,
+                "serial": serial,
                 "apk_sha256": apkSha,
                 "png_b64": b64,
             ]
@@ -324,7 +408,7 @@ extension AppState {
             await MainActor.run {
                 guard let self else { return }
                 self.clipboardStatusMessage = ok
-                    ? "Sent clipboard image to \(dev.displayName)"
+                    ? "Sent clipboard image to \(displayName)"
                     : "Image clipboard failed: \(err)"
                 self.statusMessage = self.clipboardStatusMessage
             }
