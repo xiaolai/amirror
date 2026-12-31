@@ -19,7 +19,7 @@ enum AppleDesignTokens {
 
     // Control and chrome geometry
     static let statusDotSize: CGFloat = 8
-    static let menuBarIconSize: CGFloat = 18
+    static let menuBarIconSize: CGFloat = 20
     static let controlHeight: CGFloat = 28
     static let iconButtonTarget: CGFloat = 28
     static let rowIconSize: CGFloat = 32
