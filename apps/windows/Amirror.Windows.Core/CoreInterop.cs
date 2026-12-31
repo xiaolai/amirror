@@ -107,6 +107,8 @@ public struct AmirrorInputEvent
 public static partial class CoreInterop
 {
     public const uint ExpectedMediaAbiVersion = 1u;
+    public const uint ProtocolSchemaVersion = AmirrorProtocolContract.SchemaVersion;
+    public const ulong AllDirtyMask = (ulong)AmirrorDirtyMask.All;
     public const string NativeLibraryName = "amirror_core";
     private const string SpinaLogicalLibraryName = "spina_kernel";
 

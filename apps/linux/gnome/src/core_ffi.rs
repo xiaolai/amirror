@@ -279,6 +279,11 @@ pub struct CoreKernel {
     pub media_abi_version: u32,
 }
 
+#[allow(dead_code)]
+pub const PROTOCOL_SCHEMA_VERSION: u32 = crate::protocol::PROTOCOL_SCHEMA_VERSION;
+#[allow(dead_code)]
+pub const PROTOCOL_DIRTY_ALL: u64 = crate::protocol::DIRTY_ALL;
+
 unsafe impl Send for CoreKernel {}
 unsafe impl Sync for CoreKernel {}
 

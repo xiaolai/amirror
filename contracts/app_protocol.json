@@ -1,0 +1,446 @@
+{
+  "schema_version": 1,
+  "dirty_mask": {
+    "flags": [
+      { "name": "DEVICES", "bit": 0, "value": 1, "description": "ADB device list, epoch, or transport state changed" },
+      { "name": "SESSIONS", "bit": 1, "value": 2, "description": "Active mirror session lifecycle, audio route, or defaults changed" },
+      { "name": "PREFS", "bit": 2, "value": 4, "description": "Global preferences or per-device profile store changed" },
+      { "name": "FILES", "bit": 3, "value": 8, "description": "File transfer queue or listing state changed" },
+      { "name": "APPS", "bit": 4, "value": 16, "description": "Android app launch or catalog state changed" },
+      { "name": "CAST", "bit": 5, "value": 32, "description": "Helper Cast listener, trust store, or handoff state changed" },
+      { "name": "NOTIFY", "bit": 6, "value": 64, "description": "Notification bridge lease, catalog, or reply state changed" },
+      { "name": "CLIPBOARD", "bit": 7, "value": 128, "description": "Clipboard agent, echo suppression, or privacy state changed" },
+      { "name": "BANNERS", "bit": 8, "value": 256, "description": "Transient status banner or toast state changed" }
+    ],
+    "all": 511
+  },
+  "app_effects": [
+    { "variant": "write_host_clipboard", "description": "Write validated text or image bytes to the host OS clipboard" },
+    { "variant": "show_os_notification", "description": "Present a native OS notification for an Android alert" },
+    { "variant": "dismiss_os_notification", "description": "Dismiss an active native OS notification by identifier" },
+    { "variant": "open_mirror_surface", "description": "Open or focus a mirror surface for a device session" },
+    { "variant": "close_mirror_surface", "description": "Close a mirror surface for a device session" },
+    { "variant": "show_file_picker", "description": "Present a native OS open/save picker dialog" },
+    { "variant": "show_toast", "description": "Display a transient in-app status toast or banner" },
+    { "variant": "update_audio_route", "description": "Apply audio route, gain, or mute state to the native audio host" },
+    { "variant": "update_tray_badge", "description": "Update tray/menu-bar badge or tooltip status" }
+  ],
+  "snapshot_header": {
+    "fields": [
+      { "name": "state_rev", "type": "u64" },
+      { "name": "dirty_mask", "type": "u64" },
+      { "name": "abi_version", "type": "u32" },
+      { "name": "media_abi_version", "type": "u32" },
+      { "name": "session_id", "type": "u64" },
+      { "name": "adb_server_epoch", "type": "u64" },
+      { "name": "suppress_auto_mirror", "type": "bool" }
+    ]
+  },
+  "dispatch_ops": [
+    {
+      "op": "snapshot_slice",
+      "namespace": "kernel",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "mask": "u64?", "clear": "bool?" },
+      "response_fields": { "ok": "bool", "state_rev": "u64", "dirty_mask": "u64", "cleared_mask": "u64", "mask": "u64", "slices": "object" },
+      "description": "Read targeted state slices matching mask bits; clear=true drains requested bits before reading"
+    },
+    {
+      "op": "ping",
+      "namespace": "kernel",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": {},
+      "response_fields": { "ok": "bool", "session_id": "u64", "adb_server_epoch": "u64", "suppress_auto_mirror": "bool" },
+      "description": "Liveness check returning session_id and current ADB epoch"
+    },
+    {
+      "op": "prefs_get",
+      "namespace": "prefs",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": {},
+      "response_fields": { "ok": "bool", "global": "object", "profiles": "object" },
+      "description": "Read global prefs and ro.serialno-keyed device profiles"
+    },
+    {
+      "op": "prefs_set",
+      "namespace": "prefs",
+      "mutates": true,
+      "dirty_mask": ["PREFS"],
+      "request_fields": { "global": "object?", "serial": "string?", "profile": "object?" },
+      "response_fields": { "ok": "bool", "global": "object", "profile": "object?" },
+      "description": "Atomically update global prefs and/or a device profile"
+    },
+    {
+      "op": "adb_devices_list",
+      "namespace": "adb",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "timeout_ms": "u64?", "enrich_battery": "bool?", "enrich_serial": "bool?" },
+      "response_fields": { "ok": "bool", "devices": "array", "exit_code": "i32", "stderr": "string" },
+      "description": "List attached ADB devices with optional serial/battery enrichment"
+    },
+    {
+      "op": "adb_wifi_connect",
+      "namespace": "adb",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "endpoint": "string", "default_port": "u16?", "reject_loopback": "bool?", "timeout_ms": "u64?" },
+      "response_fields": { "ok": "bool", "status": "string", "endpoint": "string", "message": "string", "stdout": "string", "stderr": "string", "exit_code": "i32" },
+      "description": "Validate and connect to a wireless ADB endpoint"
+    },
+    {
+      "op": "adb_wifi_pair",
+      "namespace": "adb",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "endpoint": "string", "code": "string", "allow_qr_password": "bool?", "reject_loopback": "bool?", "timeout_ms": "u64?" },
+      "response_fields": { "ok": "bool", "endpoint": "string", "message": "string", "stdout": "string", "stderr": "string", "exit_code": "i32" },
+      "description": "Pair wireless ADB via stdin (never argv)"
+    },
+    {
+      "op": "adb_wifi_tcpip",
+      "namespace": "adb",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string?", "adb_port": "u16?", "serial": "string", "port": "u16?", "timeout_ms": "u64?" },
+      "response_fields": { "ok": "bool", "serial": "string", "port": "u16", "message": "string", "stdout": "string", "stderr": "string", "exit_code": "i32" },
+      "description": "Switch a USB ADB device to TCP/IP mode"
+    },
+    {
+      "op": "adb_open_url",
+      "namespace": "adb",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "serial": "string", "url": "string", "timeout_ms": "u64?" },
+      "response_fields": { "ok": "bool", "serial": "string", "url": "string", "message": "string", "stdout": "string", "stderr": "string", "exit_code": "i32" },
+      "description": "Open a validated URL on a target Android device"
+    },
+    {
+      "op": "adb_cancel",
+      "namespace": "adb",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "request_id": "u64" },
+      "response_fields": { "ok": "bool", "cancelled": "bool" },
+      "description": "Cancel an in-flight scoped ADB request by request_id"
+    },
+    {
+      "op": "adb_audio_submix_status",
+      "namespace": "adb",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "stdout": "string?", "adb_path": "string?", "port": "u16?", "serial": "string?", "timeout_ms": "u64?" },
+      "response_fields": { "ok": "bool", "found": "bool", "muted": "bool", "should_attempt_unmute": "bool", "is_remote_submix_zero": "bool", "warning": "string?" },
+      "description": "Inspect Android STREAM_MUSIC remote_submix mute/volume state"
+    },
+    {
+      "op": "adb_unmute_remote_submix",
+      "namespace": "adb",
+      "mutates": true,
+      "dirty_mask": ["SESSIONS"],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "serial": "string", "request_id": "u64?", "timeout_ms": "u64?", "settle_ms": "u64?" },
+      "response_fields": { "ok": "bool", "found": "bool", "unmute_attempted": "bool", "unmuted": "bool", "muted": "bool", "warning": "string?" },
+      "description": "Attempt to unmute muted remote_submix audio on target device"
+    },
+    {
+      "op": "recording_status",
+      "namespace": "sessions",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "session_id": "u64" },
+      "response_fields": { "ok": "bool", "found": "bool", "active": "bool", "recording_id": "u64", "last_finalized_id": "u64", "last_event": "u32", "last_message": "string" },
+      "description": "Query active and last finalized recording state for a session"
+    },
+    {
+      "op": "clip_agent_start",
+      "namespace": "clipboard",
+      "mutates": true,
+      "dirty_mask": ["CLIPBOARD"],
+      "request_fields": { "serial": "string", "jar_path": "string", "adb_path": "string?", "port": "u16?", "expected_jar_sha256": "string?", "allow_images": "bool?", "suppression_ms": "u64?" },
+      "response_fields": { "ok": "bool", "gen": "u64?", "epoch": "u64?", "status": "object?", "error": "string?" },
+      "description": "Start ClipboardAgent socket session for a device"
+    },
+    {
+      "op": "clip_agent_stop",
+      "namespace": "clipboard",
+      "mutates": true,
+      "dirty_mask": ["CLIPBOARD"],
+      "request_fields": { "serial": "string?", "expected_gen": "u64?", "expected_epoch": "u64?" },
+      "response_fields": { "ok": "bool", "stopped_count": "u64", "stale": "bool" },
+      "description": "Stop one or all ClipboardAgent sessions with atomic gen/epoch guard"
+    },
+    {
+      "op": "clip_agent_status",
+      "namespace": "clipboard",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "serial": "string?" },
+      "response_fields": { "ok": "bool", "active": "bool?", "status": "object?", "sessions": "array?" },
+      "description": "Query ClipboardAgent status for one device or handle"
+    },
+    {
+      "op": "clip_agent_send_text",
+      "namespace": "clipboard",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "serial": "string", "text": "string" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Send UTF-8 clipboard text over an active ClipboardAgent session"
+    },
+    {
+      "op": "clip_agent_send_image",
+      "namespace": "clipboard",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "serial": "string", "png_b64": "string" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Send PNG clipboard image (fails closed when UploadProvider is required)"
+    },
+    {
+      "op": "clip_agent_poll",
+      "namespace": "clipboard",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "serial": "string", "max_items": "u64?" },
+      "response_fields": { "ok": "bool", "events": "array", "active": "bool", "dropped_events": "u64" },
+      "description": "Poll queued incoming ClipboardAgent events"
+    },
+    {
+      "op": "files_validate_commit",
+      "namespace": "files",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "name": "string", "existing_names": "array?", "resolved_under_root": "bool?", "is_symlink": "bool?", "has_traversal": "bool?", "quit_locked": "bool?" },
+      "response_fields": { "ok": "bool", "name_valid": "bool", "contained": "bool", "collision": "bool", "allowed": "bool" },
+      "description": "Validate filename containment and case-collision safety before transfer commit"
+    },
+    {
+      "op": "files_list",
+      "namespace": "files",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "folder": "string?" },
+      "response_fields": { "ok": "bool", "folder": "string?", "entries": "array?", "error": "string?" },
+      "description": "List entries inside a contained Android storage folder"
+    },
+    {
+      "op": "files_queue_pull",
+      "namespace": "files",
+      "mutates": true,
+      "dirty_mask": ["FILES"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "folder": "string?", "remote_name": "string", "dest_path": "string", "case_sensitive_dest": "bool?" },
+      "response_fields": { "ok": "bool", "id": "string?", "quit_locked": "bool", "error": "string?" },
+      "description": "Enqueue a device-to-host file pull job"
+    },
+    {
+      "op": "files_queue_push",
+      "namespace": "files",
+      "mutates": true,
+      "dirty_mask": ["FILES"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "folder": "string?", "local_path": "string" },
+      "response_fields": { "ok": "bool", "id": "string?", "quit_locked": "bool", "error": "string?" },
+      "description": "Enqueue a host-to-device file push job"
+    },
+    {
+      "op": "files_queue_status",
+      "namespace": "files",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "id": "string?" },
+      "response_fields": { "ok": "bool", "quit_locked": "bool", "item": "object?", "items": "array?" },
+      "description": "Read status for one file transfer job or full queue snapshot"
+    },
+    {
+      "op": "files_queue_cancel",
+      "namespace": "files",
+      "mutates": true,
+      "dirty_mask": ["FILES"],
+      "request_fields": { "id": "string" },
+      "response_fields": { "ok": "bool", "cancelled": "bool", "quit_locked": "bool" },
+      "description": "Cancel a queued or running file transfer job"
+    },
+    {
+      "op": "notify_policy_check",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "enabled": "bool?", "replies_enabled": "bool?", "instance_id": "string?", "allowed_apps": "array?", "mirror_window_open": "bool?", "adb_connected": "bool?", "lease_granted_at_secs": "u64?", "now_secs": "u64?" },
+      "response_fields": { "ok": "bool", "should_poll": "bool" },
+      "description": "Evaluate whether notification polling is permitted under policy and lease"
+    },
+    {
+      "op": "notify_reply_check",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "replies_enabled": "bool?", "app": "string?", "title": "string?", "text": "string?", "token_issued_at_secs": "u64?", "now_secs": "u64?" },
+      "response_fields": { "ok": "bool", "allowed": "bool" },
+      "description": "Check whether an inline notification reply token is valid and fresh"
+    },
+    {
+      "op": "notify_provider_trust_cmd",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "user": "string", "digest": "string", "serial": "string?", "operation": "array?" },
+      "response_fields": { "ok": "bool", "script": "string?", "error": "string?" },
+      "description": "Build verified provider trust shell script for NotificationBridge"
+    },
+    {
+      "op": "notify_catalog",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string" },
+      "response_fields": { "ok": "bool", "catalog": "object?", "error": "string?" },
+      "description": "Fetch installed notification source app catalog from helper provider"
+    },
+    {
+      "op": "notify_poll",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string", "instance": "string", "session": "string", "enabled": "bool?", "replies_enabled": "bool?", "allowed_apps": "array?", "mirror_window_open": "bool?", "adb_connected": "bool?", "lease_granted_at_secs": "u64", "now_secs": "u64" },
+      "response_fields": { "ok": "bool", "poll": "object?", "error": "string?" },
+      "description": "Poll pending Android notifications through verified helper provider"
+    },
+    {
+      "op": "notify_pause",
+      "namespace": "notify",
+      "mutates": true,
+      "dirty_mask": ["NOTIFY"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string", "instance": "string", "session": "string" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Pause notification delivery session on helper provider"
+    },
+    {
+      "op": "notify_recipient",
+      "namespace": "notify",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string", "instance": "string", "session": "string", "token": "string" },
+      "response_fields": { "ok": "bool", "recipient": "object?", "error": "string?" },
+      "description": "Resolve recipient metadata for a notification reply token"
+    },
+    {
+      "op": "notify_reply",
+      "namespace": "notify",
+      "mutates": true,
+      "dirty_mask": ["NOTIFY"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string", "instance": "string", "session": "string", "token": "string", "text": "string", "replies_enabled": "bool?", "app": "string?", "title": "string?", "token_issued_at_secs": "u64", "now_secs": "u64" },
+      "response_fields": { "ok": "bool", "status": "object?", "error": "string?" },
+      "description": "Send an inline notification reply through verified helper provider"
+    },
+    {
+      "op": "cast_start_listener",
+      "namespace": "cast",
+      "mutates": true,
+      "dirty_mask": ["CAST"],
+      "request_fields": { "advertise_ip": "string", "port": "u16?", "ttl_secs": "u64?" },
+      "response_fields": { "ok": "bool", "session": "object?", "error": "string?" },
+      "description": "Start a rustls TLS Helper Cast listener bound to handle ownership"
+    },
+    {
+      "op": "cast_stop_listener",
+      "namespace": "cast",
+      "mutates": true,
+      "dirty_mask": ["CAST"],
+      "request_fields": { "session_id": "u64" },
+      "response_fields": { "ok": "bool", "stopped": "bool?", "error": "string?" },
+      "description": "Stop an owned Helper Cast listener"
+    },
+    {
+      "op": "cast_listener_status",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "session_id": "u64", "drain_events": "bool?" },
+      "response_fields": { "ok": "bool", "session": "object?", "error": "string?" },
+      "description": "Inspect owned Helper Cast listener status and optionally drain events"
+    },
+    {
+      "op": "cast_send_gesture",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "session_id": "u64", "action": "u8", "x0": "u32", "y0": "u32", "x1": "u32", "y1": "u32" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Send a validated gesture command over an owned Cast session"
+    },
+    {
+      "op": "cast_send_clipboard_text",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "session_id": "u64", "text": "string" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Send clipboard text over an owned Cast session"
+    },
+    {
+      "op": "cast_pairing_parse",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "qr": "string" },
+      "response_fields": { "ok": "bool", "host": "string?", "port": "u16?", "pin_hex": "string?", "token_hex": "string?", "error": "string?" },
+      "description": "Parse and validate a Helper Cast QR pairing URL"
+    },
+    {
+      "op": "cast_trust_validate",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "device_id": "string", "expected_target": "string?" },
+      "response_fields": { "ok": "bool", "outcome": "string" },
+      "description": "Validate Cast trust store device-to-target binding"
+    },
+    {
+      "op": "cast_trust_seed",
+      "namespace": "cast",
+      "mutates": true,
+      "dirty_mask": ["CAST"],
+      "request_fields": { "bindings": "array" },
+      "response_fields": { "ok": "bool", "count": "u64" },
+      "description": "Seed Cast trust store bindings"
+    },
+    {
+      "op": "cast_trust_forget",
+      "namespace": "cast",
+      "mutates": true,
+      "dirty_mask": ["CAST"],
+      "request_fields": { "device_id": "string" },
+      "response_fields": { "ok": "bool", "removed": "bool" },
+      "description": "Forget a Cast trust binding by device_id"
+    },
+    {
+      "op": "cast_trust_list",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": {},
+      "response_fields": { "ok": "bool", "bindings": "array" },
+      "description": "List all persisted Cast trust bindings"
+    },
+    {
+      "op": "cast_handoff_step",
+      "namespace": "cast",
+      "mutates": true,
+      "dirty_mask": ["CAST"],
+      "request_fields": { "session_key": "string?", "device_id": "string?", "adb_ready": "bool?", "helper_live": "bool?", "event": "string" },
+      "response_fields": { "ok": "bool", "next_owner": "u64", "active_sessions": "u64", "keep_helper_live": "bool", "reset_modifiers": "bool" },
+      "description": "Advance Cast/ADB ownership handoff FSM for a session"
+    },
+    {
+      "op": "cast_control_check",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "is_jpeg_mode": "bool?", "hmac_ok": "bool?", "tls_pinned": "bool?", "controls_active": "bool?", "screen_locked": "bool?" },
+      "response_fields": { "ok": "bool", "allowed": "bool" },
+      "description": "Evaluate whether Helper Cast control injection is allowed"
+    }
+  ]
+}

@@ -60,6 +60,12 @@ command = "node scripts/gen-kde-tokens.mjs"
 inputs = ["contracts/tokens.json", "contracts/i18n/en.json", "contracts/i18n/zh-Hans.json"]
 outputs = ["apps/linux/kde/generated/SpinaTokens.generated.qml", "apps/linux/kde/generated/qmldir", "apps/linux/kde/generated/spina_tokens.generated.hpp"]
 
+[ui_spec.compilers.protocol]
+entry = "scripts/gen-protocol.mjs"
+command = "node scripts/gen-protocol.mjs --write"
+inputs = ["contracts/app_protocol.json"]
+outputs = ["core/crates/amirror-core/src/generated_protocol.rs", "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift", "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs", "apps/linux/gnome/src/generated/protocol.rs", "apps/linux/kde/generated/amirror_protocol.hpp"]
+
 [evidence_targets.android_helpers]
 command = "bash android/build-helpers.sh --test"
 platform = "android"

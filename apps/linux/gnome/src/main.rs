@@ -7,6 +7,9 @@ mod ffmpeg;
 mod input;
 mod model;
 mod portal;
+#[path = "generated/protocol.rs"]
+#[allow(dead_code)]
+mod protocol;
 mod session;
 mod settings_dialog;
 mod spina_i18n;

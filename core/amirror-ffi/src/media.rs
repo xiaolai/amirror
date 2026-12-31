@@ -1,9 +1,12 @@
 //! Direct `scrcpy-server` 5.0.1 session lifecycle, cancellable connect, and reconnect loop.
 
 pub use crate::media_callbacks::{
+    amirror_audio_set_gain, amirror_audio_set_muted, amirror_set_effect_wakeup,
     amirror_set_status_callback, amirror_set_video_callback, claim_rt_audio_slot,
-    clear_rt_audio_ring, release_rt_audio_slot, rt_audio_read_lockfree, AmirrorInputEvent,
-    AmirrorStatusCallback, AmirrorVideoCallback, AmirrorVideoPacket, MAX_RT_AUDIO_SLOTS,
+    clear_rt_audio_ring, release_rt_audio_slot, rt_audio_read_lockfree,
+    rt_audio_set_gain_lockfree, rt_audio_set_muted_lockfree, AmirrorEffectWakeup,
+    AmirrorInputEvent, AmirrorStatusCallback, AmirrorVideoCallback, AmirrorVideoPacket,
+    MAX_RT_AUDIO_SLOTS,
 };
 use crate::media_callbacks::{clear_session_callbacks, emit_status};
 pub use crate::media_input::{

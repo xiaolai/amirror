@@ -96,6 +96,19 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
             .store(sanitize_gain(gain).to_bits(), Ordering::Release);
     }
 
+    /// Resets gain, mute, and active ramp state to unity (`1.0`, unmuted) for slot reuse.
+    /// Call only while no RT reader is actively pulling from this slot (e.g. during slot claim).
+    #[inline]
+    pub fn reset_gain_and_mute(&self) {
+        let unity = 1.0_f32.to_bits();
+        self.target_gain_bits.store(unity, Ordering::Release);
+        self.muted.store(false, Ordering::Release);
+        self.current_gain_bits.store(unity, Ordering::Release);
+        self.ramp_target_bits.store(unity, Ordering::Release);
+        self.ramp_step_bits.store(0.0_f32.to_bits(), Ordering::Release);
+        self.ramp_remaining.store(0, Ordering::Release);
+    }
+
     /// Sets mute state. Effective gain ramps smoothly to `0.0` or back to target gain.
     #[inline]
     pub fn set_muted(&self, muted: bool) {

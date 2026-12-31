@@ -103,12 +103,16 @@ typedef void (*amirror_status_callback_t)(
     size_t msg_len,
     void *user_data
 );
+typedef void (*amirror_effect_wakeup_t)(uint64_t state_rev, uint64_t dirty_mask, void *user_data);
 
 uint32_t amirror_media_abi_version(void);
 uint32_t amirror_audio_read(uint64_t session_id, float *out_interleaved, uint32_t frames);
+int32_t amirror_audio_set_gain(uint64_t session_id, float gain);
+int32_t amirror_audio_set_muted(uint64_t session_id, uint8_t muted);
 
 int32_t amirror_set_video_callback(uint64_t session_id, amirror_video_callback_t cb, void *user_data);
 int32_t amirror_set_status_callback(uint64_t session_id, amirror_status_callback_t cb, void *user_data);
+int32_t amirror_set_effect_wakeup(uint64_t session_id, amirror_effect_wakeup_t cb, void *user_data);
 int32_t amirror_send_input(const amirror_input_event_t *evt);
 int32_t amirror_session_start(uint64_t session_id, const uint8_t *cfg_json, size_t cfg_len);
 int32_t amirror_session_stop(uint64_t session_id);

@@ -51,8 +51,9 @@ syms="$(nm -gU "$dylib")"
 for sym in \
   _spina_kernel_abi_version _spina_kernel_open _spina_kernel_dispatch \
   _spina_kernel_snapshot _spina_kernel_poll_effects _spina_kernel_close _spina_buf_free \
-  _amirror_media_abi_version _amirror_audio_read _amirror_set_video_callback \
-  _amirror_set_status_callback _amirror_send_input _amirror_session_start \
+  _amirror_media_abi_version _amirror_audio_read _amirror_audio_set_gain \
+  _amirror_audio_set_muted _amirror_set_video_callback \
+  _amirror_set_status_callback _amirror_set_effect_wakeup _amirror_send_input _amirror_session_start \
   _amirror_session_stop _amirror_session_set_screen_power \
   _amirror_session_start_recording _amirror_session_stop_recording \
   _amirror_session_set_clipboard _amirror_session_set_clipboard_privacy \

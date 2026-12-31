@@ -154,7 +154,8 @@ impl DeviceHubState {
         })
     }
 
-    pub fn drain_track_notifications(&mut self) {
+    pub fn drain_track_notifications(&mut self) -> usize {
+        let mut drained = 0usize;
         if let Some(rx) = self.track_rx.as_mut() {
             while let Ok(note) = rx.try_recv() {
                 self.adb_server_epoch = note.epoch;
@@ -174,13 +175,19 @@ impl DeviceHubState {
                         restarted: note.restarted,
                         snapshot: note.snapshot,
                     });
+                    drained = drained.saturating_add(1);
                 }
             }
         }
+        drained
+    }
+
+    pub fn effect_count(&self) -> usize {
+        self.effects.lock().map(|q| q.len()).unwrap_or(0)
     }
 
     pub fn poll_effects(&mut self, max_items: usize) -> Vec<HubEffect> {
-        self.drain_track_notifications();
+        let _ = self.drain_track_notifications();
         let cap = if max_items == 0 { 64 } else { max_items };
         let mut out = Vec::new();
         if let Ok(mut q) = self.effects.lock() {

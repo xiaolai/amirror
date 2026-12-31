@@ -95,6 +95,9 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         case reconnecting = 11
     }
 
+    public static let protocolSchemaVersion: UInt32 = AmirrorProtocolContract.schemaVersion
+    public static let allDirtyMask: AmirrorDirtyMask = .all
+
     public struct AdbExecResult: Sendable {
         public let ok: Bool
         public let status: Int32?

@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "capabilities": [
+    {
+      "id": "core.prefs.store",
+      "surface": "settings",
+      "description": "ro.serialno-keyed atomic device profile and global preferences store",
+      "required": true,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "layer_files": {
+        "core": ["core/crates/amirror-core/src/profile_store.rs"]
+      },
+      "dispatch_ops": ["prefs_get", "prefs_set"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.adb.discovery_and_wifi",
+      "surface": "hub",
+      "description": "ADB device discovery, wireless connect/pair/tcpip, and scoped request cancellation",
+      "required": true,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "layer_files": {
+        "core": ["core/crates/amirror-core/src/hub.rs"]
+      },
+      "dispatch_ops": ["adb_devices_list", "adb_wifi_connect", "adb_wifi_pair", "adb_wifi_tcpip", "adb_cancel"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.audio.rt_ring",
+      "surface": "mirror",
+      "description": "Lock-free #![no_std] SPSC stereo audio ring with click-free gain/mute ramping",
+      "required": true,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "layer_files": {
+        "core": ["core-rt/src/lib.rs"]
+      },
+      "core_symbols": ["SpscAudioRing", "set_gain", "set_muted"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.media.wakeup_and_audio_ctl",
+      "surface": "mirror",
+      "description": "Zero-UAF callback-drain effect wakeup primitive and lock-free audio gain/mute FFI",
+      "required": true,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "layer_files": {
+        "core": ["core/amirror-ffi/src/media_callbacks.rs"]
+      },
+      "core_symbols": ["amirror_set_effect_wakeup", "amirror_audio_set_gain", "amirror_audio_set_muted"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.files.transfer",
+      "surface": "files",
+      "description": "Contained Android file listing and queued push/pull transfer worker",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "dispatch_ops": ["files_list", "files_queue_pull", "files_queue_push", "files_queue_status", "files_queue_cancel"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.notify.bridge",
+      "surface": "mirror",
+      "description": "Verified NotificationBridge catalog, lease-gated polling, pause, and reply handling",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "dispatch_ops": ["notify_catalog", "notify_poll", "notify_pause", "notify_recipient", "notify_reply"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.cast.helper",
+      "surface": "cast",
+      "description": "Helper Cast rustls listener registry, trust bindings, and ownership handoff FSM",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "dispatch_ops": ["cast_start_listener", "cast_stop_listener", "cast_listener_status", "cast_handoff_step"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "core.clipboard.agent",
+      "surface": "mirror",
+      "description": "ClipboardAgent socket lifecycle with atomic gen/epoch cancellation guards",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "core",
+      "dispatch_ops": ["clip_agent_start", "clip_agent_stop", "clip_agent_status", "clip_agent_send_text", "clip_agent_poll"],
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": true, "targets": ["windows_native"] },
+        { "platform": "linux", "variant": "gnome", "supported": true, "targets": ["linux_gnome"] },
+        { "platform": "linux", "variant": "kde", "supported": true, "targets": ["linux_kde"] }
+      ]
+    },
+    {
+      "id": "shell.macos.sparkle_updater",
+      "surface": "settings",
+      "description": "OS-only exemption: macOS Sparkle auto-update integration (Windows/Linux use platform/package distribution)",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "shell",
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": false, "reason": "macOS-only Sparkle framework; Windows uses external/package distribution." },
+        { "platform": "linux", "variant": "gnome", "supported": false, "reason": "macOS-only Sparkle framework; Linux uses system/package distribution." },
+        { "platform": "linux", "variant": "kde", "supported": false, "reason": "macOS-only Sparkle framework; Linux uses system/package distribution." }
+      ]
+    },
+    {
+      "id": "shell.macos.dynamic_dock_icon",
+      "surface": "hub",
+      "description": "OS-only exemption: macOS AppKit DynamicDockIconController runtime Dock icon tinting",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "shell",
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": false, "reason": "macOS-only NSApplication.dockTile runtime icon rendering." },
+        { "platform": "linux", "variant": "gnome", "supported": false, "reason": "macOS-only NSApplication.dockTile runtime icon rendering." },
+        { "platform": "linux", "variant": "kde", "supported": false, "reason": "macOS-only NSApplication.dockTile runtime icon rendering." }
+      ]
+    },
+    {
+      "id": "shell.macos.file_promise_provider",
+      "surface": "files",
+      "description": "OS-only exemption: macOS AppKit NSFilePromiseProvider asynchronous Finder drag-out",
+      "required": false,
+      "implemented": true,
+      "evidence_level": "native",
+      "authoritative_layer": "shell",
+      "scopes": [
+        { "platform": "macos", "variant": "appkit-swiftui", "supported": true, "targets": ["macos_native"] },
+        { "platform": "windows", "variant": "winui3", "supported": false, "reason": "macOS-only NSFilePromiseProvider Finder drag-out API." },
+        { "platform": "linux", "variant": "gnome", "supported": false, "reason": "macOS-only NSFilePromiseProvider Finder drag-out API." },
+        { "platform": "linux", "variant": "kde", "supported": false, "reason": "macOS-only NSFilePromiseProvider Finder drag-out API." }
+      ]
+    }
+  ]
+}

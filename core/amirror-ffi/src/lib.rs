@@ -16,7 +16,7 @@ pub mod phase3_dispatch;
 pub use media_input::amirror_session_set_clipboard_privacy;
 
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
-use amirror_core::{defaults, DeviceHubState, HubCommand};
+use amirror_core::{defaults, protocol, DeviceHubState, HubCommand};
 use core_rt::{SpscAudioRing, DEFAULT_STEREO_SAMPLES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -70,6 +70,23 @@ pub struct SpinaKernelHandle {
     audio_ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     adb: Arc<AdbClient>,
     hub: Mutex<DeviceHubState>,
+    state_rev: AtomicU64,
+    dirty_mask: AtomicU64,
+}
+
+impl SpinaKernelHandle {
+    /// Advances `state_rev`, ORs `bits` into `dirty_mask`, and wakes any registered
+    /// effect-wakeup callback strictly outside all mutexes.
+    pub(crate) fn bump_state(&self, bits: u64) -> (u64, u64) {
+        let rev = self.state_rev.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let mask = if bits != 0 {
+            self.dirty_mask.fetch_or(bits, Ordering::AcqRel) | bits
+        } else {
+            self.dirty_mask.load(Ordering::Acquire)
+        };
+        media_callbacks::emit_effect_wakeup(self.session_id, rev, mask);
+        (rev, mask)
+    }
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -246,7 +263,28 @@ mod b64 {
     }
 }
 
-fn snapshot_value(session_id: u64, epoch: u64, suppress: bool) -> serde_json::Value {
+fn defaults_json() -> serde_json::Value {
+    serde_json::json!({
+        "mirror_video_quality": defaults::DEFAULT_MIRROR_VIDEO_QUALITY,
+        "mirror_fps": defaults::DEFAULT_MIRROR_FPS,
+        "mirror_audio_enabled": defaults::DEFAULT_MIRROR_AUDIO_ENABLED,
+        "mirror_display_id": defaults::DEFAULT_MIRROR_DISPLAY_ID,
+        "mirror_auto_reconnect": defaults::DEFAULT_MIRROR_AUTO_RECONNECT,
+        "mirror_clipboard_sync_mode": defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE,
+        "mirror_keep_phone_screen_awake": defaults::DEFAULT_MIRROR_KEEP_PHONE_SCREEN_AWAKE,
+        "mirror_window_zoom": defaults::DEFAULT_MIRROR_WINDOW_ZOOM,
+        "app_keep_running_in_tray": defaults::DEFAULT_APP_KEEP_RUNNING_IN_TRAY,
+        "max_clipboard_bytes": defaults::DEFAULT_MAX_CLIPBOARD_BYTES,
+    })
+}
+
+fn snapshot_value(
+    session_id: u64,
+    epoch: u64,
+    suppress: bool,
+    state_rev: u64,
+    dirty_mask: u64,
+) -> serde_json::Value {
     let audio_codec = amirror_scrcpy::active_audio_codec().as_str();
     let opus_supported = matches!(
         amirror_scrcpy::opus_support_status(),
@@ -255,24 +293,202 @@ fn snapshot_value(session_id: u64, epoch: u64, suppress: bool) -> serde_json::Va
     serde_json::json!({
         "abi_version": SPINA_KERNEL_ABI_VERSION,
         "media_abi_version": defaults::DEFAULT_MEDIA_ABI_VERSION,
+        "state_rev": state_rev,
+        "dirty_mask": dirty_mask,
         "audio_codec": audio_codec,
         "opus_supported": opus_supported,
         "session_id": session_id,
         "adb_server_epoch": epoch,
         "suppress_auto_mirror": suppress,
-        "defaults": {
-            "mirror_video_quality": defaults::DEFAULT_MIRROR_VIDEO_QUALITY,
-            "mirror_fps": defaults::DEFAULT_MIRROR_FPS,
-            "mirror_audio_enabled": defaults::DEFAULT_MIRROR_AUDIO_ENABLED,
-            "mirror_display_id": defaults::DEFAULT_MIRROR_DISPLAY_ID,
-            "mirror_auto_reconnect": defaults::DEFAULT_MIRROR_AUTO_RECONNECT,
-            "mirror_clipboard_sync_mode": defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE,
-            "mirror_keep_phone_screen_awake": defaults::DEFAULT_MIRROR_KEEP_PHONE_SCREEN_AWAKE,
-            "mirror_window_zoom": defaults::DEFAULT_MIRROR_WINDOW_ZOOM,
-            "app_keep_running_in_tray": defaults::DEFAULT_APP_KEEP_RUNNING_IN_TRAY,
-            "max_clipboard_bytes": defaults::DEFAULT_MAX_CLIPBOARD_BYTES,
-        }
+        "defaults": defaults_json(),
     })
+}
+
+fn mutation_dirty_bits(op: &str, val: &serde_json::Value) -> u64 {
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        return 0;
+    }
+    match op {
+        "adb_cancel" => {
+            if val.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
+                protocol::DIRTY_DEVICES
+            } else {
+                0
+            }
+        }
+        "adb_unmute_remote_submix" => {
+            if val.get("unmute_attempted").and_then(|v| v.as_bool()) == Some(true) {
+                protocol::DIRTY_SESSIONS
+            } else {
+                0
+            }
+        }
+        "files_queue_cancel" => {
+            if val.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
+                protocol::DIRTY_FILES
+            } else {
+                0
+            }
+        }
+        "clip_agent_stop" => {
+            let stale = val.get("stale").and_then(|v| v.as_bool()) == Some(true);
+            let count = val.get("stopped_count").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !stale && count > 0 {
+                protocol::DIRTY_CLIPBOARD
+            } else {
+                0
+            }
+        }
+        "cast_trust_forget" => {
+            if val.get("removed").and_then(|v| v.as_bool()) == Some(true) {
+                protocol::DIRTY_CAST
+            } else {
+                0
+            }
+        }
+        "track_reset" | "track_step" | "track_stream_start" | "track_stream_stop" => {
+            protocol::DIRTY_DEVICES
+        }
+        "profile_set" => protocol::DIRTY_PREFS,
+        "send_clipboard_text"
+        | "clip_suppress_echo"
+        | "clip_set_session_privacy"
+        | "clip_push_image" => protocol::DIRTY_CLIPBOARD,
+        "launch_app" => protocol::DIRTY_APPS,
+        _ => protocol::dirty_mask_for_op(op),
+    }
+}
+
+/// Handles `snapshot_slice` (`{ "op": "snapshot_slice", "mask"?: u64, "clear"?: bool }`).
+/// When `clear` is `true`, requested bits are cleared atomically *before* reading hub/prefs
+/// state so concurrent writes between clear and read remain set for the next wakeup.
+fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Result<serde_json::Value, i32> {
+    let req_mask = match raw.get("mask") {
+        None | Some(serde_json::Value::Null) => protocol::DIRTY_ALL,
+        Some(v) => v.as_u64().ok_or(ERR_INVALID_ARG)? & protocol::DIRTY_ALL,
+    };
+    let clear = match raw.get("clear") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(v) => v.as_bool().ok_or(ERR_INVALID_ARG)?,
+    };
+
+    let (prev_dirty, cleared_mask) = if clear && req_mask != 0 {
+        let prev = h.dirty_mask.fetch_and(!req_mask, Ordering::AcqRel);
+        (prev, prev & req_mask)
+    } else {
+        (h.dirty_mask.load(Ordering::Acquire), 0)
+    };
+
+    let (drained, epoch, suppress, prev_device_count, pending_effects, prefs_snap) = {
+        let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+        let drained = hub.drain_track_notifications();
+        let prefs_snap = if (req_mask & protocol::DIRTY_PREFS) != 0 {
+            Some(hub.profiles.snapshot())
+        } else {
+            None
+        };
+        (
+            drained,
+            hub.adb_server_epoch,
+            hub.suppress_auto_mirror != 0,
+            hub.prev_device_count,
+            hub.effect_count(),
+            prefs_snap,
+        )
+    };
+
+    let (state_rev, current_dirty) = if drained > 0 {
+        let bits = if clear && (req_mask & protocol::DIRTY_DEVICES) != 0 {
+            0
+        } else {
+            protocol::DIRTY_DEVICES
+        };
+        h.bump_state(bits)
+    } else {
+        (
+            h.state_rev.load(Ordering::Acquire),
+            h.dirty_mask.load(Ordering::Acquire),
+        )
+    };
+
+    let mut slices = serde_json::Map::new();
+    slices.insert(
+        "header".to_string(),
+        serde_json::json!({
+            "state_rev": state_rev,
+            "dirty_mask": current_dirty,
+            "abi_version": SPINA_KERNEL_ABI_VERSION,
+            "media_abi_version": defaults::DEFAULT_MEDIA_ABI_VERSION,
+            "session_id": h.session_id,
+            "adb_server_epoch": epoch,
+            "suppress_auto_mirror": suppress,
+        }),
+    );
+    if (req_mask & protocol::DIRTY_DEVICES) != 0 {
+        slices.insert(
+            "devices".to_string(),
+            serde_json::json!({
+                "adb_server_epoch": epoch,
+                "suppress_auto_mirror": suppress,
+                "prev_device_count": prev_device_count,
+                "pending_effects": pending_effects,
+            }),
+        );
+    }
+    if (req_mask & protocol::DIRTY_SESSIONS) != 0 {
+        let audio_codec = amirror_scrcpy::active_audio_codec().as_str();
+        let opus_supported = matches!(
+            amirror_scrcpy::opus_support_status(),
+            amirror_scrcpy::AudioStatus::Supported
+        );
+        slices.insert(
+            "sessions".to_string(),
+            serde_json::json!({
+                "session_id": h.session_id,
+                "audio_codec": audio_codec,
+                "opus_supported": opus_supported,
+                "defaults": defaults_json(),
+            }),
+        );
+    }
+    if let Some(res) = prefs_snap {
+        let prefs_val = match res {
+            Ok((global, profiles)) => serde_json::json!({
+                "ok": true,
+                "global": global,
+                "profiles": profiles,
+            }),
+            Err(error) => serde_json::json!({
+                "ok": false,
+                "error": error,
+            }),
+        };
+        slices.insert("prefs".to_string(), prefs_val);
+    }
+    for (key, bit) in [
+        ("files", protocol::DIRTY_FILES),
+        ("apps", protocol::DIRTY_APPS),
+        ("cast", protocol::DIRTY_CAST),
+        ("notify", protocol::DIRTY_NOTIFY),
+        ("clipboard", protocol::DIRTY_CLIPBOARD),
+        ("banners", protocol::DIRTY_BANNERS),
+    ] {
+        if (req_mask & bit) != 0 {
+            slices.insert(
+                key.to_string(),
+                serde_json::json!({ "dirty": (prev_dirty & bit) != 0 }),
+            );
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "state_rev": state_rev,
+        "dirty_mask": current_dirty,
+        "cleared_mask": cleared_mask,
+        "mask": req_mask,
+        "slices": slices,
+    }))
 }
 
 /// SAFETY: Caller must provide a valid writable `out_buf` pointer.
@@ -349,8 +565,10 @@ pub unsafe extern "C" fn spina_kernel_open(
             audio_ring,
             adb,
             hub: Mutex::new(hub_state),
+            state_rev: AtomicU64::new(0),
+            dirty_mask: AtomicU64::new(0),
         });
-        let snap = snapshot_value(session_id, 0, false).to_string();
+        let snap = snapshot_value(session_id, 0, false, 0, 0).to_string();
         *out_handle = Box::into_raw(handle);
         set_out_buf(out_buf, snap.into_bytes());
         OK
@@ -360,14 +578,17 @@ pub unsafe extern "C" fn spina_kernel_open(
 
 fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Value, i32> {
     let raw: serde_json::Value = serde_json::from_str(cmd_str).map_err(|_| ERR_INVALID_ARG)?;
-    let op = raw
+    let op_owned = raw
         .get("op")
         .and_then(|v| v.as_str())
-        .ok_or(ERR_INVALID_ARG)?;
+        .ok_or(ERR_INVALID_ARG)?
+        .to_string();
+    let op = op_owned.as_str();
 
     // Execute blocking ADB commands WITHOUT holding the hub mutex so concurrent
     // discovery/file-transfer/clipboard calls proceed in parallel.
-    match op {
+    let result: Result<serde_json::Value, i32> = match op {
+        "snapshot_slice" => return handle_snapshot_slice(h, &raw),
         "adb_exec" => {
             let p: AdbExecPayload = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
             let stdin_data = match p.stdin_b64 {
@@ -482,19 +703,24 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
         }
         _ => {
             if let Some(res) = core_ops::dispatch_core_op(h, op, &raw) {
-                return res;
+                res
+            } else if let Some(res) = clip_agent_ops::dispatch_clip_agent_op(h, op, &raw) {
+                res
+            } else if let Some(res) = phase3_dispatch::dispatch_phase3_op(h, op, &raw) {
+                res
+            } else {
+                let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
+                let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+                Ok(hub.apply(cmd))
             }
-            if let Some(res) = clip_agent_ops::dispatch_clip_agent_op(h, op, &raw) {
-                return res;
-            }
-            if let Some(res) = phase3_dispatch::dispatch_phase3_op(h, op, &raw) {
-                return res;
-            }
-            let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
-            let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
-            Ok(hub.apply(cmd))
         }
+    };
+    let val = result?;
+    let dirty = mutation_dirty_bits(op, &val);
+    if dirty != 0 {
+        h.bump_state(dirty);
     }
+    Ok(val)
 }
 
 /// Dispatches a JSON-lossless command envelope into `amirror-core` / `amirror-adb`.
@@ -551,16 +777,24 @@ pub unsafe extern "C" fn spina_kernel_snapshot(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let (epoch, suppress) = match h.hub.lock() {
+        let (drained, epoch, suppress) = match h.hub.lock() {
             Ok(mut hub) => {
-                hub.drain_track_notifications();
-                (hub.adb_server_epoch, hub.suppress_auto_mirror != 0)
+                let drained = hub.drain_track_notifications();
+                (drained, hub.adb_server_epoch, hub.suppress_auto_mirror != 0)
             }
             Err(_) => return ERR_PANIC,
         };
+        let (state_rev, dirty_mask) = if drained > 0 {
+            h.bump_state(protocol::DIRTY_DEVICES)
+        } else {
+            (
+                h.state_rev.load(Ordering::Acquire),
+                h.dirty_mask.load(Ordering::Acquire),
+            )
+        };
         set_out_buf(
             out_buf,
-            snapshot_value(h.session_id, epoch, suppress)
+            snapshot_value(h.session_id, epoch, suppress, state_rev, dirty_mask)
                 .to_string()
                 .into_bytes(),
         );
@@ -584,10 +818,16 @@ pub unsafe extern "C" fn spina_kernel_poll_effects(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let effects = match h.hub.lock() {
-            Ok(mut hub) => hub.poll_effects(max_items as usize),
+        let (drained, effects) = match h.hub.lock() {
+            Ok(mut hub) => {
+                let drained = hub.drain_track_notifications();
+                (drained, hub.poll_effects(max_items as usize))
+            }
             Err(_) => return ERR_PANIC,
         };
+        if drained > 0 {
+            h.bump_state(protocol::DIRTY_DEVICES);
+        }
         let encoded = serde_json::to_vec(&effects).unwrap_or_else(|_| b"[]".to_vec());
         set_out_buf(out_buf, encoded);
         OK
@@ -795,6 +1035,248 @@ mod tests {
             );
             spina_kernel_close(ptr::null_mut());
             spina_buf_free(SpinaBuf::empty());
+        }
+    }
+
+    #[test]
+    fn effect_wakeup_drains_on_close_and_rejects_reentrant_unregister() {
+        use std::sync::atomic::{AtomicBool, AtomicI32};
+        use std::sync::Barrier;
+
+        struct WakeupCtx {
+            entered: Barrier,
+            exited: AtomicBool,
+            reentrant_rc: AtomicI32,
+            last_rev: AtomicU64,
+            last_mask: AtomicU64,
+            session_id: u64,
+            test_reentrant: AtomicBool,
+            sleep_ms: u64,
+        }
+
+        unsafe extern "C" fn wakeup_cb(rev: u64, mask: u64, ud: *mut core::ffi::c_void) {
+            let ctx = &*(ud as *const WakeupCtx);
+            ctx.last_rev.store(rev, Ordering::Release);
+            ctx.last_mask.store(mask, Ordering::Release);
+            if ctx.test_reentrant.load(Ordering::Acquire) {
+                let rc = media::amirror_set_effect_wakeup(ctx.session_id, None, ptr::null_mut());
+                ctx.reentrant_rc.store(rc, Ordering::Release);
+                return;
+            }
+            ctx.entered.wait();
+            std::thread::sleep(Duration::from_millis(ctx.sleep_ms));
+            ctx.exited.store(true, Ordering::Release);
+        }
+
+        assert_eq!(
+            media::amirror_set_effect_wakeup(0, Some(wakeup_cb), ptr::null_mut()),
+            ERR_INVALID_ARG
+        );
+
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+            spina_buf_free(buf);
+            let sid = (*handle).session_id;
+
+            let ctx = Box::new(WakeupCtx {
+                entered: Barrier::new(2),
+                exited: AtomicBool::new(false),
+                reentrant_rc: AtomicI32::new(99),
+                last_rev: AtomicU64::new(0),
+                last_mask: AtomicU64::new(0),
+                session_id: sid,
+                test_reentrant: AtomicBool::new(true),
+                sleep_ms: 80,
+            });
+            let ctx_ptr = &*ctx as *const WakeupCtx as *mut core::ffi::c_void;
+            assert_eq!(media::amirror_set_effect_wakeup(sid, Some(wakeup_cb), ctx_ptr), OK);
+
+            // Reentrant unregister from inside wakeup callback fails closed without deadlock.
+            media_callbacks::emit_effect_wakeup(sid, 7, protocol::DIRTY_BANNERS);
+            assert_eq!(ctx.reentrant_rc.load(Ordering::Acquire), ERR_INVALID_ARG);
+            assert_eq!(ctx.last_rev.load(Ordering::Acquire), 7);
+            assert_eq!(ctx.last_mask.load(Ordering::Acquire), protocol::DIRTY_BANNERS);
+
+            // Concurrent firing + spina_kernel_close drains in-flight callback before returning.
+            ctx.test_reentrant.store(false, Ordering::Release);
+            let fire_thread = std::thread::spawn(move || {
+                media_callbacks::emit_effect_wakeup(sid, 99, protocol::DIRTY_DEVICES);
+            });
+            ctx.entered.wait();
+            spina_kernel_close(handle);
+            assert!(
+                ctx.exited.load(Ordering::Acquire),
+                "spina_kernel_close MUST wait for in-flight effect wakeup callback to finish"
+            );
+            fire_thread.join().expect("wakeup fire join");
+            // Drop ctx strictly after close returned — zero UAF.
+            drop(ctx);
+        }
+    }
+
+    #[test]
+    fn snapshot_and_snapshot_slice_advance_state_rev_and_dirty_mask() {
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        let wakeups = Arc::new((AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)));
+        unsafe extern "C" fn record_wakeup(rev: u64, mask: u64, ud: *mut core::ffi::c_void) {
+            let w = &*(ud as *const (AtomicU64, AtomicU64, AtomicU64));
+            w.0.fetch_add(1, Ordering::AcqRel);
+            w.1.store(rev, Ordering::Release);
+            w.2.store(mask, Ordering::Release);
+        }
+
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+            let open_val: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(open_val["state_rev"], 0);
+            assert_eq!(open_val["dirty_mask"], 0);
+            let sid = (*handle).session_id;
+            assert_eq!(
+                media::amirror_set_effect_wakeup(
+                    sid,
+                    Some(record_wakeup),
+                    Arc::as_ptr(&wakeups) as *mut core::ffi::c_void
+                ),
+                OK
+            );
+
+            // Mutating prefs_set bumps state_rev=1, sets DIRTY_PREFS, and wakes listener.
+            let prefs_cmd = serde_json::json!({
+                "op": "prefs_set",
+                "global": { "keep_running_in_tray": true }
+            })
+            .to_string();
+            assert_eq!(
+                spina_kernel_dispatch(handle, prefs_cmd.as_ptr(), prefs_cmd.len(), &mut buf),
+                OK
+            );
+            let prefs_resp: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(prefs_resp["ok"], true);
+            assert_eq!(wakeups.0.load(Ordering::Acquire), 1);
+            assert_eq!(wakeups.1.load(Ordering::Acquire), 1);
+            assert_eq!(wakeups.2.load(Ordering::Acquire), protocol::DIRTY_PREFS);
+
+            // Mutating track_step bumps state_rev=2 and accumulates DIRTY_DEVICES | DIRTY_PREFS.
+            let track_cmd = br#"{"op":"track_step","buf_len":4,"header_valid":1,"payload_len":0,"eof_or_restart":0,"frame_device_count":1}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, track_cmd.as_ptr(), track_cmd.len(), &mut buf),
+                OK
+            );
+            let _ = take_string(buf);
+            assert_eq!(spina_kernel_snapshot(handle, &mut buf), OK);
+            let snap: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(snap["state_rev"], 2);
+            assert_eq!(
+                snap["dirty_mask"],
+                protocol::DIRTY_PREFS | protocol::DIRTY_DEVICES
+            );
+
+            // snapshot_slice with clear=false preserves dirty bits.
+            let slice_keep = serde_json::json!({
+                "op": "snapshot_slice",
+                "mask": protocol::DIRTY_PREFS,
+                "clear": false
+            })
+            .to_string();
+            assert_eq!(
+                spina_kernel_dispatch(handle, slice_keep.as_ptr(), slice_keep.len(), &mut buf),
+                OK
+            );
+            let kept: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(kept["ok"], true);
+            assert_eq!(kept["state_rev"], 2);
+            assert_eq!(kept["cleared_mask"], 0);
+            assert_eq!(
+                kept["dirty_mask"],
+                protocol::DIRTY_PREFS | protocol::DIRTY_DEVICES
+            );
+            assert_eq!(kept["slices"]["prefs"]["ok"], true);
+
+            // snapshot_slice with clear=true clears only requested bit without re-firing wakeup.
+            let slice_clear = serde_json::json!({
+                "op": "snapshot_slice",
+                "mask": protocol::DIRTY_PREFS,
+                "clear": true
+            })
+            .to_string();
+            assert_eq!(
+                spina_kernel_dispatch(handle, slice_clear.as_ptr(), slice_clear.len(), &mut buf),
+                OK
+            );
+            let cleared: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(cleared["ok"], true);
+            assert_eq!(cleared["cleared_mask"], protocol::DIRTY_PREFS);
+            assert_eq!(cleared["dirty_mask"], protocol::DIRTY_DEVICES);
+            assert_eq!(wakeups.0.load(Ordering::Acquire), 2);
+
+            // Invalid mask / clear fail closed.
+            let bad_mask = br#"{"op":"snapshot_slice","mask":"oops"}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_mask.as_ptr(), bad_mask.len(), &mut buf),
+                ERR_INVALID_ARG
+            );
+            let bad_clear = br#"{"op":"snapshot_slice","clear":1}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_clear.as_ptr(), bad_clear.len(), &mut buf),
+                ERR_INVALID_ARG
+            );
+
+            spina_kernel_close(handle);
+        }
+    }
+
+    #[test]
+    fn audio_set_gain_and_muted_ramp_samples_to_silence_and_back() {
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+            spina_buf_free(buf);
+            let sid = (*handle).session_id;
+
+            // Validation failures.
+            assert_eq!(media::amirror_audio_set_gain(0, 1.0), ERR_INVALID_ARG);
+            assert_eq!(media::amirror_audio_set_muted(0, 1), ERR_INVALID_ARG);
+            assert_eq!(media::amirror_audio_set_gain(sid, f32::NAN), ERR_INVALID_ARG);
+            assert_eq!(media::amirror_audio_set_gain(sid, f32::INFINITY), ERR_INVALID_ARG);
+            assert_eq!(media::amirror_audio_set_gain(sid, f32::NEG_INFINITY), ERR_INVALID_ARG);
+            assert_eq!(media::amirror_audio_set_gain(999_999_999, 1.0), media::ERR_NOT_FOUND);
+            assert_eq!(media::amirror_audio_set_muted(999_999_999, 1), media::ERR_NOT_FOUND);
+
+            // Feed 2048 stereo frames (4096 samples) of constant 0.5.
+            let src = vec![0.5_f32; 4096];
+            assert_eq!((*handle).audio_ring.write_interleaved(&src), 4096);
+
+            let mut out = vec![0.0_f32; 260 * 2];
+            assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 16), 16);
+            assert!((out[0] - 0.5).abs() < 1e-5);
+
+            // Mute ramps cleanly to exact silence.
+            assert_eq!(media::amirror_audio_set_muted(sid, 1), OK);
+            assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            assert!(out[0] < 0.5 && out[0] > 0.0, "expected ramp start < 0.5, got {}", out[0]);
+            assert_eq!(out[259 * 2], 0.0, "expected tail silenced after ramp");
+
+            // Unmute ramps cleanly back up to 0.5.
+            assert_eq!(media::amirror_audio_set_muted(sid, 0), OK);
+            assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            assert!(out[0] > 0.0 && out[0] < 0.5, "expected ramp-up start, got {}", out[0]);
+            assert!((out[259 * 2] - 0.5).abs() < 1e-5, "expected full recovery to 0.5, got {}", out[259 * 2]);
+
+            // Gain 0.5 ramps to 0.25.
+            assert_eq!(media::amirror_audio_set_gain(sid, 0.5), OK);
+            assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            assert!((out[259 * 2] - 0.25).abs() < 1e-5, "expected gain 0.5 -> 0.25, got {}", out[259 * 2]);
+
+            // Gain > 2.0 clamps cleanly to 2.0 -> 0.5 * 2.0 = 1.0.
+            assert_eq!(media::amirror_audio_set_gain(sid, 3.5), OK);
+            assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            assert!((out[259 * 2] - 1.0).abs() < 1e-5, "expected clamped gain 2.0 -> 1.0, got {}", out[259 * 2]);
+
+            spina_kernel_close(handle);
         }
     }
 }

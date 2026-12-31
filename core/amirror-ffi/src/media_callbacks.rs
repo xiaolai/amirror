@@ -49,6 +49,8 @@ pub type AmirrorVideoCallback =
     Option<unsafe extern "C" fn(*const AmirrorVideoPacket, *mut core::ffi::c_void)>;
 pub type AmirrorStatusCallback =
     Option<unsafe extern "C" fn(u64, u32, i32, *const u8, usize, *mut core::ffi::c_void)>;
+pub type AmirrorEffectWakeup =
+    Option<unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void)>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct VideoCbEntry {
@@ -62,12 +64,19 @@ pub(crate) struct StatusCbEntry {
     user_data: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EffectWakeupEntry {
+    cb: AmirrorEffectWakeup,
+    user_data: usize,
+}
+
 // ---------------------------------------------------------------------------
 // Zero-deadlock per-session callback drain slots
 // ---------------------------------------------------------------------------
 
 const CB_VIDEO: u8 = 0;
 const CB_STATUS: u8 = 1;
+const CB_EFFECT_WAKEUP: u8 = 2;
 
 thread_local! {
     static ACTIVE_CALLBACK_SIDS: RefCell<Vec<(u64, u8)>> = const { RefCell::new(Vec::new()) };
@@ -115,11 +124,11 @@ impl<T: Copy> CallbackSlot<T> {
     }
 
     fn enter(&self, session_id: u64, kind: u8) -> Option<CallbackGuard<'_, T>> {
-        if self.unregistered.load(Ordering::Acquire) {
+        if self.unregistered.load(Ordering::SeqCst) {
             return None;
         }
-        self.in_flight.fetch_add(1, Ordering::AcqRel);
-        if self.unregistered.load(Ordering::Acquire) {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        if self.unregistered.load(Ordering::SeqCst) {
             if self.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
                 if let Ok(_g) = self.wait_mu.lock() {
                     self.wait_cv.notify_all();
@@ -132,11 +141,11 @@ impl<T: Copy> CallbackSlot<T> {
     }
 
     fn unregister_and_drain(&self) {
-        self.unregistered.store(true, Ordering::Release);
+        self.unregistered.store(true, Ordering::SeqCst);
         let Ok(mut guard) = self.wait_mu.lock() else {
             return;
         };
-        while self.in_flight.load(Ordering::Acquire) > 0 {
+        while self.in_flight.load(Ordering::SeqCst) > 0 {
             match self.wait_cv.wait(guard) {
                 Ok(g) => guard = g,
                 Err(poisoned) => guard = poisoned.into_inner(),
@@ -294,8 +303,7 @@ pub fn claim_rt_audio_slot(
             })
             .clone();
         ring.clear();
-        ring.set_gain(1.0);
-        ring.set_muted(false);
+        ring.reset_gain_and_mute();
         slot.session_id.store(session_id, Ordering::Release);
         slot.ring_ptr
             .store(Arc::as_ptr(&ring) as *mut _, Ordering::Release);
@@ -418,14 +426,116 @@ pub fn rt_audio_read_lockfree(session_id: u64, out: &mut [f32]) -> u32 {
     0
 }
 
+/// Strictly lock-free, allocation-free gain setter for any thread.
+/// Rejects `session_id == 0` and non-finite (`NaN`/`Inf`) gains; clamps finite gains to `0.0..=2.0`.
+pub fn rt_audio_set_gain_lockfree(session_id: u64, gain: f32) -> i32 {
+    if session_id == 0 || !gain.is_finite() {
+        return crate::media::ERR_INVALID_ARG;
+    }
+    let clamped = gain.clamp(0.0, 2.0);
+    for slot in &RT_AUDIO_SLOTS {
+        if slot.session_id.load(Ordering::Acquire) != session_id {
+            continue;
+        }
+        let gen0 = slot.generation.load(Ordering::Acquire);
+        if (gen0 & 1) != 0 {
+            continue;
+        }
+        let ptr = slot.ring_ptr.load(Ordering::Acquire);
+        if ptr.is_null() {
+            continue;
+        }
+        slot.active_writers.fetch_add(1, Ordering::AcqRel);
+        let ok = slot.generation.load(Ordering::Acquire) == gen0
+            && slot.session_id.load(Ordering::Acquire) == session_id;
+        if ok {
+            let ring = unsafe { &*ptr };
+            ring.set_gain(clamped);
+        }
+        slot.active_writers.fetch_sub(1, Ordering::AcqRel);
+        return if ok { OK } else { crate::media::ERR_NOT_FOUND };
+    }
+    crate::media::ERR_NOT_FOUND
+}
+
+/// Strictly lock-free, allocation-free mute toggle for any thread.
+pub fn rt_audio_set_muted_lockfree(session_id: u64, muted: bool) -> i32 {
+    if session_id == 0 {
+        return crate::media::ERR_INVALID_ARG;
+    }
+    for slot in &RT_AUDIO_SLOTS {
+        if slot.session_id.load(Ordering::Acquire) != session_id {
+            continue;
+        }
+        let gen0 = slot.generation.load(Ordering::Acquire);
+        if (gen0 & 1) != 0 {
+            continue;
+        }
+        let ptr = slot.ring_ptr.load(Ordering::Acquire);
+        if ptr.is_null() {
+            continue;
+        }
+        slot.active_writers.fetch_add(1, Ordering::AcqRel);
+        let ok = slot.generation.load(Ordering::Acquire) == gen0
+            && slot.session_id.load(Ordering::Acquire) == session_id;
+        if ok {
+            let ring = unsafe { &*ptr };
+            ring.set_muted(muted);
+        }
+        slot.active_writers.fetch_sub(1, Ordering::AcqRel);
+        return if ok { OK } else { crate::media::ERR_NOT_FOUND };
+    }
+    crate::media::ERR_NOT_FOUND
+}
+
+#[no_mangle]
+pub extern "C" fn amirror_audio_set_gain(session_id: u64, gain: f32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| rt_audio_set_gain_lockfree(session_id, gain)))
+        .unwrap_or(ERR_PANIC)
+}
+
+#[no_mangle]
+pub extern "C" fn amirror_audio_set_muted(session_id: u64, muted: u8) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| rt_audio_set_muted_lockfree(session_id, muted != 0)))
+        .unwrap_or(ERR_PANIC)
+}
+
 static VIDEO_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<VideoCbEntry>>>>> = OnceLock::new();
 static STATUS_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<StatusCbEntry>>>>> = OnceLock::new();
+static EFFECT_WAKEUP_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<EffectWakeupEntry>>>>> =
+    OnceLock::new();
 
 pub(crate) fn video_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<VideoCbEntry>>>> {
     VIDEO_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 pub(crate) fn status_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<StatusCbEntry>>>> {
     STATUS_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+pub(crate) fn effect_wakeup_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<EffectWakeupEntry>>>> {
+    EFFECT_WAKEUP_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Fires the session's effect wakeup callback strictly outside all mutexes.
+pub(crate) fn emit_effect_wakeup(session_id: u64, state_rev: u64, dirty_mask: u64) {
+    let slot = effect_wakeup_cbs()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&session_id).cloned());
+    let Some(slot) = slot else {
+        return;
+    };
+    let Some(_guard) = slot.enter(session_id, CB_EFFECT_WAKEUP) else {
+        return;
+    };
+    if let Some(func) = slot.entry.cb {
+        unsafe {
+            func(
+                state_rev,
+                dirty_mask,
+                slot.entry.user_data as *mut core::ffi::c_void,
+            );
+        }
+    }
 }
 
 pub(crate) fn emit_status(session_id: u64, kind: u32, code: i32, msg: &str) {
@@ -503,6 +613,7 @@ pub(crate) fn clear_session_callbacks(session_id: u64) -> Result<(), i32> {
     }
     replace_callback_slot(video_cbs(), session_id, None)?;
     replace_callback_slot(status_cbs(), session_id, None)?;
+    replace_callback_slot(effect_wakeup_cbs(), session_id, None)?;
     Ok(())
 }
 
@@ -586,6 +697,28 @@ pub extern "C" fn amirror_set_status_callback(
             user_data: user_data as usize,
         });
         match replace_callback_slot(status_cbs(), session_id, entry) {
+            Ok(()) => OK,
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERR_PANIC)
+}
+
+#[no_mangle]
+pub extern "C" fn amirror_set_effect_wakeup(
+    session_id: u64,
+    cb: AmirrorEffectWakeup,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if session_id == 0 {
+            return crate::media::ERR_INVALID_ARG;
+        }
+        let entry = cb.map(|_| EffectWakeupEntry {
+            cb,
+            user_data: user_data as usize,
+        });
+        match replace_callback_slot(effect_wakeup_cbs(), session_id, entry) {
             Ok(()) => OK,
             Err(code) => code,
         }
