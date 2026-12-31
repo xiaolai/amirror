@@ -275,13 +275,14 @@ fn handle_clipboard_set_capability(h: &SpinaKernelHandle, raw: &Value) -> Result
         .and_then(Value::as_str)
         .ok_or(ERR_INVALID_ARG)?;
     let cap = ClipboardCapability::from_str_name(cap_str);
+    let serial = raw.get("serial").and_then(Value::as_str);
     let mode = raw.get("sync_mode").map(|_| parse_sync_mode(raw, "sync_mode"));
     let focused = raw.get("window_focused").and_then(Value::as_bool);
     let locked = raw.get("is_screen_locked").and_then(Value::as_bool);
     let (next_cap, next_mode, next_focused, next_locked) = h
         .controller
         .clipboard()
-        .set_capability(cap, mode, focused, locked);
+        .set_capability_for_serial(serial, cap, mode, focused, locked);
     let mode_name = match next_mode {
         ClipboardSyncMode::Off => "off",
         ClipboardSyncMode::TextOnly => "textOnly",
@@ -321,6 +322,7 @@ fn handle_clipboard_host_changed(h: &SpinaKernelHandle, raw: &Value) -> Result<V
         is_screen_locked: raw.get("is_screen_locked").and_then(Value::as_bool),
         is_sensitive: raw.get("is_sensitive").and_then(Value::as_bool).unwrap_or(false),
         window_focused: raw.get("window_focused").and_then(Value::as_bool),
+        sync_mode: raw.get("sync_mode").map(|_| parse_sync_mode(raw, "sync_mode")),
         manual_trigger: raw.get("manual_trigger").and_then(Value::as_bool).unwrap_or(false),
         serial: raw.get("serial").and_then(Value::as_str).map(ToString::to_string),
         hw_serial: raw.get("hw_serial").and_then(Value::as_str).map(ToString::to_string),
@@ -496,11 +498,22 @@ fn handle_files_drop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
         .and_then(Value::as_str)
         .ok_or(ERR_INVALID_ARG)?;
     let paths = string_vec(raw, "paths");
-    match h
-        .controller
-        .files()
-        .drop_files(Path::new(adb_path), port, serial, &paths)
-    {
+    let install_apks = raw
+        .get("install_apks")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let preserve_dotfiles = raw
+        .get("preserve_dotfiles")
+        .and_then(Value::as_bool)
+        .unwrap_or(!install_apks);
+    match h.controller.files().drop_files_with_options(
+        Path::new(adb_path),
+        port,
+        serial,
+        &paths,
+        install_apks,
+        preserve_dotfiles,
+    ) {
         Ok(outcome) => serde_json::to_value(outcome).map_err(|_| ERR_PANIC),
         Err(e) => Ok(json!({
             "ok": false,
@@ -559,27 +572,32 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(serial);
-    let favs = {
-        let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
-        hub.profiles
-            .get_global_prefs()
-            .app_favorites
-            .get(device_key)
-            .cloned()
-            .unwrap_or_default()
-    };
+    let hub = h.controller.hub();
     match h
         .controller
         .files()
-        .refresh_apps(Path::new(adb_path), port, serial, device_key, &favs)
-    {
+        .commit_refreshed_apps(Path::new(adb_path), port, serial, device_key, || {
+            hub.lock()
+                .ok()
+                .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
+                .unwrap_or_default()
+        }) {
         Ok(slice) => Ok(json!({
             "ok": true,
             "device_key": device_key,
             "apps": slice.apps,
             "favorite_ids": slice.favorite_ids,
         })),
-        Err(e) => Ok(json!({ "ok": false, "device_key": device_key, "apps": [], "favorite_ids": favs, "error": e })),
+        Err(e) => {
+            let favs = h
+                .controller
+                .hub()
+                .lock()
+                .ok()
+                .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
+                .unwrap_or_default();
+            Ok(json!({ "ok": false, "device_key": device_key, "apps": [], "favorite_ids": favs, "error": e }))
+        }
     }
 }
 
@@ -636,7 +654,8 @@ fn handle_apps_toggle_favorite(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
         "device_key": device_key,
         "favorite": now_fav,
         "favorite_ids": fav_ids,
-        "apps": slice.apps,
+        "apps_matched": slice.is_some(),
+        "apps": slice.map(|s| s.apps).unwrap_or_default(),
     }))
 }
 

@@ -531,7 +531,63 @@ final class AmirrorMacTests: XCTestCase {
             "serial": "BAD;SERIAL",
             "logical_display_id": 0,
         ])
-        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: bad) as? [String: Any])
-        XCTAssertEqual(obj["ok"] as? Bool, false)
+        let badObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: bad) as? [String: Any])
+        XCTAssertEqual(badObj["ok"] as? Bool, false)
+
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("amirror-cap-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let argsLog = dir.appendingPathComponent("args.log")
+        let fakeAdb = dir.appendingPathComponent("fake-adb")
+        let validPng = dir.appendingPathComponent("valid.png")
+        let truncPng = dir.appendingPathComponent("trunc.png")
+        // Minimal valid 8-byte PNG signature + empty IEND chunk.
+        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let iend = Data([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
+        try (pngHeader + iend).write(to: validPng)
+        try pngHeader.write(to: truncPng)
+        let script = """
+        #!/bin/sh
+        echo "$@" >> "\(argsLog.path)"
+        if echo "$*" | grep -q "dumpsys display"; then
+          echo 'mBaseDisplayInfo=DisplayInfo{"Built-in", displayId 0, type INTERNAL, uniqueId="local:1111"}'
+          echo 'mBaseDisplayInfo=DisplayInfo{"Cover", displayId 2, type INTERNAL, uniqueId="local:2222"}'
+          exit 0
+        fi
+        if echo "$*" | grep -q "screencap"; then
+          if [ -f "\(dir.path)/mode_trunc" ]; then
+            cat "\(truncPng.path)"
+          else
+            cat "\(validPng.path)"
+          fi
+          exit 0
+        fi
+        exit 1
+        """
+        try Data(script.utf8).write(to: fakeAdb)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeAdb.path)
+
+        let okRaw = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.displayCapturePng,
+            "adb_path": fakeAdb.path,
+            "serial": "EMU1",
+            "logical_display_id": 2,
+        ])
+        let okObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: okRaw) as? [String: Any])
+        XCTAssertEqual(okObj["ok"] as? Bool, true)
+        XCTAssertEqual(okObj["physical_display_id"] as? String, "2222")
+        let logged = try String(contentsOf: argsLog, encoding: .utf8)
+        XCTAssertTrue(logged.contains("screencap -p -d 2222"), "Expected physical display target in args: \(logged)")
+
+        try Data().write(to: dir.appendingPathComponent("mode_trunc"))
+        let truncRaw = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.displayCapturePng,
+            "adb_path": fakeAdb.path,
+            "serial": "EMU1",
+            "logical_display_id": 2,
+        ])
+        let truncObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: truncRaw) as? [String: Any])
+        XCTAssertEqual(truncObj["ok"] as? Bool, false)
     }
 }

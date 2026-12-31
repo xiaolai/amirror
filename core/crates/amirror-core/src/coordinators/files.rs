@@ -128,6 +128,10 @@ impl FilesCoordinator {
     // -----------------------------------------------------------------------
 
     pub fn sanitize_remote_filename(raw: &str) -> String {
+        Self::sanitize_remote_filename_opts(raw, false)
+    }
+
+    pub fn sanitize_remote_filename_opts(raw: &str, preserve_dotfiles: bool) -> String {
         let leaf = raw
             .split(['/', '\\'])
             .rfind(|s| !s.is_empty())
@@ -142,8 +146,10 @@ impl FilesCoordinator {
             }
         }
         let mut cleaned = cleaned.replace("..", "_").trim().to_string();
-        while cleaned.starts_with('.') {
-            cleaned.remove(0);
+        if !preserve_dotfiles {
+            while cleaned.starts_with('.') {
+                cleaned.remove(0);
+            }
         }
         cleaned = cleaned.trim().to_string();
         if cleaned.is_empty() || cleaned.chars().all(|c| c == '.' || c == '_') {
@@ -205,6 +211,14 @@ impl FilesCoordinator {
     }
 
     pub fn classify_drop_paths(paths: &[String]) -> Vec<DropAction> {
+        Self::classify_drop_paths_opts(paths, true, false)
+    }
+
+    pub fn classify_drop_paths_opts(
+        paths: &[String],
+        install_apks: bool,
+        preserve_dotfiles: bool,
+    ) -> Vec<DropAction> {
         paths
             .iter()
             .map(|raw| {
@@ -247,7 +261,7 @@ impl FilesCoordinator {
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
-                if is_apk {
+                if install_apks && is_apk {
                     DropAction::InstallApk(path)
                 } else {
                     let name = path
@@ -255,7 +269,7 @@ impl FilesCoordinator {
                         .and_then(|n| n.to_str())
                         .unwrap_or("dropped-file");
                     DropAction::PushFile {
-                        remote_name: Self::sanitize_remote_filename(name),
+                        remote_name: Self::sanitize_remote_filename_opts(name, preserve_dotfiles),
                         path,
                     }
                 }
@@ -270,8 +284,20 @@ impl FilesCoordinator {
         serial: &str,
         paths: &[String],
     ) -> Result<DropBatchOutcome, String> {
+        self.drop_files_with_options(adb_path, port, serial, paths, true, false)
+    }
+
+    pub fn drop_files_with_options(
+        &self,
+        adb_path: &Path,
+        port: u16,
+        serial: &str,
+        paths: &[String],
+        install_apks: bool,
+        preserve_dotfiles: bool,
+    ) -> Result<DropBatchOutcome, String> {
         let serial = validate_adb_serial_arg(serial)?;
-        let actions = Self::classify_drop_paths(paths);
+        let actions = Self::classify_drop_paths_opts(paths, install_apks, preserve_dotfiles);
         let mut results = Vec::with_capacity(actions.len());
         let mut succeeded = 0u64;
         let mut failed = 0u64;
@@ -393,7 +419,7 @@ impl FilesCoordinator {
 
         let (status_i18n_key, severity) = if failed > 0 && succeeded == 0 {
             ("files.drop.failed", ToastSeverity::Error)
-        } else if failed > 0 {
+        } else if failed > 0 || (succeeded > 0 && skipped > 0) {
             ("files.drop.partial", ToastSeverity::Warning)
         } else if succeeded > 0 {
             ("files.drop.success", ToastSeverity::Success)
@@ -733,6 +759,18 @@ impl FilesCoordinator {
         device_key: &str,
         favorite_ids: &[String],
     ) -> Result<AppsSlice, String> {
+        let favs = favorite_ids.to_vec();
+        self.commit_refreshed_apps(adb_path, port, serial, device_key, move || favs)
+    }
+
+    pub fn commit_refreshed_apps(
+        &self,
+        adb_path: &Path,
+        port: u16,
+        serial: &str,
+        device_key: &str,
+        latest_favorites: impl FnOnce() -> Vec<String>,
+    ) -> Result<AppsSlice, String> {
         let serial = validate_adb_serial_arg(serial)?;
         let q_resp = self.adb.exec_blocking(&AdbRequest {
             adb_path: adb_path.to_path_buf(),
@@ -756,7 +794,8 @@ impl FilesCoordinator {
             timeout: Duration::from_secs(8),
             max_output_bytes: 1024 * 1024,
         });
-        let q_text = if q_resp.status == Some(0) {
+        let q_ok = q_resp.status == Some(0);
+        let q_text = if q_ok {
             String::from_utf8_lossy(&q_resp.stdout).into_owned()
         } else {
             String::new()
@@ -781,32 +820,41 @@ impl FilesCoordinator {
                 timeout: Duration::from_secs(8),
                 max_output_bytes: 512 * 1024,
             });
-            let pm_text = if pm_resp.status == Some(0) {
+            let pm_ok = pm_resp.status == Some(0);
+            if !q_ok && !pm_ok {
+                return Err(pm_resp
+                    .error
+                    .clone()
+                    .or_else(|| q_resp.error.clone())
+                    .unwrap_or_else(|| "app discovery failed".to_string()));
+            }
+            let pm_text = if pm_ok {
                 String::from_utf8_lossy(&pm_resp.stdout).into_owned()
             } else {
                 String::new()
             };
             apps = Self::parse_launchable_packages(&q_text, Some(&pm_text));
         }
-        Self::sort_apps_with_favorites(&mut apps, favorite_ids);
+        let favorite_ids = latest_favorites();
+        Self::sort_apps_with_favorites(&mut apps, &favorite_ids);
         let slice = AppsSlice {
             device_key: Some(device_key.to_string()),
             apps: apps.clone(),
-            favorite_ids: favorite_ids.to_vec(),
+            favorite_ids: favorite_ids.clone(),
         };
         if let Ok(mut st) = self.inner.lock() {
             st.apps_device_key = Some(device_key.to_string());
             st.apps = apps;
-            st.favorite_ids = favorite_ids.to_vec();
+            st.favorite_ids = favorite_ids;
         }
         let _ = self.hooks.emit_dirty(DIRTY_APPS);
         Ok(slice)
     }
 
-    pub fn apply_favorites_update(&self, device_key: &str, favorite_ids: Vec<String>) -> AppsSlice {
+    pub fn apply_favorites_update(&self, device_key: &str, favorite_ids: Vec<String>) -> Option<AppsSlice> {
         let slice = {
             let Ok(mut st) = self.inner.lock() else {
-                return AppsSlice::default();
+                return None;
             };
             if st.apps_device_key.as_deref() == Some(device_key)
                 || st.apps_device_key.is_none()
@@ -814,14 +862,18 @@ impl FilesCoordinator {
                 st.apps_device_key = Some(device_key.to_string());
                 st.favorite_ids = favorite_ids.clone();
                 Self::sort_apps_with_favorites(&mut st.apps, &favorite_ids);
-            }
-            AppsSlice {
-                device_key: st.apps_device_key.clone(),
-                apps: st.apps.clone(),
-                favorite_ids: st.favorite_ids.clone(),
+                Some(AppsSlice {
+                    device_key: st.apps_device_key.clone(),
+                    apps: st.apps.clone(),
+                    favorite_ids: st.favorite_ids.clone(),
+                })
+            } else {
+                None
             }
         };
-        let _ = self.hooks.emit_dirty(DIRTY_APPS);
+        if slice.is_some() {
+            let _ = self.hooks.emit_dirty(DIRTY_APPS);
+        }
         slice
     }
 

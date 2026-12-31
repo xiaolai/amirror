@@ -106,12 +106,60 @@ fn two_concurrent_handles_are_isolated_across_files_notify_and_clipboard() {
         );
         assert_eq!(cap_b["capability"], "read_always");
 
+        // Clear dirty bits, then verify blocked unfocused Wayland write STILL advances state_rev
+        // and raises DIRTY_CLIPBOARD (#55/#79).
+        let _ = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": true }));
+        let rev_before = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }))["state_rev"].as_u64().unwrap();
         let unfocused_a = call_dispatch(
             ha,
             &json!({ "op": "clipboard_host_changed", "text": "secret-a", "types": ["text/plain"], "now_ms": 2000 }),
         );
         assert_eq!(unfocused_a["allowed"], false);
         assert_eq!(unfocused_a["reason_i18n_key"], "clipboard.error.unfocused_wayland");
+        let after_blocked = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
+        assert!(after_blocked["state_rev"].as_u64().unwrap() > rev_before);
+        assert_ne!(after_blocked["dirty_mask"].as_u64().unwrap() & amirror_core::protocol::DIRTY_CLIPBOARD, 0);
+
+        // Per-device clipboard mode isolation (#5) + locked state never cleared by queued event (#65).
+        let _ = call_dispatch(ha, &json!({
+            "op": "clipboard_set_capability", "serial": "DEV_A",
+            "capability": "read_always", "sync_mode": "textOnly", "window_focused": true, "is_screen_locked": true
+        }));
+        let _ = call_dispatch(ha, &json!({
+            "op": "clipboard_set_capability", "serial": "DEV_B",
+            "capability": "read_always", "sync_mode": "off", "window_focused": true, "is_screen_locked": true
+        }));
+        let unlock_attempt = call_dispatch(ha, &json!({
+            "op": "clipboard_host_changed", "serial": "DEV_A",
+            "text": "leaked", "types": ["text/plain"], "is_screen_locked": false, "now_ms": 2005
+        }));
+        assert_eq!(unlock_attempt["allowed"], false);
+        assert_eq!(unlock_attempt["reason_i18n_key"], "clipboard.error.privacy_blocked");
+        let snap_lock = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
+        assert_eq!(snap_lock["slices"]["clipboard"]["is_screen_locked"], true);
+        let _ = call_dispatch(ha, &json!({
+            "op": "clipboard_set_capability", "serial": "DEV_A",
+            "capability": "read_focused_only", "sync_mode": "textOnly", "window_focused": false, "is_screen_locked": false
+        }));
+        let disabled_b = call_dispatch(ha, &json!({
+            "op": "clipboard_host_changed", "serial": "DEV_B",
+            "text": "blocked-b", "types": ["text/plain"], "manual_trigger": true, "now_ms": 2006
+        }));
+        assert_eq!(disabled_b["allowed"], false);
+
+        // Restore handle A global mode to textOnly/unfocused for manual_a check below.
+        let _ = call_dispatch(ha, &json!({
+            "op": "clipboard_set_capability",
+            "capability": "read_focused_only", "sync_mode": "textOnly", "window_focused": false, "is_screen_locked": false
+        }));
+
+        // Repeated notify_stop_polling while already stopped MUST NOT advance state_rev (#72).
+        let _ = call_dispatch(ha, &json!({ "op": "notify_stop_polling", "send_pause": false }));
+        let _ = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": true }));
+        let rev_notify_idle = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }))["state_rev"].as_u64().unwrap();
+        let _ = call_dispatch(ha, &json!({ "op": "notify_stop_polling", "send_pause": false }));
+        let rev_notify_after = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }))["state_rev"].as_u64().unwrap();
+        assert_eq!(rev_notify_after, rev_notify_idle);
 
         let manual_a = call_dispatch(
             ha,
@@ -187,6 +235,14 @@ fn two_concurrent_handles_are_isolated_across_files_notify_and_clipboard() {
         assert_eq!(apps_slice_a["slices"]["apps"]["favorite_ids"], json!(["com.chat"]));
         assert_eq!(apps_slice_b["slices"]["apps"]["favorite_ids"], json!([]));
 
+        let fav_b_mismatch = call_dispatch(
+            ha,
+            &json!({ "op": "apps_toggle_favorite", "device_key": "DEV_B", "package": "com.other" }),
+        );
+        assert_eq!(fav_b_mismatch["ok"], true);
+        assert_eq!(fav_b_mismatch["apps_matched"], false);
+        assert_eq!(fav_b_mismatch["apps"], json!([]));
+
         // Closing handle A must cleanly tear down A without disturbing handle B.
         spina_kernel_close(ha);
         let after_b = call_dispatch(hb, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
@@ -209,6 +265,8 @@ fn files_drop_sanitizer_and_display_capture_helpers_match_contract() {
     );
     assert_eq!(FilesCoordinator::sanitize_remote_filename("..."), "dropped-file");
     assert_eq!(FilesCoordinator::sanitize_remote_filename("  .env  "), "env");
+    assert_eq!(FilesCoordinator::sanitize_remote_filename_opts(".nomedia", true), ".nomedia");
+    assert_eq!(FilesCoordinator::sanitize_remote_filename_opts("..", true), "dropped-file");
     let long = format!("{}.pdf", "a".repeat(260));
     let sanitized = FilesCoordinator::sanitize_remote_filename(&long);
     assert!(sanitized.len() <= 200 && sanitized.ends_with(".pdf"));
@@ -232,6 +290,15 @@ fn files_drop_sanitizer_and_display_capture_helpers_match_contract() {
     assert!(matches!(actions[0], DropAction::InstallApk(_)));
     assert!(matches!(actions[1], DropAction::PushFile { .. }));
     assert!(matches!(actions[2], DropAction::Reject { reason_i18n_key: "files.drop.directory_rejected", .. }));
+    let push_only = FilesCoordinator::classify_drop_paths_opts(
+        &[apk.to_string_lossy().into_owned()],
+        false,
+        true,
+    );
+    assert!(matches!(
+        &push_only[0],
+        DropAction::PushFile { remote_name, .. } if remote_name == "app.apk"
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
 
     let dumpsys = "mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, type INTERNAL, uniqueId=\"local:1111\"}\n\

@@ -1287,6 +1287,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     }
 
     public Action<string, string, bool>? OnOsNotificationEffect { get; set; }
+    private long _transferQueueSeq;
     public Action<string>? OnDismissNotificationEffect { get; set; }
 
     private void DrainCoreSnapshotDoorbell()
@@ -1302,6 +1303,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 clear = true,
             });
             using var doc = JsonDocument.Parse(raw);
+            var clearedMask = doc.RootElement.TryGetProperty("cleared_mask", out var cmEl) ? cmEl.GetUInt64() : 0UL;
             if (doc.RootElement.TryGetProperty("slices", out var slices))
             {
                 if (slices.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object)
@@ -1314,15 +1316,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     var nextG = JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText());
                     if (nextG is not null) _cachedGlobalPrefs = nextG;
                 }
-                if (slices.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
+                if ((clearedMask & (ulong)AmirrorDirtyMask.Files) != 0 && slices.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
                 {
                     var fSlice = JsonSerializer.Deserialize<AmirrorFilesSlice>(filesEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (fSlice is not null) ApplyFilesSlice(fSlice);
                 }
-                if (slices.TryGetProperty("notify", out var notifyEl) && notifyEl.TryGetProperty("status_i18n_key", out var keyEl))
+                if ((clearedMask & (ulong)AmirrorDirtyMask.Notify) != 0 && slices.TryGetProperty("notify", out var notifyEl) && notifyEl.TryGetProperty("status_i18n_key", out var keyEl))
                 {
-                    var k = keyEl.GetString();
-                    if (!string.IsNullOrEmpty(k)) NotificationStatus = k;
+                    NotificationStatus = FormatNotifyStatus(keyEl.GetString());
                 }
             }
             var effRaw = core.PollEffectsJson(32);
@@ -1354,10 +1355,25 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"snapshot_slice failed: {ex.Message}"); }
     }
 
+    private static string FormatNotifyStatus(string? key) => key switch
+    {
+        "notify.status.active" => "Active",
+        "notify.status.paused_mirror_open" => "Paused while mirror window is open",
+        "notify.status.no_companion" => "Notification companion APK not ready on device",
+        "notify.status.allowlist_empty" => "Add allowed app package IDs before alerts flow.",
+        "notify.status.listener_denied" => "Enable Android Notification Access for aMirror Helper.",
+        "notify.status.not_ready" => "Waiting for Android notification listener.",
+        "notify.status.poll_failed" => "Notification poll failed — retrying.",
+        "notify.status.off" or null or "" => "Off",
+        _ => key,
+    };
+
     private void ApplyFilesSlice(AmirrorFilesSlice slice)
     {
+        var seq = Interlocked.Increment(ref _transferQueueSeq);
         EnqueueUi(() =>
         {
+            if (seq != Volatile.Read(ref _transferQueueSeq)) return;
             TransferQueue.Clear();
             foreach (var item in slice.Items)
             {
@@ -1671,10 +1687,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         var core = _core;
         if (core is null) return false;
+        var seq = Interlocked.Increment(ref _transferQueueSeq);
         var items = await Task.Run(core.GetFilesQueueSnapshot);
         var hasActive = items.Any(i => i.State is "queued" or "running");
         EnqueueUi(() =>
         {
+            if (seq != Volatile.Read(ref _transferQueueSeq)) return;
             TransferQueue.Clear();
             foreach (var item in items)
             {

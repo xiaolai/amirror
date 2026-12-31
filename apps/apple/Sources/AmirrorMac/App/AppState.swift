@@ -367,7 +367,7 @@ public final class AppState {
         liveClipboardAgentSessions.contains(sessionId)
     }
 
-    public static func isMacScreenLocked() -> Bool {
+    public nonisolated static func isMacScreenLocked() -> Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         if let locked = session["CGSSessionScreenIsLocked"] as? Bool { return locked }
         if let locked = session["CGSSessionScreenIsLocked"] as? NSNumber { return locked.boolValue }
@@ -999,22 +999,33 @@ public final class AppState {
         doorbell.clear()
         guard let client = coreClient else { return }
         let mask: AmirrorDirtyMask = [.devices, .files, .apps, .notify, .clipboard]
-        if let slices = try? client.snapshotSlices(mask: mask, clear: true) {
-            if let devDict = slices["devices"] as? [String: Any],
+        if let res = try? client.snapshotSlicesWithMask(mask: mask, clear: true) {
+            let cleared = res.clearedMask
+            let slices = res.slices
+            if (cleared & AmirrorDirtyMask.devices.rawValue) != 0,
+               let devDict = slices["devices"] as? [String: Any],
                let devData = try? JSONSerialization.data(withJSONObject: devDict),
                let devSlice = try? JSONDecoder().decode(AmirrorDevicesSlice.self, from: devData) {
                 applyDevicesSlice(devSlice, adbPath: Self.locateAdbPath(), scanSucceeded: devSlice.hasScanned && devSlice.scanError == nil)
             }
-            if let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict) }
-            if let appsDict = slices["apps"] as? [String: Any] { applyAppsSlice(appsDict) }
-            if let notifyDict = slices["notify"] as? [String: Any], let key = notifyDict["status_i18n_key"] as? String {
-                notificationStatusSummary = key
+            if (cleared & AmirrorDirtyMask.files.rawValue) != 0,
+               let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict) }
+            if (cleared & AmirrorDirtyMask.apps.rawValue) != 0,
+               let appsDict = slices["apps"] as? [String: Any] { applyAppsSlice(appsDict) }
+            if (cleared & AmirrorDirtyMask.notify.rawValue) != 0,
+               let notifyDict = slices["notify"] as? [String: Any],
+               let key = notifyDict["status_i18n_key"] as? String,
+               !(key == "notify.status.off" && notificationsEnabled && (selectedDevice?.online != true || notificationAllowedAppsText.isEmpty || NotificationBridgeClient.bundledCompanionAPKURL() == nil)) {
+                notificationStatusSummary = NotificationBridgeClient.displayStatus(forKey: key)
             }
         }
         for eff in client.pollEffects(maxItems: 32) {
             switch eff["kind"] as? String {
             case "show_toast":
-                if let key = eff["i18n_key"] as? String { statusMessage = key }
+                if let key = eff["i18n_key"] as? String {
+                    let params = (eff["params"] as? [String: String]) ?? [:]
+                    statusMessage = Self.displayToastText(forKey: key, params: params)
+                }
             case "show_os_notification":
                 notificationClient?.handleShowOsNotificationEffect(eff)
             case "dismiss_os_notification":

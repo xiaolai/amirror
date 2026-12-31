@@ -60,11 +60,28 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         return out
     }
 
+    public nonisolated static func displayStatus(forKey key: String) -> String {
+        switch key {
+        case "notify.status.off": return "Off"
+        case "notify.status.active": return "Active"
+        case "notify.status.paused_mirror_open": return "Paused while mirror window is open"
+        case "notify.status.no_companion": return "Notification companion APK not ready on device"
+        case "notify.status.allowlist_empty": return "Add allowed app package IDs in Settings before alerts flow."
+        case "notify.status.listener_denied": return "Enable Android Notification Access for aMirror Helper."
+        case "notify.status.not_ready": return "Waiting for Android notification listener to become ready."
+        case "notify.status.poll_failed": return "Notification poll failed — retrying."
+        case "notify.status.error": return "Notification bridge error"
+        case "notify.reply.sent": return "Reply sent"
+        case "notify.reply.failed": return "Reply failed"
+        default: return key
+        }
+    }
+
     public func syncPollingState() {
         guard let state, let client = state.coreClient else { return }
         if !state.notificationsEnabled || state.hasOpenMirrorWindow {
             stopPolling(sendPause: true)
-            state.notificationStatusSummary = state.notificationsEnabled ? "notify.status.paused_mirror_open" : "Off"
+            state.notificationStatusSummary = state.notificationsEnabled ? Self.displayStatus(forKey: "notify.status.paused_mirror_open") : "Off"
             return
         }
         guard let apk = Self.bundledCompanionAPKURL(),
@@ -99,7 +116,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         if let data = try? client.dispatchJSON(req),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let key = obj["status_i18n_key"] as? String {
-            state.notificationStatusSummary = key
+            state.notificationStatusSummary = Self.displayStatus(forKey: key)
         }
     }
 
@@ -126,6 +143,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
 
     func handleShowOsNotificationEffect(_ effect: [String: Any]) {
         guard Self.isAppBundleEnvironment(),
+              let state, state.notificationsEnabled, !state.hasOpenMirrorWindow,
               let id = effect["id"] as? String,
               let appId = effect["app_id"] as? String,
               let appName = effect["app_name"] as? String,
@@ -190,7 +208,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             ])
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
-            let msg = ok ? "notify.reply.sent" : (obj?["error"] as? String ?? "notify.reply.failed")
+            let msg = ok ? Self.displayStatus(forKey: "notify.reply.sent") : (obj?["error"] as? String ?? Self.displayStatus(forKey: "notify.reply.failed"))
             await MainActor.run { self?.onStatusMessage?(msg) }
         }
     }

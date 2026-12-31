@@ -650,6 +650,8 @@ impl CoreKernel {
                 "port": 5037,
                 "serial": serial,
                 "paths": [local_path.to_string_lossy()],
+                "install_apks": false,
+                "preserve_dotfiles": true,
             }),
             "File drop failed",
         )?;
@@ -695,7 +697,8 @@ impl CoreKernel {
         }), "clipboard_set_capability failed").map(|_| ())
     }
 
-    pub fn clipboard_host_changed_image(
+    #[allow(clippy::too_many_arguments)]
+    pub fn clipboard_host_changed_image_with_mode(
         &self,
         adb_path: &Path,
         serial: &str,
@@ -703,6 +706,7 @@ impl CoreKernel {
         apk_path: &Path,
         png_b64: &str,
         types: &[&str],
+        sync_mode: Option<&str>,
         screen_locked: bool,
         sensitive: bool,
         window_focused: bool,
@@ -721,6 +725,9 @@ impl CoreKernel {
             "window_focused": window_focused,
             "manual_trigger": manual_trigger,
         });
+        if let Some(m) = sync_mode.filter(|s| !s.is_empty()) {
+            req["sync_mode"] = serde_json::json!(m);
+        }
         if let Some(hw) = hw_serial.filter(|s| !s.is_empty()) {
             req["hw_serial"] = serde_json::json!(hw);
         }
@@ -736,6 +743,25 @@ impl CoreKernel {
             .or_else(|| resp.get("reason_i18n_key").and_then(|v| v.as_str()))
             .unwrap_or("UploadProvider error")
             .to_string())
+    }
+
+    pub fn clipboard_host_changed_image(
+        &self,
+        adb_path: &Path,
+        serial: &str,
+        hw_serial: Option<&str>,
+        apk_path: &Path,
+        png_b64: &str,
+        types: &[&str],
+        screen_locked: bool,
+        sensitive: bool,
+        window_focused: bool,
+        manual_trigger: bool,
+    ) -> Result<(), String> {
+        self.clipboard_host_changed_image_with_mode(
+            adb_path, serial, hw_serial, apk_path, png_b64, types, None,
+            screen_locked, sensitive, window_focused, manual_trigger,
+        )
     }
 
     pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {

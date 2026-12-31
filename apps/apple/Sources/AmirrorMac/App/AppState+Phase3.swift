@@ -64,7 +64,7 @@ extension AppState {
         ]),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            obj["ok"] as? Bool == true {
-            applyAppsSlice(obj)
+            if (obj["apps_matched"] as? Bool) ?? true { applyAppsSlice(obj) }
             if let prefs = try? client.getPrefs() { cachedGlobalPrefs = prefs.global }
             loadAppFavorites()
         }
@@ -158,13 +158,15 @@ extension AppState {
         let modeCode: UInt32 = allowed ? Self.clipboardModeCode(clipboardSyncMode) : 0
         let locked = Self.isMacScreenLocked()
         win?.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent || !perDeviceAllowed
-        _ = try? client.dispatchJSON([
+        var capReq: [String: Any] = [
             "op": AmirrorDispatchOp.clipboardSetCapability,
             "capability": AmirrorClipboardSlice.capReadAlways,
             "sync_mode": allowed ? clipboardSyncMode : "off",
             "window_focused": true,
             "is_screen_locked": locked,
-        ])
+        ]
+        if let serial = win?.deviceSerial { capReq["serial"] = serial }
+        _ = try? client.dispatchJSON(capReq)
         _ = client.setClipboardPrivacy(sessionId: sessionId, syncMode: modeCode, screenLocked: locked)
     }
 
@@ -299,19 +301,23 @@ extension AppState {
         let sourceApp = NSPasteboard.general.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
         let hw = resolvedHardwareSerials[serial]
         let b64 = pngData.base64EncodedString()
+        let currentMode = clipboardSyncMode
+        let lockedAtDispatch = Self.isMacScreenLocked()
         clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
         Task.detached { [weak self] in
             var req: [String: Any] = [
                 "op": AmirrorDispatchOp.clipboardHostChanged,
                 "adb_path": adbPath, "port": 5037, "serial": serial,
                 "apk_path": apkURL.path, "png_b64": b64, "types": types,
-                "is_screen_locked": false, "window_focused": true, "manual_trigger": true,
+                "sync_mode": currentMode,
+                "is_screen_locked": lockedAtDispatch, "window_focused": true, "manual_trigger": true,
             ]
             if let sourceApp { req["source_app"] = sourceApp }
             if let hw { req["hw_serial"] = hw }
             let obj = (try? client.dispatchJSON(req)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = (obj?["ok"] as? Bool ?? false) && (obj?["allowed"] as? Bool ?? false)
-            let msg = ok ? "Sent clipboard image to \(displayName)" : (obj?["error"] as? String ?? obj?["reason_i18n_key"] as? String ?? "UploadProvider error")
+            let reason = (obj?["error"] as? String) ?? (obj?["reason_i18n_key"] as? String).map { Self.displayToastText(forKey: $0) }
+            let msg = ok ? "Sent clipboard image to \(displayName)" : (reason ?? "UploadProvider error")
             await MainActor.run {
                 guard let self else { return }
                 self.clipboardStatusMessage = msg

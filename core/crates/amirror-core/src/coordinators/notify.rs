@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotifyPollingConfig {
     pub adb_path: PathBuf,
     pub port: u16,
@@ -135,17 +135,31 @@ impl NotifyCoordinator {
     }
 
     pub fn start_polling(&self, cfg: NotifyPollingConfig) -> (bool, String, Option<String>) {
-        // Always cancel any previous loop cleanly before evaluating the new state.
+        // Idempotent fast-path: keep the active loop and Android session UUID intact when
+        // configuration is unchanged so device refreshes never churn sessions or wake loops.
+        if let Ok(st) = self.inner.lock() {
+            if st.polling_active && st.active_cfg.as_ref() == Some(&cfg) {
+                return (true, st.status_i18n_key.clone(), Some(st.session_id.clone()));
+            }
+        }
+
+        // Cancel any previous loop cleanly before evaluating the new state.
         let prev_task = self.poll_task.lock().ok().and_then(|mut s| s.take());
+        let had_prev_task = prev_task.is_some();
         if let Some(t) = prev_task {
             t.abort();
         }
 
         let now = now_epoch_secs();
-        let (active, status_key, session_opt, gen_opt) = {
+        let (active, status_key, session_opt, gen_opt, should_emit) = {
             let Ok(mut st) = self.inner.lock() else {
                 return (false, "notify.status.error".to_string(), None);
             };
+            let prev_active = st.polling_active;
+            let prev_status = st.status_i18n_key.clone();
+            let prev_enabled = st.enabled;
+            let prev_mirror_open = st.mirror_window_open;
+            let prev_allowed = st.allowed_apps.clone();
             st.generation = st.generation.wrapping_add(1);
             st.enabled = cfg.enabled;
             st.replies_enabled = cfg.replies_enabled;
@@ -157,25 +171,41 @@ impl NotifyCoordinator {
                 st.lease_granted_at_secs = None;
                 st.active_cfg = None;
                 st.status_i18n_key = "notify.status.off".to_string();
-                (false, st.status_i18n_key.clone(), None, None)
+                let changed = had_prev_task
+                    || prev_active
+                    || prev_status != st.status_i18n_key
+                    || prev_enabled != cfg.enabled
+                    || prev_mirror_open != cfg.mirror_window_open
+                    || prev_allowed != cfg.allowed_apps;
+                (false, st.status_i18n_key.clone(), None, None, changed)
             } else if cfg.mirror_window_open {
                 st.polling_active = false;
                 st.lease_granted_at_secs = None;
                 st.active_cfg = None;
                 st.status_i18n_key = "notify.status.paused_mirror_open".to_string();
-                (false, st.status_i18n_key.clone(), None, None)
+                let changed = had_prev_task
+                    || prev_active
+                    || prev_status != st.status_i18n_key
+                    || prev_enabled != cfg.enabled
+                    || prev_mirror_open != cfg.mirror_window_open;
+                (false, st.status_i18n_key.clone(), None, None, changed)
             } else if cfg.apk_sha256.trim().is_empty() {
                 st.polling_active = false;
                 st.lease_granted_at_secs = None;
                 st.active_cfg = None;
                 st.status_i18n_key = "notify.status.no_companion".to_string();
-                (false, st.status_i18n_key.clone(), None, None)
+                let changed = had_prev_task || prev_active || prev_status != st.status_i18n_key;
+                (false, st.status_i18n_key.clone(), None, None, changed)
             } else if cfg.allowed_apps.is_empty() {
                 st.polling_active = false;
                 st.lease_granted_at_secs = None;
                 st.active_cfg = None;
                 st.status_i18n_key = "notify.status.allowlist_empty".to_string();
-                (false, st.status_i18n_key.clone(), None, None)
+                let changed = had_prev_task
+                    || prev_active
+                    || prev_status != st.status_i18n_key
+                    || prev_allowed != cfg.allowed_apps;
+                (false, st.status_i18n_key.clone(), None, None, changed)
             } else {
                 let sid = Uuid::new_v4().to_string();
                 st.session_id = sid.clone();
@@ -183,7 +213,13 @@ impl NotifyCoordinator {
                 st.polling_active = true;
                 st.status_i18n_key = "notify.status.active".to_string();
                 st.active_cfg = Some(cfg.clone());
-                (true, st.status_i18n_key.clone(), Some(sid), Some(st.generation))
+                (
+                    true,
+                    st.status_i18n_key.clone(),
+                    Some(sid),
+                    Some(st.generation),
+                    true,
+                )
             }
         };
 
@@ -213,7 +249,9 @@ impl NotifyCoordinator {
             }
         }
 
-        let _ = self.hooks.emit_dirty(DIRTY_NOTIFY);
+        if should_emit {
+            let _ = self.hooks.emit_dirty(DIRTY_NOTIFY);
+        }
         (active, status_key, session_opt)
     }
 
@@ -224,25 +262,34 @@ impl NotifyCoordinator {
         mirror_window_open: Option<bool>,
     ) -> (bool, String) {
         let task = self.poll_task.lock().ok().and_then(|mut s| s.take());
+        let had_task = task.is_some();
         if let Some(t) = task {
             t.abort();
         }
-        let (status_key, pause_target) = {
+        let (status_key, pause_target, should_emit) = {
             let Ok(mut st) = self.inner.lock() else {
                 return (false, "notify.status.off".to_string());
             };
-            st.generation = st.generation.wrapping_add(1);
-            st.polling_active = false;
-            st.lease_granted_at_secs = None;
-            if let Some(open) = mirror_window_open {
-                st.mirror_window_open = open;
-            }
-            let status_key = if st.mirror_window_open && st.enabled {
+            let prev_active = st.polling_active;
+            let prev_status = st.status_i18n_key.clone();
+            let prev_mirror_open = st.mirror_window_open;
+            let next_mirror_open = mirror_window_open.unwrap_or(st.mirror_window_open);
+            let next_status = if next_mirror_open && st.enabled {
                 "notify.status.paused_mirror_open".to_string()
             } else {
                 "notify.status.off".to_string()
             };
-            st.status_i18n_key = status_key.clone();
+            let changed = had_task
+                || prev_active
+                || prev_status != next_status
+                || prev_mirror_open != next_mirror_open;
+            if changed {
+                st.generation = st.generation.wrapping_add(1);
+            }
+            st.polling_active = false;
+            st.lease_granted_at_secs = None;
+            st.mirror_window_open = next_mirror_open;
+            st.status_i18n_key = next_status.clone();
 
             let pause = if send_pause {
                 let prev_cfg = st.active_cfg.take();
@@ -265,23 +312,29 @@ impl NotifyCoordinator {
                 st.active_cfg = None;
                 None
             };
-            (status_key, pause)
+            (next_status, pause, changed)
         };
 
+        // Run blocking ADB pause off the caller thread so macOS @MainActor never stalls.
         if let Some(p) = pause_target {
-            let _ = notify_pause_via_adb(
-                &self.adb,
-                &p.adb_path,
-                p.port,
-                &p.serial,
-                p.hw_serial.as_deref(),
-                &p.apk_sha256,
-                &p.instance,
-                &p.session,
-            );
+            let adb = Arc::clone(&self.adb);
+            self.adb.runtime().spawn_blocking(move || {
+                let _ = notify_pause_via_adb(
+                    &adb,
+                    &p.adb_path,
+                    p.port,
+                    &p.serial,
+                    p.hw_serial.as_deref(),
+                    &p.apk_sha256,
+                    &p.instance,
+                    &p.session,
+                );
+            });
         }
 
-        let _ = self.hooks.emit_dirty(DIRTY_NOTIFY);
+        if should_emit {
+            let _ = self.hooks.emit_dirty(DIRTY_NOTIFY);
+        }
         (false, status_key)
     }
 
@@ -566,26 +619,58 @@ fn poll_once_blocking(
         ) {
             Ok(c) => c,
             Err(_) => {
-                if let Ok(mut st) = inner.lock() {
+                let changed = if let Ok(mut st) = inner.lock() {
                     if st.generation == expected_gen {
+                        let prev = st.status_i18n_key.clone();
                         st.status_i18n_key = "notify.status.no_companion".to_string();
+                        prev != st.status_i18n_key
+                    } else {
+                        false
                     }
+                } else {
+                    false
+                };
+                if changed {
+                    let _ = hooks.emit_dirty(DIRTY_NOTIFY);
                 }
-                let _ = hooks.emit_dirty(DIRTY_NOTIFY);
                 return true;
             }
         },
     };
 
     if !catalog.access {
-        if let Ok(mut st) = inner.lock() {
+        let changed = if let Ok(mut st) = inner.lock() {
             if st.generation == expected_gen {
-                st.cached_catalog.insert(cfg.serial.clone(), catalog);
+                // Never cache a denied catalog so polling recovers once access is granted.
+                st.cached_catalog.remove(&cfg.serial);
+                let prev = st.status_i18n_key.clone();
                 st.status_i18n_key = "notify.status.listener_denied".to_string();
+                prev != st.status_i18n_key
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if changed {
+            let _ = hooks.emit_dirty(DIRTY_NOTIFY);
         }
-        let _ = hooks.emit_dirty(DIRTY_NOTIFY);
         return true;
+    }
+
+    // Recheck generation after the blocking catalog lookup so a stop/mirror-open race
+    // never establishes a new Android notification lease.
+    {
+        let Ok(st) = inner.lock() else {
+            return false;
+        };
+        if st.generation != expected_gen
+            || !st.polling_active
+            || !st.enabled
+            || st.mirror_window_open
+        {
+            return false;
+        }
     }
 
     let policy = NotificationPolicy {
@@ -614,7 +699,7 @@ fn poll_once_blocking(
     );
 
     let mut effects = Vec::new();
-    let keep_going = {
+    let (keep_going, should_emit) = {
         let Ok(mut st) = inner.lock() else {
             return false;
         };
@@ -625,7 +710,17 @@ fn poll_once_blocking(
         {
             return false;
         }
+        let prev_status = st.status_i18n_key.clone();
+        let prev_tokens = st.delivered_tokens.len();
         match poll_res {
+            Ok(poll) if !poll.access || !poll.ready => {
+                st.cached_catalog.remove(&cfg.serial);
+                st.status_i18n_key = if !poll.access {
+                    "notify.status.listener_denied".to_string()
+                } else {
+                    "notify.status.not_ready".to_string()
+                };
+            }
             Ok(poll) => {
                 let app_names: BTreeMap<String, String> = catalog
                     .apps
@@ -680,12 +775,15 @@ fn poll_once_blocking(
                 st.status_i18n_key = "notify.status.poll_failed".to_string();
             }
         }
-        true
+        let dirty = !effects.is_empty()
+            || st.status_i18n_key != prev_status
+            || st.delivered_tokens.len() != prev_tokens;
+        (true, dirty)
     };
 
     if !effects.is_empty() {
         hooks.emit_effects_and_dirty(effects, DIRTY_NOTIFY);
-    } else {
+    } else if should_emit {
         let _ = hooks.emit_dirty(DIRTY_NOTIFY);
     }
     keep_going

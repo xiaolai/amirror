@@ -86,7 +86,15 @@ public final class ClipboardAgentBridge {
         let onReceivePng: (@MainActor (Data) -> Void)?
     }
 
+    private final class PendingStartBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [String: UUID] = [:]
+        func set(_ serial: String, _ id: UUID?) { lock.lock(); defer { lock.unlock() }; ids[serial] = id }
+        func matches(_ serial: String, _ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return ids[serial] == id }
+    }
+
     private let isTestEnvironment: Bool
+    private let pendingStarts = PendingStartBox()
     private var sessions: [String: SessionEntry] = [:]
     private var pollTask: Task<Void, Never>?
     private var lastObservedChangeCount: Int = NSPasteboard.general.changeCount
@@ -180,6 +188,7 @@ public final class ClipboardAgentBridge {
         guard let client = coreClient else { onStateChange(.unavailable("Core library unavailable")); return }
         let inherited = sessions[serial]?.rustGen
         let requestId = UUID()
+        pendingStarts.set(serial, requestId)
         sessions[serial] = SessionEntry(
             requestId: requestId, serial: serial, allowImages: allowImages, rustGen: inherited,
             verifiedActive: false, onStateChange: onStateChange,
@@ -187,14 +196,19 @@ public final class ClipboardAgentBridge {
         )
         onStateChange(.starting)
         let suppressionMs = UInt64(Self.defaultSuppressionSeconds * 1_000)
+        let pending = pendingStarts
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            // Skip entering Rust if superseded before this background worker runs.
+            guard pending.matches(serial, requestId) else { return }
             let res = Result {
                 try client.clipAgentStart(serial: serial, jarPath: jarPath, adbPath: adbPath, allowImages: allowImages, suppressionMs: suppressionMs)
             }
             Task { @MainActor [weak self] in
                 guard let self, self.sessions[serial]?.requestId == requestId else {
                     if case let .success(ok) = res, ok.ok, let gen = ok.gen {
-                        _ = try? client.clipAgentStop(serial: serial, expectedGen: gen)
+                        DispatchQueue.global(qos: .utility).async {
+                            _ = try? client.clipAgentStop(serial: serial, expectedGen: gen)
+                        }
                     }
                     return
                 }
@@ -218,6 +232,7 @@ public final class ClipboardAgentBridge {
     }
 
     public func stop(serial: String) {
+        pendingStarts.set(serial, nil)
         let removed = sessions.removeValue(forKey: serial)
         stopPollerIfIdle()
         guard let gen = removed?.rustGen, let client = coreClient else { return }
@@ -227,6 +242,7 @@ public final class ClipboardAgentBridge {
     }
 
     public func stopAll() {
+        for serial in sessions.keys { pendingStarts.set(serial, nil) }
         let stops = sessions.compactMap { serial, entry in entry.rustGen.map { (serial, $0) } }
         sessions.removeAll()
         stopPollerIfIdle()
@@ -238,11 +254,15 @@ public final class ClipboardAgentBridge {
 
     func handleWriteHostClipboardEffect(_ effect: [String: Any]) {
         guard !isScreenLocked() else { return }
+        if let serial = effect["serial"] as? String, !serial.isEmpty,
+           sessions[serial]?.verifiedActive != true { return }
         if let text = effect["text"] as? String, !text.isEmpty, shouldAcceptIncoming?(false) ?? true {
             writeTextToPasteboard(text)
+            if let serial = effect["serial"] as? String { sessions[serial]?.onReceiveText?(text) }
         } else if let b64 = effect["png_b64"] as? String, let data = Data(base64Encoded: b64),
                   shouldAcceptIncoming?(true) ?? true {
             writePngToPasteboard(data)
+            if let serial = effect["serial"] as? String { sessions[serial]?.onReceivePng?(data) }
         }
     }
 
@@ -282,12 +302,12 @@ public final class ClipboardAgentBridge {
         let serials = active.map(\.serial)
         DispatchQueue.global(qos: .utility).async {
             for serial in serials {
+                if AppState.isMacScreenLocked() { break }
                 var req: [String: Any] = [
                     "op": AmirrorDispatchOp.clipboardHostChanged,
                     "serial": serial,
                     "text": text,
                     "types": types,
-                    "is_screen_locked": false,
                 ]
                 if let sourceApp { req["source_app"] = sourceApp }
                 _ = try? client.dispatchJSON(req)
@@ -299,22 +319,23 @@ public final class ClipboardAgentBridge {
         guard let client = coreClient else { return }
         for session in sessions.values where session.verifiedActive {
             let serial = session.serial
+            let reqId = session.requestId
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard let res = try? client.clipAgentPoll(serial: serial, maxItems: 64) else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, let cur = self.sessions[serial] else { return }
-                    if res.ok {
-                        for ev in res.events {
-                            switch ev {
-                            case let .text(t): _ = self.evaluateIncomingText(Data(t.utf8), onAccept: cur.onReceiveText)
-                            case let .imagePng(p) where cur.allowImages: _ = self.evaluateIncomingPng(p, onAccept: cur.onReceivePng)
-                            default: break
-                            }
-                        }
-                    }
+                    // Rust ClipboardCoordinator delivers accepted items strictly via WriteHostClipboard
+                    // effects (single delivery path); ignore stale poll completions for replaced sessions.
+                    guard let self, let cur = self.sessions[serial], cur.requestId == reqId else { return }
                     if !res.ok || !res.active {
+                        self.pendingStarts.set(serial, nil)
+                        let gen = cur.rustGen
                         self.sessions.removeValue(forKey: serial)
                         self.stopPollerIfIdle()
+                        if let gen {
+                            DispatchQueue.global(qos: .utility).async {
+                                _ = try? client.clipAgentStop(serial: serial, expectedGen: gen)
+                            }
+                        }
                         cur.onStateChange(.unavailable(res.error ?? "ClipboardAgent disconnected"))
                     }
                 }

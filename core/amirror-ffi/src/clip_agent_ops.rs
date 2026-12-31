@@ -410,6 +410,17 @@ mod tests {
             assert_eq!(send_img["ok"], false);
             assert!(send_img["error"].as_str().is_some_and(|e| e.contains("UploadProvider")));
 
+            let _ = call_dispatch(
+                handle,
+                &json!({
+                    "op": "clipboard_set_capability",
+                    "serial": "SER_MOCK",
+                    "capability": "read_always",
+                    "sync_mode": "textAndImages",
+                    "window_focused": true,
+                    "is_screen_locked": false,
+                }),
+            );
             let mut polled_events = Vec::new();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while std::time::Instant::now() < deadline && polled_events.is_empty() {

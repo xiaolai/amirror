@@ -72,6 +72,7 @@ pub struct HostClipboardChangeRequest {
     pub is_screen_locked: Option<bool>,
     pub is_sensitive: bool,
     pub window_focused: Option<bool>,
+    pub sync_mode: Option<ClipboardSyncMode>,
     pub manual_trigger: bool,
     pub serial: Option<String>,
     pub hw_serial: Option<String>,
@@ -94,6 +95,7 @@ pub struct HostClipboardChangeResult {
 struct ClipboardState {
     capability: ClipboardCapability,
     sync_mode: ClipboardSyncMode,
+    device_modes: BTreeMap<String, ClipboardSyncMode>,
     is_screen_locked: bool,
     window_focused: bool,
     last_error_i18n_key: Option<String>,
@@ -112,6 +114,7 @@ impl Default for ClipboardState {
         Self {
             capability: ClipboardCapability::ReadAlways,
             sync_mode: ClipboardSyncMode::Off,
+            device_modes: BTreeMap::new(),
             is_screen_locked: false,
             window_focused: true,
             last_error_i18n_key: None,
@@ -178,6 +181,17 @@ impl ClipboardCoordinator {
         window_focused: Option<bool>,
         is_screen_locked: Option<bool>,
     ) -> (ClipboardCapability, ClipboardSyncMode, bool, bool) {
+        self.set_capability_for_serial(None, capability, sync_mode, window_focused, is_screen_locked)
+    }
+
+    pub fn set_capability_for_serial(
+        &self,
+        serial: Option<&str>,
+        capability: ClipboardCapability,
+        sync_mode: Option<ClipboardSyncMode>,
+        window_focused: Option<bool>,
+        is_screen_locked: Option<bool>,
+    ) -> (ClipboardCapability, ClipboardSyncMode, bool, bool) {
         let out = {
             let Ok(mut st) = self.state.lock() else {
                 return (
@@ -189,7 +203,11 @@ impl ClipboardCoordinator {
             };
             st.capability = capability;
             if let Some(m) = sync_mode {
-                st.sync_mode = m;
+                if let Some(ser) = serial.filter(|s| !s.is_empty()) {
+                    st.device_modes.insert(ser.to_string(), m);
+                } else {
+                    st.sync_mode = m;
+                }
             }
             if let Some(f) = window_focused {
                 st.window_focused = f;
@@ -197,7 +215,11 @@ impl ClipboardCoordinator {
             if let Some(l) = is_screen_locked {
                 st.is_screen_locked = l;
             }
-            (st.capability, st.sync_mode, st.window_focused, st.is_screen_locked)
+            let effective_mode = serial
+                .filter(|s| !s.is_empty())
+                .and_then(|ser| st.device_modes.get(ser).copied())
+                .unwrap_or(st.sync_mode);
+            (st.capability, effective_mode, st.window_focused, st.is_screen_locked)
         };
         let _ = self.hooks.emit_dirty(DIRTY_CLIPBOARD);
         out
@@ -299,6 +321,7 @@ impl ClipboardCoordinator {
         let serial = cfg.serial.clone();
         let allow_images = cfg.allow_images;
         let ticket = self.begin_agent_start(&serial)?;
+        let had_prev = ticket.prev.is_some();
         if let Some(old) = ticket.prev {
             old.stop();
         }
@@ -313,10 +336,20 @@ impl ClipboardCoordinator {
                     session,
                 )? {
                     Ok(ok) => Ok(Ok(ok)),
-                    Err(err) => Ok(Err((true, err))),
+                    Err(err) => {
+                        if had_prev {
+                            let _ = self.hooks.emit_dirty(DIRTY_CLIPBOARD);
+                        }
+                        Ok(Err((true, err)))
+                    }
                 }
             }
-            Err(err) => Ok(Err((false, err))),
+            Err(err) => {
+                if had_prev {
+                    let _ = self.hooks.emit_dirty(DIRTY_CLIPBOARD);
+                }
+                Ok(Err((false, err)))
+            }
         }
     }
 
@@ -414,7 +447,7 @@ impl ClipboardCoordinator {
         serial: &str,
         max_items: usize,
     ) -> Result<(Vec<ClipboardAgentEvent>, ClipboardAgentStatus), String> {
-        let (sess, allow_images, locked) = {
+        let (sess, allow_images, locked, effective_mode) = {
             let st = self
                 .state
                 .lock()
@@ -422,10 +455,16 @@ impl ClipboardCoordinator {
             let Some(sess) = st.sessions.get(serial).cloned() else {
                 return Err(format!("no ClipboardAgent session for {serial}"));
             };
+            let effective_mode = st
+                .device_modes
+                .get(serial)
+                .copied()
+                .unwrap_or(st.sync_mode);
             (
                 sess,
                 st.allow_images.get(serial).copied().unwrap_or(false),
                 st.is_screen_locked,
+                effective_mode,
             )
         };
         let raw_events = sess.poll_events(max_items);
@@ -433,7 +472,7 @@ impl ClipboardCoordinator {
         let ts = now_ms_default();
         let mut accepted_events = Vec::new();
         let mut effects = Vec::new();
-        if !locked {
+        if !locked && effective_mode != ClipboardSyncMode::Off {
             for evt in raw_events {
                 match evt {
                     ClipboardAgentEvent::Text(text) => {
@@ -450,7 +489,7 @@ impl ClipboardCoordinator {
                         }
                     }
                     ClipboardAgentEvent::ImagePng(png) => {
-                        if !allow_images {
+                        if !allow_images || effective_mode != ClipboardSyncMode::TextAndImages {
                             continue;
                         }
                         if validate_png_bytes(&png).is_err() {
@@ -509,7 +548,7 @@ impl ClipboardCoordinator {
     pub fn host_clipboard_changed(&self, req: HostClipboardChangeRequest) -> HostClipboardChangeResult {
         let is_image = req.png_bytes.is_some();
         let (cap, mode, locked, focused, targets) = {
-            let Ok(mut st) = self.state.lock() else {
+            let Ok(st) = self.state.lock() else {
                 return HostClipboardChangeResult {
                     ok: false,
                     allowed: false,
@@ -518,12 +557,23 @@ impl ClipboardCoordinator {
                     error: Some("clipboard state poisoned".to_string()),
                 };
             };
-            if let Some(l) = req.is_screen_locked {
-                st.is_screen_locked = l;
-            }
-            if let Some(f) = req.window_focused {
-                st.window_focused = f;
-            }
+            // Never let a queued clipboard event clear an authoritative screen lock.
+            let effective_locked = st.is_screen_locked || req.is_screen_locked.unwrap_or(false);
+            let effective_focused = req.window_focused.unwrap_or(st.window_focused);
+            let mode = if req.manual_trigger {
+                req.sync_mode
+                    .or_else(|| {
+                        req.serial
+                            .as_deref()
+                            .and_then(|ser| st.device_modes.get(ser).copied())
+                    })
+                    .unwrap_or(st.sync_mode)
+            } else {
+                req.serial
+                    .as_deref()
+                    .and_then(|ser| st.device_modes.get(ser).copied())
+                    .unwrap_or(st.sync_mode)
+            };
             let targets: Vec<(String, Arc<ClipboardAgentSession>)> = match req.serial.as_deref() {
                 Some(ser) => st
                     .sessions
@@ -533,10 +583,18 @@ impl ClipboardCoordinator {
                 None => st
                     .sessions
                     .iter()
+                    .filter(|(k, _)| {
+                        let dm = st.device_modes.get(*k).copied().unwrap_or(st.sync_mode);
+                        if is_image {
+                            dm == ClipboardSyncMode::TextAndImages
+                        } else {
+                            dm != ClipboardSyncMode::Off
+                        }
+                    })
                     .map(|(k, v)| (k.clone(), Arc::clone(v)))
                     .collect(),
             };
-            (st.capability, st.sync_mode, st.is_screen_locked, st.window_focused, targets)
+            (st.capability, mode, effective_locked, effective_focused, targets)
         };
 
         if !cap.allow_host_read(focused, req.manual_trigger) {
@@ -745,8 +803,16 @@ impl ClipboardCoordinator {
     }
 
     fn set_last_error(&self, key: Option<&str>) {
-        if let Ok(mut st) = self.state.lock() {
-            st.last_error_i18n_key = key.map(ToString::to_string);
+        let changed = if let Ok(mut st) = self.state.lock() {
+            let next = key.map(ToString::to_string);
+            let diff = st.last_error_i18n_key != next;
+            st.last_error_i18n_key = next;
+            diff
+        } else {
+            false
+        };
+        if changed {
+            let _ = self.hooks.emit_dirty(DIRTY_CLIPBOARD);
         }
     }
 

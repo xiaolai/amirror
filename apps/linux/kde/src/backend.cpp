@@ -2290,6 +2290,25 @@ void AmirrorBackend::sendClipboardImage() {
             isSensitive = true;
         }
     }
+    QJsonArray preTypes;
+    for (const auto& t : formats) preTypes.append(t);
+    if (preTypes.isEmpty()) preTypes.append(QStringLiteral("image/png"));
+    // Enforce Rust pre-read clipboard privacy check BEFORE reading or PNG-encoding image bytes.
+    const QJsonObject privResp = dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("clip_privacy_check")},
+        {QStringLiteral("mode"), clipboardSyncMode_},
+        {QStringLiteral("types"), preTypes},
+        {QStringLiteral("is_screen_locked"), false},
+        {QStringLiteral("is_sensitive"), isSensitive},
+        {QStringLiteral("is_image"), true},
+    });
+    if (!privResp.value(QStringLiteral("allowed")).toBool(false)) {
+        const QString msg = QStringLiteral("Blocked by clipboard privacy policy.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
     const QString adbPath = locateAdbExecutable();
     if (adbPath.isEmpty()) {
         const QString msg = QStringLiteral("adb unavailable on this system.");
@@ -2330,7 +2349,8 @@ void AmirrorBackend::sendClipboardImage() {
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64, typesArr, isSensitive]() {
+    const QString syncMode = clipboardSyncMode_;
+    spawnTrackedThread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64, typesArr, isSensitive, syncMode]() {
         QJsonObject req{
             {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kClipboardHostChanged)},
             {QStringLiteral("adb_path"), adbPath},
@@ -2339,6 +2359,7 @@ void AmirrorBackend::sendClipboardImage() {
             {QStringLiteral("apk_path"), helperApk},
             {QStringLiteral("png_b64"), pngB64},
             {QStringLiteral("types"), typesArr},
+            {QStringLiteral("sync_mode"), syncMode},
             {QStringLiteral("is_sensitive"), isSensitive},
             {QStringLiteral("window_focused"), true},
             {QStringLiteral("manual_trigger"), true},
@@ -2395,20 +2416,35 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
             {QStringLiteral("port"), 5037},
             {QStringLiteral("serial"), serial},
             {QStringLiteral("paths"), QJsonArray{localPath}},
+            {QStringLiteral("install_apks"), false},
+            {QStringLiteral("preserve_dotfiles"), true},
         };
         const auto resp = QJsonDocument::fromJson(
             dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact))
         ).object();
         const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
-        const QString statusKey = resp.value(QStringLiteral("status_i18n_key")).toString(QStringLiteral("files.drop.failed"));
+        const int succeeded = resp.value(QStringLiteral("succeeded")).toInt(0);
+        const int skipped = resp.value(QStringLiteral("skipped")).toInt(0);
+        const int failed = resp.value(QStringLiteral("failed")).toInt(0);
+        QString detail = resp.value(QStringLiteral("error")).toString();
+        if (detail.isEmpty()) {
+            const auto results = resp.value(QStringLiteral("results")).toArray();
+            if (!results.isEmpty()) detail = results.first().toObject().value(QStringLiteral("error")).toString();
+        }
         if (!alive->load(std::memory_order_acquire) || !self) return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, alive, ok, statusKey]() {
+            [self, alive, ok, succeeded, skipped, failed, detail]() {
                 if (!alive->load(std::memory_order_acquire) || !self) return;
-                emit self->notificationRequested(ok
-                    ? QStringLiteral("Transfer complete (%1)").arg(statusKey)
-                    : QStringLiteral("Transfer failed (%1)").arg(statusKey));
+                if (ok && skipped == 0 && failed == 0) {
+                    emit self->notificationRequested(QStringLiteral("Transfer complete (%1 sent).").arg(succeeded));
+                } else if (ok) {
+                    emit self->notificationRequested(QStringLiteral("Transfer finished (%1 sent, %2 skipped).").arg(succeeded).arg(skipped));
+                } else {
+                    emit self->notificationRequested(detail.isEmpty()
+                        ? QStringLiteral("Transfer failed (%1 failed, %2 skipped).").arg(failed).arg(skipped)
+                        : QStringLiteral("Transfer failed: %1").arg(detail));
+                }
             },
             Qt::QueuedConnection
         );

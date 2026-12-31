@@ -912,13 +912,19 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     }
 
     public func snapshotSlices(mask: AmirrorDirtyMask, clear: Bool = true) throws -> [String: Any]? {
+        try snapshotSlicesWithMask(mask: mask, clear: clear)?.slices
+    }
+
+    public func snapshotSlicesWithMask(mask: AmirrorDirtyMask, clear: Bool = true) throws -> (slices: [String: Any], clearedMask: UInt64)? {
         let data = try dispatchJSON([
             "op": AmirrorDispatchOp.snapshotSlice,
             "mask": mask.rawValue,
             "clear": clear,
         ])
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return obj?["slices"] as? [String: Any]
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let slices = obj["slices"] as? [String: Any] else { return nil }
+        let cleared = (obj["cleared_mask"] as? NSNumber)?.uint64Value ?? 0
+        return (slices, cleared)
     }
 
     public func pollEffects(maxItems: UInt32 = 32) -> [[String: Any]] {

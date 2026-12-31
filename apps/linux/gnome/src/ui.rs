@@ -1336,6 +1336,15 @@ pub fn build_main_window(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
+            let pre_refs: Vec<&str> = if mime_types.is_empty() {
+                vec!["image/png"]
+            } else {
+                mime_types.iter().map(String::as_str).collect()
+            };
+            if !matches!(k.check_clipboard_privacy_with_kind(&sync_mode, &pre_refs, false, false, true), Ok(true)) {
+                show_toast("Blocked by clipboard privacy policy.");
+                return;
+            }
             let Some(adb_path) = locate_adb_path() else {
                 show_toast("adb unavailable on this system.");
                 return;
@@ -1369,6 +1378,7 @@ pub fn build_main_window(
                     let hw_worker = hw_serial.clone();
                     let name_worker = display_name.clone();
                     let mimes_worker = mime_types.clone();
+                    let mode_worker = sync_mode.clone();
                     std::thread::spawn(move || {
                         let type_refs: Vec<&str> = if mimes_worker.is_empty() {
                             vec!["image/png"]
@@ -1376,13 +1386,14 @@ pub fn build_main_window(
                             mimes_worker.iter().map(String::as_str).collect()
                         };
                         let outcome = k_worker
-                            .clipboard_host_changed_image(
+                            .clipboard_host_changed_image_with_mode(
                                 &adb_worker,
                                 &ser_worker,
                                 hw_worker.as_deref(),
                                 &apk_worker,
                                 &png_b64,
                                 &type_refs,
+                                Some(&mode_worker),
                                 false,
                                 false,
                                 true,
@@ -2006,7 +2017,20 @@ pub fn build_main_window(
             *slot.borrow_mut() = Some(Box::new(move |eff| {
                 if eff.get("kind").and_then(|v| v.as_str()) == Some("show_toast") {
                     if let Some(key) = eff.get("i18n_key").and_then(|v| v.as_str()) {
-                        show_toast(key);
+                        // IMAGE_HANDLER already emits the readable result toast for image transfers.
+                        if key == "clipboard.image.sent" || key == "clipboard.image.failed" {
+                            return;
+                        }
+                        let msg = match key {
+                            "files.drop.success" => "Transfer complete.",
+                            "files.drop.partial" => "Transfer completed with skipped or failed items.",
+                            "files.drop.failed" => "Transfer failed.",
+                            "files.drop.unsupported" => "Skipped unsupported item.",
+                            "clipboard.error.privacy_blocked" => "Blocked by clipboard privacy policy.",
+                            "clipboard.error.invalid_png" => "Invalid PNG clipboard payload.",
+                            other => other,
+                        };
+                        show_toast(msg);
                     }
                 }
             }));
