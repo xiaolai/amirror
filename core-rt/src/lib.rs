@@ -97,7 +97,8 @@ impl<const SAMPLES: usize> SpscAudioRing<SAMPLES> {
     }
 
     /// Resets gain, mute, and active ramp state to unity (`1.0`, unmuted) for slot reuse.
-    /// Call only while no RT reader is actively pulling from this slot (e.g. during slot claim).
+    /// Call only while no RT reader is actively pulling from this slot (enforced by
+    /// `release_rt_audio_slot` draining both `active_writers` and `active_readers`).
     #[inline]
     pub fn reset_gain_and_mute(&self) {
         let unity = 1.0_f32.to_bits();

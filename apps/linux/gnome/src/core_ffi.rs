@@ -279,11 +279,6 @@ pub struct CoreKernel {
     pub media_abi_version: u32,
 }
 
-#[allow(dead_code)]
-pub const PROTOCOL_SCHEMA_VERSION: u32 = crate::protocol::PROTOCOL_SCHEMA_VERSION;
-#[allow(dead_code)]
-pub const PROTOCOL_DIRTY_ALL: u64 = crate::protocol::DIRTY_ALL;
-
 unsafe impl Send for CoreKernel {}
 unsafe impl Sync for CoreKernel {}
 
@@ -296,7 +291,7 @@ impl CoreKernel {
     pub fn open_with_profile_path(profile_path: Option<&Path>) -> Result<Self, String> {
         let abi_version = unsafe { spina_kernel_abi_version() };
         let media_abi_version = unsafe { amirror_media_abi_version() };
-        if abi_version != 1 || media_abi_version != 1 {
+        if abi_version != 1 || media_abi_version != 1 || crate::protocol::PROTOCOL_SCHEMA_VERSION != 1 || crate::protocol::DIRTY_ALL != 0x1FF {
             return Err(format!(
                 "ABI mismatch: kernel={abi_version} media={media_abi_version} (expected 1/1)"
             ));

@@ -124,6 +124,8 @@ pub enum HubCommand {
     },
 }
 
+pub type WakeupHook = Arc<dyn Fn(u64) + Send + Sync>;
+
 pub struct DeviceHubState {
     pub session_id: u64,
     pub adb_server_epoch: u64,
@@ -133,6 +135,15 @@ pub struct DeviceHubState {
     pub profiles: ProfileStore,
     effects: Arc<Mutex<VecDeque<HubEffect>>>,
     track_rx: Option<mpsc::Receiver<TrackNotification>>,
+    wakeup_hook: Option<WakeupHook>,
+    relay_task: Option<tokio::task::JoinHandle<()>>,
+    track_relayed: bool,
+}
+
+impl Drop for DeviceHubState {
+    fn drop(&mut self) {
+        self.stop_track_relay();
+    }
 }
 
 impl DeviceHubState {
@@ -151,7 +162,49 @@ impl DeviceHubState {
             profiles,
             effects: Arc::new(Mutex::new(VecDeque::new())),
             track_rx: None,
+            wakeup_hook: None,
+            relay_task: None,
+            track_relayed: false,
         })
+    }
+
+    /// Registers a wakeup callback invoked strictly outside all mutexes whenever
+    /// an asynchronous `TrackNotification` arrives from the ADB tracker stream.
+    pub fn set_wakeup_hook(&mut self, hook: WakeupHook) {
+        self.wakeup_hook = Some(hook);
+    }
+
+    pub fn is_track_relayed(&self) -> bool {
+        self.track_relayed
+    }
+
+    pub fn stop_track_relay(&mut self) {
+        if let Some(handle) = self.relay_task.take() {
+            handle.abort();
+        }
+        self.track_rx = None;
+        self.track_relayed = false;
+    }
+
+    fn spawn_track_relay(&mut self) -> mpsc::Sender<TrackNotification> {
+        self.stop_track_relay();
+        let (tx, rx) = mpsc::channel(64);
+        self.track_rx = Some(rx);
+        if let Some(hook) = self.wakeup_hook.as_ref().map(Arc::clone) {
+            let (raw_tx, mut raw_rx) = mpsc::channel(64);
+            self.track_relayed = true;
+            self.relay_task = Some(self.adb.runtime().spawn(async move {
+                while let Some(note) = raw_rx.recv().await {
+                    if tx.send(note).await.is_err() {
+                        break;
+                    }
+                    hook(crate::protocol::DIRTY_DEVICES);
+                }
+            }));
+            raw_tx
+        } else {
+            tx
+        }
     }
 
     pub fn drain_track_notifications(&mut self) -> usize {
@@ -186,8 +239,10 @@ impl DeviceHubState {
         self.effects.lock().map(|q| q.len()).unwrap_or(0)
     }
 
-    pub fn poll_effects(&mut self, max_items: usize) -> Vec<HubEffect> {
-        let _ = self.drain_track_notifications();
+    /// Drains queued track notifications exactly once and pops up to `max_items` effects.
+    /// Returns `(drained_count, effects)`.
+    pub fn poll_effects_with_drain(&mut self, max_items: usize) -> (usize, Vec<HubEffect>) {
+        let drained = self.drain_track_notifications();
         let cap = if max_items == 0 { 64 } else { max_items };
         let mut out = Vec::new();
         if let Ok(mut q) = self.effects.lock() {
@@ -198,7 +253,11 @@ impl DeviceHubState {
                 out.push(item);
             }
         }
-        out
+        (drained, out)
+    }
+
+    pub fn poll_effects(&mut self, max_items: usize) -> Vec<HubEffect> {
+        self.poll_effects_with_drain(max_items).1
     }
 
     pub fn apply(&mut self, cmd: HubCommand) -> serde_json::Value {
@@ -211,7 +270,7 @@ impl DeviceHubState {
             }),
             HubCommand::TrackReset => {
                 self.adb.reset_track_state();
-                self.track_rx = None;
+                self.stop_track_relay();
                 self.adb_server_epoch = 0;
                 self.prev_device_count = 0;
                 self.suppress_auto_mirror = 0;
@@ -263,8 +322,7 @@ impl DeviceHubState {
                 self.adb_server_epoch = persisted.epoch;
                 self.prev_device_count = persisted.prev_device_count;
                 self.suppress_auto_mirror = u64::from(persisted.suppress_auto_mirror);
-                let (tx, rx) = mpsc::channel(64);
-                self.track_rx = Some(rx);
+                let tx = self.spawn_track_relay();
                 self.adb
                     .start_track_devices(PathBuf::from(adb_path), port, tx);
                 serde_json::json!({
@@ -275,7 +333,7 @@ impl DeviceHubState {
             }
             HubCommand::TrackStreamStop => {
                 self.adb.stop_track_devices();
-                self.track_rx = None;
+                self.stop_track_relay();
                 serde_json::json!({ "ok": true })
             }
             HubCommand::DedupSelect {

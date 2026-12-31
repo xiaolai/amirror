@@ -70,8 +70,8 @@ pub struct SpinaKernelHandle {
     audio_ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     adb: Arc<AdbClient>,
     hub: Mutex<DeviceHubState>,
-    state_rev: AtomicU64,
-    dirty_mask: AtomicU64,
+    state_rev: Arc<AtomicU64>,
+    dirty_mask: Arc<AtomicU64>,
 }
 
 impl SpinaKernelHandle {
@@ -379,9 +379,10 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
         (h.dirty_mask.load(Ordering::Acquire), 0)
     };
 
-    let (drained, epoch, suppress, prev_device_count, pending_effects, prefs_snap) = {
+    let (drained, unrelayed, epoch, suppress, prev_device_count, pending_effects, prefs_snap) = {
         let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
         let drained = hub.drain_track_notifications();
+        let unrelayed = !hub.is_track_relayed();
         let prefs_snap = if (req_mask & protocol::DIRTY_PREFS) != 0 {
             Some(hub.profiles.snapshot())
         } else {
@@ -389,6 +390,7 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
         };
         (
             drained,
+            unrelayed,
             hub.adb_server_epoch,
             hub.suppress_auto_mirror != 0,
             hub.prev_device_count,
@@ -397,7 +399,7 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
         )
     };
 
-    let (state_rev, current_dirty) = if drained > 0 {
+    let (state_rev, current_dirty) = if drained > 0 && unrelayed {
         let bits = if clear && (req_mask & protocol::DIRTY_DEVICES) != 0 {
             0
         } else {
@@ -548,10 +550,23 @@ pub unsafe extern "C" fn spina_kernel_open(
         let Some((audio_slot, audio_ring)) = media::claim_rt_audio_slot(session_id) else {
             return media::ERR_RESOURCE_EXHAUSTED;
         };
-        let Ok(hub_state) = DeviceHubState::new(session_id, profile_path) else {
+        let Ok(mut hub_state) = DeviceHubState::new(session_id, profile_path) else {
             media::release_rt_audio_slot(audio_slot, session_id);
             return ERR_PANIC;
         };
+        let state_rev = Arc::new(AtomicU64::new(0));
+        let dirty_mask = Arc::new(AtomicU64::new(0));
+        let rev_hook = Arc::clone(&state_rev);
+        let mask_hook = Arc::clone(&dirty_mask);
+        hub_state.set_wakeup_hook(Arc::new(move |bits| {
+            let rev = rev_hook.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            let mask = if bits != 0 {
+                mask_hook.fetch_or(bits, Ordering::AcqRel) | bits
+            } else {
+                mask_hook.load(Ordering::Acquire)
+            };
+            media_callbacks::emit_effect_wakeup(session_id, rev, mask);
+        }));
         let adb = Arc::clone(&hub_state.adb);
         if let Ok(mut areg) = adb_registry().lock() {
             areg.insert(session_id, Arc::clone(&adb));
@@ -565,8 +580,8 @@ pub unsafe extern "C" fn spina_kernel_open(
             audio_ring,
             adb,
             hub: Mutex::new(hub_state),
-            state_rev: AtomicU64::new(0),
-            dirty_mask: AtomicU64::new(0),
+            state_rev,
+            dirty_mask,
         });
         let snap = snapshot_value(session_id, 0, false, 0, 0).to_string();
         *out_handle = Box::into_raw(handle);
@@ -777,14 +792,19 @@ pub unsafe extern "C" fn spina_kernel_snapshot(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let (drained, epoch, suppress) = match h.hub.lock() {
+        let (drained, unrelayed, epoch, suppress) = match h.hub.lock() {
             Ok(mut hub) => {
                 let drained = hub.drain_track_notifications();
-                (drained, hub.adb_server_epoch, hub.suppress_auto_mirror != 0)
+                (
+                    drained,
+                    !hub.is_track_relayed(),
+                    hub.adb_server_epoch,
+                    hub.suppress_auto_mirror != 0,
+                )
             }
             Err(_) => return ERR_PANIC,
         };
-        let (state_rev, dirty_mask) = if drained > 0 {
+        let (state_rev, dirty_mask) = if drained > 0 && unrelayed {
             h.bump_state(protocol::DIRTY_DEVICES)
         } else {
             (
@@ -818,14 +838,14 @@ pub unsafe extern "C" fn spina_kernel_poll_effects(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let (drained, effects) = match h.hub.lock() {
+        let (drained, unrelayed, effects) = match h.hub.lock() {
             Ok(mut hub) => {
-                let drained = hub.drain_track_notifications();
-                (drained, hub.poll_effects(max_items as usize))
+                let (drained, effects) = hub.poll_effects_with_drain(max_items as usize);
+                (drained, !hub.is_track_relayed(), effects)
             }
             Err(_) => return ERR_PANIC,
         };
-        if drained > 0 {
+        if drained > 0 && unrelayed {
             h.bump_state(protocol::DIRTY_DEVICES);
         }
         let encoded = serde_json::to_vec(&effects).unwrap_or_else(|_| b"[]".to_vec());
@@ -846,6 +866,10 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
             return;
         }
         let boxed = Box::from_raw(handle);
+        if let Ok(mut hub) = boxed.hub.lock() {
+            hub.stop_track_relay();
+        }
+        boxed.adb.stop_track_devices();
         clip_agent_ops::stop_agents_for_handle(boxed.session_id);
         phase3_cast_ops::stop_cast_listeners_for_handle(boxed.session_id);
         media::cleanup_session_media(boxed.session_id);
@@ -1041,17 +1065,36 @@ mod tests {
     #[test]
     fn effect_wakeup_drains_on_close_and_rejects_reentrant_unregister() {
         use std::sync::atomic::{AtomicBool, AtomicI32};
-        use std::sync::Barrier;
+        use std::sync::{Barrier, Condvar};
 
         struct WakeupCtx {
             entered: Barrier,
+            gate_mu: Mutex<bool>,
+            gate_cv: Condvar,
             exited: AtomicBool,
             reentrant_rc: AtomicI32,
             last_rev: AtomicU64,
             last_mask: AtomicU64,
             session_id: u64,
             test_reentrant: AtomicBool,
-            sleep_ms: u64,
+        }
+
+        impl WakeupCtx {
+            fn release(&self) {
+                if let Ok(mut open) = self.gate_mu.lock() {
+                    *open = true;
+                    self.gate_cv.notify_all();
+                }
+            }
+            fn wait_gate(&self) {
+                let Ok(mut open) = self.gate_mu.lock() else { return; };
+                while !*open {
+                    open = match self.gate_cv.wait(open) {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                }
+            }
         }
 
         unsafe extern "C" fn wakeup_cb(rev: u64, mask: u64, ud: *mut core::ffi::c_void) {
@@ -1064,7 +1107,7 @@ mod tests {
                 return;
             }
             ctx.entered.wait();
-            std::thread::sleep(Duration::from_millis(ctx.sleep_ms));
+            ctx.wait_gate();
             ctx.exited.store(true, Ordering::Release);
         }
 
@@ -1082,13 +1125,14 @@ mod tests {
 
             let ctx = Box::new(WakeupCtx {
                 entered: Barrier::new(2),
+                gate_mu: Mutex::new(false),
+                gate_cv: Condvar::new(),
                 exited: AtomicBool::new(false),
                 reentrant_rc: AtomicI32::new(99),
                 last_rev: AtomicU64::new(0),
                 last_mask: AtomicU64::new(0),
                 session_id: sid,
                 test_reentrant: AtomicBool::new(true),
-                sleep_ms: 80,
             });
             let ctx_ptr = &*ctx as *const WakeupCtx as *mut core::ffi::c_void;
             assert_eq!(media::amirror_set_effect_wakeup(sid, Some(wakeup_cb), ctx_ptr), OK);
@@ -1099,21 +1143,154 @@ mod tests {
             assert_eq!(ctx.last_rev.load(Ordering::Acquire), 7);
             assert_eq!(ctx.last_mask.load(Ordering::Acquire), protocol::DIRTY_BANNERS);
 
-            // Concurrent firing + spina_kernel_close drains in-flight callback before returning.
+            // Concurrent double unregister: BOTH callers must block until callback exits (zero UAF).
             ctx.test_reentrant.store(false, Ordering::Release);
-            let fire_thread = std::thread::spawn(move || {
+            let fire_unreg = std::thread::spawn(move || {
+                media_callbacks::emit_effect_wakeup(sid, 42, protocol::DIRTY_PREFS);
+            });
+            ctx.entered.wait();
+            let u1_done = Arc::new(AtomicBool::new(false));
+            let u2_done = Arc::new(AtomicBool::new(false));
+            let u1_flag = Arc::clone(&u1_done);
+            let u2_flag = Arc::clone(&u2_done);
+            let unreg1 = std::thread::spawn(move || {
+                let rc = media::amirror_set_effect_wakeup(sid, None, ptr::null_mut());
+                u1_flag.store(true, Ordering::Release);
+                rc
+            });
+            let unreg2 = std::thread::spawn(move || {
+                let rc = media::amirror_set_effect_wakeup(sid, None, ptr::null_mut());
+                u2_flag.store(true, Ordering::Release);
+                rc
+            });
+            std::thread::sleep(Duration::from_millis(40));
+            assert!(!u1_done.load(Ordering::Acquire), "first unregister returned before drain");
+            assert!(!u2_done.load(Ordering::Acquire), "second concurrent unregister returned before drain");
+            ctx.release();
+            assert_eq!(unreg1.join().expect("unreg1 join"), OK);
+            assert_eq!(unreg2.join().expect("unreg2 join"), OK);
+            assert!(ctx.exited.load(Ordering::Acquire));
+            fire_unreg.join().expect("fire_unreg join");
+
+            // Deterministic close-drain: spina_kernel_close cannot return until gate opens.
+            *ctx.gate_mu.lock().unwrap() = false;
+            ctx.exited.store(false, Ordering::Release);
+            assert_eq!(media::amirror_set_effect_wakeup(sid, Some(wakeup_cb), ctx_ptr), OK);
+            let fire_close = std::thread::spawn(move || {
                 media_callbacks::emit_effect_wakeup(sid, 99, protocol::DIRTY_DEVICES);
             });
             ctx.entered.wait();
-            spina_kernel_close(handle);
+            let close_done = Arc::new(AtomicBool::new(false));
+            let close_flag = Arc::clone(&close_done);
+            let handle_addr = handle as usize;
+            let close_thread = std::thread::spawn(move || {
+                spina_kernel_close(handle_addr as *mut SpinaKernelHandle);
+                close_flag.store(true, Ordering::Release);
+            });
+            std::thread::sleep(Duration::from_millis(40));
             assert!(
-                ctx.exited.load(Ordering::Acquire),
-                "spina_kernel_close MUST wait for in-flight effect wakeup callback to finish"
+                !close_done.load(Ordering::Acquire),
+                "spina_kernel_close MUST remain blocked while effect wakeup callback is in-flight"
             );
-            fire_thread.join().expect("wakeup fire join");
-            // Drop ctx strictly after close returned — zero UAF.
+            ctx.release();
+            close_thread.join().expect("close join");
+            assert!(ctx.exited.load(Ordering::Acquire));
+            fire_close.join().expect("fire_close join");
             drop(ctx);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn async_track_stream_notifies_effect_wakeup_without_polling() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Condvar;
+
+        struct AsyncWake {
+            mu: Mutex<(u64, u64, u64)>,
+            cv: Condvar,
+        }
+        unsafe extern "C" fn on_async_wake(rev: u64, mask: u64, ud: *mut core::ffi::c_void) {
+            let st = &*(ud as *const AsyncWake);
+            if let Ok(mut g) = st.mu.lock() {
+                g.0 += 1;
+                g.1 = rev;
+                g.2 = mask;
+                st.cv.notify_all();
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("amirror_async_wake_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let fake_adb = dir.join("fake-adb");
+        fs::write(
+            &fake_adb,
+            "#!/bin/sh\nprintf '0010R3CR1234\\tdevice\\n'\nsleep 5\n",
+        )
+        .expect("write fake adb");
+        let mut perms = fs::metadata(&fake_adb).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_adb, perms).expect("chmod");
+
+        let wake = Arc::new(AsyncWake {
+            mu: Mutex::new((0, 0, 0)),
+            cv: Condvar::new(),
+        });
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+            spina_buf_free(buf);
+            let sid = (*handle).session_id;
+            assert_eq!(
+                media::amirror_set_effect_wakeup(
+                    sid,
+                    Some(on_async_wake),
+                    Arc::as_ptr(&wake) as *mut core::ffi::c_void
+                ),
+                OK
+            );
+            let start_cmd = serde_json::json!({
+                "op": "track_stream_start",
+                "adb_path": fake_adb.to_string_lossy(),
+                "port": 5037
+            })
+            .to_string();
+            assert_eq!(
+                spina_kernel_dispatch(handle, start_cmd.as_ptr(), start_cmd.len(), &mut buf),
+                OK
+            );
+            spina_buf_free(buf);
+
+            // Wait solely for push wakeup — NEVER call snapshot/snapshot_slice/poll_effects first.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut g = wake.mu.lock().unwrap();
+            while g.0 < 2 {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!rem.is_zero(), "timed out waiting for async track wakeup (count={})", g.0);
+                let (ng, _) = wake.cv.wait_timeout(g, rem).unwrap();
+                g = ng;
+            }
+            assert!(g.1 >= 2);
+            assert_ne!(g.2 & protocol::DIRTY_DEVICES, 0);
+            drop(g);
+
+            // Single-drain poll_effects returns the delivered effect cleanly.
+            assert_eq!(spina_kernel_poll_effects(handle, 8, &mut buf), OK);
+            let effects_json = take_string(buf);
+            assert!(effects_json.contains("devices_changed"), "got {effects_json}");
+
+            let stop_cmd = br#"{"op":"track_stream_stop"}"#;
+            assert_eq!(
+                spina_kernel_dispatch(handle, stop_cmd.as_ptr(), stop_cmd.len(), &mut buf),
+                OK
+            );
+            spina_buf_free(buf);
+            spina_kernel_close(handle);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1254,26 +1431,54 @@ mod tests {
             assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 16), 16);
             assert!((out[0] - 0.5).abs() < 1e-5);
 
-            // Mute ramps cleanly to exact silence.
+            // Mute ramps monotonically across both stereo channels to exact silence.
             assert_eq!(media::amirror_audio_set_muted(sid, 1), OK);
             assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
             assert!(out[0] < 0.5 && out[0] > 0.0, "expected ramp start < 0.5, got {}", out[0]);
+            for i in 0..260 {
+                assert_eq!(out[i * 2], out[i * 2 + 1], "L/R mismatch at frame {i}");
+                if i > 0 {
+                    assert!(out[i * 2] <= out[(i - 1) * 2] + 1e-6, "mute ramp not monotonic at {i}");
+                }
+            }
+            assert!(out[120 * 2] > 0.0 && out[120 * 2] < 0.5, "expected smooth mute midpoint");
             assert_eq!(out[259 * 2], 0.0, "expected tail silenced after ramp");
 
-            // Unmute ramps cleanly back up to 0.5.
+            // Unmute ramps monotonically across both stereo channels back up to 0.5.
             assert_eq!(media::amirror_audio_set_muted(sid, 0), OK);
             assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
             assert!(out[0] > 0.0 && out[0] < 0.5, "expected ramp-up start, got {}", out[0]);
+            for i in 0..260 {
+                assert_eq!(out[i * 2], out[i * 2 + 1], "L/R mismatch at frame {i}");
+                if i > 0 {
+                    assert!(out[i * 2] >= out[(i - 1) * 2] - 1e-6, "unmute ramp not monotonic at {i}");
+                }
+            }
+            assert!(out[120 * 2] > 0.0 && out[120 * 2] < 0.5, "expected smooth unmute midpoint");
             assert!((out[259 * 2] - 0.5).abs() < 1e-5, "expected full recovery to 0.5, got {}", out[259 * 2]);
 
-            // Gain 0.5 ramps to 0.25.
+            // Gain 0.5 ramps monotonically across stereo channels to 0.25.
             assert_eq!(media::amirror_audio_set_gain(sid, 0.5), OK);
             assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            for i in 0..260 {
+                assert_eq!(out[i * 2], out[i * 2 + 1], "L/R mismatch at frame {i}");
+                if i > 0 {
+                    assert!(out[i * 2] <= out[(i - 1) * 2] + 1e-6, "gain-down ramp not monotonic at {i}");
+                }
+            }
+            assert!(out[120 * 2] > 0.25 && out[120 * 2] < 0.5, "expected smooth gain-down midpoint");
             assert!((out[259 * 2] - 0.25).abs() < 1e-5, "expected gain 0.5 -> 0.25, got {}", out[259 * 2]);
 
-            // Gain > 2.0 clamps cleanly to 2.0 -> 0.5 * 2.0 = 1.0.
+            // Gain > 2.0 clamps cleanly to 2.0 and ramps monotonically to 1.0.
             assert_eq!(media::amirror_audio_set_gain(sid, 3.5), OK);
             assert_eq!(amirror_audio_read(sid, out.as_mut_ptr(), 260), 260);
+            for i in 0..260 {
+                assert_eq!(out[i * 2], out[i * 2 + 1], "L/R mismatch at frame {i}");
+                if i > 0 {
+                    assert!(out[i * 2] >= out[(i - 1) * 2] - 1e-6, "gain-up ramp not monotonic at {i}");
+                }
+            }
+            assert!(out[120 * 2] > 0.25 && out[120 * 2] < 1.0, "expected smooth gain-up midpoint");
             assert!((out[259 * 2] - 1.0).abs() < 1e-5, "expected clamped gain 2.0 -> 1.0, got {}", out[259 * 2]);
 
             spina_kernel_close(handle);

@@ -32,6 +32,9 @@ else
   opus_flags=(--no-default-features)
 fi
 
+echo "==> Running amirror-ffi behavioral tests (wakeup drain, snapshot_slice, audio gain/mute)"
+cargo test -p amirror-ffi --lib ${opus_flags[@]+"${opus_flags[@]}"}
+
 echo "==> Building libamirror_core.dylib (release)"
 cargo build --release -p amirror-ffi ${opus_flags[@]+"${opus_flags[@]}"}
 

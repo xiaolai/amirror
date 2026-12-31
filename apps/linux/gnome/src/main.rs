@@ -7,15 +7,11 @@ mod ffmpeg;
 mod input;
 mod model;
 mod portal;
-#[path = "generated/protocol.rs"]
-#[allow(dead_code)]
-mod protocol;
+#[path = "generated/protocol.rs"] #[allow(dead_code)] mod protocol;
 mod session;
 mod settings_dialog;
 mod spina_i18n;
-#[path = "../../generated/spina_tokens.rs"]
-#[allow(dead_code)]
-mod spina_tokens;
+#[path = "../../generated/spina_tokens.rs"] #[allow(dead_code)] mod spina_tokens;
 #[cfg(test)]
 mod tests;
 mod ui;

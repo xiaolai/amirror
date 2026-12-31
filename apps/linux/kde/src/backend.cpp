@@ -46,13 +46,9 @@ QByteArray takeBuf(SpinaBuf buf) {
 }
 
 QByteArray dispatchWithOwner(const std::shared_ptr<KernelOwner>& owner, const QByteArray& json) {
-    if (!owner) {
-        return {};
-    }
+    if (!owner) return {};
     std::shared_lock<std::shared_mutex> guard(owner->opLock);
-    if (!owner->handle) {
-        return {};
-    }
+    if (!owner->handle) return {};
     SpinaBuf out{};
     const int32_t rc = spina_kernel_dispatch(
         owner->handle,
@@ -756,8 +752,7 @@ bool AmirrorBackend::openKernel(const QString& profilePath) {
         return false;
     }
     const auto obj = doc.object();
-    static_assert(amirror::protocol::kSchemaVersion == 1u, "protocol schema v1 expected");
-    static_assert(amirror::protocol::dirty_mask::kAll == 0x1FFULL, "dirty_mask::kAll expected 0x1FF");
+    static_assert(amirror::protocol::kSchemaVersion == 1u && amirror::protocol::dirty_mask::kAll == 0x1FFULL);
     sessionId_ = static_cast<uint64_t>(obj.value(QStringLiteral("session_id")).toDouble(0));
     const auto defs = obj.value(QStringLiteral("defaults")).toObject();
     if (defs.contains(QStringLiteral("mirror_video_quality"))) {

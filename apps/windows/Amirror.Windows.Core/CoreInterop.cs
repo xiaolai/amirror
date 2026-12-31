@@ -107,8 +107,6 @@ public struct AmirrorInputEvent
 public static partial class CoreInterop
 {
     public const uint ExpectedMediaAbiVersion = 1u;
-    public const uint ProtocolSchemaVersion = AmirrorProtocolContract.SchemaVersion;
-    public const ulong AllDirtyMask = (ulong)AmirrorDirtyMask.All;
     public const string NativeLibraryName = "amirror_core";
     private const string SpinaLogicalLibraryName = "spina_kernel";
 
@@ -770,7 +768,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         {
             var kAbi = SpinaKernelBridge.spina_kernel_abi_version();
             var mAbi = CoreInterop.amirror_media_abi_version();
-            if (kAbi != SpinaKernelBridge.ExpectedAbiVersion)
+            if (kAbi != SpinaKernelBridge.ExpectedAbiVersion || AmirrorProtocolContract.SchemaVersion != 1u || (ulong)AmirrorDirtyMask.All != 0x1FFUL)
             {
                 statusMessage = $"Core ABI mismatch (expected {SpinaKernelBridge.ExpectedAbiVersion}, got {kAbi})";
                 return false;

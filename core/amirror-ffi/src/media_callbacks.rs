@@ -158,8 +158,22 @@ pub(crate) fn in_any_callback() -> bool {
     ACTIVE_CALLBACK_SIDS.with(|sids| !sids.borrow().is_empty())
 }
 
+pub(crate) struct CallbackMap<T: Copy> {
+    live: BTreeMap<u64, Arc<CallbackSlot<T>>>,
+    draining: BTreeMap<u64, Vec<Arc<CallbackSlot<T>>>>,
+}
+
+impl<T: Copy> Default for CallbackMap<T> {
+    fn default() -> Self {
+        Self {
+            live: BTreeMap::new(),
+            draining: BTreeMap::new(),
+        }
+    }
+}
+
 fn replace_callback_slot<T: Copy>(
-    map_mu: &Mutex<BTreeMap<u64, Arc<CallbackSlot<T>>>>,
+    map_mu: &Mutex<CallbackMap<T>>,
     session_id: u64,
     next: Option<T>,
 ) -> Result<(), i32> {
@@ -168,12 +182,34 @@ fn replace_callback_slot<T: Copy>(
     if in_any_callback() {
         return Err(crate::media::ERR_INVALID_ARG);
     }
-    let old = map_mu.lock().ok().and_then(|mut m| match next {
-        Some(entry) => m.insert(session_id, Arc::new(CallbackSlot::new(entry))),
-        None => m.remove(&session_id),
-    });
-    if let Some(slot) = old {
+    // Track removed slots in `draining[session_id]` until `in_flight == 0` so a concurrent
+    // second unregister or `spina_kernel_close` also waits instead of returning early (P0 zero-UAF).
+    let to_drain: Vec<Arc<CallbackSlot<T>>> = {
+        let Ok(mut m) = map_mu.lock() else {
+            return Err(ERR_PANIC);
+        };
+        let old = match next {
+            Some(entry) => m.live.insert(session_id, Arc::new(CallbackSlot::new(entry))),
+            None => m.live.remove(&session_id),
+        };
+        if let Some(slot) = old {
+            slot.unregistered.store(true, Ordering::SeqCst);
+            m.draining.entry(session_id).or_default().push(slot);
+        }
+        m.draining.get(&session_id).cloned().unwrap_or_default()
+    };
+    for slot in &to_drain {
         slot.unregister_and_drain();
+    }
+    if !to_drain.is_empty() {
+        if let Ok(mut m) = map_mu.lock() {
+            if let Some(list) = m.draining.get_mut(&session_id) {
+                list.retain(|entry| !to_drain.iter().any(|done| Arc::ptr_eq(entry, done)));
+                if list.is_empty() {
+                    m.draining.remove(&session_id);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -188,6 +224,7 @@ struct RtAudioSlot {
     session_id: AtomicU64,
     generation: AtomicU64,
     active_writers: AtomicUsize,
+    active_readers: AtomicUsize,
     ring_ptr: AtomicPtr<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     storage: OnceLock<Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>>,
 }
@@ -198,6 +235,7 @@ impl RtAudioSlot {
             session_id: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             active_writers: AtomicUsize::new(0),
+            active_readers: AtomicUsize::new(0),
             ring_ptr: AtomicPtr::new(ptr::null_mut()),
             storage: OnceLock::new(),
         }
@@ -367,7 +405,7 @@ pub fn release_rt_audio_slot(slot_idx: usize, session_id: u64) {
         }
         if slot
             .generation
-            .compare_exchange(gen, gen.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(gen, gen.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
             continue;
@@ -376,9 +414,11 @@ pub fn release_rt_audio_slot(slot_idx: usize, session_id: u64) {
             slot.generation.store(gen.wrapping_add(2), Ordering::Release);
             return;
         }
-        slot.ring_ptr.store(ptr::null_mut(), Ordering::Release);
+        slot.ring_ptr.store(ptr::null_mut(), Ordering::SeqCst);
         let mut wspins = 0u32;
-        while slot.active_writers.load(Ordering::Acquire) > 0 {
+        while slot.active_writers.load(Ordering::SeqCst) > 0
+            || slot.active_readers.load(Ordering::SeqCst) > 0
+        {
             wspins = wspins.saturating_add(1);
             if wspins > 64 {
                 std::thread::yield_now();
@@ -403,18 +443,27 @@ pub fn rt_audio_read_lockfree(session_id: u64, out: &mut [f32]) -> u32 {
     }
     for slot in &RT_AUDIO_SLOTS {
         if slot.session_id.load(Ordering::Acquire) == session_id {
-            let gen0 = slot.generation.load(Ordering::Acquire);
+            let gen0 = slot.generation.load(Ordering::SeqCst);
             if (gen0 & 1) != 0 {
                 out.fill(0.0);
                 return 0;
             }
             let ptr = slot.ring_ptr.load(Ordering::Acquire);
             if !ptr.is_null() && slot.session_id.load(Ordering::Acquire) == session_id {
+                slot.active_readers.fetch_add(1, Ordering::SeqCst);
+                if slot.generation.load(Ordering::SeqCst) != gen0
+                    || slot.session_id.load(Ordering::SeqCst) != session_id
+                {
+                    slot.active_readers.fetch_sub(1, Ordering::Release);
+                    out.fill(0.0);
+                    return 0;
+                }
                 let ring = unsafe { &*ptr };
                 let live_samples = ring.read_interleaved(out);
-                if slot.generation.load(Ordering::Acquire) != gen0
-                    || slot.session_id.load(Ordering::Acquire) != session_id
-                {
+                let valid = slot.generation.load(Ordering::SeqCst) == gen0
+                    && slot.session_id.load(Ordering::SeqCst) == session_id;
+                slot.active_readers.fetch_sub(1, Ordering::Release);
+                if !valid {
                     out.fill(0.0);
                     return 0;
                 }
@@ -437,7 +486,7 @@ pub fn rt_audio_set_gain_lockfree(session_id: u64, gain: f32) -> i32 {
         if slot.session_id.load(Ordering::Acquire) != session_id {
             continue;
         }
-        let gen0 = slot.generation.load(Ordering::Acquire);
+        let gen0 = slot.generation.load(Ordering::SeqCst);
         if (gen0 & 1) != 0 {
             continue;
         }
@@ -445,14 +494,14 @@ pub fn rt_audio_set_gain_lockfree(session_id: u64, gain: f32) -> i32 {
         if ptr.is_null() {
             continue;
         }
-        slot.active_writers.fetch_add(1, Ordering::AcqRel);
-        let ok = slot.generation.load(Ordering::Acquire) == gen0
-            && slot.session_id.load(Ordering::Acquire) == session_id;
+        slot.active_writers.fetch_add(1, Ordering::SeqCst);
+        let ok = slot.generation.load(Ordering::SeqCst) == gen0
+            && slot.session_id.load(Ordering::SeqCst) == session_id;
         if ok {
             let ring = unsafe { &*ptr };
             ring.set_gain(clamped);
         }
-        slot.active_writers.fetch_sub(1, Ordering::AcqRel);
+        slot.active_writers.fetch_sub(1, Ordering::Release);
         return if ok { OK } else { crate::media::ERR_NOT_FOUND };
     }
     crate::media::ERR_NOT_FOUND
@@ -467,7 +516,7 @@ pub fn rt_audio_set_muted_lockfree(session_id: u64, muted: bool) -> i32 {
         if slot.session_id.load(Ordering::Acquire) != session_id {
             continue;
         }
-        let gen0 = slot.generation.load(Ordering::Acquire);
+        let gen0 = slot.generation.load(Ordering::SeqCst);
         if (gen0 & 1) != 0 {
             continue;
         }
@@ -475,14 +524,14 @@ pub fn rt_audio_set_muted_lockfree(session_id: u64, muted: bool) -> i32 {
         if ptr.is_null() {
             continue;
         }
-        slot.active_writers.fetch_add(1, Ordering::AcqRel);
-        let ok = slot.generation.load(Ordering::Acquire) == gen0
-            && slot.session_id.load(Ordering::Acquire) == session_id;
+        slot.active_writers.fetch_add(1, Ordering::SeqCst);
+        let ok = slot.generation.load(Ordering::SeqCst) == gen0
+            && slot.session_id.load(Ordering::SeqCst) == session_id;
         if ok {
             let ring = unsafe { &*ptr };
             ring.set_muted(muted);
         }
-        slot.active_writers.fetch_sub(1, Ordering::AcqRel);
+        slot.active_writers.fetch_sub(1, Ordering::Release);
         return if ok { OK } else { crate::media::ERR_NOT_FOUND };
     }
     crate::media::ERR_NOT_FOUND
@@ -500,19 +549,18 @@ pub extern "C" fn amirror_audio_set_muted(session_id: u64, muted: u8) -> i32 {
         .unwrap_or(ERR_PANIC)
 }
 
-static VIDEO_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<VideoCbEntry>>>>> = OnceLock::new();
-static STATUS_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<StatusCbEntry>>>>> = OnceLock::new();
-static EFFECT_WAKEUP_CBS: OnceLock<Mutex<BTreeMap<u64, Arc<CallbackSlot<EffectWakeupEntry>>>>> =
-    OnceLock::new();
+static VIDEO_CBS: OnceLock<Mutex<CallbackMap<VideoCbEntry>>> = OnceLock::new();
+static STATUS_CBS: OnceLock<Mutex<CallbackMap<StatusCbEntry>>> = OnceLock::new();
+static EFFECT_WAKEUP_CBS: OnceLock<Mutex<CallbackMap<EffectWakeupEntry>>> = OnceLock::new();
 
-pub(crate) fn video_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<VideoCbEntry>>>> {
-    VIDEO_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+pub(crate) fn video_cbs() -> &'static Mutex<CallbackMap<VideoCbEntry>> {
+    VIDEO_CBS.get_or_init(|| Mutex::new(CallbackMap::default()))
 }
-pub(crate) fn status_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<StatusCbEntry>>>> {
-    STATUS_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+pub(crate) fn status_cbs() -> &'static Mutex<CallbackMap<StatusCbEntry>> {
+    STATUS_CBS.get_or_init(|| Mutex::new(CallbackMap::default()))
 }
-pub(crate) fn effect_wakeup_cbs() -> &'static Mutex<BTreeMap<u64, Arc<CallbackSlot<EffectWakeupEntry>>>> {
-    EFFECT_WAKEUP_CBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+pub(crate) fn effect_wakeup_cbs() -> &'static Mutex<CallbackMap<EffectWakeupEntry>> {
+    EFFECT_WAKEUP_CBS.get_or_init(|| Mutex::new(CallbackMap::default()))
 }
 
 /// Fires the session's effect wakeup callback strictly outside all mutexes.
@@ -520,7 +568,7 @@ pub(crate) fn emit_effect_wakeup(session_id: u64, state_rev: u64, dirty_mask: u6
     let slot = effect_wakeup_cbs()
         .lock()
         .ok()
-        .and_then(|m| m.get(&session_id).cloned());
+        .and_then(|m| m.live.get(&session_id).cloned());
     let Some(slot) = slot else {
         return;
     };
@@ -542,7 +590,7 @@ pub(crate) fn emit_status(session_id: u64, kind: u32, code: i32, msg: &str) {
     let slot = status_cbs()
         .lock()
         .ok()
-        .and_then(|m| m.get(&session_id).cloned());
+        .and_then(|m| m.live.get(&session_id).cloned());
     let Some(slot) = slot else {
         return;
     };
@@ -572,7 +620,7 @@ pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
     let slot = video_cbs()
         .lock()
         .ok()
-        .and_then(|m| m.get(&meta.session_id).cloned());
+        .and_then(|m| m.live.get(&meta.session_id).cloned());
     let Some(slot) = slot else {
         return;
     };
@@ -826,13 +874,13 @@ mod tests {
         assert_eq!(amirror_set_status_callback(rsid, Some(rel_in_cb), &*rel_rc as *const _ as *mut _), OK);
         emit_status(rsid, 1, 0, "rel");
         assert_eq!(rel_rc.load(Ordering::Acquire), crate::media::ERR_INVALID_ARG);
-        assert!(video_cbs().lock().unwrap().contains_key(&rsid));
-        assert!(status_cbs().lock().unwrap().contains_key(&rsid));
+        assert!(video_cbs().lock().unwrap().live.contains_key(&rsid));
+        assert!(status_cbs().lock().unwrap().live.contains_key(&rsid));
         emit_video_frame(VideoFrameMeta { session_id: rsid, ..meta }, &[9]);
         assert_eq!(v_hits.load(Ordering::Acquire), 1);
         assert_eq!(crate::media::amirror_session_release(rsid), OK);
-        assert!(!video_cbs().lock().unwrap().contains_key(&rsid));
-        assert!(!status_cbs().lock().unwrap().contains_key(&rsid));
+        assert!(!video_cbs().lock().unwrap().live.contains_key(&rsid));
+        assert!(!status_cbs().lock().unwrap().live.contains_key(&rsid));
     }
 
     #[test]
@@ -896,6 +944,53 @@ mod tests {
         assert_eq!(prod_a.write_interleaved(&[0.9, -0.9]), 0);
         let mut out = [0.0_f32; 4];
         assert_eq!(rt_audio_read_lockfree(sid_b, &mut out), 0);
+        release_rt_audio_slot(slot_b, sid_b);
+    }
+
+    #[test]
+    fn release_waits_for_active_audio_reader_before_reclaim() {
+        let sid_a = 880_361u64;
+        let sid_b = 880_362u64;
+        let (slot_a, ring_a) = claim_rt_audio_slot(sid_a).expect("claim A");
+        let slot_ref = &RT_AUDIO_SLOTS[slot_a];
+        ring_a.set_muted(true);
+
+        // Hold active_readers=1 to simulate an in-flight amirror_audio_read during release.
+        let entered = Arc::new(Barrier::new(2));
+        let entered_c = Arc::clone(&entered);
+        let release_done = Arc::new(AtomicBool::new(false));
+        let release_done_c = Arc::clone(&release_done);
+        slot_ref.active_readers.fetch_add(1, Ordering::SeqCst);
+        let rel_thread = std::thread::spawn(move || {
+            entered_c.wait();
+            release_rt_audio_slot(slot_a, sid_a);
+            release_done_c.store(true, Ordering::Release);
+        });
+        entered.wait();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while (slot_ref.generation.load(Ordering::SeqCst) & 1) == 0 {
+            assert!(std::time::Instant::now() < deadline, "release never entered odd generation");
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(
+            !release_done.load(Ordering::Acquire),
+            "release_rt_audio_slot MUST wait for active_readers == 0"
+        );
+        // New reader entering during odd generation must observe silence immediately.
+        let mut stale_out = [0.5_f32; 4];
+        assert_eq!(rt_audio_read_lockfree(sid_a, &mut stale_out), 0);
+        assert_eq!(stale_out, [0.0; 4]);
+
+        slot_ref.active_readers.fetch_sub(1, Ordering::Release);
+        rel_thread.join().expect("release drained");
+        assert!(release_done.load(Ordering::Acquire));
+
+        let (slot_b, ring_b) = claim_rt_audio_slot(sid_b).expect("claim B");
+        assert_eq!(ring_b.write_interleaved(&[0.5, -0.5, 0.5, -0.5]), 4);
+        let mut out = [0.0_f32; 4];
+        assert_eq!(rt_audio_read_lockfree(sid_b, &mut out), 2);
+        assert!((out[0] - 0.5).abs() < 1e-5, "reclaimed slot must start at unity unmuted");
         release_rt_audio_slot(slot_b, sid_b);
     }
 

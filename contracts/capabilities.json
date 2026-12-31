@@ -29,7 +29,7 @@
       "evidence_level": "native",
       "authoritative_layer": "core",
       "layer_files": {
-        "core": ["core/crates/amirror-core/src/hub.rs"]
+        "core": ["core/amirror-ffi/src/core_ops.rs"]
       },
       "dispatch_ops": ["adb_devices_list", "adb_wifi_connect", "adb_wifi_pair", "adb_wifi_tcpip", "adb_cancel"],
       "scopes": [

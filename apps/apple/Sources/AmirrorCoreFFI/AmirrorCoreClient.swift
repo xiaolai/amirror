@@ -730,10 +730,6 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             dlclose(rawDylib)
             throw AmirrorCoreError.abiMismatch(expected: expectedKernelAbi, actual: kAbi)
         }
-        guard kAbi == UInt32(SPINA_KERNEL_ABI_VERSION) else {
-            dlclose(rawDylib)
-            throw AmirrorCoreError.abiMismatch(expected: UInt32(SPINA_KERNEL_ABI_VERSION), actual: kAbi)
-        }
         guard mAbi == UInt32(AMIRROR_MEDIA_ABI_VERSION) else {
             dlclose(rawDylib)
             throw AmirrorCoreError.abiMismatch(expected: UInt32(AMIRROR_MEDIA_ABI_VERSION), actual: mAbi)

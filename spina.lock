@@ -1,7 +1,7 @@
 {
   "lock_schema_version": 2,
   "spina_version": "0.7.0",
-  "contract_sha256": "cbc6c0e7cb8e76784406388b3bbdb735ec969f4e9f0f4f0f71d9facb9bdae30a",
+  "contract_sha256": "9f32eb26fb5b0aa59537f62a139b65577cbd680813fe9fe5732550b47164f272",
   "docs_sha256": "6d87a4ca38d4774290b8a454785553db8142ec9675c55b09dfde666bc54f31ce",
   "domains": {
     "tokens_sha256": "88a30c810233ad66a1ec8fa8b24daf2b102ac46331f010c35941c51efe1127f9",
@@ -14,7 +14,7 @@
   "contracts": {
     "contracts/abi.json": "58e95341eade9aee40489bd62183149e8a445ab1b9914ab6646e61a60844ef8b",
     "contracts/brand.json": "e244f4bc629b695afb55f07b1f9bedb4587ea786375d774030364c1becc625d1",
-    "contracts/capabilities.json": "5f817521dd3a270320116527d0e9e47b8643d574c040db800dd165f6114d5e31",
+    "contracts/capabilities.json": "d9bbc5a1a90a6e04875484689d598e755e0f21698b5b831cf89698485c34cbef",
     "contracts/coverage.json": "b4888130fe43cfa2324d89479d01f5bcf358fa815b5a53ffbd21ba444dbd9f76",
     "contracts/i18n/en.json": "684aa27542b32b24a7f55f681ddb48da46b76bc43da60e2014868fed168cd00a",
     "contracts/i18n/zh-Hans.json": "75efe39e29f9e8c0a4c94b6805c0322d7bfb6344f19cf11d81d3fc72f7e4b13b",
@@ -50,14 +50,14 @@
     },
     "protocol": {
       "entry": "scripts/gen-protocol.mjs",
-      "entry_sha256": "49fc52efd5ca9bfbd86cbc70c189fcb068170a392a9ea4b6bcbde47fae343d7d",
-      "inputs_sha256": "98c455e05638063c9e65d2381aac1fbf6038845ceb4ef2fe5d1e89afdd7f562d",
+      "entry_sha256": "c8b58426b50032abf09620dd67495abb75fc0fa6802f5e96dc89575f7774c6fd",
+      "inputs_sha256": "8ccb8b5a063a441f4836dada02cb748a9f080b47bdb892b3b3707b817f0c98ed",
       "outputs": {
-        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "8a263e7af2e09a455e6833931780effe8290fa5838c69d2e3d41db9a7da8a40e",
-        "apps/linux/gnome/src/generated/protocol.rs": "a39b1344c4612388bbbb698abcf5705b215a5eba26cff82d3297f6f276c4f9e1",
-        "apps/linux/kde/generated/amirror_protocol.hpp": "da606345531acd87ef4bf2daaba76648560b63f6471fc9719b40a46c5b3d4222",
-        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "f4a48c750d6a49f5594580a6aedb73fcb93d8b7fd21304d9455d4633609e1222",
-        "core/crates/amirror-core/src/generated_protocol.rs": "7b3b4986d6c72b651d3a3ff813128680c4245e969bf3e7e8079f27c0d50018fa"
+        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "b4eb2f7616b3bdb86c710b902f6d3fc11cd95a45d8b6d89deaef1a7d47cf69f0",
+        "apps/linux/gnome/src/generated/protocol.rs": "051bbd66ad84c645f74b539001f9f0ff0b276b2dcf7366e2ad06cb07782ca5eb",
+        "apps/linux/kde/generated/amirror_protocol.hpp": "af522ddbc308ccda2f426b57895391951445fb58646844cc0f33fdfc9b2790de",
+        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "066109fb99af16abc97d0ba61bdd9189ea481ce10e6e12f3c6ed85d361fcd2b1",
+        "core/crates/amirror-core/src/generated_protocol.rs": "952df34243fcc07447e785346c59f373a5c349964c5674189201f144a983c706"
       }
     }
   },

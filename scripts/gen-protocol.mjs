@@ -52,7 +52,7 @@ function validateContract(doc) {
   if (!Array.isArray(flags) || flags.length === 0) {
     throw new Error('dirty_mask.flags must be a non-empty array');
   }
-  let computedAll = 0;
+  let computedAll = 0n;
   const seenBits = new Set();
   const flagNames = new Set();
   for (const f of flags) {
@@ -62,8 +62,8 @@ function validateContract(doc) {
     if (!Number.isInteger(f.bit) || f.bit < 0 || f.bit > 62) {
       throw new Error(`Invalid dirty flag bit for ${f.name}: ${JSON.stringify(f.bit)}`);
     }
-    const expectedVal = 2 ** f.bit;
-    if (f.value !== expectedVal) {
+    const expectedVal = 1n << BigInt(f.bit);
+    if (typeof f.value !== 'number' || !Number.isSafeInteger(f.value) || BigInt(f.value) !== expectedVal) {
       throw new Error(`dirty flag ${f.name} value=${f.value} does not match 1<<${f.bit} (${expectedVal})`);
     }
     if (seenBits.has(f.bit)) {
@@ -74,9 +74,9 @@ function validateContract(doc) {
     }
     seenBits.add(f.bit);
     flagNames.add(f.name);
-    computedAll |= f.value;
+    computedAll |= expectedVal;
   }
-  if (doc.dirty_mask.all !== computedAll) {
+  if (typeof doc.dirty_mask.all !== 'number' || !Number.isSafeInteger(doc.dirty_mask.all) || BigInt(doc.dirty_mask.all) !== computedAll) {
     throw new Error(`dirty_mask.all=${doc.dirty_mask.all} does not equal OR of flags (${computedAll})`);
   }
 

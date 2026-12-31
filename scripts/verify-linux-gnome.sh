@@ -10,11 +10,18 @@ avcodec_ver="$(pkg-config --modversion libavcodec)"
   exit 1
 }
 
+echo "==> [GNOME] Running amirror-ffi behavioral tests (wakeup drain, snapshot_slice, audio gain/mute)"
+cargo test -p amirror-ffi --lib
+
 echo "==> [GNOME] Building libamirror_core.so (release, dynamic -lopus enabled)"
 cargo build --release -p amirror-ffi
 
 core_so="$PWD/target/release/libamirror_core.so"
 [[ -f "$core_so" ]] || { echo "Missing $core_so" >&2; exit 1; }
+core_syms="$(nm -D --defined-only "$core_so")"
+for sym in amirror_set_effect_wakeup amirror_audio_set_gain amirror_audio_set_muted; do
+  grep -qE " ${sym}\$" <<<"$core_syms" || { echo "FAIL: missing exported symbol $sym in $core_so" >&2; exit 1; }
+done
 core_ldd="$(ldd "$core_so")"
 grep -q "libopus" <<<"$core_ldd" || {
   echo "FAIL: libamirror_core.so does not link dynamic libopus" >&2

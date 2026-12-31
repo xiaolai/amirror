@@ -61,10 +61,14 @@ if (-not $SkipCoreBuild) {
     if ($env:AMIRROR_OPUS_LIB_DIR -and (Test-Path (Join-Path $env:AMIRROR_OPUS_LIB_DIR "opus.lib"))) {
         Write-Host "[verify-windows] Static opus.lib found in AMIRROR_OPUS_LIB_DIR; building with --features audio-opus"
         $env:AMIRROR_EXPECT_OPUS = "1"
+        cargo test --target $Target -p amirror-ffi --lib --features audio-opus
+        if ($LASTEXITCODE -ne 0) { throw "amirror-ffi lib tests failed ($LASTEXITCODE)" }
         cargo build --release --target $Target -p amirror-ffi --features audio-opus
     } else {
         Write-Warning "[verify-windows] AMIRROR_OPUS_LIB_DIR not set (or opus.lib missing); building with --no-default-features (raw PCM fallback)"
         $env:AMIRROR_EXPECT_OPUS = "0"
+        cargo test --target $Target -p amirror-ffi --lib --no-default-features
+        if ($LASTEXITCODE -ne 0) { throw "amirror-ffi lib tests failed ($LASTEXITCODE)" }
         cargo build --release --target $Target -p amirror-ffi --no-default-features
     }
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
