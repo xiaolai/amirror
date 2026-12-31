@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Spina.Generated;
 
 namespace Amirror.Windows.Core;
@@ -109,16 +110,26 @@ public static partial class CoreInterop
     public const string NativeLibraryName = "amirror_core";
     private const string SpinaLogicalLibraryName = "spina_kernel";
 
-    private static int _resolverInstalled;
+    private static readonly object ResolverLock = new();
+    private static bool _resolverInstalled;
 
     public static void EnsureResolverInstalled()
     {
-        if (Interlocked.Exchange(ref _resolverInstalled, 1) != 0)
+        if (Volatile.Read(ref _resolverInstalled))
         {
             return;
         }
 
-        NativeLibrary.SetDllImportResolver(typeof(SpinaKernelBridge).Assembly, ResolveNativeLibrary);
+        lock (ResolverLock)
+        {
+            if (_resolverInstalled)
+            {
+                return;
+            }
+
+            NativeLibrary.SetDllImportResolver(typeof(SpinaKernelBridge).Assembly, ResolveNativeLibrary);
+            Volatile.Write(ref _resolverInstalled, true);
+        }
     }
 
     public static IReadOnlyList<string> CandidateLibraryPaths()
@@ -253,6 +264,171 @@ public sealed record StatusEventPayload(
     int Code,
     string Message);
 
+public sealed record CoreAdbBatteryInfo(
+    [property: JsonPropertyName("level")] int? Level,
+    [property: JsonPropertyName("charging")] bool Charging,
+    [property: JsonPropertyName("status")] int? Status,
+    [property: JsonPropertyName("wireless_powered")] bool WirelessPowered);
+
+public sealed record CoreAdbDeviceRow(
+    [property: JsonPropertyName("serial")] string Serial,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("online")] bool Online,
+    [property: JsonPropertyName("unauthorized")] bool Unauthorized,
+    [property: JsonPropertyName("model")] string? Model,
+    [property: JsonPropertyName("product")] string? Product,
+    [property: JsonPropertyName("transport_id")] string? TransportId,
+    [property: JsonPropertyName("display_name")] string DisplayName,
+    [property: JsonPropertyName("is_wifi")] bool IsWifi,
+    [property: JsonPropertyName("hardware_serial")] string? HardwareSerial = null,
+    [property: JsonPropertyName("battery")] CoreAdbBatteryInfo? Battery = null);
+
+public sealed record CoreAdbDevicesListResult(
+    bool Ok,
+    IReadOnlyList<CoreAdbDeviceRow> Devices,
+    int ExitCode,
+    string Stderr);
+
+public sealed record CoreWifiConnectResult(
+    bool Ok,
+    WirelessAdbConnectStatus Status,
+    string Endpoint,
+    string Message,
+    string Stdout,
+    string Stderr,
+    int ExitCode);
+
+public sealed record CoreAdbCommandResult(
+    bool Ok,
+    string Message,
+    string Stdout,
+    string Stderr,
+    int ExitCode);
+
+public sealed record CoreSavedWifiEndpoint(
+    [property: JsonPropertyName("alias")] string Alias,
+    [property: JsonPropertyName("endpoint")] string Endpoint);
+
+public sealed record CoreGlobalPrefs(
+    [property: JsonPropertyName("keep_running_in_tray")] bool? KeepRunningInTray = null,
+    [property: JsonPropertyName("last_wifi_adb_endpoint")] string? LastWifiAdbEndpoint = null,
+    [property: JsonPropertyName("saved_wifi_endpoints")] IReadOnlyList<CoreSavedWifiEndpoint>? SavedWifiEndpoints = null);
+
+public sealed record CoreDeviceProfile
+{
+    [JsonPropertyName("mirror_video_quality")]
+    public string MirrorVideoQuality { get; init; } = SpinaDefaults.MirrorVideoQuality;
+
+    [JsonPropertyName("mirror_fps")]
+    public long MirrorFps { get; init; } = SpinaDefaults.MirrorFps;
+
+    [JsonPropertyName("mirror_audio_enabled")]
+    public bool MirrorAudioEnabled { get; init; } = SpinaDefaults.MirrorAudioEnabled;
+
+    [JsonPropertyName("mirror_display_id")]
+    public long MirrorDisplayId { get; init; } = SpinaDefaults.MirrorDisplayId;
+
+    [JsonPropertyName("mirror_auto_reconnect")]
+    public bool MirrorAutoReconnect { get; init; } = SpinaDefaults.MirrorAutoReconnect;
+
+    [JsonPropertyName("mirror_clipboard_sync_mode")]
+    public string MirrorClipboardSyncMode { get; init; } = SpinaDefaults.MirrorClipboardSyncMode;
+
+    [JsonPropertyName("mirror_keep_phone_screen_awake")]
+    public bool MirrorKeepPhoneScreenAwake { get; init; } = SpinaDefaults.MirrorKeepPhoneScreenAwake;
+
+    [JsonPropertyName("mirror_window_zoom")]
+    public double? MirrorWindowZoom { get; init; } = SpinaDefaults.MirrorWindowZoom;
+
+    [JsonPropertyName("mirror_video_codec")]
+    public string? MirrorVideoCodec { get; init; }
+
+    [JsonPropertyName("mirror_audio_source")]
+    public string? MirrorAudioSource { get; init; }
+
+    [JsonPropertyName("mirror_audio_dup")]
+    public bool? MirrorAudioDup { get; init; }
+
+    [JsonPropertyName("mirror_direct_hid_mode")]
+    public bool? MirrorDirectHidMode { get; init; }
+
+    [JsonPropertyName("mirror_auto_screen_off")]
+    public bool? MirrorAutoScreenOff { get; init; }
+
+    [JsonPropertyName("mirror_power_off_on_close")]
+    public bool? MirrorPowerOffOnClose { get; init; }
+
+    [JsonPropertyName("mirror_window_muted")]
+    public bool? MirrorWindowMuted { get; init; }
+
+    [JsonPropertyName("mirror_window_volume")]
+    public double? MirrorWindowVolume { get; init; }
+}
+
+public sealed record CorePrefsSnapshot(
+    bool Ok,
+    CoreGlobalPrefs Global,
+    IReadOnlyDictionary<string, CoreDeviceProfile> Profiles);
+
+public sealed record CorePrefsSetResult(
+    bool Ok,
+    CoreGlobalPrefs? Global,
+    CoreDeviceProfile? Profile,
+    string? Error);
+
+/// <summary>
+/// Tracks which `ro.serialno` profile is currently loaded so disconnect or switching
+/// to a device with no stored profile resets device-scoped settings to defaults.
+/// </summary>
+public sealed class DeviceProfileTracker
+{
+    public string? LoadedSerial { get; private set; }
+
+    public CoreDeviceProfile? ResolveSelection(
+        string? hardwareSerial,
+        IReadOnlyDictionary<string, CoreDeviceProfile> cachedProfiles,
+        bool suppressPersist = false)
+    {
+        var normalized = string.IsNullOrWhiteSpace(hardwareSerial) ? null : hardwareSerial;
+        if (suppressPersist)
+        {
+            LoadedSerial = normalized;
+            return null;
+        }
+
+        if (normalized is not null)
+        {
+            if (string.Equals(LoadedSerial, normalized, StringComparison.Ordinal))
+            {
+                return null;
+            }
+            LoadedSerial = normalized;
+            return cachedProfiles.TryGetValue(normalized, out var stored)
+                ? stored
+                : new CoreDeviceProfile();
+        }
+
+        if (LoadedSerial is null)
+        {
+            return null;
+        }
+
+        LoadedSerial = null;
+        return new CoreDeviceProfile();
+    }
+
+    public static string SessionKeyFor(AndroidDeviceRow device) =>
+        string.IsNullOrWhiteSpace(device.HardwareSerial) ? device.Serial : device.HardwareSerial;
+
+    public static bool ShouldApplyLiveAudioChange(
+        bool isLoadingPrefs,
+        string? activeSessionKey = null,
+        string? selectedDeviceKey = null) =>
+        !isLoadingPrefs &&
+        (string.IsNullOrEmpty(activeSessionKey) ||
+         string.Equals(activeSessionKey, selectedDeviceKey, StringComparison.Ordinal));
+}
+
 public sealed record RemoteQueueTransferItem(
     string Id,
     string Direction,
@@ -271,6 +447,17 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 {
     private static readonly ConcurrentDictionary<ulong, Action<VideoPacketPayload>> VideoCallbacks = new();
     private static readonly ConcurrentDictionary<ulong, Action<StatusEventPayload>> StatusCallbacks = new();
+    private static readonly JsonSerializerOptions CoreJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    public static string DefaultProfileStorePath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "aMirror", "profiles.json");
+    }
 
     private IntPtr _handle;
     private readonly ReaderWriterLockSlim _rwLock = new(LockRecursionPolicy.NoRecursion);
@@ -566,7 +753,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         return doc.RootElement.TryGetProperty("cancelled", out var cEl) && cEl.GetBoolean();
     }
 
-    public static bool TryOpen(out AmirrorCoreSession? session, out string statusMessage)
+    public static bool TryOpen(out AmirrorCoreSession? session, out string statusMessage, string? profilePath = null)
     {
         CoreInterop.EnsureResolverInstalled();
         session = null;
@@ -586,41 +773,22 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 return false;
             }
 
-            var rc = SpinaKernelBridge.spina_kernel_open(IntPtr.Zero, 0, out var handle, out var outBuf);
+            int rc;
+            SpinaKernelBridge.SpinaBuf outBuf;
+            if (!string.IsNullOrWhiteSpace(profilePath))
+            {
+                var cfgBytes = JsonSerializer.SerializeToUtf8Bytes(new { profile_path = profilePath });
+                fixed (byte* cfgPtr = cfgBytes)
+                {
+                    rc = SpinaKernelBridge.spina_kernel_open((IntPtr)cfgPtr, (nuint)cfgBytes.Length, out var hWithCfg, out outBuf);
+                    var openJsonWithCfg = ConsumeSpinaBuf(outBuf);
+                    return FinishOpen(rc, hWithCfg, openJsonWithCfg, kAbi, mAbi, out session, out statusMessage);
+                }
+            }
+
+            rc = SpinaKernelBridge.spina_kernel_open(IntPtr.Zero, 0, out var handle, out outBuf);
             var openJson = ConsumeSpinaBuf(outBuf);
-            if (rc != 0 || handle == IntPtr.Zero)
-            {
-                statusMessage = $"Core open failed (code {rc})";
-                return false;
-            }
-
-            ulong sid = 0;
-            var opusSupported = false;
-            var audioCodec = "raw";
-            if (!string.IsNullOrEmpty(openJson))
-            {
-                using var doc = JsonDocument.Parse(openJson);
-                if (doc.RootElement.TryGetProperty("session_id", out var sidProp))
-                {
-                    sid = sidProp.GetUInt64();
-                }
-                if (doc.RootElement.TryGetProperty("opus_supported", out var opusProp) &&
-                    opusProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                {
-                    opusSupported = opusProp.GetBoolean();
-                }
-                if (doc.RootElement.TryGetProperty("audio_codec", out var codecProp) &&
-                    codecProp.ValueKind == JsonValueKind.String)
-                {
-                    audioCodec = codecProp.GetString() ?? (opusSupported ? "opus" : "raw");
-                }
-            }
-
-            session = new AmirrorCoreSession(handle, kAbi, mAbi, sid, opusSupported, audioCodec);
-            statusMessage = opusSupported
-                ? $"Core ABI v{kAbi} / Media v{mAbi} (Opus ON)"
-                : $"Core ABI v{kAbi} / Media v{mAbi} (Raw PCM)";
-            return true;
+            return FinishOpen(rc, handle, openJson, kAbi, mAbi, out session, out statusMessage);
         }
         catch (DllNotFoundException)
         {
@@ -639,9 +807,54 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         }
     }
 
+    private static bool FinishOpen(
+        int rc,
+        IntPtr handle,
+        string openJson,
+        uint kAbi,
+        uint mAbi,
+        out AmirrorCoreSession? session,
+        out string statusMessage)
+    {
+        session = null;
+        if (rc != 0 || handle == IntPtr.Zero)
+        {
+            statusMessage = $"Core open failed (code {rc})";
+            return false;
+        }
+
+        ulong sid = 0;
+        var opusSupported = false;
+        var audioCodec = "raw";
+        if (!string.IsNullOrEmpty(openJson))
+        {
+            using var doc = JsonDocument.Parse(openJson);
+            if (doc.RootElement.TryGetProperty("session_id", out var sidProp))
+            {
+                sid = sidProp.GetUInt64();
+            }
+            if (doc.RootElement.TryGetProperty("opus_supported", out var opusProp) &&
+                opusProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                opusSupported = opusProp.GetBoolean();
+            }
+            if (doc.RootElement.TryGetProperty("audio_codec", out var codecProp) &&
+                codecProp.ValueKind == JsonValueKind.String)
+            {
+                audioCodec = codecProp.GetString() ?? (opusSupported ? "opus" : "raw");
+            }
+        }
+
+        session = new AmirrorCoreSession(handle, kAbi, mAbi, sid, opusSupported, audioCodec);
+        statusMessage = opusSupported
+            ? $"Core ABI v{kAbi} / Media v{mAbi} (Opus ON)"
+            : $"Core ABI v{kAbi} / Media v{mAbi} (Raw PCM)";
+        return true;
+    }
+
     public string DispatchJson(object payload)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, CoreJsonOptions);
         _rwLock.EnterReadLock();
         try
         {
@@ -709,6 +922,242 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
             return rc >= 0 ? rc : null;
         }
     }
+
+    public IReadOnlyList<CoreAdbDeviceRow> ParseAdbDevices(string stdout)
+    {
+        var raw = DispatchJson(new { op = "adb_parse_devices", stdout });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        if (!(root.TryGetProperty("devices", out var devs) && devs.ValueKind == JsonValueKind.Array))
+        {
+            return [];
+        }
+        return JsonSerializer.Deserialize<List<CoreAdbDeviceRow>>(devs.GetRawText(), CoreJsonOptions) ?? [];
+    }
+
+    public CoreAdbDevicesListResult ListAdbDevices(
+        string adbPath,
+        int timeoutMs = 5000,
+        bool enrichBattery = false,
+        bool enrichSerial = false,
+        int port = 5037)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_devices_list",
+            adb_path = adbPath,
+            port,
+            timeout_ms = timeoutMs,
+            enrich_battery = enrichBattery,
+            enrich_serial = enrichSerial,
+        });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var exitCode = root.TryGetProperty("exit_code", out var ecEl) && ecEl.ValueKind == JsonValueKind.Number
+            ? ecEl.GetInt32()
+            : -1;
+        var stderr = root.TryGetProperty("stderr", out var seEl) && seEl.ValueKind == JsonValueKind.String
+            ? seEl.GetString() ?? string.Empty
+            : string.Empty;
+        IReadOnlyList<CoreAdbDeviceRow> devices = [];
+        if (root.TryGetProperty("devices", out var devs) && devs.ValueKind == JsonValueKind.Array)
+        {
+            devices = JsonSerializer.Deserialize<List<CoreAdbDeviceRow>>(devs.GetRawText(), CoreJsonOptions) ?? [];
+        }
+        return new CoreAdbDevicesListResult(ok, devices, exitCode, stderr);
+    }
+
+    public (bool Ok, string Endpoint, string? Error) ValidateWifiAdbEndpoint(string input, int defaultPort = 5555)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_validate_wifi_endpoint",
+            input,
+            default_port = defaultPort,
+        });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var endpoint = root.TryGetProperty("endpoint", out var epEl) && epEl.ValueKind == JsonValueKind.String
+            ? epEl.GetString() ?? string.Empty
+            : string.Empty;
+        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+            ? errEl.GetString()
+            : null;
+        return (ok, endpoint, error);
+    }
+
+    public (bool Ok, string Code, string? Error) ValidatePairingCode(string input)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_validate_pairing_code",
+            input,
+        });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var code = root.TryGetProperty("code", out var cEl) && cEl.ValueKind == JsonValueKind.String
+            ? cEl.GetString() ?? string.Empty
+            : string.Empty;
+        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+            ? errEl.GetString()
+            : null;
+        return (ok, code, error);
+    }
+
+    public CoreWifiConnectResult WifiConnect(
+        string adbPath,
+        string endpoint,
+        int defaultPort = 5555,
+        int timeoutMs = 10_000,
+        int port = 5037)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_wifi_connect",
+            adb_path = adbPath,
+            port,
+            endpoint,
+            default_port = defaultPort,
+            timeout_ms = timeoutMs,
+        });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var statusStr = root.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String
+            ? stEl.GetString()
+            : null;
+        var status = statusStr switch
+        {
+            "connected" => WirelessAdbConnectStatus.Connected,
+            "unauthorized" => WirelessAdbConnectStatus.Unauthorized,
+            _ => WirelessAdbConnectStatus.Failed,
+        };
+        return new CoreWifiConnectResult(
+            ok,
+            status,
+            ReadString(root, "endpoint"),
+            ReadString(root, "message"),
+            ReadString(root, "stdout"),
+            ReadString(root, "stderr"),
+            ReadInt32(root, "exit_code", -1));
+    }
+
+    public CoreAdbCommandResult WifiPair(
+        string adbPath,
+        string endpoint,
+        string code,
+        int timeoutMs = 15_000,
+        int port = 5037)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_wifi_pair",
+            adb_path = adbPath,
+            port,
+            endpoint,
+            code,
+            timeout_ms = timeoutMs,
+        });
+        return ParseAdbCommandResult(raw);
+    }
+
+    public CoreAdbCommandResult OpenUrl(
+        string adbPath,
+        string serial,
+        string url,
+        int timeoutMs = 5000,
+        int port = 5037)
+    {
+        var raw = DispatchJson(new
+        {
+            op = "adb_open_url",
+            adb_path = adbPath,
+            port,
+            serial,
+            url,
+            timeout_ms = timeoutMs,
+        });
+        return ParseAdbCommandResult(raw);
+    }
+
+    public CorePrefsSnapshot GetPrefs()
+    {
+        var raw = DispatchJson(new { op = "prefs_get" });
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var global = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
+            ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
+            : new CoreGlobalPrefs(SavedWifiEndpoints: []);
+        var profiles = root.TryGetProperty("profiles", out var pEl) && pEl.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<Dictionary<string, CoreDeviceProfile>>(pEl.GetRawText(), CoreJsonOptions)
+                ?? new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal)
+            : new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal);
+        return new CorePrefsSnapshot(ok, global, profiles);
+    }
+
+    public CorePrefsSetResult SetPrefs(object? global = null, string? serial = null, object? profile = null)
+    {
+        var payload = new Dictionary<string, object> { ["op"] = "prefs_set" };
+        if (global is not null)
+        {
+            payload["global"] = global;
+        }
+        if (serial is not null)
+        {
+            payload["serial"] = serial;
+        }
+        if (profile is not null)
+        {
+            payload["profile"] = profile;
+        }
+
+        var raw = DispatchJson(payload);
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var outGlobal = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
+            ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
+            : null;
+        var outProfile = root.TryGetProperty("profile", out var pEl) && pEl.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<CoreDeviceProfile>(pEl.GetRawText(), CoreJsonOptions)
+            : null;
+        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+            ? errEl.GetString()
+            : null;
+        return new CorePrefsSetResult(ok, outGlobal, outProfile, error);
+    }
+
+    private static CoreGlobalPrefs NormalizeGlobalPrefs(CoreGlobalPrefs? prefs) =>
+        prefs is null
+            ? new CoreGlobalPrefs(SavedWifiEndpoints: [])
+            : prefs with { SavedWifiEndpoints = prefs.SavedWifiEndpoints ?? [] };
+
+    private static CoreAdbCommandResult ParseAdbCommandResult(string raw)
+    {
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        return new CoreAdbCommandResult(
+            ok,
+            ReadString(root, "message"),
+            ReadString(root, "stdout"),
+            ReadString(root, "stderr"),
+            ReadInt32(root, "exit_code", -1));
+    }
+
+    private static string ReadString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static int ReadInt32(JsonElement root, string name, int fallback) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number
+            ? el.GetInt32()
+            : fallback;
 
     public AdbExecResult AdbExec(string adbPath, string[] args, int port = 5037, ulong timeoutMs = 5000, int maxBytes = 4 * 1024 * 1024)
     {

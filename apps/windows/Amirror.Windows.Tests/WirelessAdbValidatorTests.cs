@@ -18,7 +18,8 @@ public sealed class WirelessAdbValidatorTests
     [InlineData("[::1]", 5555, "[::1]:5555")]
     public void TryNormalizeEndpoint_AcceptsValidInputs(string input, int defaultPort, string expected)
     {
-        var ok = WirelessAdbValidator.TryNormalizeEndpoint(input, defaultPort, out var endpoint, out var error);
+        using var session = TestCoreHelper.OpenLiveSession();
+        var ok = WirelessAdbValidator.TryNormalizeEndpoint(session, input, defaultPort, out var endpoint, out var error);
         Assert.True(ok, error);
         Assert.Equal(expected, endpoint);
         Assert.Equal(string.Empty, error);
@@ -59,7 +60,8 @@ public sealed class WirelessAdbValidatorTests
     [InlineData("192.0.2.50", 70000)]
     public void TryNormalizeEndpoint_RejectsUnsafeOrInvalidInputs(string input, int defaultPort)
     {
-        var ok = WirelessAdbValidator.TryNormalizeEndpoint(input, defaultPort, out var endpoint, out var error);
+        using var session = TestCoreHelper.OpenLiveSession();
+        var ok = WirelessAdbValidator.TryNormalizeEndpoint(session, input, defaultPort, out var endpoint, out var error);
         Assert.False(ok);
         Assert.Equal(string.Empty, endpoint);
         Assert.False(string.IsNullOrWhiteSpace(error));
@@ -73,7 +75,8 @@ public sealed class WirelessAdbValidatorTests
     [InlineData("000000", "000000")]
     public void TryValidatePairingCode_AcceptsSixDigitsWithSpacesOrHyphens(string input, string expected)
     {
-        var ok = WirelessAdbValidator.TryValidatePairingCode(input, out var code, out var error);
+        using var session = TestCoreHelper.OpenLiveSession();
+        var ok = WirelessAdbValidator.TryValidatePairingCode(session, input, out var code, out var error);
         Assert.True(ok, error);
         Assert.Equal(expected, code);
     }
@@ -88,63 +91,42 @@ public sealed class WirelessAdbValidatorTests
     [InlineData("123_456")]
     public void TryValidatePairingCode_RejectsInvalidCodes(string input)
     {
-        var ok = WirelessAdbValidator.TryValidatePairingCode(input, out var code, out var error);
+        using var session = TestCoreHelper.OpenLiveSession();
+        var ok = WirelessAdbValidator.TryValidatePairingCode(session, input, out var code, out var error);
         Assert.False(ok);
         Assert.Equal(string.Empty, code);
         Assert.False(string.IsNullOrWhiteSpace(error));
     }
 
     [Fact]
-    public void ClassifyConnectOutput_DistinguishesConnectedUnauthorizedAndFailed()
+    public void CoreAdbOps_FailClosedBeforeSpawningOnInvalidInputs()
     {
-        Assert.Equal(
-            WirelessAdbConnectStatus.Connected,
-            WirelessAdbValidator.ClassifyConnectOutput("connected to 192.0.2.50:5555\n", "", 0));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Connected,
-            WirelessAdbValidator.ClassifyConnectOutput("already connected to 192.0.2.50:5555\n", "", 0));
+        using var session = TestCoreHelper.OpenLiveSession();
+        const string nonexistentAdb = @"C:\nonexistent\adb.exe";
 
-        Assert.Equal(
-            WirelessAdbConnectStatus.Unauthorized,
-            WirelessAdbValidator.ClassifyConnectOutput("failed to authenticate to 192.0.2.50:5555\n", "", 0));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Unauthorized,
-            WirelessAdbValidator.ClassifyConnectOutput("", "device unauthorized. Please check confirmation dialog.", 1));
+        var badConnect = session.WifiConnect(nonexistentAdb, "192.0.2.50;id");
+        Assert.False(badConnect.Ok);
+        Assert.Equal(WirelessAdbConnectStatus.Failed, badConnect.Status);
+        Assert.Equal(-1, badConnect.ExitCode);
+        Assert.Contains("unsupported or unsafe characters", badConnect.Message, StringComparison.OrdinalIgnoreCase);
 
-        Assert.Equal(
-            WirelessAdbConnectStatus.Failed,
-            WirelessAdbValidator.ClassifyConnectOutput("cannot connect to 192.0.2.50:5555: Connection refused (10061)\n", "", 0));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Failed,
-            WirelessAdbValidator.ClassifyConnectOutput("failed to connect to '192.0.2.50:5555': Connection refused\n", "", 0));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Failed,
-            WirelessAdbValidator.ClassifyConnectOutput("connected to 192.0.2.50:5555\n", "", 1));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Failed,
-            WirelessAdbValidator.ClassifyConnectOutput("disconnected from 192.0.2.50:5555\n", "", 0));
-        Assert.Equal(
-            WirelessAdbConnectStatus.Failed,
-            WirelessAdbValidator.ClassifyConnectOutput("", "", 1));
-    }
+        var badPair = session.WifiPair(nonexistentAdb, "192.0.2.50", "123456");
+        Assert.False(badPair.Ok);
+        Assert.Equal(-1, badPair.ExitCode);
+        Assert.Contains("port required", badPair.Message, StringComparison.OrdinalIgnoreCase);
 
-    [Fact]
-    public void IsPairOutputSuccess_ChecksExitCodeAndOutputMarkers()
-    {
-        Assert.True(WirelessAdbValidator.IsPairOutputSuccess(
-            "Successfully paired to 192.0.2.50:37099 [guid=adb-XYZ]\n", "", 0));
-        Assert.False(WirelessAdbValidator.IsPairOutputSuccess(
-            "Failed: Wrong password or connection was dropped.\n", "", 0));
-        Assert.False(WirelessAdbValidator.IsPairOutputSuccess(
-            "Failed: Unable to start pairing client.\n", "", 0));
-        Assert.False(WirelessAdbValidator.IsPairOutputSuccess(
-            "Successfully paired to 192.0.2.50:37099\n", "", 1));
+        var badOpenUrl = session.OpenUrl(nonexistentAdb, "R3CR123", "javascript:alert(1)");
+        Assert.False(badOpenUrl.Ok);
+        Assert.Equal(-1, badOpenUrl.ExitCode);
+        Assert.Contains("Only http:// and https:// URLs are allowed", badOpenUrl.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public void AndroidDeviceRow_UnauthorizedFlagMatchesState()
     {
+        using var session = TestCoreHelper.OpenLiveSession();
         var rows = AdbDeviceListParser.Parse(
+            session,
             "List of devices attached\nDEF987\tunauthorized transport_id:9\nABC123\tdevice model:Pixel_10a\n");
         Assert.True(rows[0].Unauthorized);
         Assert.False(rows[1].Unauthorized);

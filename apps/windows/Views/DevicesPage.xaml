@@ -95,7 +95,7 @@
                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
-                    ColumnDefinitions="2*,1.4*,0.9*,0.9*,0.9*">
+                    ColumnDefinitions="1.8*,1.3*,1.1*,1.1*,1.0*">
                     <TextBlock Text="DEVICE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Grid.Column="1" Text="SERIAL" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Grid.Column="2" Text="TRANSPORT" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -114,17 +114,17 @@
                     AutomationProperties.Name="Discovered Android devices">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="core:AndroidDeviceRow">
-                            <Grid Padding="{StaticResource DSDevicesRowPadding}" ColumnDefinitions="2*,1.4*,0.9*,0.9*,0.9*">
+                            <Grid Padding="{StaticResource DSDevicesRowPadding}" ColumnDefinitions="1.8*,1.3*,1.1*,1.1*,1.0*">
                                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE8EA;" FontSize="{StaticResource DSFontSizeIconMd}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <TextBlock Text="{x:Bind DisplayName, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <TextBlock Grid.Column="1" Text="{x:Bind Serial, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="2" Text="{x:Bind TransportLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind TransportLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                 <Border Grid.Column="3" Style="{StaticResource BadgePillStyle}" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                    <TextBlock Text="{x:Bind StatusBadge, Mode=OneTime}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind StatusBadge, Mode=OneTime}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                 </Border>
-                                <TextBlock Grid.Column="4" Text="{x:Bind Resolution, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="4" Text="{x:Bind Resolution, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>

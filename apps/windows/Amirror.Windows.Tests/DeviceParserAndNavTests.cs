@@ -6,7 +6,7 @@ namespace Amirror.Windows.Tests;
 public sealed class DeviceParserAndNavTests
 {
     [Fact]
-    public void AdbDeviceListParser_ParsesUsbWifiUnauthorizedAndHeaders()
+    public void AdbDeviceListParser_ParsesUsbWifiUnauthorizedNoPermissionsAndHeaders()
     {
         const string sample = """
             * daemon not running; starting now at tcp:5037
@@ -16,10 +16,12 @@ public sealed class DeviceParserAndNavTests
             adb-XYZ._adb-tls-connect._tcp	device model:Galaxy_Z_Fold6
             DEF987654321	unauthorized transport_id:9
             GHI000111222	offline transport_id:10
+            NOPE12345	no permissions (missing udev rules?) usb:1-2 transport_id:11
             """;
 
-        var rows = AdbDeviceListParser.Parse(sample);
-        Assert.Equal(5, rows.Count);
+        using var session = TestCoreHelper.OpenLiveSession();
+        var rows = AdbDeviceListParser.Parse(session, sample);
+        Assert.Equal(6, rows.Count);
 
         Assert.Equal("Pixel 7 Pro", rows[0].DisplayName);
         Assert.Equal("USB", rows[0].TransportLabel);
@@ -35,9 +37,14 @@ public sealed class DeviceParserAndNavTests
 
         Assert.Equal("Unauthorized", rows[3].TransportLabel);
         Assert.False(rows[3].Online);
+        Assert.True(rows[3].Unauthorized);
 
         Assert.Equal("Offline", rows[4].TransportLabel);
         Assert.False(rows[4].Online);
+
+        Assert.Equal("No permissions", rows[5].TransportLabel);
+        Assert.False(rows[5].Online);
+        Assert.False(rows[5].Unauthorized);
     }
 
     [Fact]
