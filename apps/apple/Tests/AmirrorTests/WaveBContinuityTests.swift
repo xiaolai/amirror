@@ -451,8 +451,6 @@ final class WaveBContinuityTests: XCTestCase {
             MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
             [1_000_000_000, 1_500_000_000, 2_000_000_000]
         )
-
-        XCTAssertEqual(MirrorMetrics.usbTcpipRetryDelaysNanoseconds, [1_000_000_000, 1_500_000_000, 2_000_000_000])
     }
 
     func testResetProfileMatchesAllWindowsSharingHardwareSerial() {

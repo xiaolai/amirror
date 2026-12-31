@@ -33,6 +33,7 @@ use tokio::sync::{mpsc, watch};
 
 const MAX_EFFECTS: usize = 64;
 const DEFAULT_ENRICH_TIMEOUT_MS: u64 = 3_000;
+const DEFAULT_FAST_HW_TIMEOUT_MS: u64 = 1_500;
 const DEFAULT_WIFI_RETRY_DELAYS_MS: &[u64] = &[400, 800, 1_200];
 
 pub struct DeviceWakeupHooks {
@@ -59,11 +60,13 @@ struct CachedMeta {
 
 struct DeviceInner {
     generation: u64,
+    track_seq: u64,
     devices: Vec<DeviceSnapshotRow>,
     selected_serial: Option<String>,
     adb_server_epoch: u64,
     prev_device_count: u64,
     suppress_auto_mirror: bool,
+    last_allow_auto_mirror: bool,
     scan_error: Option<String>,
     tracking_active: bool,
     tracking_adb_path: Option<PathBuf>,
@@ -77,11 +80,13 @@ impl Default for DeviceInner {
     fn default() -> Self {
         Self {
             generation: 0,
+            track_seq: 0,
             devices: Vec::new(),
             selected_serial: None,
             adb_server_epoch: 0,
             prev_device_count: 0,
             suppress_auto_mirror: false,
+            last_allow_auto_mirror: true,
             scan_error: None,
             tracking_active: false,
             tracking_adb_path: None,
@@ -192,6 +197,58 @@ impl DeviceCoordinator {
 
         let relay_task = self.adb.runtime().spawn(async move {
             while let Some(note) = rx.recv().await {
+                if *stop_rx.borrow() {
+                    break;
+                }
+                // Resolve ro.serialno for newly seen online devices BEFORE publishing has_scanned
+                // so USB > Wi-Fi dedup and hardware-keyed profiles are accurate on the first frame.
+                let mut pre_hw: FreshMetaMap = HashMap::new();
+                if !note.restarted {
+                    let parsed_for_hw = parse_adb_devices(&note.snapshot);
+                    let need_hw_serials: Vec<String> = {
+                        let Ok(st) = inner.lock() else {
+                            break;
+                        };
+                        if st.generation != my_gen {
+                            break;
+                        }
+                        parsed_for_hw
+                            .iter()
+                            .filter(|r| {
+                                r.online
+                                    && !st
+                                        .enriched_cache
+                                        .get(&r.serial)
+                                        .is_some_and(|c| c.hw_queried)
+                            })
+                            .map(|r| r.serial.clone())
+                            .collect()
+                    };
+                    for serial in need_hw_serials {
+                        if *stop_rx.borrow() {
+                            return;
+                        }
+                        let adb_c = Arc::clone(&adb);
+                        let path_c = relay_adb_path.clone();
+                        let ser_c = serial.clone();
+                        let hw = tokio::task::spawn_blocking(move || {
+                            query_hardware_serial_with_timeout(
+                                &adb_c,
+                                &path_c,
+                                port,
+                                &ser_c,
+                                DEFAULT_FAST_HW_TIMEOUT_MS,
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        pre_hw.insert(serial, (hw, None, true));
+                    }
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
                 let (wake, enrich_targets) = {
                     let Ok(mut st) = inner.lock() else {
                         break;
@@ -199,7 +256,11 @@ impl DeviceCoordinator {
                     if st.generation != my_gen {
                         break;
                     }
-                    let targets = apply_track_notification(&mut st, &note);
+                    let targets = apply_track_notification(
+                        &mut st,
+                        &note,
+                        if pre_hw.is_empty() { None } else { Some(&pre_hw) },
+                    );
                     let wm = mark_dirty(DIRTY_DEVICES);
                     (wm, targets)
                 };
@@ -292,6 +353,7 @@ impl DeviceCoordinator {
             st.adb_server_epoch = 0;
             st.prev_device_count = 0;
             st.suppress_auto_mirror = false;
+            st.last_allow_auto_mirror = true;
             st.devices.clear();
             st.enriched_cache.clear();
             st.selected_serial = None;
@@ -335,6 +397,7 @@ impl DeviceCoordinator {
             );
             st.adb_server_epoch = next_epoch;
             st.suppress_auto_mirror = next_suppress != 0;
+            st.last_allow_auto_mirror = allow != 0;
             if status == 1 {
                 st.prev_device_count = frame_device_count;
             } else if status >= 2 {
@@ -361,6 +424,7 @@ impl DeviceCoordinator {
         enrich_serial: bool,
         enrich_battery: bool,
     ) -> (bool, DevicesSlice) {
+        let start_track_seq = self.inner.lock().map(|st| st.track_seq).unwrap_or(0);
         let mut req = AdbRequest::new(
             adb_path.clone(),
             port,
@@ -377,9 +441,12 @@ impl DeviceCoordinator {
                 let Ok(mut st) = self.inner.lock() else {
                     return (false, empty_slice());
                 };
-                st.devices.clear();
-                st.enriched_cache.clear();
-                st.selected_serial = None;
+                // Preserve healthy live tracking rows on transient manual-refresh failure.
+                if !(st.tracking_active && !st.devices.is_empty()) {
+                    st.devices.clear();
+                    st.enriched_cache.clear();
+                    st.selected_serial = None;
+                }
                 st.scan_error = Some(friendly);
                 st.has_scanned = true;
                 let wm = (self.wakeup.mark_dirty)(DIRTY_DEVICES);
@@ -390,8 +457,7 @@ impl DeviceCoordinator {
         }
 
         let parsed = parse_adb_devices(&resp.stdout_lossy());
-        let mut sync_enriched: HashMap<String, (Option<String>, Option<DeviceBatteryInfo>, bool)> =
-            HashMap::new();
+        let mut sync_enriched: FreshMetaMap = HashMap::new();
         if enrich_serial || enrich_battery {
             for row in &parsed {
                 if !row.online {
@@ -415,6 +481,10 @@ impl DeviceCoordinator {
             let Ok(mut st) = self.inner.lock() else {
                 return (false, empty_slice());
             };
+            // Never let a slower manual refresh overwrite a newer live track-devices snapshot.
+            if st.track_seq != start_track_seq {
+                return (true, build_slice(&st));
+            }
             let bg = apply_parsed_rows(&mut st, &parsed, Some(&sync_enriched));
             st.scan_error = None;
             st.has_scanned = true;
@@ -667,7 +737,7 @@ impl DeviceCoordinator {
             );
         };
         let list = override_devices.unwrap_or(&st.devices);
-        let suppress = suppress_override.unwrap_or(st.suppress_auto_mirror);
+        let suppress = suppress_override.unwrap_or(st.suppress_auto_mirror || !st.last_allow_auto_mirror);
         let distinct = distinct_connectable_devices(list, &[], &[]);
         let route = evaluate_launch_route(list, initial_view, is_reopen, suppress);
         (route, distinct.len())
@@ -739,7 +809,12 @@ fn build_slice(st: &DeviceInner) -> DevicesSlice {
         selected_serial: st.selected_serial.clone(),
         adb_server_epoch: st.adb_server_epoch,
         suppress_auto_mirror: st.suppress_auto_mirror,
-        launch_route: evaluate_launch_route(&st.devices, None, false, st.suppress_auto_mirror),
+        launch_route: evaluate_launch_route(
+            &st.devices,
+            None,
+            false,
+            st.suppress_auto_mirror || !st.last_allow_auto_mirror,
+        ),
         scan_error: st.scan_error.clone(),
         tracking_active: st.tracking_active,
         has_scanned: st.has_scanned,
@@ -817,10 +892,16 @@ fn row_from_adb(row: &AdbDeviceRow, cached: Option<&CachedMeta>) -> DeviceSnapsh
     }
 }
 
-fn apply_track_notification(st: &mut DeviceInner, note: &TrackNotification) -> Vec<(String, bool, bool)> {
+fn apply_track_notification(
+    st: &mut DeviceInner,
+    note: &TrackNotification,
+    pre_hw: Option<&FreshMetaMap>,
+) -> Vec<(String, bool, bool)> {
+    st.track_seq = st.track_seq.wrapping_add(1);
     st.adb_server_epoch = note.epoch;
     st.prev_device_count = note.device_count;
     st.suppress_auto_mirror = note.suppress_auto_mirror;
+    st.last_allow_auto_mirror = note.allow_auto_mirror;
     let targets = if note.restarted {
         st.devices.clear();
         st.enriched_cache.clear();
@@ -830,7 +911,7 @@ fn apply_track_notification(st: &mut DeviceInner, note: &TrackNotification) -> V
         let parsed = parse_adb_devices(&note.snapshot);
         st.scan_error = None;
         st.has_scanned = true;
-        apply_parsed_rows(st, &parsed, None)
+        apply_parsed_rows(st, &parsed, pre_hw)
     };
     push_effect(
         st,
@@ -870,12 +951,11 @@ fn apply_parsed_rows(
             meta.battery = None;
         }
         if let Some(fmap) = fresh {
-            if let Some((hw, bat, hw_was_queried)) = fmap.get(&row.serial) {
-                if *hw_was_queried {
+            if let Some((hw, bat, _hw_was_queried)) = fmap.get(&row.serial) {
+                // Only latch hw_queried=true on a valid resolved ro.serialno so transient failures retry.
+                if let Some(h) = hw {
                     meta.hw_queried = true;
-                    if let Some(h) = hw {
-                        meta.hardware_serial = Some(h.clone());
-                    }
+                    meta.hardware_serial = Some(h.clone());
                 }
                 if let Some(b) = bat {
                     meta.battery = Some(*b);
@@ -972,8 +1052,8 @@ fn spawn_enrichment_task(
                 };
                 let entry = st_inner.enriched_cache.entry(serial).or_default();
                 if hw_queried {
-                    entry.hw_queried = true;
                     if let Some(h) = hw {
+                        entry.hw_queried = true;
                         if entry.hardware_serial.as_deref() != Some(h.as_str()) {
                             entry.hardware_serial = Some(h.clone());
                         }
@@ -1009,6 +1089,16 @@ fn query_hardware_serial_blocking(
     port: u16,
     serial: &str,
 ) -> Option<String> {
+    query_hardware_serial_with_timeout(adb, adb_path, port, serial, DEFAULT_ENRICH_TIMEOUT_MS)
+}
+
+fn query_hardware_serial_with_timeout(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    timeout_ms: u64,
+) -> Option<String> {
     let mut req = AdbRequest::new(
         adb_path.to_path_buf(),
         port,
@@ -1020,7 +1110,7 @@ fn query_hardware_serial_blocking(
             "ro.serialno".to_string(),
         ],
     );
-    req.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+    req.timeout = Duration::from_millis(timeout_ms);
     req.max_output_bytes = 4 * 1024;
     let resp = adb.exec_blocking(&req);
     if !resp.success() || resp.stdout_truncated {
@@ -1380,15 +1470,88 @@ mod tests {
         assert_eq!(status, "connected");
         assert!(msg.contains("connected"));
         assert_eq!(count, 3);
+        // 1st-attempt success returns immediately without extra attempts.
+        let a1 = Arc::new(AtomicU64::new(0));
+        let a1_c = Arc::clone(&a1);
+        let (ok1, st1, _, n1) = rt.block_on(connect_with_retry(
+            &[10, 20, 30],
+            |_| async {},
+            move || {
+                a1_c.fetch_add(1, Ordering::AcqRel);
+                async { Ok("connected to 192.0.2.5:5555".to_string()) }
+            },
+        ));
+        assert!(ok1);
+        assert_eq!(st1, "connected");
+        assert_eq!(n1, 1);
+
+        // Persistent refusal stops at bounded 3 attempts and returns final error.
+        let a_fail = Arc::new(AtomicU64::new(0));
+        let af_c = Arc::clone(&a_fail);
+        let (ok_f, st_f, msg_f, n_f) = rt.block_on(connect_with_retry(
+            &[0, 0, 0],
+            |_| async {},
+            move || {
+                let n = af_c.fetch_add(1, Ordering::AcqRel) + 1;
+                async move { Err(("failed".to_string(), format!("fail {n}"))) }
+            },
+        ));
+        assert!(!ok_f);
+        assert_eq!(st_f, "failed");
+        assert_eq!(msg_f, "fail 3");
+        assert_eq!(n_f, 3);
+    }
+
+    #[test]
+    fn hw_queried_retries_and_eof_allow_false_suppresses_route() {
+        let mut st = DeviceInner::default();
+        let parsed = parse_adb_devices("192.0.2.10:5555\tdevice model:Pixel\n");
+        let mut fail_hw: FreshMetaMap = HashMap::new();
+        fail_hw.insert("192.0.2.10:5555".to_string(), (None, None, true));
+        let targets = apply_parsed_rows(&mut st, &parsed, Some(&fail_hw));
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].1, "transient None hw lookup must keep need_hw=true");
+        assert!(!st.enriched_cache["192.0.2.10:5555"].hw_queried);
+
+        let mut ok_hw: FreshMetaMap = HashMap::new();
+        ok_hw.insert("192.0.2.10:5555".to_string(), (Some("HW-123".to_string()), None, true));
+        let targets2 = apply_parsed_rows(&mut st, &parsed, Some(&ok_hw));
+        assert!(!targets2.iter().any(|t| t.1));
+        assert!(st.enriched_cache["192.0.2.10:5555"].hw_queried);
+
+        // EOF before first scan produces allow_auto_mirror=false even when suppress_auto_mirror=false.
+        let note = TrackNotification {
+            snapshot: "R3CR123\tdevice model:Pixel\n".to_string(),
+            device_count: 1,
+            epoch: 1,
+            suppress_auto_mirror: false,
+            allow_auto_mirror: false,
+            restarted: false,
+        };
+        let _ = apply_track_notification(&mut st, &note, None);
+        let slice = build_slice(&st);
+        assert_eq!(slice.launch_route.kind, "show_hub");
+        assert!(slice.launch_route.suppressed);
     }
 
     #[test]
     fn concurrent_coordinators_stay_isolated() {
         let (c1, _, w1) = test_coord();
         let (c2, _, w2) = test_coord();
-        let _ = c1.select_device(Some("SER_A".to_string()));
-        let _ = c2.select_device(Some("SER_B".to_string()));
-        let _ = c1.track_step(0, 0, 0, 1, 0);
+        let c1 = Arc::new(c1);
+        let c2 = Arc::new(c2);
+        let c1_t = Arc::clone(&c1);
+        let c2_t = Arc::clone(&c2);
+        let t1 = std::thread::spawn(move || {
+            let _ = c1_t.select_device(Some("SER_A".to_string()));
+            let _ = c1_t.track_step(0, 0, 0, 1, 0);
+        });
+        let t2 = std::thread::spawn(move || {
+            let _ = c2_t.select_device(Some("SER_B".to_string()));
+            let _ = c2_t.snapshot_slice();
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
 
         let s1 = c1.snapshot_slice();
         let s2 = c2.snapshot_slice();

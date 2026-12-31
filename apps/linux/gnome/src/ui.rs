@@ -53,7 +53,20 @@ static WAKEUP_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn spawn_device_refresh(kernel: Arc<CoreKernel>) {
     std::thread::spawn(move || {
-        let _ = kernel.device_refresh(4000);
+        if let Err(err) = kernel.device_refresh(4000) {
+            gtk::glib::idle_add_once(move || {
+                SLICE_HANDLER.with(|slot| {
+                    if let Some(cb) = slot.borrow().as_ref() {
+                        cb(crate::protocol::DevicesSlice {
+                            devices: Vec::new(), selected_serial: None, adb_server_epoch: 0,
+                            suppress_auto_mirror: false,
+                            launch_route: crate::protocol::LaunchRoute { kind: crate::protocol::LaunchRoute::STAY_IN_TRAY.to_string(), serial: None, suppressed: false },
+                            scan_error: Some(err), tracking_active: false, has_scanned: true, prev_device_count: 0, pending_effects: 0,
+                        });
+                    }
+                });
+            });
+        }
     });
 }
 
@@ -868,12 +881,16 @@ pub fn build_main_window(
         let render_detail = Rc::clone(&render_detail);
         let load_prof = Rc::clone(&load_selected_profile);
         let rebuilding = Rc::clone(&rebuilding);
+        let k_sel = kernel.clone();
         device_list.connect_row_selected(move |_, maybe_row| {
-            if rebuilding.get() {
-                return;
-            }
+            if rebuilding.get() { return; }
             let next_idx = maybe_row.map(|r| r.index().max(0) as usize);
-            state.borrow_mut().selected_index = next_idx;
+            let sel_ser = {
+                let mut st = state.borrow_mut();
+                st.selected_index = next_idx;
+                next_idx.and_then(|i| st.devices.get(i)).map(|d| d.serial.clone())
+            };
+            if let Some(ref k) = k_sel { let _ = k.device_select(sel_ser.as_deref()); }
             load_prof();
             render_detail();
         });
@@ -1915,74 +1932,47 @@ pub fn build_main_window(
                 let count = rows.len();
                 let online_count = rows.iter().filter(|d| d.online).count();
                 let has_unauthorized = rows.iter().any(|d| d.is_unauthorized());
-                let (prev_sel_serial, prev_sel_hw, next_sel_serial, next_sel_hw, sync_active, is_connected, overridden, override_mode) = {
+                let (sync_sel_to_core, active_hw_resolved, active_is_selected, is_connected, overridden, override_mode) = {
                     let mut st = state.borrow_mut();
-                    let prev_dev = st.selected_index.and_then(|i| st.devices.get(i));
-                    let prev_ser = prev_dev.map(|d| d.serial.clone());
-                    let prev_hw = prev_dev.and_then(|d| d.hardware_serial.clone());
+                    let active_ser = st.active_session_serial.clone();
+                    let prev_active_hw = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.hardware_serial.clone());
                     st.devices = rows;
+                    let mut push_sel = None;
                     let next_idx = if count == 0 {
                         None
                     } else if let Some(pending) = st.pending_initial_select.take() {
-                        Some(pending).filter(|&i| i < count).or(Some(0))
+                        let i = Some(pending).filter(|&i| i < count).or(Some(0));
+                        push_sel = i.and_then(|idx| st.devices.get(idx)).map(|d| d.serial.clone());
+                        i
                     } else if let Some(ref sel_ser) = slice.selected_serial {
                         st.devices.iter().position(|d| &d.serial == sel_ser).or(Some(0))
                     } else {
                         st.selected_index.filter(|&i| i < count).or(Some(0))
                     };
                     st.selected_index = next_idx;
-                    st.status_line = if online_count == 0 && has_unauthorized {
-                        spina_i18n::gettext("status_unauthorized_hint").to_string()
-                    } else {
-                        format!("{count} device(s) detected via libamirror_core")
-                    };
-                    let next_dev = st.selected_index.and_then(|i| st.devices.get(i));
-                    let active = st.session.is_some()
-                        && next_dev.is_some()
-                        && st.active_session_serial.as_deref() == next_dev.map(|d| d.serial.as_str());
-                    (
-                        prev_ser,
-                        prev_hw,
-                        next_dev.map(|d| d.serial.clone()),
-                        next_dev.and_then(|d| d.hardware_serial.clone()),
-                        active,
-                        st.session_connected,
-                        active && st.session_clip_user_overridden,
-                        st.active_session_clip_mode.clone(),
-                    )
+                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else { format!("{count} device(s) detected via libamirror_core") };
+                    let next_active_hw = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.hardware_serial.clone());
+                    let resolved = if st.session.is_some() && next_active_hw.is_some() && next_active_hw != prev_active_hw { next_active_hw } else { None };
+                    let act_sel = active_ser.is_some() && next_idx.and_then(|i| st.devices.get(i)).map(|d| d.serial.as_str()) == active_ser.as_deref();
+                    (push_sel, resolved, act_sel, st.session_connected, st.session.is_some() && st.session_clip_user_overridden, st.active_session_clip_mode.clone())
                 };
-                let hw_updated_selected = next_sel_serial.is_some()
-                    && next_sel_serial == prev_sel_serial
-                    && next_sel_hw.is_some()
-                    && next_sel_hw != prev_sel_hw;
+                if let (Some(ref k), Some(ref ser)) = (&k_slice, &sync_sel_to_core) { let _ = k.device_select(Some(ser)); }
                 load_prof();
-                if hw_updated_selected && sync_active {
-                    if let Some(ref h) = next_sel_hw {
-                        if overridden {
-                            suppress_bat.set(true);
-                            state.borrow().prefs.borrow_mut().clipboard_sync_mode = override_mode.clone();
-                            suppress_bat.set(false);
-                            if let Some(ref k) = k_slice {
-                                let _ = k.prefs_upsert_device_profile(h, |existing| {
-                                    let mut prof = existing
-                                        .cloned()
-                                        .unwrap_or_else(|| AppPreferences::default().to_profile_json());
-                                    prof["mirror_clipboard_sync_mode"] = serde_json::json!(override_mode);
-                                    prof
-                                });
-                                if is_connected {
-                                    let _ = k.set_clipboard_privacy(&override_mode, false);
-                                }
-                            }
-                        } else {
-                            let resolved_mode = state.borrow().prefs.borrow().clipboard_sync_mode.clone();
-                            state.borrow_mut().active_session_clip_mode = resolved_mode.clone();
-                            if is_connected {
-                                if let Some(ref k) = k_slice {
-                                    let _ = k.set_clipboard_privacy(&resolved_mode, false);
-                                }
-                            }
+                if let Some(ref h) = active_hw_resolved {
+                    if overridden {
+                        if active_is_selected { suppress_bat.set(true); state.borrow().prefs.borrow_mut().clipboard_sync_mode = override_mode.clone(); suppress_bat.set(false); }
+                        if let Some(ref k) = k_slice {
+                            let _ = k.prefs_upsert_device_profile(h, |ex| { let mut p = ex.cloned().unwrap_or_else(|| AppPreferences::default().to_profile_json()); p["mirror_clipboard_sync_mode"] = serde_json::json!(override_mode); p });
+                            if is_connected { let _ = k.set_clipboard_privacy(&override_mode, false); }
                         }
+                    } else {
+                        let resolved_mode = if active_is_selected {
+                            state.borrow().prefs.borrow().clipboard_sync_mode.clone()
+                        } else if let Some(ref k) = k_slice {
+                            k.prefs_get().ok().and_then(|all| all.get("profiles").and_then(|p| p.get(h)).and_then(|p| p.get("mirror_clipboard_sync_mode")).and_then(|v| v.as_str()).map(ToString::to_string)).unwrap_or_else(|| "off".to_string())
+                        } else { "off".to_string() };
+                        state.borrow_mut().active_session_clip_mode = resolved_mode.clone();
+                        if is_connected { if let Some(ref k) = k_slice { let _ = k.set_clipboard_privacy(&resolved_mode, false); } }
                     }
                 }
                 rebuild();

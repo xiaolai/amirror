@@ -132,6 +132,7 @@ public final class AppState {
     private var isRefreshing = false
     private var isApplyingCoreSlice = false
     private var isTrackingActive = false
+    private var foldableTask: Task<Void, Never>?
     private let doorbell = DoorbellFlag()
     private var hasCompletedLaunchRouting = false
     public var onOpenHubWindow: (() -> Void)?
@@ -1092,29 +1093,27 @@ public final class AppState {
     }
 
     public func startTrackingDevices() {
-        if Self.isPreviewDevicesEnabled {
-            refreshDevices()
-            return
-        }
-        guard !isTrackingActive, let client = coreClient else { return }
-        guard let adbPath = Self.locateAdbPath() else {
-            refreshDevices()
-            return
-        }
+        if Self.isPreviewDevicesEnabled { refreshDevices(); return }
+        guard !isTrackingActive else { return }
+        guard let client = coreClient else { refreshDevices(); return }
+        guard let adbPath = Self.locateAdbPath() else { refreshDevices(); return }
         isTrackingActive = true
-        client.setEffectWakeup { [weak self] _, _ in
-            // Treat wakeup strictly as a doorbell: never drop on rev <= last_seen_rev.
-            self?.scheduleDoorbellDrain()
-        }
+        client.setEffectWakeup { [weak self] _, _ in self?.scheduleDoorbellDrain() }
         try? client.deviceStartTracking(adbPath: adbPath, port: 5037, batteryPollSecs: 30)
         drainCoreSnapshotDoorbell()
+        foldableTask?.cancel()
+        foldableTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !self.mirrorWindows.isEmpty, let p = Self.locateAdbPath() else { continue }
+                self.followFoldablePostureChanges(adbPath: p, rows: self.devices)
+            }
+        }
     }
 
     public func stopTrackingDevices() {
-        if isTrackingActive {
-            isTrackingActive = false
-            try? coreClient?.deviceStopTracking()
-        }
+        foldableTask?.cancel(); foldableTask = nil
+        if isTrackingActive { isTrackingActive = false; try? coreClient?.deviceStopTracking() }
         coreClient?.setEffectWakeup(nil)
     }
 

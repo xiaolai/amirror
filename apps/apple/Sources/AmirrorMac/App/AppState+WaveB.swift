@@ -460,6 +460,7 @@ extension AppState {
             return .failure(AmirrorMessageError(msg))
         }
         if let alias, !alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastWifiAdbEndpoint = endpoint
             saveWirelessEndpoint(alias: alias, hostPort: endpoint, hardwareSerial: res.hardwareSerial)
         } else {
             mirrorGlobalPrefsToCore(lastEndpoint: endpoint)

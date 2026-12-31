@@ -1273,18 +1273,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         if (_trackingActive || _disposed) return;
         _trackingActive = true;
-        // Doorbell semantics: never drop strictly on rev <= last_seen_rev.
-        core.SetEffectWakeup((_, _) => { if (Interlocked.Exchange(ref _wakeupPending, 1) == 0) EnqueueUi(DrainCoreSnapshotDoorbell); });
+        // Post asynchronously so DrainCoreSnapshotDoorbell never re-enters CoreInterop's non-recursive _rwLock.
+        core.SetEffectWakeup((_, _) => { if (Interlocked.Exchange(ref _wakeupPending, 1) == 0) { if (_dispatcher is { } dq) dq.TryEnqueue(DrainCoreSnapshotDoorbell); else _ = Task.Run(DrainCoreSnapshotDoorbell); } });
         try
         {
             core.DeviceStartTracking(adbPath, port: 5037, batteryPollSecs: 30);
-            DrainCoreSnapshotDoorbell();
+            var (ok, _, _, slice) = core.SnapshotDevicesSlice(clear: true);
+            if (ok && slice is { HasScanned: true }) ApplyDevicesSlice(slice, slice.ScanError is null);
         }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"device_start_tracking failed: {ex.Message}");
-            _ = RefreshDevicesAsync();
-        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"device_start_tracking failed: {ex.Message}"); _ = RefreshDevicesAsync(); }
     }
 
     private void DrainCoreSnapshotDoorbell()

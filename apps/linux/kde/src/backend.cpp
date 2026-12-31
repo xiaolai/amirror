@@ -1021,56 +1021,30 @@ void AmirrorBackend::onEffectWakeupCallback(uint64_t, uint64_t, void* userData) 
 }
 
 void AmirrorBackend::startDeviceTracking() {
-    if (!kernel_ || trackingActive_ || demoMode_) {
-        return;
-    }
+    if (!kernel_ || trackingActive_ || demoMode_) return;
     const QString adbPath = locateAdbExecutable();
-    if (adbPath.isEmpty()) {
-        refreshDevices();
-        return;
-    }
+    if (adbPath.isEmpty()) { refreshDevices(); return; }
     trackingActive_ = true;
     amirror_set_effect_wakeup(sessionId_, &AmirrorBackend::onEffectWakeupCallback, this);
-    const QJsonObject cmd{
-        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStartTracking)},
-        {QStringLiteral("adb_path"), adbPath},
-        {QStringLiteral("port"), 5037},
-        {QStringLiteral("battery_poll_secs"), 30},
-    };
-    (void)dispatchJsonObject(kernel_, cmd);
+    (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStartTracking)}, {QStringLiteral("adb_path"), adbPath}, {QStringLiteral("port"), 5037}, {QStringLiteral("battery_poll_secs"), 30}});
     drainCoreSnapshotDoorbell();
 }
 
 void AmirrorBackend::stopDeviceTracking() {
     if (trackingActive_ && kernel_) {
         trackingActive_ = false;
-        const QJsonObject cmd{
-            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStopTracking)},
-        };
-        (void)dispatchJsonObject(kernel_, cmd);
+        (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStopTracking)}});
     }
-    if (sessionId_ > 0) {
-        amirror_set_effect_wakeup(sessionId_, nullptr, nullptr);
-    }
+    if (sessionId_ > 0) amirror_set_effect_wakeup(sessionId_, nullptr, nullptr);
 }
 
 void AmirrorBackend::drainCoreSnapshotDoorbell() {
     wakeupPending_.store(false, std::memory_order_release);
-    if (!kernel_ || !alive_->load(std::memory_order_acquire)) {
-        return;
-    }
-    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{
-        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)},
-        {QStringLiteral("mask"), static_cast<qint64>(amirror::protocol::dirty_mask::kDevices)},
-        {QStringLiteral("clear"), true},
-    });
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
-        return;
-    }
+    if (!kernel_ || !alive_->load(std::memory_order_acquire)) return;
+    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)}, {QStringLiteral("mask"), static_cast<qint64>(amirror::protocol::dirty_mask::kDevices)}, {QStringLiteral("clear"), true}});
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) return;
     const QJsonObject slice = resp.value(QStringLiteral("slices")).toObject().value(QStringLiteral("devices")).toObject();
-    if (!slice.isEmpty()) {
-        applyDevicesSlice(slice, slice.value(QStringLiteral("scan_error")).toString().isEmpty());
-    }
+    if (!slice.isEmpty()) applyDevicesSlice(slice, slice.value(QStringLiteral("scan_error")).toString().isEmpty());
 }
 
 void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
@@ -1087,43 +1061,36 @@ void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
         return;
     }
 
-    const QString prevSelSerial = [&]() -> QString {
-        const auto* e = deviceModel_.entryAt(selectedIndex_);
-        return e ? e->serial : QString();
-    }();
-    const QString prevSelHw = [&]() -> QString {
-        const auto* e = deviceModel_.entryAt(selectedIndex_);
-        return e ? e->hardwareSerial : QString();
-    }();
+    QString prevActiveHw;
+    if (mirrorActive_ && !activeSessionSerial_.isEmpty()) {
+        for (int i = 0; i < deviceModel_.rowCount(); ++i) {
+            if (const auto* e = deviceModel_.entryAt(i); e && e->serial == activeSessionSerial_) { prevActiveHw = e->hardwareSerial; break; }
+        }
+    }
+    const QString prevSelSerial = [&]() -> QString { const auto* e = deviceModel_.entryAt(selectedIndex_); return e ? e->serial : QString(); }();
 
     QVector<DeviceEntry> rows = rowsFromProtocolJson(slice.value(QStringLiteral("devices")).toArray());
     const int count = static_cast<int>(rows.size());
     int onlineCount = 0;
     bool hasUnauthorized = false;
     for (const auto& r : rows) {
-        if (r.online) {
-            ++onlineCount;
-        } else if (r.transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) {
-            hasUnauthorized = true;
-        }
+        if (r.online) ++onlineCount;
+        else if (r.transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) hasUnauthorized = true;
     }
 
     int nextIdx = -1;
+    QString syncSelSerial;
     if (count > 0) {
         if (pendingInitialSelect_ >= 0) {
             nextIdx = (pendingInitialSelect_ < count) ? pendingInitialSelect_ : 0;
             pendingInitialSelect_ = -1;
+            syncSelSerial = rows[nextIdx].serial;
         } else {
             const QString sliceSel = slice.value(QStringLiteral("selected_serial")).toString();
             const QString target = !sliceSel.isEmpty() ? sliceSel : prevSelSerial;
             nextIdx = 0;
-            if (!target.isEmpty()) {
-                for (int i = 0; i < count; ++i) {
-                    if (rows[i].serial == target) {
-                        nextIdx = i;
-                        break;
-                    }
-                }
+            for (int i = 0; !target.isEmpty() && i < count; ++i) {
+                if (rows[i].serial == target) { nextIdx = i; break; }
             }
         }
     }
@@ -1132,13 +1099,33 @@ void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
     deviceModel_.setDevices(std::move(rows));
     selectedIndex_ = nextIdx;
     applyingCoreSlice_ = false;
+    if (!syncSelSerial.isEmpty() && kernel_) {
+        (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceSelect)}, {QStringLiteral("serial"), syncSelSerial}});
+    }
     loadSelectedProfile();
 
-    const auto* nextDev = deviceModel_.entryAt(selectedIndex_);
-    if (nextDev && nextDev->serial == prevSelSerial && !nextDev->hardwareSerial.isEmpty() && nextDev->hardwareSerial != prevSelHw) {
-        if (mirrorActive_ && activeSessionSerial_ == nextDev->serial && sessionConnected_ && sessionId_ > 0) {
-            activeSessionClipboardSyncMode_ = clipboardSyncMode_;
-            amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(clipboardSyncMode_), 0);
+    if (mirrorActive_ && !activeSessionSerial_.isEmpty()) {
+        const DeviceEntry* actDev = nullptr;
+        for (int i = 0; i < deviceModel_.rowCount(); ++i) {
+            if (const auto* e = deviceModel_.entryAt(i); e && e->serial == activeSessionSerial_) { actDev = e; break; }
+        }
+        if (actDev && !actDev->hardwareSerial.isEmpty() && actDev->hardwareSerial != prevActiveHw) {
+            const auto* selDev = deviceModel_.entryAt(selectedIndex_);
+            QString resolvedMode = QStringLiteral("off");
+            if (selDev && selDev->serial == activeSessionSerial_) {
+                resolvedMode = clipboardSyncMode_;
+            } else if (kernel_) {
+                QJsonObject profilesObj;
+                if (prefsGetViaCore(nullptr, &profilesObj, nullptr)) {
+                    resolvedMode = profilesObj.contains(actDev->hardwareSerial)
+                        ? profilesObj.value(actDev->hardwareSerial).toObject().value(QStringLiteral("mirror_clipboard_sync_mode")).toString(defaultClipboardSyncMode_)
+                        : defaultClipboardSyncMode_;
+                }
+            }
+            activeSessionClipboardSyncMode_ = resolvedMode;
+            if (sessionConnected_ && sessionId_ > 0) {
+                amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(resolvedMode), 0);
+            }
         }
     }
 
@@ -1467,7 +1454,7 @@ void AmirrorBackend::loadSelectedProfile() {
     }
     const auto* e = deviceModel_.entryAt(selectedIndex_);
     const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
-    const QString key = e ? (!e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial) : QString();
+    const QString key = e ? e->hardwareSerial : QString();
     if (key.isEmpty() || !loadProfileForSerial(key)) {
         // Fail closed when switching to an unresolved Wi-Fi ip:port/emulator device
         // or when profile load fails so UI and active session never diverge.
@@ -1646,7 +1633,8 @@ void AmirrorBackend::refreshDevices() {
                     return;
                 }
                 self->refreshInFlight_ = false;
-                self->applyDevicesSlice(resp, ok);
+                if (self->trackingActive_) self->drainCoreSnapshotDoorbell();
+                else self->applyDevicesSlice(resp, ok);
             },
             Qt::QueuedConnection
         );
