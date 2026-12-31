@@ -63,13 +63,27 @@ final class Phase3BTests: XCTestCase {
         var events: [(UInt16, Bool)] = []
         view.onKeyEvent = { ev, down in events.append((ev.keyCode, down)) }
 
-        // Default IME-friendly mode: unmatched keyUp is dropped (wasForwarded guard).
-        XCTAssertFalse(view.directHidKeyMode)
+        // Default Direct HID mode forwards keystrokes directly without IME interception.
+        XCTAssertTrue(view.directHidKeyMode)
+        let wDown = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+            isARepeat: false, keyCode: UInt16(kVK_ANSI_W)
+        ))
         let wUp = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
             isARepeat: false, keyCode: UInt16(kVK_ANSI_W)
         ))
+        view.keyDown(with: wDown)
+        XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 1)
+        view.keyUp(with: wUp)
+        XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 0)
+        XCTAssertEqual(events.map(\.1), [true, false])
+
+        // Explicit macOS IME mode: unmatched keyUp is dropped (wasForwarded guard).
+        events.removeAll()
+        view.directHidKeyMode = false
         view.keyUp(with: wUp)
         XCTAssertTrue(events.isEmpty)
 
@@ -80,18 +94,29 @@ final class Phase3BTests: XCTestCase {
         view.unmarkText()
         XCTAssertFalse(view.isMarkedBadgeVisibleForTesting())
 
-        // Direct HID mode forwards held-key WASD down + matched up cleanly.
+        // Switching back to Direct HID clears stale marked text and forwards held-key WASD down + matched up cleanly.
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         view.directHidKeyMode = true
-        let wDown = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
-            isARepeat: false, keyCode: UInt16(kVK_ANSI_W)
-        ))
         view.keyDown(with: wDown)
+        XCTAssertFalse(view.hasMarkedText())
         XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 1)
         view.keyUp(with: wUp)
         XCTAssertEqual(view.forwardedDownKeyCountForTesting(), 0)
         XCTAssertEqual(events.map(\.1), [true, false])
+    }
+
+    @MainActor
+    func testAppStateDirectHidKeyModeDefaultsTrueAndPersistsFalse() throws {
+        let suite = "local.adbmirror.hid.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertTrue(fresh.directHidKeyMode)
+
+        fresh.directHidKeyMode = false
+        let reloaded = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertFalse(reloaded.directHidKeyMode)
     }
 
     @MainActor

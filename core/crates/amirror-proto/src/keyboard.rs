@@ -30,30 +30,40 @@ pub const KB_EMIT_SYNTH_KEY_DOWN_THEN_UP: u64 = 3;
 pub const KB_EMIT_CAPSLOCK_TOGGLE_DOWN_UP: u64 = 4;
 pub const KB_EMIT_RELEASE_ALL_RESET_MODS: u64 = 5;
 
-/// Standard USB HID Boot Keyboard 6KRO report descriptor (modifier byte, reserved byte, 6 key slots).
+/// Standard USB HID keyboard report descriptor matching scrcpy `SC_HID_KEYBOARD_REPORT_DESC`
+/// (63 bytes: 8-bit modifier input, 8-bit reserved, 5-bit LED output + 3-bit padding, 6-byte key array).
 pub const BOOT_KEYBOARD_REPORT_DESC: &[u8] = &[
     0x05, 0x01, // Usage Page (Generic Desktop)
     0x09, 0x06, // Usage (Keyboard)
     0xA1, 0x01, // Collection (Application)
-    0x05, 0x07, //   Usage Page (Keyboard/Keypad)
-    0x19, 0xE0, //   Usage Minimum (Left Control)
-    0x29, 0xE7, //   Usage Maximum (Right GUI)
-    0x15, 0x00, //   Logical Minimum (0)
-    0x25, 0x01, //   Logical Maximum (1)
-    0x75, 0x01, //   Report Size (1)
-    0x95, 0x08, //   Report Count (8)
-    0x81, 0x02, //   Input (Data, Variable, Absolute) - Modifier byte
-    0x95, 0x01, //   Report Count (1)
-    0x75, 0x08, //   Report Size (8)
-    0x81, 0x01, //   Input (Constant) - Reserved byte
-    0x95, 0x06, //   Report Count (6)
-    0x75, 0x08, //   Report Size (8)
-    0x15, 0x00, //   Logical Minimum (0)
-    0x25, 0xFF, //   Logical Maximum (255)
-    0x05, 0x07, //   Usage Page (Keyboard/Keypad)
-    0x19, 0x00, //   Usage Minimum (0)
-    0x29, 0xFF, //   Usage Maximum (255)
-    0x81, 0x00, //   Input (Data, Array) - 6KRO key array
+    0x05, 0x07, // Usage Page (Key Codes)
+    0x19, 0xE0, // Usage Minimum (224)
+    0x29, 0xE7, // Usage Maximum (231)
+    0x15, 0x00, // Logical Minimum (0)
+    0x25, 0x01, // Logical Maximum (1)
+    0x75, 0x01, // Report Size (1)
+    0x95, 0x08, // Report Count (8)
+    0x81, 0x02, // Input (Data, Variable, Absolute): Modifier byte
+    0x75, 0x08, // Report Size (8)
+    0x95, 0x01, // Report Count (1)
+    0x81, 0x01, // Input (Constant): Reserved byte
+    0x05, 0x08, // Usage Page (LEDs)
+    0x19, 0x01, // Usage Minimum (1)
+    0x29, 0x05, // Usage Maximum (5)
+    0x75, 0x01, // Report Size (1)
+    0x95, 0x05, // Report Count (5)
+    0x91, 0x02, // Output (Data, Variable, Absolute): LED report
+    0x75, 0x03, // Report Size (3)
+    0x95, 0x01, // Report Count (1)
+    0x91, 0x01, // Output (Constant): LED padding
+    0x05, 0x07, // Usage Page (Key Codes)
+    0x19, 0x00, // Usage Minimum (0)
+    0x29, 0x65, // Usage Maximum (101)
+    0x15, 0x00, // Logical Minimum (0)
+    0x25, 0x65, // Logical Maximum (101)
+    0x75, 0x08, // Report Size (8)
+    0x95, 0x06, // Report Count (6)
+    0x81, 0x00, // Input (Data, Array): Keys
     0xC0, // End Collection
 ];
 
@@ -262,6 +272,26 @@ impl UhidSupportCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_keyboard_report_desc_matches_scrcpy_63_byte_spec() {
+        const EXPECTED: [u8; 63] = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
+            0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+            0x95, 0x08, 0x81, 0x02,
+            0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+            0x05, 0x08, 0x19, 0x01, 0x29, 0x05,
+            0x75, 0x01, 0x95, 0x05, 0x91, 0x02,
+            0x75, 0x03, 0x95, 0x01, 0x91, 0x01,
+            0x05, 0x07, 0x19, 0x00, 0x29, 0x65,
+            0x15, 0x00, 0x25, 0x65, 0x75, 0x08,
+            0x95, 0x06, 0x81, 0x00,
+            0xC0,
+        ];
+        assert_eq!(BOOT_KEYBOARD_REPORT_DESC.len(), 63);
+        assert_eq!(BOOT_KEYBOARD_REPORT_DESC, EXPECTED);
+    }
 
     #[test]
     fn uhid_fallback_is_sticky_and_schedules_once() {

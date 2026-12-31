@@ -19,7 +19,15 @@ struct SettingsView: View {
                 Toggle("Stream Android Audio", isOn: $state.audioEnabled)
                 Toggle("Auto-Reconnect", isOn: $state.autoReconnect)
                 Toggle("Keep Phone Screen Awake", isOn: $state.keepScreenAwake)
-                Toggle("Direct HID Key Mode (Games / WASD)", isOn: $state.directHidKeyMode)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
+                    Picker("Keyboard Input", selection: $state.directHidKeyMode) {
+                        Text("Direct Hardware Keyboard (Recommended)").tag(true)
+                        Text("macOS IME (Text & Paste)").tag(false)
+                    }
+                    Text("Direct mode sends keystrokes straight to Android's keyboard/IME with zero delay; switch to macOS IME to compose Chinese on Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section("Clipboard") {
                 Picker("Sync Mode", selection: $state.clipboardSyncMode) {

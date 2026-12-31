@@ -289,7 +289,9 @@ public final class AppState {
         self.keepScreenAwake = defaults.object(forKey: Keys.keepScreenAwake) != nil
             ? defaults.bool(forKey: Keys.keepScreenAwake)
             : SpinaDefaults.mirrorKeepPhoneScreenAwake
-        self.directHidKeyMode = defaults.bool(forKey: Keys.directHidKeyMode)
+        self.directHidKeyMode = defaults.object(forKey: Keys.directHidKeyMode) != nil
+            ? defaults.bool(forKey: Keys.directHidKeyMode)
+            : true
         self.clipboardSyncMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
         self.notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
         self.notificationRepliesEnabled = defaults.bool(forKey: Keys.notificationRepliesEnabled)
@@ -1240,6 +1242,8 @@ public final class AppState {
         controller.showWindow(nil)
         controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
         NSApp.activate()
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.window?.makeFirstResponder(controller.videoViewForTesting())
         onWindowVisibilityChanged?()
     }
 

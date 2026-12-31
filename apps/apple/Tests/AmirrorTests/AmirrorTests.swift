@@ -52,7 +52,11 @@ final class AmirrorMacTests: XCTestCase {
 
         XCTAssertEqual(KeyMap.hidModifierMask(from: [.command], mapCommandToControl: true), 0x01)
         XCTAssertEqual(KeyMap.hidModifierMask(from: [.shift, .option], mapCommandToControl: true), 0x06)
-        XCTAssertEqual(KeyMap.androidMetaState(from: [.command], mapCommandToControl: true), 0x1000)
+        XCTAssertEqual(KeyMap.androidMetaState(from: [.shift], mapCommandToControl: true), 0x41)
+        XCTAssertEqual(KeyMap.androidMetaState(from: [.option], mapCommandToControl: true), 0x12)
+        XCTAssertEqual(KeyMap.androidMetaState(from: [.control], mapCommandToControl: true), 0x3000)
+        XCTAssertEqual(KeyMap.androidMetaState(from: [.command], mapCommandToControl: true), 0x3000)
+        XCTAssertEqual(KeyMap.androidMetaState(from: [.shift, .option, .command], mapCommandToControl: true), 0x3053)
 
         var state = HidKeyboardState()
         state.modifiers = 0x01

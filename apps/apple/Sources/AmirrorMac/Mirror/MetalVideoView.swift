@@ -109,9 +109,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     private let markedBadgeContainer = NSView()
     private let markedBadgeLabel = NSTextField(labelWithString: "")
 
-    /// When false (default), printable keys flow through macOS IME (Pinyin/Shuangpin).
-    /// When true, physical key down/up events are forwarded directly (held-key WASD).
-    public var directHidKeyMode: Bool = false
+    /// When true (default), physical key down/up events are forwarded directly over UHID/SDK
+    /// with zero IME interception (matching Porthole). When false, printable keys flow through
+    /// macOS IME (Pinyin/Shuangpin).
+    public var directHidKeyMode: Bool = true
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?

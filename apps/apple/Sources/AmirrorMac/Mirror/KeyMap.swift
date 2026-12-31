@@ -143,17 +143,17 @@ public enum KeyMap {
         return mask
     }
 
-    /// Android `KeyEvent.META_*` flags (`SHIFT_ON=1, ALT_ON=2, CTRL_ON=0x1000`).
+    /// Android `KeyEvent.META_*` flags (`SHIFT_ON|SHIFT_LEFT_ON=0x41, ALT_ON|ALT_LEFT_ON=0x12, CTRL_ON|CTRL_LEFT_ON=0x3000`).
     public static func androidMetaState(from flags: NSEvent.ModifierFlags, mapCommandToControl: Bool = true) -> Int32 {
         var meta: Int32 = 0
         if flags.contains(.shift) {
-            meta |= 0x01 // AMETA_SHIFT_ON
+            meta |= 0x01 | 0x40 // AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON
         }
         if flags.contains(.option) {
-            meta |= 0x02 // AMETA_ALT_ON
+            meta |= 0x02 | 0x10 // AMETA_ALT_ON | AMETA_ALT_LEFT_ON
         }
         if flags.contains(.control) || (mapCommandToControl && flags.contains(.command)) {
-            meta |= 0x1000 // AMETA_CTRL_ON
+            meta |= 0x1000 | 0x2000 // AMETA_CTRL_ON | AMETA_CTRL_LEFT_ON
         }
         return meta
     }

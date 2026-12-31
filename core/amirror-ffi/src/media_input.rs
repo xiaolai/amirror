@@ -268,6 +268,29 @@ pub(crate) fn probe_device_uhid(
     }
 }
 
+const POINTER_ID_MOUSE: u64 = u64::MAX;
+
+fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
+    let w = e.arg0.max(1) as u16;
+    let h = e.arg1.max(1) as u16;
+    let px = (e.x.clamp(0.0, 1.0) * (w as f64)).round() as i32;
+    let py = (e.y.clamp(0.0, 1.0) * (h as f64)).round() as i32;
+    let pressure = if e.action == 1 { 0.0 } else { 1.0 };
+    let action_button = if e.action == 2 { 0 } else { 1 };
+    let buttons = u32::from(e.action != 1);
+    encode_inject_touch(
+        e.action as u8,
+        POINTER_ID_MOUSE,
+        px,
+        py,
+        w,
+        h,
+        pressure,
+        action_button,
+        buttons,
+    )
+}
+
 fn build_nav_display_action_frames(action: u32) -> Result<Vec<Vec<u8>>, i32> {
     match action {
         0 => Ok(vec![
@@ -710,25 +733,7 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
             };
         }
         let frame = match e.kind {
-            AMIRROR_INPUT_TOUCH => {
-                let w = e.arg0.max(1) as u16;
-                let h = e.arg1.max(1) as u16;
-                let px = (e.x.clamp(0.0, 1.0) * (w as f64)).round() as i32;
-                let py = (e.y.clamp(0.0, 1.0) * (h as f64)).round() as i32;
-                let pressure = if e.action == 1 { 0.0 } else { 1.0 };
-                encode_inject_touch(
-                    e.action as u8,
-                    0,
-                    px,
-                    py,
-                    w,
-                    h,
-                    pressure,
-                    1,
-                    u32::from(e.action != 1),
-                )
-                .to_vec()
-            }
+            AMIRROR_INPUT_TOUCH => build_touch_frame(&e).to_vec(),
             AMIRROR_INPUT_SCROLL => {
                 let w = e.arg0.max(1) as u16;
                 let h = e.arg1.max(1) as u16;

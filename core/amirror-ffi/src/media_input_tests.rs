@@ -3,6 +3,40 @@ use amirror_scrcpy::split_control_stream;
 use tokio::net::TcpListener;
 
 #[test]
+fn touch_event_encodes_pointer_id_mouse_and_primary_buttons() {
+    let make_evt = |action: u32| AmirrorInputEvent {
+        session_id: 1,
+        kind: AMIRROR_INPUT_TOUCH,
+        action,
+        arg0: 1080,
+        arg1: 2400,
+        x: 0.5,
+        y: 0.25,
+        data: std::ptr::null(),
+        len: 0,
+    };
+
+    let down = build_touch_frame(&make_evt(0));
+    assert_eq!(down[0], 2);
+    assert_eq!(down[1], 0);
+    assert_eq!(u64::from_be_bytes(down[2..10].try_into().unwrap()), u64::MAX);
+    assert_eq!(u32::from_be_bytes(down[24..28].try_into().unwrap()), 1);
+    assert_eq!(u32::from_be_bytes(down[28..32].try_into().unwrap()), 1);
+
+    let mv = build_touch_frame(&make_evt(2));
+    assert_eq!(mv[1], 2);
+    assert_eq!(u64::from_be_bytes(mv[2..10].try_into().unwrap()), u64::MAX);
+    assert_eq!(u32::from_be_bytes(mv[24..28].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(mv[28..32].try_into().unwrap()), 1);
+
+    let up = build_touch_frame(&make_evt(1));
+    assert_eq!(up[1], 1);
+    assert_eq!(u64::from_be_bytes(up[2..10].try_into().unwrap()), u64::MAX);
+    assert_eq!(u32::from_be_bytes(up[24..28].try_into().unwrap()), 1);
+    assert_eq!(u32::from_be_bytes(up[28..32].try_into().unwrap()), 0);
+}
+
+#[test]
 fn nav_display_actions_emit_down_then_up() {
     let back = build_nav_display_action_frames(0).expect("back");
     assert_eq!(back.len(), 2);

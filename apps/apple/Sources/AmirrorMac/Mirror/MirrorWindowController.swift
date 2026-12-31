@@ -99,7 +99,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var castScreenLocked = false
     public var clipboardLocallyDisabled = false
     public var onCastClipboardText: ((String) -> Void)?
-    public var directHidKeyMode: Bool = false {
+    public var directHidKeyMode: Bool = true {
         didSet { videoView.directHidKeyMode = directHidKeyMode }
     }
 
@@ -593,6 +593,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
+        window?.makeKeyAndOrderFront(sender)
         window?.makeFirstResponder(videoView)
     }
 
@@ -703,24 +704,30 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let mods = event.modifierFlags
         let cmdIsDown = mods.contains(.command) || cmdHeld
 
-        if useUhid, let usage = KeyMap.hidUsage(forMacKeyCode: event.keyCode) {
-            hidState.modifiers = KeyMap.hidModifierMask(from: mods, mapCommandToControl: true)
-            if isDown {
-                if cmdIsDown {
-                    var down = hidState
-                    down.press(usage)
-                    var up = down
-                    up.release(usage)
-                    hidState = up
-                    sendUhidSynthPair(down: down.toReportBytes(), up: up.toReportBytes())
+        if useUhid {
+            let nextMods = KeyMap.hidModifierMask(from: mods, mapCommandToControl: true)
+            let modsChanged = (hidState.modifiers != nextMods)
+            hidState.modifiers = nextMods
+            if let usage = KeyMap.hidUsage(forMacKeyCode: event.keyCode) {
+                if isDown {
+                    if cmdIsDown {
+                        var down = hidState
+                        down.press(usage)
+                        var up = down
+                        up.release(usage)
+                        hidState = up
+                        sendUhidSynthPair(down: down.toReportBytes(), up: up.toReportBytes())
+                    } else {
+                        heldMacKeys.insert(event.keyCode)
+                        hidState.press(usage)
+                        sendUhidReport(hidState.toReportBytes())
+                    }
                 } else {
-                    heldMacKeys.insert(event.keyCode)
-                    hidState.press(usage)
+                    heldMacKeys.remove(event.keyCode)
+                    hidState.release(usage)
                     sendUhidReport(hidState.toReportBytes())
                 }
-            } else {
-                heldMacKeys.remove(event.keyCode)
-                hidState.release(usage)
+            } else if modsChanged {
                 sendUhidReport(hidState.toReportBytes())
             }
             return
