@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -489,19 +490,24 @@ void AmirrorBackend::setDirectHidMode(bool on) {
 }
 
 void AmirrorBackend::setClipboardSyncMode(const QString& mode) {
-    if (clipboardSyncMode_ == mode) {
+    const auto* e = deviceModel_.entryAt(selectedIndex_);
+    const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
+    const bool modeChanged = (clipboardSyncMode_ != mode);
+    const bool activeMismatch = matchesActive && (activeSessionClipboardSyncMode_ != mode);
+    if (!modeChanged && !activeMismatch) {
         return;
     }
     clipboardSyncMode_ = mode;
-    const auto* e = deviceModel_.entryAt(selectedIndex_);
-    if (mirrorActive_ && e && e->serial == activeSessionSerial_) {
+    if (matchesActive) {
         activeSessionClipboardSyncMode_ = mode;
         if (sessionConnected_ && sessionId_ > 0) {
             amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(mode), 0);
         }
     }
-    persistCurrentProfile();
-    emit prefsChanged();
+    if (modeChanged) {
+        persistCurrentProfile();
+        emit prefsChanged();
+    }
 }
 
 QString AmirrorBackend::clipboardModeLabel() const {
@@ -626,18 +632,27 @@ void AmirrorBackend::loadSelectedProfile() {
         return;
     }
     const auto* e = deviceModel_.entryAt(selectedIndex_);
+    const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
     const QString key = e ? (!e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial) : QString();
-    if (!isValidHardwareSerial(key)) {
-        // Fail closed when switching to an unresolved Wi-Fi ip:port or emulator device
-        // so the previous device's clipboard/HID permissions never leak across devices.
+    if (!isValidHardwareSerial(key) || !loadProfileForSerial(key)) {
+        // Fail closed when switching to an unresolved Wi-Fi ip:port/emulator device
+        // or when profile load fails so UI and active session never diverge.
         suppressPersist_ = true;
         clipboardSyncMode_ = QStringLiteral("off");
         directHidMode_ = false;
         suppressPersist_ = false;
+        if (matchesActive) {
+            activeSessionClipboardSyncMode_ = QStringLiteral("off");
+            if (sessionConnected_ && sessionId_ > 0) {
+                amirror_session_set_clipboard_privacy(
+                    sessionId_,
+                    clipboardModeToU32(activeSessionClipboardSyncMode_),
+                    0
+                );
+            }
+        }
         emit prefsChanged();
-        return;
     }
-    (void)loadProfileForSerial(key);
 }
 
 bool AmirrorBackend::isMimeListSensitive(const QStringList& mimeTypes) {
@@ -892,7 +907,20 @@ void AmirrorBackend::refreshDevices() {
                     emit self->notificationRequested(QStringLiteral("ADB refresh failed."));
                     return;
                 }
+                QHash<QString, QString> prevHwSerials;
+                for (int i = 0; i < self->deviceModel_.rowCount(); ++i) {
+                    if (const auto* existing = self->deviceModel_.entryAt(i)) {
+                        if (!existing->hardwareSerial.isEmpty()) {
+                            prevHwSerials.insert(existing->serial, existing->hardwareSerial);
+                        }
+                    }
+                }
                 auto rows = DeviceModel::parseAdbDevices(stdoutText);
+                for (auto& r : rows) {
+                    if (r.hardwareSerial.isEmpty() && r.online && prevHwSerials.contains(r.serial)) {
+                        r.hardwareSerial = prevHwSerials.value(r.serial);
+                    }
+                }
                 const int count = static_cast<int>(rows.size());
                 int nextIdx = -1;
                 if (count > 0) {

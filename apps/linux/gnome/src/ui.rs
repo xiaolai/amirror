@@ -83,6 +83,7 @@ struct AppUiState {
     session_generation: u64,
     active_session_serial: Option<String>,
     active_session_clip_mode: String,
+    session_clip_user_overridden: bool,
     active_session_auto_reconnect: bool,
     active_session_audio_enabled: bool,
     session_started_with_audio: bool,
@@ -142,6 +143,7 @@ pub fn build_main_window(
         session_generation: 0,
         active_session_serial: None,
         active_session_clip_mode: "off".to_string(),
+        session_clip_user_overridden: false,
         active_session_auto_reconnect: false,
         active_session_audio_enabled: false,
         session_started_with_audio: false,
@@ -482,6 +484,9 @@ pub fn build_main_window(
             if session_matches_selected {
                 {
                     let mut st = state.borrow_mut();
+                    if st.active_session_clip_mode != sync_mode {
+                        st.session_clip_user_overridden = true;
+                    }
                     st.active_session_clip_mode = sync_mode.clone();
                     st.active_session_audio_enabled = audio_on;
                 }
@@ -509,16 +514,27 @@ pub fn build_main_window(
             let Some(ref k) = kernel else {
                 return;
             };
-            let key = {
+            let (key, preserve_override, session_matches_selected, session_connected) = {
                 let st = state.borrow();
-                st.selected_index
-                    .and_then(|i| st.devices.get(i))
-                    .and_then(|d| d.profile_key().map(ToString::to_string))
+                let selected_dev = st.selected_index.and_then(|i| st.devices.get(i));
+                let key = selected_dev.and_then(|d| d.profile_key().map(ToString::to_string));
+                let matches = st.session.is_some()
+                    && selected_dev.map(|d| d.serial.as_str()) == st.active_session_serial.as_deref();
+                let preserve = (matches && st.session_clip_user_overridden)
+                    .then(|| st.active_session_clip_mode.clone());
+                (key, preserve, matches, st.session_connected)
             };
             if let Some(hw) = key {
                 if let Ok(prof) = k.profile_get(&hw) {
                     suppress.set(true);
-                    state.borrow().prefs.borrow_mut().apply_profile_json(&prof);
+                    {
+                        let st = state.borrow();
+                        let mut prefs = st.prefs.borrow_mut();
+                        prefs.apply_profile_json(&prof);
+                        if let Some(mode) = preserve_override {
+                            prefs.clipboard_sync_mode = mode;
+                        }
+                    }
                     suppress.set(false);
                 } else {
                     suppress.set(true);
@@ -529,6 +545,12 @@ pub fn build_main_window(
                         prefs.direct_hid_mode = false;
                     }
                     suppress.set(false);
+                    if session_matches_selected {
+                        state.borrow_mut().active_session_clip_mode = "off".to_string();
+                        if session_connected {
+                            let _ = k.set_clipboard_privacy("off", false);
+                        }
+                    }
                 }
             } else {
                 // Fail closed when switching to an unresolved Wi-Fi ip:port or emulator row
@@ -541,6 +563,12 @@ pub fn build_main_window(
                     prefs.direct_hid_mode = false;
                 }
                 suppress.set(false);
+                if session_matches_selected {
+                    state.borrow_mut().active_session_clip_mode = "off".to_string();
+                    if session_connected {
+                        let _ = k.set_clipboard_privacy("off", false);
+                    }
+                }
             }
         })
     };
@@ -946,6 +974,7 @@ pub fn build_main_window(
                     st.session_generation = st.session_generation.wrapping_add(1);
                     st.active_session_serial = Some(active_serial);
                     st.active_session_clip_mode = sync_mode;
+                    st.session_clip_user_overridden = false;
                     st.active_session_auto_reconnect = auto_recon;
                     st.active_session_audio_enabled = audio_on;
                     st.session_started_with_audio = audio_on;
@@ -1278,6 +1307,7 @@ pub fn build_main_window(
         let state = Rc::clone(&state);
         let rebuild = Rc::clone(&rebuild_sidebar);
         let load_prof = Rc::clone(&load_selected_profile);
+        let suppress_bat = Rc::clone(&suppress_persist);
         let k_bat = kernel.clone();
         BATTERY_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |(serial, hw, bat)| {
@@ -1306,37 +1336,61 @@ pub fn build_main_window(
                         }
                     }
                 }
+                let (sync_active, is_connected, overridden, override_mode) = {
+                    let st = state.borrow();
+                    let active = st.session.is_some()
+                        && st.active_session_serial.as_deref() == Some(serial.as_str());
+                    (
+                        active,
+                        st.session_connected,
+                        active && st.session_clip_user_overridden,
+                        st.active_session_clip_mode.clone(),
+                    )
+                };
                 if hw_updated_selected {
                     load_prof();
                 }
                 if let Some(h) = resolved_hw {
-                    let (sync_active, is_connected) = {
-                        let st = state.borrow();
-                        (
-                            st.session.is_some()
-                                && st.active_session_serial.as_deref() == Some(serial.as_str()),
-                            st.session_connected,
-                        )
-                    };
                     if sync_active {
-                        let resolved_mode = if hw_updated_selected {
-                            state.borrow().prefs.borrow().clipboard_sync_mode.clone()
-                        } else if let Some(ref k) = k_bat {
-                            k.profile_get(&h)
-                                .ok()
-                                .and_then(|p| {
-                                    p.get("mirror_clipboard_sync_mode")
-                                        .and_then(|v| v.as_str())
-                                        .map(ToString::to_string)
-                                })
-                                .unwrap_or_else(|| "off".to_string())
-                        } else {
-                            "off".to_string()
-                        };
-                        state.borrow_mut().active_session_clip_mode = resolved_mode.clone();
-                        if is_connected {
+                        if overridden {
+                            // Keep explicit in-session override (e.g. Off) and persist it once
+                            // ro.serialno resolves instead of restoring the old saved profile.
+                            if hw_updated_selected {
+                                suppress_bat.set(true);
+                                state.borrow().prefs.borrow_mut().clipboard_sync_mode =
+                                    override_mode.clone();
+                                suppress_bat.set(false);
+                            }
                             if let Some(ref k) = k_bat {
-                                let _ = k.set_clipboard_privacy(&resolved_mode, false);
+                                if let Ok(mut prof) = k.profile_get(&h) {
+                                    prof["mirror_clipboard_sync_mode"] =
+                                        serde_json::json!(override_mode);
+                                    let _ = k.profile_set(&h, &prof);
+                                }
+                                if is_connected {
+                                    let _ = k.set_clipboard_privacy(&override_mode, false);
+                                }
+                            }
+                        } else {
+                            let resolved_mode = if hw_updated_selected {
+                                state.borrow().prefs.borrow().clipboard_sync_mode.clone()
+                            } else if let Some(ref k) = k_bat {
+                                k.profile_get(&h)
+                                    .ok()
+                                    .and_then(|p| {
+                                        p.get("mirror_clipboard_sync_mode")
+                                            .and_then(|v| v.as_str())
+                                            .map(ToString::to_string)
+                                    })
+                                    .unwrap_or_else(|| "off".to_string())
+                            } else {
+                                "off".to_string()
+                            };
+                            state.borrow_mut().active_session_clip_mode = resolved_mode.clone();
+                            if is_connected {
+                                if let Some(ref k) = k_bat {
+                                    let _ = k.set_clipboard_privacy(&resolved_mode, false);
+                                }
                             }
                         }
                     }
@@ -1470,6 +1524,7 @@ fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
         st.session_generation = st.session_generation.wrapping_add(1);
         st.active_session_serial = None;
         st.active_session_clip_mode = "off".to_string();
+        st.session_clip_user_overridden = false;
         st.active_session_auto_reconnect = false;
         st.active_session_audio_enabled = false;
         st.session_started_with_audio = false;

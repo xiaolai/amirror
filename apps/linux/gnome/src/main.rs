@@ -52,12 +52,7 @@ fn main() -> gtk::glib::ExitCode {
         .ok()
         .map(Arc::new);
 
-    let non_unique = opts.demo
-        || opts.demo_h264.is_some()
-        || opts.open_settings
-        || opts.all_toggles_on
-        || opts.color_scheme.is_some()
-        || opts.select_device.is_some();
+    let non_unique = opts.demo || opts.demo_h264.is_some();
     let app_flags = if non_unique {
         gtk::gio::ApplicationFlags::NON_UNIQUE
     } else {
@@ -70,6 +65,10 @@ fn main() -> gtk::glib::ExitCode {
 
     let opts_for_activate = opts.clone();
     app.connect_activate(move |app| {
+        if let Some(win) = app.active_window() {
+            win.present();
+            return;
+        }
         load_stylesheets();
         ui::build_main_window(app, &opts_for_activate, kernel.clone());
     });
