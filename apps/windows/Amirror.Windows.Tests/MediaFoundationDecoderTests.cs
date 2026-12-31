@@ -233,6 +233,54 @@ public sealed class MediaFoundationDecoderTests
         Assert.True(frames[0].BgraPixels.Distinct().Count() >= 4);
     }
 
+    [WindowsOnlyFact]
+    public void RealHevc_SplitConfigAndIdrPackets_DecodeCleanly_WhenExtensionAvailable()
+    {
+        var probe = MediaFoundationDecoder.ProbeCodecs();
+        if (!probe.HevcAvailable)
+        {
+            Assert.Contains("HEVC unavailable", probe.Summary, StringComparison.OrdinalIgnoreCase);
+            return;
+        }
+
+        var path = FixturePath("test_idr_320x240.hevc");
+        Assert.True(File.Exists(path), $"Missing HEVC fixture at {path}");
+        var full = File.ReadAllBytes(path);
+
+        // Locate first VCL slice NAL (HEVC types 0..21; IDR_W_RADL=19, IDR_N_LP=20, CRA=21).
+        var splitAt = -1;
+        for (var i = 0; i + 4 < full.Length; i++)
+        {
+            var is4 = full[i] == 0 && full[i + 1] == 0 && full[i + 2] == 0 && full[i + 3] == 1;
+            var is3 = !is4 && full[i] == 0 && full[i + 1] == 0 && full[i + 2] == 1;
+            if (!is4 && !is3) continue;
+            var nalOff = is4 ? i + 4 : i + 3;
+            if (nalOff >= full.Length) break;
+            var nalType = (full[nalOff] >> 1) & 0x3F;
+            if (nalType is >= 0 and <= 21)
+            {
+                splitAt = i;
+                break;
+            }
+        }
+        Assert.True(splitAt > 0, "Expected HEVC VCL slice NAL inside test_idr_320x240.hevc");
+
+        var config = full[..splitAt];
+        var idr = full[splitAt..];
+
+        // Decoder starts defaulting to H.264 — verifies initial H264 -> HEVC transition preserves incoming VPS/SPS/PPS.
+        using var decoder = new MediaFoundationDecoder();
+        var cfgFrames = decoder.DecodePacket(config, VideoCodec.Hevc, 320, 240, ColorMatrix.Bt709, ColorRange.Limited, 0, isConfig: true, drainAfterInput: false);
+        Assert.Empty(cfgFrames);
+
+        var idrFrames = decoder.DecodePacket(idr, VideoCodec.Hevc, 320, 240, ColorMatrix.Bt709, ColorRange.Limited, 33_333, isConfig: false, drainAfterInput: false);
+        var frames = idrFrames.Count > 0 ? idrFrames : decoder.Drain(ColorMatrix.Bt709, ColorRange.Limited);
+        Assert.True(frames.Count >= 1, $"Split HEVC VPS/SPS/PPS + IDR failed to decode: {decoder.DecoderStatus}");
+        Assert.Equal(320u, frames[0].Width);
+        Assert.Equal(240u, frames[0].Height);
+        Assert.True(frames[0].BgraPixels.Distinct().Count() >= 4);
+    }
+
     [Fact]
     public void WasapiAudioBridge_LifecycleGuard_And_HonestOpusUnsupportedLabel()
     {

@@ -463,8 +463,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var frame = frames[0];
             EnqueueUi(() =>
             {
-                var presented = _mirrorSurface?.PresentDecodedFrame(frame) ?? false;
-                if (presented)
+                if (_mirrorSurface is null)
+                {
+                    // Preserve decoded frame until MirrorSurface attaches (e.g. --section settings --preview-h264-file).
+                    LatestDecodedFrame = frame;
+                    _previewStreamActive = true;
+                    MirrorConnected = true;
+                    StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height} (awaiting MirrorSurface attach)";
+                    DeviceBannerMessage = $"Real H.264 Annex-B file decoded by inbox Media Foundation MFT ({frame.Width}x{frame.Height}); D3D11 upload runs when Devices opens.";
+                }
+                else if (_mirrorSurface.PresentDecodedFrame(frame))
                 {
                     LatestDecodedFrame = frame;
                     _previewStreamActive = true;
@@ -477,9 +485,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     LatestDecodedFrame = null;
                     _previewStreamActive = false;
                     MirrorConnected = false;
-                    MirrorStageTitle = "D3D11 Presentation Pending";
-                    MirrorStageDetail = _mirrorSurface?.PresenterStatus ?? "SwapChainPanel surface not yet attached for GPU upload.";
-                    StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height}; D3D11 upload pending/failed";
+                    MirrorStageTitle = "D3D11 Presentation Failed";
+                    MirrorStageDetail = _mirrorSurface.PresenterStatus;
+                    StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height}; D3D11 upload failed";
                 }
                 UpdateBannerState();
             });
@@ -576,6 +584,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 StopDecodeWorker();
                 core.SetVideoCallback(null);
                 core.SetStatusCallback(null);
+                _startingMirror = false;
                 StatusMessage = $"Session start failed (code {rc})";
                 DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
                 HasScanError = true;
@@ -587,7 +596,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
-            if (_sessionStartedWithAudio)
+            if (sessionAudio && AudioEnabled)
             {
                 AudioBridge.Start(core);
                 AudioStatus = AudioBridge.StatusSummary;
@@ -599,6 +608,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _startingMirror = false;
             OnPropertyChanged(nameof(CanStartMirror));
             OnPropertyChanged(nameof(CanToggleMirror));
+            UpdateBannerState();
         }
     }
 
@@ -679,8 +689,25 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                             {
                                 return;
                             }
-                            MirrorConnected = true;
-                            _mirrorSurface?.PresentDecodedFrame(frame);
+                            if (_mirrorSurface is not null)
+                            {
+                                if (_mirrorSurface.PresentDecodedFrame(frame))
+                                {
+                                    LatestDecodedFrame = frame;
+                                    MirrorConnected = true;
+                                }
+                                else
+                                {
+                                    MirrorConnected = false;
+                                    StatusMessage = $"D3D11 present failed: {_mirrorSurface.PresenterStatus}";
+                                    UpdateBannerState();
+                                }
+                            }
+                            else
+                            {
+                                LatestDecodedFrame = frame;
+                                MirrorConnected = true;
+                            }
                         });
                     }
                 }
@@ -799,7 +826,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     break;
                 case StatusEvent.Disconnected:
                     _firstDecodedNotified = false;
-                    StopDecodeWorker();
+                    // Flush stale pre-disconnect packets while keeping a fresh worker channel ready
+                    // so auto-reconnect config+IDR packets arriving before UI Connected are not dropped.
+                    EnsureDecodeWorkerStarted();
                     AudioBridge.Stop();
                     AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;

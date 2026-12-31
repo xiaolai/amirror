@@ -471,21 +471,23 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         {
             var data = packetCopy.AsSpan();
             var codecChanged = codec != _activeCodec;
-            if (isConfig)
-            {
-                _cachedSpsPps = packetCopy;
-            }
+            byte[]? incomingConfig = isConfig ? packetCopy : null;
 
             var resChanged = hintedWidth > 0 && hintedHeight > 0 &&
                              _codedWidth > 0 && _codedHeight > 0 &&
                              (hintedWidth != _codedWidth || hintedHeight != _codedHeight);
             if (!_streamInitialized || _needsReset || codecChanged || (resChanged && isConfig))
             {
-                // Preserve cached SPS/PPS across same-codec initialization so split config + IDR streams decode cleanly.
+                // Clear old codec config before init, then cache incoming config packet AFTER ReleaseDecoderTransform.
                 if (!TryInitializeOnComThread(codec, hintedWidth > 0 ? hintedWidth : _codedWidth, hintedHeight > 0 ? hintedHeight : _codedHeight, clearSpsPps: codecChanged, out _))
                 {
                     return [];
                 }
+            }
+
+            if (incomingConfig is not null)
+            {
+                _cachedSpsPps = incomingConfig;
             }
 
             byte[]? combined = null;
@@ -1316,11 +1318,15 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         if (queue is not null)
         {
             queue.CompleteAdding();
+            var joined = true;
             if (thread is not null && thread != Thread.CurrentThread)
             {
-                thread.Join(TimeSpan.FromSeconds(3));
+                joined = thread.Join(TimeSpan.FromSeconds(3));
             }
-            queue.Dispose();
+            if (joined)
+            {
+                queue.Dispose();
+            }
         }
     }
 
