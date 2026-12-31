@@ -97,6 +97,12 @@ struct AppUiState {
     window_focused: bool,
 }
 
+fn plain_toast(msg: &str) -> adw::Toast {
+    let toast = adw::Toast::new(msg);
+    toast.set_use_markup(false);
+    toast
+}
+
 pub fn build_main_window(
     app: &adw::Application,
     opts: &LaunchOptions,
@@ -594,11 +600,13 @@ pub fn build_main_window(
     let transfer_action = gtk::gio::SimpleAction::new("transfer-file", None);
     let active_prefs_dialog: Rc<RefCell<Option<gtk::glib::WeakRef<adw::PreferencesDialog>>>> =
         Rc::new(RefCell::new(None));
+    let active_prefs_send_image_btn: Rc<RefCell<Option<gtk::glib::WeakRef<gtk::Button>>>> =
+        Rc::new(RefCell::new(None));
     let show_toast: Rc<dyn Fn(&str)> = {
         let overlay = toast_overlay.clone();
         let active_prefs = Rc::clone(&active_prefs_dialog);
         Rc::new(move |msg: &str| {
-            let toast = adw::Toast::new(msg);
+            let toast = plain_toast(msg);
             if let Some(dlg) = active_prefs.borrow().as_ref().and_then(|w| w.upgrade()) {
                 dlg.add_toast(toast);
             } else {
@@ -623,6 +631,7 @@ pub fn build_main_window(
         let send_text_action = send_text_action.clone();
         let send_image_action = send_image_action.clone();
         let transfer_action = transfer_action.clone();
+        let active_prefs_send_image_btn = Rc::clone(&active_prefs_send_image_btn);
 
         Rc::new(move || {
             let st = state.borrow();
@@ -686,6 +695,13 @@ pub fn build_main_window(
                 send_text_action.set_enabled(device.online);
                 send_img_btn.set_sensitive(device.online);
                 send_image_action.set_enabled(device.online);
+                if let Some(btn) = active_prefs_send_image_btn
+                    .borrow()
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                {
+                    btn.set_sensitive(device.online);
+                }
 
                 status_label.set_label(&format!("{} • Serial {}", st.status_line, device.serial));
             } else {
@@ -698,6 +714,13 @@ pub fn build_main_window(
                 send_text_action.set_enabled(false);
                 send_image_action.set_enabled(false);
                 transfer_action.set_enabled(false);
+                if let Some(btn) = active_prefs_send_image_btn
+                    .borrow()
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                {
+                    btn.set_sensitive(false);
+                }
             }
         })
     };
@@ -983,7 +1006,7 @@ pub fn build_main_window(
                             }
                             stage_cb.clear_frame();
                             render_cb();
-                            overlay_cb.add_toast(adw::Toast::new(&desc));
+                            overlay_cb.add_toast(plain_toast(&desc));
                         }
                         AMIRROR_STATUS_UNDECODABLE | AMIRROR_STATUS_TEARDOWN_ERROR => {
                             let was_active = st_cb.borrow().mirror_active || st_cb.borrow().session.is_some();
@@ -992,7 +1015,7 @@ pub fn build_main_window(
                             stage_cb.clear_frame();
                             render_cb();
                             if was_active {
-                                overlay_cb.add_toast(adw::Toast::new(&desc));
+                                overlay_cb.add_toast(plain_toast(&desc));
                             }
                         }
                         _ => {
@@ -1020,7 +1043,7 @@ pub fn build_main_window(
                     render();
                 }
                 Err(err) => {
-                    overlay.add_toast(adw::Toast::new(&format!("Failed to start mirror: {err}")));
+                    overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}")));
                 }
             }
         });
@@ -1378,6 +1401,7 @@ pub fn build_main_window(
         let render_detail = Rc::clone(&render_detail);
         let persist = Rc::clone(&persist_current_profile);
         let active_prefs = Rc::clone(&active_prefs_dialog);
+        let active_prefs_btn = Rc::clone(&active_prefs_send_image_btn);
         prefs_action.connect_activate(move |_, _| {
             if let Some(win) = win_weak.upgrade() {
                 let (prefs, can_send_image) = {
@@ -1392,7 +1416,7 @@ pub fn build_main_window(
                 let render = Rc::clone(&render_detail);
                 let persist = Rc::clone(&persist);
                 let win_img = win.clone();
-                let dlg = present_preferences_dialog(
+                let (dlg, img_btn) = present_preferences_dialog(
                     &win,
                     prefs,
                     can_send_image,
@@ -1407,6 +1431,9 @@ pub fn build_main_window(
                 let weak = gtk::glib::WeakRef::new();
                 weak.set(Some(&dlg));
                 *active_prefs.borrow_mut() = Some(weak);
+                let btn_weak = gtk::glib::WeakRef::new();
+                btn_weak.set(Some(&img_btn));
+                *active_prefs_btn.borrow_mut() = Some(btn_weak);
             }
         });
     }
@@ -1582,8 +1609,8 @@ pub fn build_main_window(
         let overlay = toast_overlay.clone();
         PUSH_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |res| match res {
-                Ok(remote) => overlay.add_toast(adw::Toast::new(&format!("Transferred to {remote}"))),
-                Err(err) => overlay.add_toast(adw::Toast::new(&format!("Transfer failed: {err}"))),
+                Ok(remote) => overlay.add_toast(plain_toast(&format!("Transferred to {remote}"))),
+                Err(err) => overlay.add_toast(plain_toast(&format!("Transfer failed: {err}"))),
             }));
         });
     }
@@ -1592,8 +1619,8 @@ pub fn build_main_window(
         let overlay = toast_overlay.clone();
         TEXT_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |res| match res {
-                Ok(()) => overlay.add_toast(adw::Toast::new("Sent text to Android.")),
-                Err(err) => overlay.add_toast(adw::Toast::new(&format!("Send Text failed: {err}"))),
+                Ok(()) => overlay.add_toast(plain_toast("Sent text to Android.")),
+                Err(err) => overlay.add_toast(plain_toast(&format!("Send Text failed: {err}"))),
             }));
         });
     }
@@ -1711,7 +1738,7 @@ pub fn build_main_window(
         let render = Rc::clone(&render_detail);
         let persist = Rc::clone(&persist_current_profile);
         let win_img = window.clone();
-        let dlg = present_preferences_dialog(
+        let (dlg, img_btn) = present_preferences_dialog(
             &window,
             prefs,
             can_send_image,
@@ -1726,6 +1753,9 @@ pub fn build_main_window(
         let weak = gtk::glib::WeakRef::new();
         weak.set(Some(&dlg));
         *active_prefs_dialog.borrow_mut() = Some(weak);
+        let btn_weak = gtk::glib::WeakRef::new();
+        btn_weak.set(Some(&img_btn));
+        *active_prefs_send_image_btn.borrow_mut() = Some(btn_weak);
     }
 }
 

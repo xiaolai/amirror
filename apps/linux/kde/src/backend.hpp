@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -223,7 +224,7 @@ private:
 
     bool openKernel(const QString& profilePath);
     void closeKernel();
-    void spawnTrackedThread(std::thread worker);
+    void spawnTrackedThread(std::function<void()> worker);
     void joinAllBgThreads();
     QString linuxExtPrefsPath() const;
     bool saveDirectHidPref(const QString& hardwareSerial, bool directHid);
@@ -267,8 +268,12 @@ private:
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     QThread* activeWorker_ = nullptr;
 
+    struct BgTask {
+        std::shared_ptr<std::atomic<bool>> done;
+        std::thread thread;
+    };
     std::mutex bgMutex_;
-    std::vector<std::thread> bgThreads_;
+    std::vector<BgTask> bgThreads_;
 
     std::shared_ptr<KernelOwner> kernel_;
     uint64_t sessionId_ = 0;

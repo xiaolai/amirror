@@ -95,7 +95,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if (watched == window_ && event->type() == QEvent::Close) {
             auto* ce = static_cast<QCloseEvent*>(event);
-            const bool trayReady = tray_ && tray_->isVisible();
+            const bool trayReady =
+                QSystemTrayIcon::isSystemTrayAvailable() && tray_ && tray_->isVisible();
             if (backend_ &&
                 amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(
                     backend_->keepRunningInTray(),

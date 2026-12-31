@@ -400,17 +400,33 @@ AmirrorBackend::~AmirrorBackend() {
     closeKernel();
 }
 
-void AmirrorBackend::spawnTrackedThread(std::thread worker) {
-    std::vector<std::thread> toJoin;
+void AmirrorBackend::spawnTrackedThread(std::function<void()> worker) {
+    // Reap only already-finished workers so in-flight uploads never block the GUI thread.
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread tracked([fn = std::move(worker), done]() mutable {
+        struct DoneGuard {
+            std::shared_ptr<std::atomic<bool>> flag;
+            ~DoneGuard() { flag->store(true, std::memory_order_release); }
+        } guard{done};
+        if (fn) {
+            fn();
+        }
+    });
+    std::vector<std::thread> finished;
     {
         std::lock_guard<std::mutex> guard(bgMutex_);
-        if (bgThreads_.size() >= 16) {
-            toJoin = std::move(bgThreads_);
-            bgThreads_.clear();
+        auto it = bgThreads_.begin();
+        while (it != bgThreads_.end()) {
+            if (it->done->load(std::memory_order_acquire)) {
+                finished.push_back(std::move(it->thread));
+                it = bgThreads_.erase(it);
+            } else {
+                ++it;
+            }
         }
-        bgThreads_.push_back(std::move(worker));
+        bgThreads_.push_back(BgTask{std::move(done), std::move(tracked)});
     }
-    for (auto& t : toJoin) {
+    for (auto& t : finished) {
         if (t.joinable()) {
             t.join();
         }
@@ -418,15 +434,15 @@ void AmirrorBackend::spawnTrackedThread(std::thread worker) {
 }
 
 void AmirrorBackend::joinAllBgThreads() {
-    std::vector<std::thread> pending;
+    std::vector<BgTask> pending;
     {
         std::lock_guard<std::mutex> guard(bgMutex_);
         pending = std::move(bgThreads_);
         bgThreads_.clear();
     }
-    for (auto& t : pending) {
-        if (t.joinable()) {
-            t.join();
+    for (auto& task : pending) {
+        if (task.thread.joinable()) {
+            task.thread.join();
         }
     }
 }
@@ -957,7 +973,7 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread(std::thread([self, owner, alive, serial, needHwSerial]() {
+    spawnTrackedThread([self, owner, alive, serial, needHwSerial]() {
         QString hwSerial;
         if (needHwSerial) {
             const QJsonObject hwCmd{
@@ -1041,7 +1057,7 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
             },
             Qt::QueuedConnection
         );
-    }));
+    });
 }
 
 void AmirrorBackend::refreshDevices() {
@@ -1690,7 +1706,7 @@ void AmirrorBackend::sendText(const QString& text) {
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     const QString serial = e->serial;
-    spawnTrackedThread(std::thread([self, owner, alive, serial, jarPath, text]() {
+    spawnTrackedThread([self, owner, alive, serial, jarPath, text]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("send_clipboard_text")},
             {QStringLiteral("adb_path"), QStringLiteral("adb")},
@@ -1719,7 +1735,7 @@ void AmirrorBackend::sendText(const QString& text) {
             },
             Qt::QueuedConnection
         );
-    }));
+    });
 }
 
 bool AmirrorBackend::validateClipboardImageViaKernel(const QByteArray& pngBytes, QString* outError) const {
@@ -1830,7 +1846,7 @@ void AmirrorBackend::sendClipboardImage() {
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread(std::thread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64]() {
+    spawnTrackedThread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64]() {
         QString failMsg;
         bool ok = false;
 
@@ -1887,7 +1903,7 @@ void AmirrorBackend::sendClipboardImage() {
             },
             Qt::QueuedConnection
         );
-    }));
+    });
 }
 
 void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
@@ -1911,7 +1927,7 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     emit notificationRequested(QStringLiteral("Transferring file via ADB..."));
-    spawnTrackedThread(std::thread([self, owner, alive, serial, localPath, remote]() {
+    spawnTrackedThread([self, owner, alive, serial, localPath, remote]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("adb_exec")},
             {QStringLiteral("adb_path"), QStringLiteral("adb")},
@@ -1935,7 +1951,7 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
             },
             Qt::QueuedConnection
         );
-    }));
+    });
 }
 
 void AmirrorBackend::sendPointerInput(int action, int frameW, int frameH, double nx, double ny) {

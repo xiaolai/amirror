@@ -17,7 +17,7 @@ pub fn present_preferences_dialog(
     can_send_image: bool,
     on_change: impl Fn() + 'static,
     on_send_image: impl Fn() + 'static,
-) -> adw::PreferencesDialog {
+) -> (adw::PreferencesDialog, gtk::Button) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
         .content_width(540)
@@ -245,5 +245,5 @@ pub fn present_preferences_dialog(
 
     dialog.add(&mirror_page);
     dialog.present(Some(parent));
-    dialog
+    (dialog, send_image_btn)
 }
