@@ -81,7 +81,19 @@ fn extended_fields_and_global_prefs_round_trip() {
         saved_wifi_endpoints: vec![SavedWifiEndpoint {
             alias: "Desk Phone".to_string(),
             endpoint: "192.0.2.42:5555".to_string(),
+            hardware_serial: Some("R3CR5678EXT".to_string()),
         }],
+        notify_allowed_apps: BTreeMap::from([(
+            "R3CR5678EXT".to_string(),
+            vec!["org.example.chat".to_string()],
+        )]),
+        app_favorites: BTreeMap::from([(
+            "R3CR5678EXT".to_string(),
+            vec!["org.example.notes".to_string()],
+        )]),
+        notifications_enabled: Some(true),
+        notification_replies_enabled: Some(false),
+        trackpad_gestures_enabled: Some(true),
     };
     let profile = DeviceProfile {
         mirror_video_codec: Some("h265".to_string()),
@@ -118,6 +130,7 @@ fn failed_persist_leaves_in_memory_state_unchanged() {
 
     let mut store = ProfileStore {
         path: Some(target_is_dir),
+        schema_version: PROFILE_SCHEMA_VERSION,
         global: GlobalPrefs::default(),
         profiles: BTreeMap::new(),
     };
@@ -135,6 +148,7 @@ fn failed_persist_leaves_in_memory_state_unchanged() {
         keep_running_in_tray: Some(true),
         last_wifi_adb_endpoint: Some("198.51.100.8:5555".to_string()),
         saved_wifi_endpoints: Vec::new(),
+        ..GlobalPrefs::default()
     };
     assert!(store.set_global_prefs(bad_global).is_err());
     assert_eq!(store.get_global_prefs(), GlobalPrefs::default());
@@ -188,7 +202,9 @@ fn dual_handle_concurrent_updates_never_overwrite_profiles_or_global_prefs() {
         saved_wifi_endpoints: vec![SavedWifiEndpoint {
             alias: "Bench".to_string(),
             endpoint: "192.0.2.77:5555".to_string(),
+            hardware_serial: None,
         }],
+        ..GlobalPrefs::default()
     };
     handle_b
         .update_atomic(
@@ -256,7 +272,9 @@ fn dual_handle_concurrent_updates_never_overwrite_profiles_or_global_prefs() {
                 saved_wifi_endpoints: vec![SavedWifiEndpoint {
                     alias: format!("Phone-{i}"),
                     endpoint: format!("192.0.2.{}:5555", 10 + i),
+                    hardware_serial: None,
                 }],
+                ..GlobalPrefs::default()
             };
             s.update_atomic(
                 Some(g),
@@ -301,4 +319,156 @@ fn dual_handle_concurrent_updates_never_overwrite_profiles_or_global_prefs() {
         Some("192.0.2.34:5555")
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn contract_replay_v1_to_v2_upgrade_and_v1_subset_backward_read() {
+    #[derive(Deserialize)]
+    struct V1GlobalSubset {
+        keep_running_in_tray: Option<bool>,
+        last_wifi_adb_endpoint: Option<String>,
+        saved_wifi_endpoints: Vec<V1EndpointSubset>,
+    }
+    #[derive(Deserialize)]
+    struct V1EndpointSubset {
+        alias: String,
+        endpoint: String,
+    }
+    #[derive(Deserialize)]
+    struct V1FileSubset {
+        schema_version: u32,
+        global: V1GlobalSubset,
+        profiles: BTreeMap<String, DeviceProfile>,
+    }
+
+    let path = std::env::temp_dir().join(format!(
+        "amirror_profile_v1_to_v2_{}.json",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&path);
+    let v1_json = r#"{
+  "schema_version": 1,
+  "global": {
+    "keep_running_in_tray": false,
+    "last_wifi_adb_endpoint": "192.0.2.10:5555",
+    "saved_wifi_endpoints": [{ "alias": "Old", "endpoint": "192.0.2.10:5555" }]
+  },
+  "profiles": {
+    "R3CROLD01": { "mirror_fps": 90 }
+  }
+}"#;
+    fs::write(&path, v1_json).expect("write v1");
+
+    let mut store = ProfileStore::open(&path).expect("open v1");
+    assert_eq!(store.schema_version(), PROFILE_SCHEMA_VERSION_V1);
+
+    let legacy_global = GlobalPrefs {
+        keep_running_in_tray: Some(true), // must NOT clobber existing false
+        last_wifi_adb_endpoint: Some("192.0.2.99:5555".to_string()), // must NOT clobber existing
+        saved_wifi_endpoints: vec![
+            SavedWifiEndpoint {
+                alias: "Duplicate".to_string(),
+                endpoint: "192.0.2.10:5555".to_string(),
+                hardware_serial: Some("IGNORED".to_string()),
+            },
+            SavedWifiEndpoint {
+                alias: "New".to_string(),
+                endpoint: "192.0.2.20:5555".to_string(),
+                hardware_serial: Some("R3CRNEW02".to_string()),
+            },
+        ],
+        notify_allowed_apps: BTreeMap::from([(
+            "R3CROLD01".to_string(),
+            vec!["org.example.msg".to_string()],
+        )]),
+        app_favorites: BTreeMap::from([(
+            "R3CROLD01".to_string(),
+            vec!["org.example.cam".to_string()],
+        )]),
+        notifications_enabled: Some(true),
+        notification_replies_enabled: Some(true),
+        trackpad_gestures_enabled: Some(false),
+    };
+    let legacy_profiles = BTreeMap::from([
+        (
+            "R3CROLD01".to_string(),
+            DeviceProfile {
+                mirror_fps: 30, // must NOT clobber existing 90
+                ..DeviceProfile::default()
+            },
+        ),
+        (
+            "192.0.2.50:5555".to_string(), // invalid transient serial -> rejected
+            DeviceProfile::default(),
+        ),
+        (
+            "R3CRNEW02".to_string(),
+            DeviceProfile {
+                mirror_video_codec: Some("h265".to_string()),
+                ..DeviceProfile::default()
+            },
+        ),
+    ]);
+    let legacy_linux = serde_json::json!({
+        ":global": {
+            "keep_running_in_tray": true,
+            "last_wifi_adb_endpoint": "192.0.2.88:5555"
+        },
+        "R3CROLD01": { "direct_hid_mode": true },
+        "R3CRLIN03": { "direct_hid_mode": false },
+        "192.0.2.77:5555": { "direct_hid_mode": true }
+    });
+
+    let report = store
+        .migrate_legacy(Some(legacy_global), legacy_profiles, Some(&legacy_linux))
+        .expect("migrate legacy");
+    assert_eq!(report.schema_version, PROFILE_SCHEMA_VERSION);
+    assert!(report.global_merged);
+    assert_eq!(report.migrated_profiles, 3); // R3CRNEW02 + R3CROLD01.hid + R3CRLIN03
+    assert_eq!(report.skipped_profiles, 1); // duplicate R3CROLD01 profile
+    assert_eq!(report.rejected_profiles, 2); // two ip:port keys
+
+    // Existing Core values win on conflict.
+    assert_eq!(report.global.keep_running_in_tray, Some(false));
+    assert_eq!(report.global.last_wifi_adb_endpoint.as_deref(), Some("192.0.2.10:5555"));
+    assert_eq!(report.global.saved_wifi_endpoints.len(), 2);
+    assert_eq!(report.global.saved_wifi_endpoints[0].alias, "Old");
+    assert_eq!(report.global.saved_wifi_endpoints[1].alias, "New");
+    assert_eq!(report.global.notifications_enabled, Some(true));
+    assert_eq!(report.global.notification_replies_enabled, Some(true));
+    assert_eq!(report.global.trackpad_gestures_enabled, Some(false));
+    assert_eq!(
+        report.global.notify_allowed_apps.get("R3CROLD01").map(Vec::as_slice),
+        Some(&["org.example.msg".to_string()][..])
+    );
+    assert_eq!(
+        report.global.app_favorites.get("R3CROLD01").map(Vec::as_slice),
+        Some(&["org.example.cam".to_string()][..])
+    );
+    assert_eq!(store.get("R3CROLD01").expect("old").mirror_fps, 90);
+    assert_eq!(store.get("R3CROLD01").expect("old").mirror_direct_hid_mode, Some(true));
+    assert_eq!(
+        store.get("R3CRNEW02").expect("new").mirror_video_codec.as_deref(),
+        Some("h265")
+    );
+    assert_eq!(store.get("R3CRLIN03").expect("lin").mirror_direct_hid_mode, Some(false));
+
+    // Re-running migration is idempotent (no new writes/merges).
+    let second = store
+        .migrate_legacy(None, BTreeMap::new(), Some(&legacy_linux))
+        .expect("idempotent migrate");
+    assert!(!second.global_merged);
+    assert_eq!(second.migrated_profiles, 0);
+
+    // v2 JSON on disk stays readable by an older v1-subset reader.
+    let disk_text = fs::read_to_string(&path).expect("read v2 disk");
+    let v1_read: V1FileSubset = serde_json::from_str(&disk_text).expect("v1 subset parse");
+    assert_eq!(v1_read.schema_version, PROFILE_SCHEMA_VERSION);
+    assert_eq!(v1_read.global.keep_running_in_tray, Some(false));
+    assert_eq!(v1_read.global.last_wifi_adb_endpoint.as_deref(), Some("192.0.2.10:5555"));
+    assert_eq!(v1_read.global.saved_wifi_endpoints.len(), 2);
+    assert_eq!(v1_read.global.saved_wifi_endpoints[0].alias, "Old");
+    assert_eq!(v1_read.global.saved_wifi_endpoints[0].endpoint, "192.0.2.10:5555");
+    assert_eq!(v1_read.profiles["R3CROLD01"].mirror_fps, 90);
+    let _ = fs::remove_file(&path);
 }

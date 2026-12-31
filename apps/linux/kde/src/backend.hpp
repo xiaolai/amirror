@@ -301,7 +301,6 @@ private:
     void loadSelectedProfile();
     void stopMirrorThreads(bool asyncTeardown);
     QByteArray dispatchJson(const QByteArray& json) const;
-    void qualityPresetParams(int* outMaxSize, int* outBitRate) const;
     void handleStatusOnMainThread(uint64_t generation, uint32_t eventKind, int32_t code, const QString& message);
     void enqueueVideoPacket(EncodedVideoPacket pkt);
     void decodeLoop(uint64_t generation);

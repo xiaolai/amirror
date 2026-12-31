@@ -78,10 +78,15 @@ impl DeviceProfile {
     }
 }
 
+pub const PROFILE_SCHEMA_VERSION_V1: u32 = 1;
+pub const PROFILE_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWifiEndpoint {
     pub alias: String,
     pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_serial: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +95,21 @@ pub struct GlobalPrefs {
     pub keep_running_in_tray: Option<bool>,
     pub last_wifi_adb_endpoint: Option<String>,
     pub saved_wifi_endpoints: Vec<SavedWifiEndpoint>,
+    pub notify_allowed_apps: BTreeMap<String, Vec<String>>,
+    pub app_favorites: BTreeMap<String, Vec<String>>,
+    pub notifications_enabled: Option<bool>,
+    pub notification_replies_enabled: Option<bool>,
+    pub trackpad_gestures_enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyMigrationReport {
+    pub schema_version: u32,
+    pub global_merged: bool,
+    pub migrated_profiles: u64,
+    pub skipped_profiles: u64,
+    pub rejected_profiles: u64,
+    pub global: GlobalPrefs,
 }
 
 /// Validates that `serial` is a stable hardware `ro.serialno`, rejecting transient
@@ -111,9 +131,13 @@ pub fn is_valid_hardware_serial(serial: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn default_schema_version_v1() -> u32 {
+    PROFILE_SCHEMA_VERSION_V1
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct ProfileFile {
-    #[serde(default)]
+    #[serde(default = "default_schema_version_v1")]
     schema_version: u32,
     #[serde(default)]
     global: GlobalPrefs,
@@ -123,6 +147,7 @@ struct ProfileFile {
 
 pub struct ProfileStore {
     path: Option<PathBuf>,
+    schema_version: u32,
     global: GlobalPrefs,
     profiles: BTreeMap<String, DeviceProfile>,
 }
@@ -131,6 +156,7 @@ impl ProfileStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            schema_version: PROFILE_SCHEMA_VERSION,
             global: GlobalPrefs::default(),
             profiles: BTreeMap::new(),
         }
@@ -138,16 +164,26 @@ impl ProfileStore {
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
-        let (global, profiles) = if path.is_file() {
-            with_file_lock(&path, false, || read_profile_file(&path))?
+        let (schema_version, global, profiles) = if path.is_file() {
+            with_file_lock(&path, false, || read_profile_file_versioned(&path))?
         } else {
-            (GlobalPrefs::default(), BTreeMap::new())
+            (PROFILE_SCHEMA_VERSION, GlobalPrefs::default(), BTreeMap::new())
         };
         Ok(Self {
             path: Some(path),
+            schema_version,
             global,
             profiles,
         })
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        if let Some(path) = &self.path {
+            if let Ok((ver, _, _)) = with_file_lock(path, false, || read_profile_file_versioned(path)) {
+                return ver;
+            }
+        }
+        self.schema_version
     }
 
     pub fn get(&self, serial: &str) -> Result<DeviceProfile, String> {
@@ -156,7 +192,7 @@ impl ProfileStore {
         }
         let key = serial.trim();
         if let Some(path) = &self.path {
-            let (_, profiles) = with_file_lock(path, false, || read_profile_file(path))?;
+            let (_, _, profiles) = with_file_lock(path, false, || read_profile_file_versioned(path))?;
             return Ok(profiles.get(key).cloned().unwrap_or_default());
         }
         Ok(self.profiles.get(key).cloned().unwrap_or_default())
@@ -169,15 +205,17 @@ impl ProfileStore {
         let key = serial.trim().to_string();
         if let Some(path) = self.path.clone() {
             let (global, next) = with_file_lock(&path, true, || {
-                let (global, mut profiles) = read_profile_file(&path)?;
+                let (_, global, mut profiles) = read_profile_file_versioned(&path)?;
                 profiles.insert(key, profile);
                 persist_state_unlocked(&path, &global, &profiles)?;
                 Ok((global, profiles))
             })?;
+            self.schema_version = PROFILE_SCHEMA_VERSION;
             self.global = global;
             self.profiles = next;
             return Ok(());
         }
+        self.schema_version = PROFILE_SCHEMA_VERSION;
         self.profiles.insert(key, profile);
         Ok(())
     }
@@ -195,7 +233,7 @@ impl ProfileStore {
         let key = serial.trim().to_string();
         if let Some(path) = self.path.clone() {
             let (global, next) = with_file_lock(&path, true, || {
-                let (global, mut profiles) = read_profile_file(&path)?;
+                let (_, global, mut profiles) = read_profile_file_versioned(&path)?;
                 let merged = profiles
                     .get(&key)
                     .cloned()
@@ -205,6 +243,7 @@ impl ProfileStore {
                 persist_state_unlocked(&path, &global, &profiles)?;
                 Ok((global, profiles))
             })?;
+            self.schema_version = PROFILE_SCHEMA_VERSION;
             self.global = global;
             self.profiles = next;
             return Ok(());
@@ -215,13 +254,14 @@ impl ProfileStore {
             .cloned()
             .unwrap_or_default()
             .merge_preserving_extended(profile);
+        self.schema_version = PROFILE_SCHEMA_VERSION;
         self.profiles.insert(key, merged);
         Ok(())
     }
 
     pub fn get_global_prefs(&self) -> GlobalPrefs {
         if let Some(path) = &self.path {
-            if let Ok((global, _)) = with_file_lock(path, false, || read_profile_file(path)) {
+            if let Ok((_, global, _)) = with_file_lock(path, false, || read_profile_file_versioned(path)) {
                 return global;
             }
         }
@@ -231,14 +271,16 @@ impl ProfileStore {
     pub fn set_global_prefs(&mut self, global: GlobalPrefs) -> Result<(), String> {
         if let Some(path) = self.path.clone() {
             let (next_global, profiles) = with_file_lock(&path, true, || {
-                let (_, profiles) = read_profile_file(&path)?;
+                let (_, _, profiles) = read_profile_file_versioned(&path)?;
                 persist_state_unlocked(&path, &global, &profiles)?;
                 Ok((global, profiles))
             })?;
+            self.schema_version = PROFILE_SCHEMA_VERSION;
             self.global = next_global;
             self.profiles = profiles;
             return Ok(());
         }
+        self.schema_version = PROFILE_SCHEMA_VERSION;
         self.global = global;
         Ok(())
     }
@@ -258,7 +300,7 @@ impl ProfileStore {
         if let Some(path) = self.path.clone() {
             let device_owned = device.map(|(s, p)| (s.trim().to_string(), p));
             let (next_global, next_profiles, committed_device) = with_file_lock(&path, true, || {
-                let (cur_global, mut cur_profiles) = read_profile_file(&path)?;
+                let (_, cur_global, mut cur_profiles) = read_profile_file_versioned(&path)?;
                 let next_global = global.unwrap_or(cur_global);
                 let committed_device = device_owned.map(|(key, profile)| {
                     cur_profiles.insert(key, profile.clone());
@@ -267,6 +309,7 @@ impl ProfileStore {
                 persist_state_unlocked(&path, &next_global, &cur_profiles)?;
                 Ok((next_global, cur_profiles, committed_device))
             })?;
+            self.schema_version = PROFILE_SCHEMA_VERSION;
             self.global = next_global.clone();
             self.profiles = next_profiles;
             return Ok((next_global, committed_device));
@@ -277,18 +320,72 @@ impl ProfileStore {
             next_profiles.insert(serial.trim().to_string(), profile.clone());
             profile
         });
+        self.schema_version = PROFILE_SCHEMA_VERSION;
         self.global = next_global.clone();
         self.profiles = next_profiles;
         Ok((next_global, committed_device))
     }
 
+    /// Additive, non-destructive migration from legacy macOS `UserDefaults` maps and/or
+    /// legacy Linux `linux-prefs.json`. Existing Core values always win; invalid serial keys
+    /// are skipped cleanly rather than aborting the migration.
+    pub fn migrate_legacy(
+        &mut self,
+        incoming_global: Option<GlobalPrefs>,
+        incoming_profiles: BTreeMap<String, DeviceProfile>,
+        legacy_linux: Option<&serde_json::Value>,
+    ) -> Result<LegacyMigrationReport, String> {
+        if let Some(path) = self.path.clone() {
+            let (next_global, next_profiles, report) = with_file_lock(&path, true, || {
+                let (cur_ver, mut cur_global, mut cur_profiles) = read_profile_file_versioned(&path)?;
+                let res = crate::profile_migration::apply_legacy_migration(
+                    cur_ver,
+                    &mut cur_global,
+                    &mut cur_profiles,
+                    incoming_global,
+                    incoming_profiles,
+                    legacy_linux,
+                );
+                if res.needs_write {
+                    persist_state_unlocked(&path, &cur_global, &cur_profiles)?;
+                }
+                Ok((cur_global, cur_profiles, res.report))
+            })?;
+            self.schema_version = report.schema_version;
+            self.global = next_global;
+            self.profiles = next_profiles;
+            return Ok(report);
+        }
+
+        let mut next_global = self.global.clone();
+        let mut next_profiles = self.profiles.clone();
+        let res = crate::profile_migration::apply_legacy_migration(
+            self.schema_version,
+            &mut next_global,
+            &mut next_profiles,
+            incoming_global,
+            incoming_profiles,
+            legacy_linux,
+        );
+        self.schema_version = res.report.schema_version;
+        self.global = next_global;
+        self.profiles = next_profiles;
+        Ok(res.report)
+    }
+
     /// Returns a consistent `(GlobalPrefs, profiles)` snapshot, reloading from disk under
     /// `<path>.lock` for file-backed stores.
     pub fn snapshot(&self) -> Result<(GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
+        let (_, global, profiles) = self.snapshot_versioned()?;
+        Ok((global, profiles))
+    }
+
+    /// Returns `(schema_version, GlobalPrefs, profiles)` under `<path>.lock` for file-backed stores.
+    pub fn snapshot_versioned(&self) -> Result<(u32, GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
         if let Some(path) = &self.path {
-            return with_file_lock(path, false, || read_profile_file(path));
+            return with_file_lock(path, false, || read_profile_file_versioned(path));
         }
-        Ok((self.global.clone(), self.profiles.clone()))
+        Ok((self.schema_version, self.global.clone(), self.profiles.clone()))
     }
 
     pub fn all_profiles(&self) -> &BTreeMap<String, DeviceProfile> {
@@ -339,14 +436,16 @@ fn with_file_lock<T>(
     f()
 }
 
-fn read_profile_file(path: &Path) -> Result<(GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
+fn read_profile_file_versioned(
+    path: &Path,
+) -> Result<(u32, GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
     if !path.is_file() {
-        return Ok((GlobalPrefs::default(), BTreeMap::new()));
+        return Ok((PROFILE_SCHEMA_VERSION, GlobalPrefs::default(), BTreeMap::new()));
     }
     let text = fs::read_to_string(path).map_err(|e| format!("read profile store: {e}"))?;
     let parsed: ProfileFile =
         serde_json::from_str(&text).map_err(|e| format!("parse profile store: {e}"))?;
-    Ok((parsed.global, parsed.profiles))
+    Ok((parsed.schema_version, parsed.global, parsed.profiles))
 }
 
 fn persist_state_unlocked(
@@ -358,7 +457,7 @@ fn persist_state_unlocked(
         fs::create_dir_all(parent).map_err(|e| format!("mkdir profile dir: {e}"))?;
     }
     let payload = ProfileFile {
-        schema_version: 1,
+        schema_version: PROFILE_SCHEMA_VERSION,
         global: global.clone(),
         profiles: map.clone(),
     };

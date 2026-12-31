@@ -12,6 +12,7 @@ pub mod media_recording;
 pub mod media_streams;
 pub mod phase3_cast_ops;
 pub mod phase3_dispatch;
+pub mod session_ops;
 
 pub use media_input::amirror_session_set_clipboard_privacy;
 
@@ -345,7 +346,9 @@ fn mutation_dirty_bits(op: &str, val: &serde_json::Value) -> u64 {
         | "device_start_tracking"
         | "device_stop_tracking"
         | "device_select"
-        | "device_enable_wifi" => 0,
+        | "device_enable_wifi"
+        | "session_set_audio"
+        | "session_focus" => 0,
         "profile_set" => protocol::DIRTY_PREFS,
         "send_clipboard_text"
         | "clip_suppress_echo"
@@ -377,7 +380,7 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
 
     let prefs_snap = if (req_mask & protocol::DIRTY_PREFS) != 0 {
         let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
-        Some(hub.profiles.snapshot())
+        Some(hub.profiles.snapshot_versioned())
     } else {
         None
     };
@@ -420,20 +423,17 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
             amirror_scrcpy::opus_support_status(),
             amirror_scrcpy::AudioStatus::Supported
         );
+        let sess_slice = h.controller.sessions_slice(audio_codec, opus_supported);
         slices.insert(
             "sessions".to_string(),
-            serde_json::json!({
-                "session_id": h.session_id,
-                "audio_codec": audio_codec,
-                "opus_supported": opus_supported,
-                "defaults": defaults_json(),
-            }),
+            serde_json::to_value(sess_slice).map_err(|_| ERR_PANIC)?,
         );
     }
     if let Some(res) = prefs_snap {
         let prefs_val = match res {
-            Ok((global, profiles)) => serde_json::json!({
+            Ok((schema_version, global, profiles)) => serde_json::json!({
                 "ok": true,
+                "schema_version": schema_version,
                 "global": global,
                 "profiles": profiles,
             }),
@@ -806,6 +806,8 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
         }
         _ => {
             if let Some(res) = core_ops::dispatch_core_op(h, op, &raw) {
+                res
+            } else if let Some(res) = session_ops::dispatch_session_op(h, op, &raw) {
                 res
             } else if let Some(res) = clip_agent_ops::dispatch_clip_agent_op(h, op, &raw) {
                 res
@@ -1603,6 +1605,118 @@ mod tests {
 
             spina_kernel_close(h1);
             spina_kernel_close(h2);
+        }
+    }
+
+    #[test]
+    fn t3_prefs_v2_migration_session_orchestrator_and_audio_forwarding() {
+        let mut h: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut h, &mut buf), OK);
+            spina_buf_free(buf);
+            let sid = (*h).session_id;
+
+            let mig = serde_json::json!({
+                "op": "prefs_migrate_legacy",
+                "global": {
+                    "keep_running_in_tray": true,
+                    "notifications_enabled": true,
+                    "notification_replies_enabled": false,
+                    "trackpad_gestures_enabled": true,
+                    "notify_allowed_apps": { "R3CRT3001": ["org.example.chat"] },
+                    "app_favorites": { "R3CRT3001": ["org.example.cam"] },
+                    "saved_wifi_endpoints": [{ "alias": "Lab", "endpoint": "192.0.2.42:5555", "hardware_serial": "R3CRT3001" }]
+                },
+                "profiles": {
+                    "R3CRT3001": {
+                        "mirror_video_quality": "High quality",
+                        "mirror_video_codec": "hevc",
+                        "mirror_audio_source": "playbackDup",
+                        "mirror_fps": 120,
+                        "mirror_clipboard_sync_mode": "textAndImages"
+                    },
+                    "192.0.2.42:5555": { "mirror_fps": 30 }
+                }
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, mig.as_ptr(), mig.len(), &mut buf), OK);
+            let mr: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(mr["ok"], true);
+            assert_eq!(mr["schema_version"], 2);
+            assert_eq!(mr["migrated_profiles"], 1);
+            assert_eq!(mr["rejected_profiles"], 1);
+
+            let build_cmd = serde_json::json!({
+                "op": "session_build_config",
+                "adb_path": "/usr/bin/adb",
+                "serial": "R3CRT3001",
+                "hardware_serial": "R3CRT3001",
+                "server_jar_path": "/tmp/scrcpy-server.jar",
+                "clipboard_agent_available": false
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, build_cmd.as_ptr(), build_cmd.len(), &mut buf), OK);
+            let bc: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(bc["ok"], true);
+            assert_eq!(bc["video_codec"], "h265");
+            assert_eq!(bc["audio_source_preset"], "playbackDup");
+            assert_eq!(bc["audio_source"], "playback");
+            assert_eq!(bc["audio_dup"], true);
+            assert_eq!(bc["max_size"], 2560);
+            assert_eq!(bc["video_bit_rate"], 16_000_000);
+            assert_eq!(bc["clipboard_autosync"], false);
+
+            let reg_cmd = serde_json::json!({
+                "op": "session_focus",
+                "action": "register",
+                "session_id": sid,
+                "serial": "R3CRT3001",
+                "hardware_serial": "R3CRT3001",
+                "kind": "mirror",
+                "audio_source": "playbackDup",
+                "video_codec": "hevc"
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, reg_cmd.as_ptr(), reg_cmd.len(), &mut buf), OK);
+            let rr: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(rr["focused_session_id"], sid);
+            assert_eq!(rr["active_serial"], "R3CRT3001");
+
+            // session_set_audio forwards directly into SpscAudioRing ramp.
+            let src = vec![0.5_f32; 2048];
+            assert_eq!((*h).audio_ring.write_interleaved(&src), 2048);
+            let audio_cmd = serde_json::json!({
+                "op": "session_set_audio",
+                "session_id": sid,
+                "gain": 0.5,
+                "muted": true
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, audio_cmd.as_ptr(), audio_cmd.len(), &mut buf), OK);
+            let ar: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(ar["ok"], true);
+            assert_eq!(ar["gain"], 0.5);
+            assert_eq!(ar["muted"], true);
+            let mut pcm = vec![0.0_f32; 260 * 2];
+            assert_eq!(amirror_audio_read(sid, pcm.as_mut_ptr(), 260), 260);
+            assert_eq!(pcm[259 * 2], 0.0);
+
+            let slice_cmd = serde_json::json!({
+                "op": "snapshot_slice",
+                "mask": protocol::DIRTY_SESSIONS | protocol::DIRTY_PREFS,
+                "clear": true
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, slice_cmd.as_ptr(), slice_cmd.len(), &mut buf), OK);
+            let sl: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(sl["slices"]["prefs"]["schema_version"], 2);
+            assert_eq!(sl["slices"]["prefs"]["global"]["notifications_enabled"], true);
+            assert_eq!(sl["slices"]["sessions"]["focused_session_id"], sid);
+            assert_eq!(sl["slices"]["sessions"]["sessions"][0]["muted"], true);
+            assert_eq!(sl["slices"]["sessions"]["sessions"][0]["gain_milli"], 500);
+
+            spina_kernel_close(h);
         }
     }
 }

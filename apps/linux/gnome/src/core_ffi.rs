@@ -117,6 +117,9 @@ extern "C" {
     fn amirror_media_abi_version() -> u32;
     #[allow(dead_code)]
     fn amirror_audio_read(session_id: u64, out_interleaved: *mut f32, frames: u32) -> u32;
+    #[allow(dead_code)]
+    fn amirror_audio_set_gain(session_id: u64, gain: f32) -> i32;
+    fn amirror_audio_set_muted(session_id: u64, muted: u8) -> i32;
     fn amirror_set_video_callback(
         session_id: u64,
         cb: AmirrorVideoCallback,
@@ -373,7 +376,7 @@ impl CoreKernel {
     pub fn snapshot_devices_slice(&self, clear: bool) -> Result<crate::protocol::DevicesSlice, String> {
         let cmd = serde_json::json!({
             "op": crate::protocol::ops::SNAPSHOT_SLICE,
-            "mask": crate::protocol::DIRTY_DEVICES,
+            "mask": crate::protocol::DIRTY_DEVICES | crate::protocol::DIRTY_SESSIONS | crate::protocol::DIRTY_PREFS,
             "clear": clear,
         });
         let resp = self.dispatch(&cmd)?;
@@ -393,12 +396,58 @@ impl CoreKernel {
             "adb_path": adb_path.to_string_lossy(),
             "port": 5037,
             "timeout_ms": timeout_ms,
-            "enrich_serial": false,
+            "enrich_serial": true,
             "enrich_battery": false,
         });
         let resp = self.dispatch(&cmd)?;
         crate::protocol::DevicesSlice::from_json(&resp)
             .ok_or_else(|| "invalid device_refresh response".to_string())
+    }
+
+    #[allow(dead_code)]
+    pub fn set_audio_gain(&self, gain: f32) -> Result<(), String> {
+        let rc = unsafe { amirror_audio_set_gain(self.session_id, gain) };
+        if rc == 0 { Ok(()) } else { Err(format!("amirror_audio_set_gain failed (rc={rc})")) }
+    }
+
+    pub fn set_audio_muted(&self, muted: bool) -> Result<(), String> {
+        let rc = unsafe { amirror_audio_set_muted(self.session_id, u8::from(muted)) };
+        if rc == 0 { Ok(()) } else { Err(format!("amirror_audio_set_muted failed (rc={rc})")) }
+    }
+
+    pub fn session_build_config(&self, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut cmd = req.clone();
+        if let Some(obj) = cmd.as_object_mut() {
+            obj.insert("op".to_string(), serde_json::json!(crate::protocol::ops::SESSION_BUILD_CONFIG));
+        }
+        let resp = self.dispatch_ok(&cmd, "session_build_config failed")?;
+        resp.get("config").cloned().ok_or_else(|| "missing config in session_build_config".to_string())
+    }
+
+    pub fn session_set_audio(&self, gain: Option<f32>, muted: Option<bool>) -> Result<(), String> {
+        let mut cmd = serde_json::json!({
+            "op": crate::protocol::ops::SESSION_SET_AUDIO,
+            "session_id": self.session_id,
+        });
+        if let Some(g) = gain { cmd["gain"] = serde_json::json!(g); }
+        if let Some(m) = muted {
+            cmd["muted"] = serde_json::json!(m);
+            let _ = self.set_audio_muted(m);
+        }
+        let _ = self.dispatch(&cmd)?;
+        Ok(())
+    }
+
+    pub fn session_focus(&self, action: &str, serial: Option<&str>, hw_serial: Option<&str>, status: Option<&str>) {
+        let mut cmd = serde_json::json!({
+            "op": crate::protocol::ops::SESSION_FOCUS,
+            "action": action,
+            "session_id": self.session_id,
+        });
+        if let Some(s) = serial { cmd["serial"] = serde_json::json!(s); }
+        if let Some(h) = hw_serial { cmd["hardware_serial"] = serde_json::json!(h); }
+        if let Some(st) = status { cmd["status"] = serde_json::json!(st); }
+        let _ = self.dispatch(&cmd);
     }
 
     pub fn device_start_tracking(&self, adb_path: &Path, port: u16, battery_poll_secs: u64) -> Result<(), String> {
@@ -433,6 +482,15 @@ impl CoreKernel {
         dispatch_on_handle(self.handle, cmd)
     }
 
+    fn dispatch_ok(&self, cmd: &serde_json::Value, fallback: &str) -> Result<serde_json::Value, String> {
+        let resp = self.dispatch(cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(resp)
+        } else {
+            Err(resp.get("error").and_then(|v| v.as_str()).unwrap_or(fallback).to_string())
+        }
+    }
+
     #[allow(dead_code)]
     pub fn snapshot(&self) -> Result<serde_json::Value, String> {
         let mut buf = SpinaBuf::empty();
@@ -465,128 +523,40 @@ impl CoreKernel {
 
     #[cfg(test)]
     pub fn adb_parse_devices(&self, stdout: &str) -> Result<Vec<DeviceRow>, String> {
-        let cmd = serde_json::json!({
-            "op": "adb_parse_devices",
-            "stdout": stdout,
-        });
-        let resp = self.dispatch(&cmd)?;
-        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("adb_parse_devices failed")
-                .to_string());
-        }
-        let rows = resp
-            .get("devices")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| "missing devices array".to_string())?
-            .iter()
-            .filter_map(crate::protocol::DeviceSnapshotRow::from_json)
-            .map(|r| DeviceRow::from_protocol(&r))
-            .collect();
-        Ok(rows)
+        let resp = self.dispatch_ok(&serde_json::json!({ "op": "adb_parse_devices", "stdout": stdout }), "adb_parse_devices failed")?;
+        let rows = resp.get("devices").and_then(|v| v.as_array()).ok_or_else(|| "missing devices array".to_string())?;
+        Ok(rows.iter().filter_map(crate::protocol::DeviceSnapshotRow::from_json).map(|r| DeviceRow::from_protocol(&r)).collect())
     }
 
     #[cfg(test)]
-    pub fn adb_devices_list_with_path(
-        &self,
-        adb_path: &Path,
-        timeout_ms: u64,
-        enrich_battery: bool,
-        enrich_serial: bool,
-    ) -> Result<Vec<DeviceRow>, String> {
-        let cmd = serde_json::json!({
-            "op": "adb_devices_list",
-            "adb_path": adb_path.to_string_lossy(),
-            "port": 5037,
-            "timeout_ms": timeout_ms,
-            "enrich_battery": enrich_battery,
-            "enrich_serial": enrich_serial,
-        });
-        let resp = self.dispatch(&cmd)?;
+    pub fn adb_devices_list_with_path(&self, adb_path: &Path, timeout_ms: u64, enrich_battery: bool, enrich_serial: bool) -> Result<Vec<DeviceRow>, String> {
+        let resp = self.dispatch(&serde_json::json!({
+            "op": "adb_devices_list", "adb_path": adb_path.to_string_lossy(), "port": 5037,
+            "timeout_ms": timeout_ms, "enrich_battery": enrich_battery, "enrich_serial": enrich_serial,
+        }))?;
         if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            let stderr = resp
-                .get("stderr")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let stderr = resp.get("stderr").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
             let code = resp.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(-1);
-            return Err(stderr
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("adb devices exited with status {code}")));
+            return Err(stderr.map(ToString::to_string).unwrap_or_else(|| format!("adb devices exited with status {code}")));
         }
-        let rows = resp
-            .get("devices")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| "missing devices array".to_string())?
-            .iter()
-            .filter_map(crate::protocol::DeviceSnapshotRow::from_json)
-            .map(|r| DeviceRow::from_protocol(&r))
-            .collect();
-        Ok(rows)
+        let rows = resp.get("devices").and_then(|v| v.as_array()).ok_or_else(|| "missing devices array".to_string())?;
+        Ok(rows.iter().filter_map(crate::protocol::DeviceSnapshotRow::from_json).map(|r| DeviceRow::from_protocol(&r)).collect())
     }
 
     #[cfg(test)]
     pub fn adb_parse_battery(&self, stdout: &str) -> Result<Option<BatteryInfo>, String> {
-        let cmd = serde_json::json!({
-            "op": "adb_parse_battery",
-            "stdout": stdout,
-        });
-        let resp = self.dispatch(&cmd)?;
-        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("adb_parse_battery failed")
-                .to_string());
-        }
+        let resp = self.dispatch_ok(&serde_json::json!({ "op": "adb_parse_battery", "stdout": stdout }), "adb_parse_battery failed")?;
         Ok(battery_info_from_core_json(&resp))
     }
 
-    pub fn adb_validate_wifi_endpoint(
-        &self,
-        input: &str,
-        default_port: Option<u16>,
-    ) -> Result<String, String> {
-        let cmd = serde_json::json!({
-            "op": "adb_validate_wifi_endpoint",
-            "input": input,
-            "default_port": default_port.unwrap_or(0),
-        });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            resp.get("endpoint")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .ok_or_else(|| "missing endpoint".to_string())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Invalid Wi-Fi ADB endpoint.")
-                .to_string())
-        }
+    pub fn adb_validate_wifi_endpoint(&self, input: &str, default_port: Option<u16>) -> Result<String, String> {
+        let resp = self.dispatch_ok(&serde_json::json!({ "op": "adb_validate_wifi_endpoint", "input": input, "default_port": default_port.unwrap_or(0) }), "Invalid Wi-Fi ADB endpoint.")?;
+        resp.get("endpoint").and_then(|v| v.as_str()).map(ToString::to_string).ok_or_else(|| "missing endpoint".to_string())
     }
 
     pub fn adb_validate_pairing_code(&self, input: &str) -> Result<String, String> {
-        let cmd = serde_json::json!({
-            "op": "adb_validate_pairing_code",
-            "input": input,
-        });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            resp.get("code")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .ok_or_else(|| "missing pairing code".to_string())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Invalid pairing code.")
-                .to_string())
-        }
+        let resp = self.dispatch_ok(&serde_json::json!({ "op": "adb_validate_pairing_code", "input": input }), "Invalid pairing code.")?;
+        resp.get("code").and_then(|v| v.as_str()).map(ToString::to_string).ok_or_else(|| "missing pairing code".to_string())
     }
 
     pub fn adb_wifi_connect(
@@ -675,71 +645,31 @@ impl CoreKernel {
     }
 
     pub fn prefs_get(&self) -> Result<serde_json::Value, String> {
-        let cmd = serde_json::json!({ "op": "prefs_get" });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(resp)
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("prefs_get failed")
-                .to_string())
-        }
+        self.dispatch_ok(&serde_json::json!({ "op": "prefs_get" }), "prefs_get failed")
     }
 
-    pub fn prefs_set(
-        &self,
-        global: Option<&serde_json::Value>,
-        device: Option<(&str, &serde_json::Value)>,
-    ) -> Result<serde_json::Value, String> {
+    pub fn prefs_set(&self, global: Option<&serde_json::Value>, device: Option<(&str, &serde_json::Value)>) -> Result<serde_json::Value, String> {
         let mut cmd = serde_json::json!({ "op": "prefs_set" });
         if let Some(map) = cmd.as_object_mut() {
-            if let Some(g) = global {
-                map.insert("global".to_string(), g.clone());
-            }
+            if let Some(g) = global { map.insert("global".to_string(), g.clone()); }
             if let Some((serial, profile)) = device {
                 map.insert("serial".to_string(), serde_json::json!(serial));
                 map.insert("profile".to_string(), profile.clone());
             }
         }
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(resp)
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("prefs_set failed")
-                .to_string())
-        }
+        self.dispatch_ok(&cmd, "prefs_set failed")
     }
 
     pub fn prefs_update_last_wifi_endpoint(&self, endpoint: &str) -> Result<(), String> {
-        let current = self.prefs_get()?;
-        let mut global = current
-            .get("global")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-        global.insert(
-            "last_wifi_adb_endpoint".to_string(),
-            serde_json::json!(endpoint),
-        );
-        self.prefs_set(Some(&serde_json::Value::Object(global)), None)?;
-        Ok(())
+        let mut global = self.prefs_get()?.get("global").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        global.insert("last_wifi_adb_endpoint".to_string(), serde_json::json!(endpoint));
+        self.prefs_set(Some(&serde_json::Value::Object(global)), None).map(|_| ())
     }
 
-    pub fn prefs_upsert_device_profile(
-        &self,
-        serial: &str,
-        merge: impl FnOnce(Option<&serde_json::Value>) -> serde_json::Value,
-    ) -> Result<(), String> {
+    pub fn prefs_upsert_device_profile(&self, serial: &str, merge: impl FnOnce(Option<&serde_json::Value>) -> serde_json::Value) -> Result<(), String> {
         let current = self.prefs_get()?;
-        let existing = current.get("profiles").and_then(|p| p.get(serial));
-        let merged = merge(existing);
-        self.prefs_set(None, Some((serial, &merged)))?;
-        Ok(())
+        let merged = merge(current.get("profiles").and_then(|p| p.get(serial)));
+        self.prefs_set(None, Some((serial, &merged))).map(|_| ())
     }
 
     pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
@@ -749,156 +679,39 @@ impl CoreKernel {
             .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
             .ok_or_else(|| "Invalid local file name".to_string())?;
         let remote = format!("/sdcard/Download/{file_name}");
-        let local = local_path.to_string_lossy();
-        self.adb_exec(&["-s", serial, "push", &local, &remote], 60_000)?;
+        self.adb_exec(&["-s", serial, "push", &local_path.to_string_lossy(), &remote], 60_000)?;
         Ok(remote)
     }
 
-    pub fn send_clipboard_text_standalone(
-        &self,
-        serial: &str,
-        server_jar_path: &Path,
-        text: &str,
-        paste: bool,
-    ) -> Result<(), String> {
+    pub fn send_clipboard_text_standalone(&self, serial: &str, server_jar_path: &Path, text: &str, paste: bool) -> Result<(), String> {
         let adb_path = crate::clipboard_image::locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         let cmd = serde_json::json!({
-            "op": "send_clipboard_text",
-            "adb_path": adb_path.to_string_lossy(),
-            "port": 5037,
-            "serial": serial,
-            "server_jar_path": server_jar_path.to_string_lossy(),
-            "text": text,
-            "paste": paste,
+            "op": "send_clipboard_text", "adb_path": adb_path.to_string_lossy(), "port": 5037,
+            "serial": serial, "server_jar_path": server_jar_path.to_string_lossy(), "text": text, "paste": paste,
         });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Send Text failed")
-                .to_string())
-        }
+        self.dispatch_ok(&cmd, "Send Text failed").map(|_| ())
     }
 
-    #[allow(dead_code)]
-    pub fn profile_get(&self, hardware_serial: &str) -> Result<serde_json::Value, String> {
-        let cmd = serde_json::json!({
-            "op": "profile_get",
-            "serial": hardware_serial,
-        });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            resp.get("profile")
-                .cloned()
-                .ok_or_else(|| "missing profile object".to_string())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("profile_get failed")
-                .to_string())
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn profile_set(
-        &self,
-        hardware_serial: &str,
-        profile: &serde_json::Value,
-    ) -> Result<(), String> {
-        let cmd = serde_json::json!({
-            "op": "profile_set",
-            "serial": hardware_serial,
-            "profile": profile,
-        });
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("profile_set failed")
-                .to_string())
-        }
-    }
-
-    pub fn check_clipboard_privacy(
-        &self,
-        sync_mode: &str,
-        types: &[&str],
-        screen_locked: bool,
-        sensitive: bool,
-    ) -> Result<bool, String> {
+    pub fn check_clipboard_privacy(&self, sync_mode: &str, types: &[&str], screen_locked: bool, sensitive: bool) -> Result<bool, String> {
         self.check_clipboard_privacy_with_kind(sync_mode, types, screen_locked, sensitive, false)
     }
 
-    pub fn check_clipboard_privacy_with_kind(
-        &self,
-        sync_mode: &str,
-        types: &[&str],
-        screen_locked: bool,
-        sensitive: bool,
-        is_image: bool,
-    ) -> Result<bool, String> {
-        let cmd = serde_json::json!({
-            "op": "clip_privacy_check",
-            "mode": sync_mode,
-            "types": types,
-            "is_screen_locked": screen_locked,
-            "is_sensitive": sensitive,
-            "is_image": is_image,
-        });
-        let resp = self.dispatch(&cmd)?;
-        Ok(resp
-            .get("allowed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+    pub fn check_clipboard_privacy_with_kind(&self, sync_mode: &str, types: &[&str], screen_locked: bool, sensitive: bool, is_image: bool) -> Result<bool, String> {
+        let resp = self.dispatch(&serde_json::json!({
+            "op": "clip_privacy_check", "mode": sync_mode, "types": types,
+            "is_screen_locked": screen_locked, "is_sensitive": sensitive, "is_image": is_image,
+        }))?;
+        Ok(resp.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false))
     }
 
     pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
-        let cmd = crate::clipboard_image::build_clip_image_validate_request(png_b64);
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Invalid PNG clipboard payload.")
-                .to_string())
-        }
+        self.dispatch_ok(&crate::clipboard_image::build_clip_image_validate_request(png_b64), "Invalid PNG clipboard payload.").map(|_| ())
     }
 
-    pub fn push_clipboard_image(
-        &self,
-        adb_path: &Path,
-        serial: &str,
-        hw_serial: Option<&str>,
-        apk_sha256: &str,
-        png_b64: &str,
-    ) -> Result<(), String> {
-        let cmd = crate::clipboard_image::build_clip_push_image_request(
-            adb_path,
-            serial,
-            hw_serial,
-            apk_sha256,
-            png_b64,
-        )?;
-        let resp = self.dispatch(&cmd)?;
-        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(())
-        } else {
-            Err(resp
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("UploadProvider error")
-                .to_string())
-        }
+    pub fn push_clipboard_image(&self, adb_path: &Path, serial: &str, hw_serial: Option<&str>, apk_sha256: &str, png_b64: &str) -> Result<(), String> {
+        let cmd = crate::clipboard_image::build_clip_push_image_request(adb_path, serial, hw_serial, apk_sha256, png_b64)?;
+        self.dispatch_ok(&cmd, "UploadProvider error").map(|_| ())
     }
 
     pub fn set_video_callback(

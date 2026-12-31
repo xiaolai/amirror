@@ -82,11 +82,4 @@ public sealed class AppSettingsModel
     public bool NotificationRepliesEnabled { get; set; }
     public string NotificationAllowedApps { get; set; } = string.Empty;
     public bool KeepRunningInTray { get; set; } = SpinaDefaults.AppKeepRunningInTray;
-
-    public (int MaxSize, int BitRate) QualityPreset() => VideoQuality switch
-    {
-        "LowLatency" => (1280, 4_000_000),
-        "HighDetail" => (2560, 16_000_000),
-        _ => (1920, 8_000_000),
-    };
 }

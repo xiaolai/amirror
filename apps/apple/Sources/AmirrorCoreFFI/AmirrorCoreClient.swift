@@ -220,35 +220,57 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         }
     }
 
-    public struct CoreSavedWifiEndpoint: Equatable, Sendable, Codable {
-        public var alias: String
-        public var endpoint: String
-
-        public init(alias: String, endpoint: String) {
-            self.alias = alias
-            self.endpoint = endpoint
-        }
-    }
-
     public struct CoreGlobalPrefs: Equatable, Sendable, Codable {
         public var keepRunningInTray: Bool?
         public var lastWifiAdbEndpoint: String?
-        public var savedWifiEndpoints: [CoreSavedWifiEndpoint]
+        public var savedWifiEndpoints: [AmirrorSavedWifiEndpoint]
+        public var notifyAllowedApps: [String: [String]]
+        public var appFavorites: [String: [String]]
+        public var notificationsEnabled: Bool?
+        public var notificationRepliesEnabled: Bool?
+        public var trackpadGesturesEnabled: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case keepRunningInTray = "keep_running_in_tray"
             case lastWifiAdbEndpoint = "last_wifi_adb_endpoint"
             case savedWifiEndpoints = "saved_wifi_endpoints"
+            case notifyAllowedApps = "notify_allowed_apps"
+            case appFavorites = "app_favorites"
+            case notificationsEnabled = "notifications_enabled"
+            case notificationRepliesEnabled = "notification_replies_enabled"
+            case trackpadGesturesEnabled = "trackpad_gestures_enabled"
         }
 
         public init(
             keepRunningInTray: Bool? = nil,
             lastWifiAdbEndpoint: String? = nil,
-            savedWifiEndpoints: [CoreSavedWifiEndpoint] = []
+            savedWifiEndpoints: [AmirrorSavedWifiEndpoint] = [],
+            notifyAllowedApps: [String: [String]] = [:],
+            appFavorites: [String: [String]] = [:],
+            notificationsEnabled: Bool? = nil,
+            notificationRepliesEnabled: Bool? = nil,
+            trackpadGesturesEnabled: Bool? = nil
         ) {
             self.keepRunningInTray = keepRunningInTray
             self.lastWifiAdbEndpoint = lastWifiAdbEndpoint
             self.savedWifiEndpoints = savedWifiEndpoints
+            self.notifyAllowedApps = notifyAllowedApps
+            self.appFavorites = appFavorites
+            self.notificationsEnabled = notificationsEnabled
+            self.notificationRepliesEnabled = notificationRepliesEnabled
+            self.trackpadGesturesEnabled = trackpadGesturesEnabled
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            keepRunningInTray = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInTray)
+            lastWifiAdbEndpoint = try c.decodeIfPresent(String.self, forKey: .lastWifiAdbEndpoint)
+            savedWifiEndpoints = try c.decodeIfPresent([AmirrorSavedWifiEndpoint].self, forKey: .savedWifiEndpoints) ?? []
+            notifyAllowedApps = try c.decodeIfPresent([String: [String]].self, forKey: .notifyAllowedApps) ?? [:]
+            appFavorites = try c.decodeIfPresent([String: [String]].self, forKey: .appFavorites) ?? [:]
+            notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled)
+            notificationRepliesEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationRepliesEnabled)
+            trackpadGesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .trackpadGesturesEnabled)
         }
     }
 
@@ -328,8 +350,46 @@ public final class AmirrorCoreClient: @unchecked Sendable {
 
     public struct CorePrefsSnapshot: Equatable, Sendable, Decodable {
         public let ok: Bool
+        public let schemaVersion: Int?
         public let global: CoreGlobalPrefs
         public let profiles: [String: CoreDeviceProfile]
+        private enum CodingKeys: String, CodingKey {
+            case ok, global, profiles
+            case schemaVersion = "schema_version"
+        }
+    }
+
+    public struct CorePrefsMigrationResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let schemaVersion: Int?
+        public let global: CoreGlobalPrefs?
+        public let globalMerged: Bool?
+        public let migratedProfiles: Int?
+        public let skippedProfiles: Int?
+        public let rejectedProfiles: Int?
+        public let error: String?
+        private enum CodingKeys: String, CodingKey {
+            case ok, global, error
+            case schemaVersion = "schema_version"
+            case globalMerged = "global_merged"
+            case migratedProfiles = "migrated_profiles"
+            case skippedProfiles = "skipped_profiles"
+            case rejectedProfiles = "rejected_profiles"
+        }
+    }
+
+    public struct SessionFocusResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let focusedSessionId: UInt64?
+        public let activeSerial: String?
+        public let sessionIds: [UInt64]
+        public let sessions: [AmirrorSessionSnapshotRow]
+        private enum CodingKeys: String, CodingKey {
+            case ok, sessions
+            case focusedSessionId = "focused_session_id"
+            case activeSerial = "active_serial"
+            case sessionIds = "session_ids"
+        }
     }
 
     public struct CorePrefsSetResult: Equatable, Sendable, Decodable {
@@ -609,6 +669,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private typealias CloseFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
     private typealias FreeBufFn = @convention(c) (SpinaBuf) -> Void
     private typealias AudioReadFn = @convention(c) (UInt64, UnsafeMutablePointer<Float>?, UInt32) -> UInt32
+    private typealias AudioSetGainFn = @convention(c) (UInt64, Float) -> Int32
+    private typealias AudioSetMutedFn = @convention(c) (UInt64, UInt8) -> Int32
     private typealias SetVideoCbFn = @convention(c) (UInt64, amirror_video_callback_t?, UnsafeMutableRawPointer?) -> Int32
     private typealias SetStatusCbFn = @convention(c) (UInt64, amirror_status_callback_t?, UnsafeMutableRawPointer?) -> Int32
     private typealias SetEffectWakeupFn = @convention(c) (UInt64, amirror_effect_wakeup_t?, UnsafeMutableRawPointer?) -> Int32
@@ -636,6 +698,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private let fnClose: CloseFn
     private let fnFreeBuf: FreeBufFn
     private let fnAudioRead: AudioReadFn
+    private let fnAudioSetGain: AudioSetGainFn
+    private let fnAudioSetMuted: AudioSetMutedFn
     private let fnSetVideoCb: SetVideoCbFn
     private let fnSetStatusCb: SetStatusCbFn
     private let fnSetEffectWakeup: SetEffectWakeupFn
@@ -730,6 +794,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnClose = try sym("spina_kernel_close", as: CloseFn.self)
         self.fnFreeBuf = try sym("spina_buf_free", as: FreeBufFn.self)
         self.fnAudioRead = try sym("amirror_audio_read", as: AudioReadFn.self)
+        self.fnAudioSetGain = try sym("amirror_audio_set_gain", as: AudioSetGainFn.self)
+        self.fnAudioSetMuted = try sym("amirror_audio_set_muted", as: AudioSetMutedFn.self)
         self.fnSetVideoCb = try sym("amirror_set_video_callback", as: SetVideoCbFn.self)
         self.fnSetStatusCb = try sym("amirror_set_status_callback", as: SetStatusCbFn.self)
         self.fnSetEffectWakeup = try sym("amirror_set_effect_wakeup", as: SetEffectWakeupFn.self)
@@ -836,18 +902,13 @@ public final class AmirrorCoreClient: @unchecked Sendable {
                 case dirtyMask = "dirty_mask"
             }
         }
-        let data = try dispatchJSON([
+        let decoded = try decode(Response.self, from: [
             "op": AmirrorDispatchOp.snapshotSlice,
             "mask": AmirrorDirtyMask.devices.rawValue,
             "clear": clear,
         ])
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
         guard decoded.ok else { throw AmirrorCoreError.invalidResponse }
-        return SnapshotDevicesSliceResult(
-            stateRev: decoded.stateRev,
-            dirtyMask: decoded.dirtyMask,
-            devices: decoded.slices.devices
-        )
+        return SnapshotDevicesSliceResult(stateRev: decoded.stateRev, dirtyMask: decoded.dirtyMask, devices: decoded.slices.devices)
     }
 
     public func deviceRefresh(
@@ -896,49 +957,22 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         _ = try dispatchJSON(payload)
     }
 
-    public func deviceEnableWifi(
-        adbPath: String,
-        usbSerial: String,
-        port: UInt16 = 5037,
-        tcpPort: UInt16 = 5_555,
-        retryDelaysMs: [UInt64]? = nil
-    ) throws -> DeviceEnableWifiResult {
-        var payload: [String: Any] = [
-            "op": AmirrorDispatchOp.deviceEnableWifi,
-            "adb_path": adbPath,
-            "port": Int(port),
-            "usb_serial": usbSerial,
-            "tcp_port": Int(tcpPort),
-        ]
-        if let retryDelaysMs {
-            payload["retry_delays_ms"] = retryDelaysMs
-        }
-        let data = try dispatchJSON(payload)
-        return try JSONDecoder().decode(DeviceEnableWifiResult.self, from: data)
+    private func decode<T: Decodable>(_ type: T.Type, from payload: [String: Any]) throws -> T {
+        try JSONDecoder().decode(type, from: dispatchJSON(payload))
     }
 
-    public func evaluateLaunchRoute(
-        initialView: String? = nil,
-        isReopen: Bool = false,
-        suppressAutoMirror: Bool? = nil,
-        devices: [AmirrorDeviceSnapshotRow]? = nil
-    ) throws -> LaunchRouteEvalResult {
-        var payload: [String: Any] = [
-            "op": AmirrorDispatchOp.launchRouteEval,
-            "is_reopen": isReopen,
-        ]
-        if let initialView {
-            payload["initial_view"] = initialView
-        }
-        if let suppressAutoMirror {
-            payload["suppress_auto_mirror"] = suppressAutoMirror
-        }
-        if let devices {
-            let enc = try JSONEncoder().encode(devices)
-            payload["devices"] = try JSONSerialization.jsonObject(with: enc)
-        }
-        let data = try dispatchJSON(payload)
-        return try JSONDecoder().decode(LaunchRouteEvalResult.self, from: data)
+    public func deviceEnableWifi(adbPath: String, usbSerial: String, port: UInt16 = 5037, tcpPort: UInt16 = 5_555, retryDelaysMs: [UInt64]? = nil) throws -> DeviceEnableWifiResult {
+        var payload: [String: Any] = ["op": AmirrorDispatchOp.deviceEnableWifi, "adb_path": adbPath, "port": Int(port), "usb_serial": usbSerial, "tcp_port": Int(tcpPort)]
+        if let retryDelaysMs { payload["retry_delays_ms"] = retryDelaysMs }
+        return try decode(DeviceEnableWifiResult.self, from: payload)
+    }
+
+    public func evaluateLaunchRoute(initialView: String? = nil, isReopen: Bool = false, suppressAutoMirror: Bool? = nil, devices: [AmirrorDeviceSnapshotRow]? = nil) throws -> LaunchRouteEvalResult {
+        var payload: [String: Any] = ["op": AmirrorDispatchOp.launchRouteEval, "is_reopen": isReopen]
+        if let initialView { payload["initial_view"] = initialView }
+        if let suppressAutoMirror { payload["suppress_auto_mirror"] = suppressAutoMirror }
+        if let devices { payload["devices"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(devices)) }
+        return try decode(LaunchRouteEvalResult.self, from: payload)
     }
 
     public func allocMirrorSession() -> UInt64 {
@@ -985,6 +1019,94 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         let sid = overrideId ?? sessionId
         guard sid != 0 else { return 0 }
         return fnAudioRead(sid, outPtr, frameCount)
+    }
+
+    @discardableResult
+    public func setAudioGain(sessionId overrideId: UInt64? = nil, gain: Float) -> Int32 {
+        let sid = overrideId ?? sessionId
+        guard sid != 0, gain.isFinite else { return -3 }
+        return fnAudioSetGain(sid, gain)
+    }
+
+    @discardableResult
+    public func setAudioMuted(sessionId overrideId: UInt64? = nil, muted: Bool) -> Int32 {
+        let sid = overrideId ?? sessionId
+        guard sid != 0 else { return -3 }
+        return fnAudioSetMuted(sid, muted ? 1 : 0)
+    }
+
+    public func migrateLegacyPrefs(
+        global: CoreGlobalPrefs? = nil,
+        profiles: [String: CoreDeviceProfile] = [:]
+    ) throws -> CorePrefsMigrationResult {
+        var payload: [String: Any] = ["op": AmirrorDispatchOp.prefsMigrateLegacy]
+        let encoder = JSONEncoder()
+        if let global {
+            payload["global"] = try JSONSerialization.jsonObject(with: encoder.encode(global))
+        }
+        if !profiles.isEmpty {
+            payload["profiles"] = try JSONSerialization.jsonObject(with: encoder.encode(profiles))
+        }
+        let respData = try dispatchJSON(payload)
+        return try JSONDecoder().decode(CorePrefsMigrationResult.self, from: respData)
+    }
+
+    public func buildSessionConfig(payload: [String: Any]) throws -> (configData: Data, clipboardAutosync: Bool) {
+        var req = payload
+        req["op"] = AmirrorDispatchOp.sessionBuildConfig
+        let respData = try dispatchJSON(req)
+        guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              obj["ok"] as? Bool == true,
+              let cfg = obj["config"] as? [String: Any] else {
+            throw AmirrorCoreError.invalidResponse
+        }
+        let cfgData = try JSONSerialization.data(withJSONObject: cfg)
+        let autosync = obj["clipboard_autosync"] as? Bool ?? false
+        return (cfgData, autosync)
+    }
+
+    @discardableResult
+    public func sessionSetAudio(sessionId overrideId: UInt64? = nil, gain: Float? = nil, muted: Bool? = nil) throws -> (gain: Float, muted: Bool) {
+        let sid = overrideId ?? sessionId
+        var req: [String: Any] = ["op": AmirrorDispatchOp.sessionSetAudio, "session_id": sid]
+        if let gain { req["gain"] = gain }
+        if let muted { req["muted"] = muted }
+        let respData = try dispatchJSON(req)
+        guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              obj["ok"] as? Bool == true else {
+            throw AmirrorCoreError.invalidResponse
+        }
+        let outGain = (obj["gain"] as? NSNumber)?.floatValue ?? 1.0
+        let outMuted = obj["muted"] as? Bool ?? false
+        return (outGain, outMuted)
+    }
+
+    @discardableResult
+    public func sessionFocus(
+        action: String,
+        sessionId: UInt64,
+        serial: String? = nil,
+        hardwareSerial: String? = nil,
+        kind: String? = nil,
+        displayId: Int? = nil,
+        keyWindowSessionId: UInt64? = nil,
+        status: String? = nil,
+        recordingActive: Bool? = nil
+    ) throws -> SessionFocusResult {
+        var req: [String: Any] = [
+            "op": AmirrorDispatchOp.sessionFocus,
+            "action": action,
+            "session_id": sessionId,
+        ]
+        if let serial { req["serial"] = serial }
+        if let hardwareSerial { req["hardware_serial"] = hardwareSerial }
+        if let kind { req["kind"] = kind }
+        if let displayId { req["display_id"] = max(0, displayId) }
+        if let keyWindowSessionId { req["key_window_session_id"] = keyWindowSessionId }
+        if let status { req["status"] = status }
+        if let recordingActive { req["recording_active"] = recordingActive }
+        let respData = try dispatchJSON(req)
+        return try JSONDecoder().decode(SessionFocusResult.self, from: respData)
     }
 
     public func setVideoCallback(sessionId overrideId: UInt64? = nil, _ cb: amirror_video_callback_t?, userData: UnsafeMutableRawPointer?) -> Int32 {
@@ -1132,309 +1254,109 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return AmirrorDeviceBatteryInfo(level: level, charging: decoded.charging, status: decoded.status, wirelessPowered: decoded.wirelessPowered)
     }
 
-    public func validateWifiAdbEndpoint(
-        _ input: String,
-        defaultPort: UInt16 = 5555,
-        rejectLoopback: Bool = true
-    ) throws -> Result<String, CoreOpError> {
-        struct Response: Decodable {
-            let ok: Bool
-            let endpoint: String?
-            let error: String?
-        }
-        let respData = try dispatchJSON([
-            "op": "adb_validate_wifi_endpoint",
-            "input": input,
-            "default_port": Int(defaultPort),
-            "reject_loopback": rejectLoopback,
-        ])
-        let decoded = try JSONDecoder().decode(Response.self, from: respData)
-        if decoded.ok, let endpoint = decoded.endpoint {
-            return .success(endpoint)
-        }
-        return .failure(CoreOpError(decoded.error ?? "Invalid Wi-Fi ADB endpoint."))
+    public func validateWifiAdbEndpoint(_ input: String, defaultPort: UInt16 = 5555, rejectLoopback: Bool = true) throws -> Result<String, CoreOpError> {
+        struct Response: Decodable { let ok: Bool; let endpoint: String?; let error: String? }
+        let d = try decode(Response.self, from: ["op": "adb_validate_wifi_endpoint", "input": input, "default_port": Int(defaultPort), "reject_loopback": rejectLoopback])
+        return (d.ok && d.endpoint != nil) ? .success(d.endpoint!) : .failure(CoreOpError(d.error ?? "Invalid Wi-Fi ADB endpoint."))
     }
 
-    public func validatePairingCode(
-        _ input: String,
-        allowQrPassword: Bool = false
-    ) throws -> Result<String, CoreOpError> {
-        struct Response: Decodable {
-            let ok: Bool
-            let code: String?
-            let error: String?
-        }
-        let respData = try dispatchJSON([
-            "op": "adb_validate_pairing_code",
-            "input": input,
-            "allow_qr_password": allowQrPassword,
-        ])
-        let decoded = try JSONDecoder().decode(Response.self, from: respData)
-        if decoded.ok, let code = decoded.code {
-            return .success(code)
-        }
-        return .failure(CoreOpError(decoded.error ?? "Invalid pairing code."))
+    public func validatePairingCode(_ input: String, allowQrPassword: Bool = false) throws -> Result<String, CoreOpError> {
+        struct Response: Decodable { let ok: Bool; let code: String?; let error: String? }
+        let d = try decode(Response.self, from: ["op": "adb_validate_pairing_code", "input": input, "allow_qr_password": allowQrPassword])
+        return (d.ok && d.code != nil) ? .success(d.code!) : .failure(CoreOpError(d.error ?? "Invalid pairing code."))
     }
 
-    public func wifiConnect(
-        adbPath: String,
-        endpoint: String,
-        defaultPort: UInt16 = 5555,
-        timeoutMs: UInt64 = 10_000,
-        rejectLoopback: Bool = true
-    ) throws -> WifiConnectResult {
-        let respData = try dispatchJSON([
-            "op": "adb_wifi_connect",
-            "adb_path": adbPath,
-            "port": 5037,
-            "endpoint": endpoint,
-            "default_port": Int(defaultPort),
-            "timeout_ms": timeoutMs,
-            "reject_loopback": rejectLoopback,
-        ])
-        return try JSONDecoder().decode(WifiConnectResult.self, from: respData)
+    public func wifiConnect(adbPath: String, endpoint: String, defaultPort: UInt16 = 5555, timeoutMs: UInt64 = 10_000, rejectLoopback: Bool = true) throws -> WifiConnectResult {
+        try decode(WifiConnectResult.self, from: ["op": "adb_wifi_connect", "adb_path": adbPath, "port": 5037, "endpoint": endpoint, "default_port": Int(defaultPort), "timeout_ms": timeoutMs, "reject_loopback": rejectLoopback])
     }
 
-    public func wifiPair(
-        adbPath: String,
-        endpoint: String,
-        code: String,
-        timeoutMs: UInt64 = 15_000,
-        allowQrPassword: Bool = false,
-        rejectLoopback: Bool = true
-    ) throws -> WifiPairResult {
-        let respData = try dispatchJSON([
-            "op": "adb_wifi_pair",
-            "adb_path": adbPath,
-            "port": 5037,
-            "endpoint": endpoint,
-            "code": code,
-            "timeout_ms": timeoutMs,
-            "allow_qr_password": allowQrPassword,
-            "reject_loopback": rejectLoopback,
-        ])
-        return try JSONDecoder().decode(WifiPairResult.self, from: respData)
+    public func wifiPair(adbPath: String, endpoint: String, code: String, timeoutMs: UInt64 = 15_000, allowQrPassword: Bool = false, rejectLoopback: Bool = true) throws -> WifiPairResult {
+        try decode(WifiPairResult.self, from: ["op": "adb_wifi_pair", "adb_path": adbPath, "port": 5037, "endpoint": endpoint, "code": code, "timeout_ms": timeoutMs, "allow_qr_password": allowQrPassword, "reject_loopback": rejectLoopback])
     }
 
-    public func audioSubmixStatus(
-        adbPath: String,
-        serial: String,
-        port: UInt16 = 5037,
-        timeoutMs: UInt64 = 3_000
-    ) throws -> AudioSubmixStatusResult {
-        let respData = try dispatchJSON([
-            "op": "adb_audio_submix_status",
-            "adb_path": adbPath,
-            "port": Int(port),
-            "serial": serial,
-            "timeout_ms": timeoutMs,
-        ])
-        return try JSONDecoder().decode(AudioSubmixStatusResult.self, from: respData)
+    public func audioSubmixStatus(adbPath: String, serial: String, port: UInt16 = 5037, timeoutMs: UInt64 = 3_000) throws -> AudioSubmixStatusResult {
+        try decode(AudioSubmixStatusResult.self, from: ["op": "adb_audio_submix_status", "adb_path": adbPath, "port": Int(port), "serial": serial, "timeout_ms": timeoutMs])
     }
 
     public func audioSubmixStatus(dumpsysStdout: String) throws -> AudioSubmixStatusResult {
-        let respData = try dispatchJSON([
-            "op": "adb_audio_submix_status",
-            "stdout": dumpsysStdout,
-        ])
-        return try JSONDecoder().decode(AudioSubmixStatusResult.self, from: respData)
+        try decode(AudioSubmixStatusResult.self, from: ["op": "adb_audio_submix_status", "stdout": dumpsysStdout])
     }
 
-    public func unmuteRemoteSubmix(
-        adbPath: String,
-        serial: String,
-        port: UInt16 = 5037,
-        timeoutMs: UInt64 = 3_000,
-        settleMs: UInt64 = 150,
-        requestId: UInt64? = nil
-    ) throws -> UnmuteRemoteSubmixResult {
-        var req: [String: Any] = [
-            "op": "adb_unmute_remote_submix",
-            "adb_path": adbPath,
-            "port": Int(port),
-            "serial": serial,
-            "timeout_ms": timeoutMs,
-            "settle_ms": settleMs,
-        ]
-        if let requestId {
-            req["request_id"] = requestId
-        }
-        let respData = try dispatchJSON(req)
-        return try JSONDecoder().decode(UnmuteRemoteSubmixResult.self, from: respData)
+    public func unmuteRemoteSubmix(adbPath: String, serial: String, port: UInt16 = 5037, timeoutMs: UInt64 = 3_000, settleMs: UInt64 = 150, requestId: UInt64? = nil) throws -> UnmuteRemoteSubmixResult {
+        var req: [String: Any] = ["op": "adb_unmute_remote_submix", "adb_path": adbPath, "port": Int(port), "serial": serial, "timeout_ms": timeoutMs, "settle_ms": settleMs]
+        if let requestId { req["request_id"] = requestId }
+        return try decode(UnmuteRemoteSubmixResult.self, from: req)
     }
 
     @discardableResult
     public func cancelAdbRequest(_ requestId: UInt64) -> Bool {
-        guard requestId != 0 else { return false }
-        guard let respData = try? dispatchJSON([
-            "op": "adb_cancel",
-            "request_id": requestId,
-        ]),
-        let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
-            return false
-        }
+        guard requestId != 0,
+              let data = try? dispatchJSON(["op": "adb_cancel", "request_id": requestId]),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return obj["cancelled"] as? Bool ?? false
     }
 
     public func recordingStatus(sessionId overrideId: UInt64? = nil) throws -> RecordingStatusResult {
-        let respData = try dispatchJSON([
-            "op": "recording_status",
-            "session_id": overrideId ?? sessionId,
-        ])
-        return try JSONDecoder().decode(RecordingStatusResult.self, from: respData)
+        try decode(RecordingStatusResult.self, from: ["op": "recording_status", "session_id": overrideId ?? sessionId])
     }
 
     public func clipWireEncode(type: UInt8, payload: Data = Data()) throws -> ClipWireEncodeResult {
-        var req: [String: Any] = [
-            "op": "clip_wire_encode",
-            "type": Int(type),
-        ]
-        if !payload.isEmpty {
-            req["payload_b64"] = payload.base64EncodedString()
-        }
-        let respData = try dispatchJSON(req)
-        return try JSONDecoder().decode(ClipWireEncodeResult.self, from: respData)
+        var req: [String: Any] = ["op": "clip_wire_encode", "type": Int(type)]
+        if !payload.isEmpty { req["payload_b64"] = payload.base64EncodedString() }
+        return try decode(ClipWireEncodeResult.self, from: req)
     }
 
     public func clipWireDecode(bytes: Data) throws -> ClipWireDecodeResult {
-        let respData = try dispatchJSON([
-            "op": "clip_wire_decode",
-            "frame_b64": bytes.base64EncodedString(),
-        ])
-        return try JSONDecoder().decode(ClipWireDecodeResult.self, from: respData)
+        try decode(ClipWireDecodeResult.self, from: ["op": "clip_wire_decode", "frame_b64": bytes.base64EncodedString()])
     }
 
-    public func clipAgentStart(
-        serial: String,
-        jarPath: String,
-        adbPath: String,
-        port: UInt16 = 5037,
-        expectedJarSha256: String? = nil,
-        allowImages: Bool = false,
-        suppressionMs: UInt64 = 2_500
-    ) throws -> ClipAgentStartResult {
-        var req: [String: Any] = [
-            "op": "clip_agent_start",
-            "serial": serial,
-            "jar_path": jarPath,
-            "adb_path": adbPath,
-            "port": Int(port),
-            "allow_images": allowImages,
-            "suppression_ms": suppressionMs,
-        ]
-        if let expectedJarSha256 {
-            req["expected_jar_sha256"] = expectedJarSha256
-        }
-        let respData = try dispatchJSON(req)
-        return try JSONDecoder().decode(ClipAgentStartResult.self, from: respData)
+    public func clipAgentStart(serial: String, jarPath: String, adbPath: String, port: UInt16 = 5037, expectedJarSha256: String? = nil, allowImages: Bool = false, suppressionMs: UInt64 = 2_500) throws -> ClipAgentStartResult {
+        var req: [String: Any] = ["op": "clip_agent_start", "serial": serial, "jar_path": jarPath, "adb_path": adbPath, "port": Int(port), "allow_images": allowImages, "suppression_ms": suppressionMs]
+        if let expectedJarSha256 { req["expected_jar_sha256"] = expectedJarSha256 }
+        return try decode(ClipAgentStartResult.self, from: req)
     }
 
-    public func clipAgentStop(
-        serial: String? = nil,
-        expectedGen: UInt64? = nil,
-        expectedEpoch: UInt64? = nil
-    ) throws -> ClipAgentStopResult {
+    public func clipAgentStop(serial: String? = nil, expectedGen: UInt64? = nil, expectedEpoch: UInt64? = nil) throws -> ClipAgentStopResult {
         var req: [String: Any] = ["op": "clip_agent_stop"]
-        if let serial {
-            req["serial"] = serial
-        }
-        if let expectedGen {
-            req["expected_gen"] = expectedGen
-        }
-        if let expectedEpoch {
-            req["expected_epoch"] = expectedEpoch
-        }
-        let respData = try dispatchJSON(req)
-        return try JSONDecoder().decode(ClipAgentStopResult.self, from: respData)
+        if let serial { req["serial"] = serial }
+        if let expectedGen { req["expected_gen"] = expectedGen }
+        if let expectedEpoch { req["expected_epoch"] = expectedEpoch }
+        return try decode(ClipAgentStopResult.self, from: req)
     }
 
     public func clipAgentStatus(serial: String? = nil) throws -> ClipAgentStatusResult {
         var req: [String: Any] = ["op": "clip_agent_status"]
-        if let serial {
-            req["serial"] = serial
-        }
-        let respData = try dispatchJSON(req)
-        return try JSONDecoder().decode(ClipAgentStatusResult.self, from: respData)
+        if let serial { req["serial"] = serial }
+        return try decode(ClipAgentStatusResult.self, from: req)
     }
 
     public func clipAgentSendText(serial: String, text: String) throws -> ClipAgentOpResult {
-        let respData = try dispatchJSON([
-            "op": "clip_agent_send_text",
-            "serial": serial,
-            "text": text,
-        ])
-        return try JSONDecoder().decode(ClipAgentOpResult.self, from: respData)
+        try decode(ClipAgentOpResult.self, from: ["op": "clip_agent_send_text", "serial": serial, "text": text])
     }
 
     public func clipAgentPoll(serial: String, maxItems: Int = 64) throws -> ClipAgentPollResult {
         struct RawEvent: Decodable {
-            let type: String
-            let text: String?
-            let pngB64: String?
-            let uri: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case type, text, uri
-                case pngB64 = "png_b64"
-            }
+            let type: String; let text: String?; let pngB64: String?; let uri: String?
+            private enum CodingKeys: String, CodingKey { case type, text, uri; case pngB64 = "png_b64" }
         }
         struct Response: Decodable {
-            let ok: Bool
-            let events: [RawEvent]?
-            let active: Bool?
-            let droppedEvents: UInt64?
-            let error: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case ok, events, active, error
-                case droppedEvents = "dropped_events"
-            }
+            let ok: Bool; let events: [RawEvent]?; let active: Bool?; let droppedEvents: UInt64?; let error: String?
+            private enum CodingKeys: String, CodingKey { case ok, events, active, error; case droppedEvents = "dropped_events" }
         }
-        let respData = try dispatchJSON([
-            "op": "clip_agent_poll",
-            "serial": serial,
-            "max_items": max(1, maxItems),
-        ])
-        let decoded = try JSONDecoder().decode(Response.self, from: respData)
-        var parsed: [ClipAgentEvent] = []
-        for raw in decoded.events ?? [] {
+        let decoded = try decode(Response.self, from: ["op": "clip_agent_poll", "serial": serial, "max_items": max(1, maxItems)])
+        let parsed: [ClipAgentEvent] = (decoded.events ?? []).compactMap { raw in
             switch raw.type {
-            case "text":
-                if let text = raw.text { parsed.append(.text(text)) }
-            case "image_png":
-                if let b64 = raw.pngB64, let data = Data(base64Encoded: b64) {
-                    parsed.append(.imagePng(data))
-                }
-            case "uri_clip":
-                if let uri = raw.uri { parsed.append(.uriClip(uri)) }
-            default:
-                continue
+            case "text": return raw.text.map(ClipAgentEvent.text)
+            case "image_png": return raw.pngB64.flatMap { Data(base64Encoded: $0) }.map(ClipAgentEvent.imagePng)
+            case "uri_clip": return raw.uri.map(ClipAgentEvent.uriClip)
+            default: return nil
             }
         }
-        return ClipAgentPollResult(
-            ok: decoded.ok,
-            events: parsed,
-            active: decoded.active ?? false,
-            droppedEvents: decoded.droppedEvents ?? 0,
-            error: decoded.error
-        )
+        return ClipAgentPollResult(ok: decoded.ok, events: parsed, active: decoded.active ?? false, droppedEvents: decoded.droppedEvents ?? 0, error: decoded.error)
     }
 
-    public func wifiTcpip(
-        adbPath: String,
-        serial: String,
-        port: UInt16 = 5_555,
-        timeoutMs: UInt64 = 5_000
-    ) throws -> WifiTcpipResult {
-        let respData = try dispatchJSON([
-            "op": "adb_wifi_tcpip",
-            "adb_path": adbPath,
-            "adb_port": 5037,
-            "serial": serial,
-            "port": Int(port),
-            "timeout_ms": timeoutMs,
-        ])
-        return try JSONDecoder().decode(WifiTcpipResult.self, from: respData)
+    public func wifiTcpip(adbPath: String, serial: String, port: UInt16 = 5_555, timeoutMs: UInt64 = 5_000) throws -> WifiTcpipResult {
+        try decode(WifiTcpipResult.self, from: ["op": "adb_wifi_tcpip", "adb_path": adbPath, "adb_port": 5037, "serial": serial, "port": Int(port), "timeout_ms": timeoutMs])
     }
 
     public func openUrlOnPhone(

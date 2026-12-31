@@ -349,13 +349,19 @@ extension AppState {
         }
         controller.onBecomeKey = { [weak self] sid in
             guard let self else { return }
-            self.sessionRouter.becomeKey(sessionId: sid)
-            self.activeMirrorSerial = self.sessionRouter.activeSerial
+            if let res = try? self.coreClient?.sessionFocus(action: "focus", sessionId: sid) {
+                self.focusedSessionId = res.focusedSessionId
+                self.activeMirrorSerial = res.activeSerial
+            }
             self.syncMenuBar()
         }
         controller.onClose = { [weak self] sid in
             guard let self else { return }
             self.mirrorWindows.removeValue(forKey: sid)
+            if let res = try? self.coreClient?.sessionFocus(action: "close", sessionId: sid) {
+                self.focusedSessionId = res.focusedSessionId
+                self.activeMirrorSerial = res.activeSerial
+            }
             if self.castMirrorWindow?.mirrorSessionId == sid {
                 self.castMirrorWindow = nil
                 self.stopCastListener()
@@ -366,7 +372,10 @@ extension AppState {
         }
         castMirrorWindow = controller
         mirrorWindows[controller.mirrorSessionId] = controller
-        sessionRouter.register(sessionId: controller.mirrorSessionId, serial: controller.deviceSerial, displayId: 0)
+        if let res = try? coreClient?.sessionFocus(action: "register", sessionId: controller.mirrorSessionId, serial: controller.deviceSerial, kind: "cast", displayId: 0) {
+            focusedSessionId = res.focusedSessionId
+            activeMirrorSerial = res.activeSerial
+        }
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }

@@ -292,7 +292,6 @@ fn preferences_consume_spina_defaults() {
 
     toggled.set_video_quality_index(0);
     assert_eq!(toggled.video_quality, "Low bandwidth");
-    assert_eq!(toggled.quality_preset_params(), (1280, 4_000_000));
     toggled.set_video_quality_index(2);
     assert_eq!(toggled.video_quality, "High quality");
     toggled.set_video_quality_index(3);

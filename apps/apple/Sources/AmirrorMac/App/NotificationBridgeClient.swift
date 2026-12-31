@@ -115,7 +115,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             return
         }
         if let serial = state.selectedDevice?.serial,
-           Self.loadAllowedApps(defaults: state.defaults, deviceKey: serial).isEmpty {
+           state.allowedNotificationApps(forDeviceKey: serial).isEmpty {
             stopPolling(sendPause: true)
             state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."
             return
@@ -187,14 +187,16 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         return out
     }
 
-    public nonisolated static func loadAllowedApps(defaults: UserDefaults, deviceKey: String) -> [String] {
-        let key = allowedAppsStoragePrefix + deviceKey
-        return defaults.stringArray(forKey: key) ?? []
-    }
-
-    public nonisolated static func saveAllowedApps(_ apps: [String], defaults: UserDefaults, deviceKey: String) {
-        let key = allowedAppsStoragePrefix + deviceKey
-        defaults.set(apps, forKey: key)
+    /// Read-only legacy loader kept solely for one-time migration into ProfileStore v2.
+    public nonisolated static func loadLegacyAllowedApps(defaults: UserDefaults) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(allowedAppsStoragePrefix) {
+            let devKey = String(key.dropFirst(allowedAppsStoragePrefix.count))
+            if !devKey.isEmpty, let list = value as? [String] {
+                out[devKey] = list
+            }
+        }
+        return out
     }
 
     public nonisolated static func buildPollRequest(
@@ -284,7 +286,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         let sid = sessionId
         let repliesEnabled = state.notificationRepliesEnabled
         let existingCatalog = cachedCatalog[dev.serial]
-        let savedAllowedApps = Self.loadAllowedApps(defaults: state.defaults, deviceKey: dev.serial)
+        let savedAllowedApps = state.allowedNotificationApps(forDeviceKey: dev.serial)
         guard !savedAllowedApps.isEmpty else {
             stopPolling(sendPause: true)
             state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."

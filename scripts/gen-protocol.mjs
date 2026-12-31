@@ -150,6 +150,14 @@ function validateContract(doc) {
   if (!Array.isArray(devSlice.launch_route_kinds) || devSlice.launch_route_kinds.length === 0) {
     throw new Error('snapshot_slices.devices.launch_route_kinds must be a non-empty array');
   }
+  const sessSlice = doc.snapshot_slices?.sessions;
+  if (!sessSlice || !Array.isArray(sessSlice.row_fields) || !Array.isArray(sessSlice.fields)) {
+    throw new Error('snapshot_slices.sessions.row_fields and fields are required');
+  }
+  const prefsSlice = doc.snapshot_slices?.prefs;
+  if (!prefsSlice || !Array.isArray(prefsSlice.saved_wifi_endpoint_fields) || !Array.isArray(prefsSlice.fields)) {
+    throw new Error('snapshot_slices.prefs.saved_wifi_endpoint_fields and fields are required');
+  }
 }
 
 function mapSchemaType(t, lang) {
@@ -157,10 +165,10 @@ function mapSchemaType(t, lang) {
   const arr = t.endsWith('[]');
   const base = opt ? t.slice(0, -1) : arr ? t.slice(0, -2) : t;
   const prim = {
-    rust: { u64: 'u64', u32: 'u32', u8: 'u8', i32: 'i32', bool: 'bool', string: 'String', DeviceBatteryInfo: 'DeviceBatteryInfo', DeviceSnapshotRow: 'DeviceSnapshotRow', LaunchRoute: 'LaunchRoute' },
-    swift: { u64: 'UInt64', u32: 'UInt32', u8: 'UInt8', i32: 'Int32', bool: 'Bool', string: 'String', DeviceBatteryInfo: 'AmirrorDeviceBatteryInfo', DeviceSnapshotRow: 'AmirrorDeviceSnapshotRow', LaunchRoute: 'AmirrorLaunchRoute' },
-    cs: { u64: 'ulong', u32: 'uint', u8: 'byte', i32: 'int', bool: 'bool', string: 'string', DeviceBatteryInfo: 'AmirrorDeviceBatteryInfo', DeviceSnapshotRow: 'AmirrorDeviceSnapshotRow', LaunchRoute: 'AmirrorLaunchRoute' },
-    cpp: { u64: 'std::uint64_t', u32: 'std::uint32_t', u8: 'std::uint8_t', i32: 'std::int32_t', bool: 'bool', string: 'std::string', DeviceBatteryInfo: 'DeviceBatteryInfo', DeviceSnapshotRow: 'DeviceSnapshotRow', LaunchRoute: 'LaunchRoute' },
+    rust: { u64: 'u64', u32: 'u32', u8: 'u8', i32: 'i32', bool: 'bool', string: 'String', DeviceBatteryInfo: 'DeviceBatteryInfo', DeviceSnapshotRow: 'DeviceSnapshotRow', LaunchRoute: 'LaunchRoute', SessionSnapshotRow: 'SessionSnapshotRow' },
+    swift: { u64: 'UInt64', u32: 'UInt32', u8: 'UInt8', i32: 'Int32', bool: 'Bool', string: 'String', DeviceBatteryInfo: 'AmirrorDeviceBatteryInfo', DeviceSnapshotRow: 'AmirrorDeviceSnapshotRow', LaunchRoute: 'AmirrorLaunchRoute', SessionSnapshotRow: 'AmirrorSessionSnapshotRow' },
+    cs: { u64: 'ulong', u32: 'uint', u8: 'byte', i32: 'int', bool: 'bool', string: 'string', DeviceBatteryInfo: 'AmirrorDeviceBatteryInfo', DeviceSnapshotRow: 'AmirrorDeviceSnapshotRow', LaunchRoute: 'AmirrorLaunchRoute', SessionSnapshotRow: 'AmirrorSessionSnapshotRow' },
+    cpp: { u64: 'std::uint64_t', u32: 'std::uint32_t', u8: 'std::uint8_t', i32: 'std::int32_t', bool: 'bool', string: 'std::string', DeviceBatteryInfo: 'DeviceBatteryInfo', DeviceSnapshotRow: 'DeviceSnapshotRow', LaunchRoute: 'LaunchRoute', SessionSnapshotRow: 'SessionSnapshotRow' },
   }[lang][base];
   if (!prim) throw new Error(`Unsupported schema type ${t} for ${lang}`);
   if (arr) {
@@ -278,6 +286,21 @@ function emitRustCore(doc, digest) {
     ...doc.snapshot_slices.devices.fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
     '}',
     '',
+    '#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]',
+    'pub struct SessionSnapshotRow {',
+    ...doc.snapshot_slices.sessions.row_fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
+    '}',
+    '',
+    '#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]',
+    'pub struct SessionsSlice {',
+    ...doc.snapshot_slices.sessions.fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
+    '}',
+    '',
+    '#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]',
+    'pub struct PrefsSliceHeader {',
+    ...doc.snapshot_slices.prefs.fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
+    '}',
+    '',
     '#[derive(Clone, Copy, Debug, PartialEq, Eq)]',
     'pub struct DispatchOpDescriptor {',
     '    pub op: &\'static str,',
@@ -368,6 +391,18 @@ function emitRustGnome(doc, digest) {
     '#[derive(Clone, Debug, PartialEq, Eq)]',
     'pub struct DevicesSlice {',
     ...doc.snapshot_slices.devices.fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
+    '}',
+    '',
+    '#[derive(Clone, Debug, PartialEq, Eq)]',
+    '#[allow(dead_code)]',
+    'pub struct SessionSnapshotRow {',
+    ...doc.snapshot_slices.sessions.row_fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
+    '}',
+    '',
+    '#[derive(Clone, Debug, PartialEq, Eq)]',
+    '#[allow(dead_code)]',
+    'pub struct SessionsSlice {',
+    ...doc.snapshot_slices.sessions.fields.map((f) => `    pub ${f.name}: ${mapSchemaType(f.type, 'rust')},`),
     '}',
     '',
     'impl DeviceBatteryInfo {',
@@ -524,6 +559,32 @@ function emitSwift(doc, digest) {
     '    }',
     '}',
     '',
+    'public struct AmirrorSessionSnapshotRow: Codable, Sendable, Equatable {',
+    ...doc.snapshot_slices.sessions.row_fields.map((f) => `    public let ${toCamel(f.name)}: ${mapSchemaType(f.type, 'swift')}`),
+    '    private enum CodingKeys: String, CodingKey {',
+    ...doc.snapshot_slices.sessions.row_fields.map((f) => `        case ${toCamel(f.name)} = "${f.name}"`),
+    '    }',
+    '}',
+    '',
+    'public struct AmirrorSessionsSlice: Codable, Sendable, Equatable {',
+    ...doc.snapshot_slices.sessions.fields.map((f) => `    public let ${toCamel(f.name)}: ${mapSchemaType(f.type, 'swift')}`),
+    '    private enum CodingKeys: String, CodingKey {',
+    ...doc.snapshot_slices.sessions.fields.map((f) => `        case ${toCamel(f.name)} = "${f.name}"`),
+    '    }',
+    '}',
+    '',
+    'public struct AmirrorSavedWifiEndpoint: Codable, Sendable, Equatable {',
+    ...doc.snapshot_slices.prefs.saved_wifi_endpoint_fields.map((f) => `    public var ${toCamel(f.name)}: ${mapSchemaType(f.type, 'swift')}`),
+    '    private enum CodingKeys: String, CodingKey {',
+    ...doc.snapshot_slices.prefs.saved_wifi_endpoint_fields.map((f) => `        case ${toCamel(f.name)} = "${f.name}"`),
+    '    }',
+    '    public init(',
+    ...doc.snapshot_slices.prefs.saved_wifi_endpoint_fields.map((f, i, a) => `        ${toCamel(f.name)}: ${mapSchemaType(f.type, 'swift')}${f.type.endsWith('?') ? ' = nil' : ''}${i + 1 < a.length ? ',' : ''}`),
+    '    ) {',
+    ...doc.snapshot_slices.prefs.saved_wifi_endpoint_fields.map((f) => `        self.${toCamel(f.name)} = ${toCamel(f.name)}`),
+    '    }',
+    '}',
+    '',
     'public enum AmirrorDispatchOp {',
     ...ops.map((o) => `    public static let ${toCamel(o.op)}: String = "${o.op}"`),
     '}',
@@ -593,6 +654,18 @@ function emitCSharp(doc, digest) {
     ...doc.snapshot_slices.devices.fields.map((f, i, a) => `    [property: JsonPropertyName("${f.name}")] ${mapSchemaType(f.type, 'cs')} ${toPascal(f.name)}${i + 1 < a.length ? ',' : ''}`),
     ');',
     '',
+    'public sealed record AmirrorSessionSnapshotRow(',
+    ...doc.snapshot_slices.sessions.row_fields.map((f, i, a) => `    [property: JsonPropertyName("${f.name}")] ${mapSchemaType(f.type, 'cs')} ${toPascal(f.name)}${i + 1 < a.length ? ',' : ''}`),
+    ');',
+    '',
+    'public sealed record AmirrorSessionsSlice(',
+    ...doc.snapshot_slices.sessions.fields.map((f, i, a) => `    [property: JsonPropertyName("${f.name}")] ${mapSchemaType(f.type, 'cs')} ${toPascal(f.name)}${i + 1 < a.length ? ',' : ''}`),
+    ');',
+    '',
+    'public sealed record AmirrorSavedWifiEndpoint(',
+    ...doc.snapshot_slices.prefs.saved_wifi_endpoint_fields.map((f, i, a) => `    [property: JsonPropertyName("${f.name}")] ${mapSchemaType(f.type, 'cs')} ${toPascal(f.name)}${f.type.endsWith('?') ? ' = null' : ''}${i + 1 < a.length ? ',' : ''}`),
+    ');',
+    '',
     'public static class AmirrorDispatchOps',
     '{',
     ...ops.map((o) => `    public const string ${toPascal(o.op)} = "${o.op}";`),
@@ -652,6 +725,14 @@ function emitCpp(doc, digest) {
     '',
     'struct DevicesSlice {',
     ...doc.snapshot_slices.devices.fields.map((f) => `    ${mapSchemaType(f.type, 'cpp')} ${f.name}${f.type === 'bool' ? ' = false' : (f.type === 'u64' ? ' = 0' : '')};`),
+    '};',
+    '',
+    'struct SessionSnapshotRow {',
+    ...doc.snapshot_slices.sessions.row_fields.map((f) => `    ${mapSchemaType(f.type, 'cpp')} ${f.name}${f.type === 'bool' ? ' = false' : (f.type === 'u64' || f.type === 'u32' ? ' = 0' : '')};`),
+    '};',
+    '',
+    'struct SessionsSlice {',
+    ...doc.snapshot_slices.sessions.fields.map((f) => `    ${mapSchemaType(f.type, 'cpp')} ${f.name}${f.type === 'bool' ? ' = false' : ''};`),
     '};',
     '',
     'namespace ops {',

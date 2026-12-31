@@ -78,6 +78,46 @@
         { "name": "prev_device_count", "type": "u64" },
         { "name": "pending_effects", "type": "u64" }
       ]
+    },
+    "sessions": {
+      "row_fields": [
+        { "name": "session_id", "type": "u64" },
+        { "name": "serial", "type": "string" },
+        { "name": "hardware_serial", "type": "string?" },
+        { "name": "kind", "type": "string" },
+        { "name": "display_id", "type": "u32" },
+        { "name": "status", "type": "string" },
+        { "name": "reconnect_attempts", "type": "u32" },
+        { "name": "suppress_auto_mirror", "type": "bool" },
+        { "name": "recording_active", "type": "bool" },
+        { "name": "audio_enabled", "type": "bool" },
+        { "name": "audio_source", "type": "string" },
+        { "name": "audio_dup", "type": "bool" },
+        { "name": "video_codec", "type": "string" },
+        { "name": "gain_milli", "type": "u32" },
+        { "name": "muted", "type": "bool" },
+        { "name": "last_message", "type": "string?" }
+      ],
+      "fields": [
+        { "name": "sessions", "type": "SessionSnapshotRow[]" },
+        { "name": "focused_session_id", "type": "u64?" },
+        { "name": "active_serial", "type": "string?" },
+        { "name": "audio_codec", "type": "string" },
+        { "name": "opus_supported", "type": "bool" },
+        { "name": "suppress_auto_mirror", "type": "bool" }
+      ]
+    },
+    "prefs": {
+      "saved_wifi_endpoint_fields": [
+        { "name": "alias", "type": "string" },
+        { "name": "endpoint", "type": "string" },
+        { "name": "hardware_serial", "type": "string?" }
+      ],
+      "fields": [
+        { "name": "ok", "type": "bool" },
+        { "name": "schema_version", "type": "u32" },
+        { "name": "error", "type": "string?" }
+      ]
     }
   },
   "dispatch_ops": [
@@ -116,6 +156,42 @@
       "request_fields": { "global": "object?", "serial": "string?", "profile": "object?" },
       "response_fields": { "ok": "bool", "global": "object", "profile": "object?" },
       "description": "Atomically update global prefs and/or a device profile"
+    },
+    {
+      "op": "prefs_migrate_legacy",
+      "namespace": "prefs",
+      "mutates": true,
+      "dirty_mask": ["PREFS"],
+      "request_fields": { "global": "object?", "profiles": "object?", "legacy_linux": "object?" },
+      "response_fields": { "ok": "bool", "schema_version": "u32", "global": "object", "global_merged": "bool", "migrated_profiles": "u64", "skipped_profiles": "u64", "rejected_profiles": "u64", "error": "string?" },
+      "description": "Additive one-time non-destructive migration of legacy macOS UserDefaults and Linux linux-prefs.json into ProfileStore v2"
+    },
+    {
+      "op": "session_build_config",
+      "namespace": "sessions",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hardware_serial": "string?", "server_jar_path": "string", "display_id": "u32?", "start_app": "string?", "new_display": "object?", "camera_config": "object?", "clipboard_agent_available": "bool?", "overrides": "object?", "global_defaults": "object?" },
+      "response_fields": { "ok": "bool", "config": "object", "video_codec": "string", "audio_source_preset": "string", "audio_source": "string", "audio_dup": "bool", "max_size": "u32", "video_bit_rate": "u32", "clipboard_autosync": "bool", "error": "string?" },
+      "description": "Build normalized scrcpy launch config JSON from ProfileStore v2, preset table, and privacy-safe clipboard policy"
+    },
+    {
+      "op": "session_set_audio",
+      "namespace": "sessions",
+      "mutates": true,
+      "dirty_mask": ["SESSIONS"],
+      "request_fields": { "session_id": "u64", "gain": "f32?", "muted": "bool?" },
+      "response_fields": { "ok": "bool", "session_id": "u64", "gain": "f32", "muted": "bool", "error": "string?" },
+      "description": "Update per-session gain/mute state in SessionOrchestrator and forward directly into core-rt SpscAudioRing"
+    },
+    {
+      "op": "session_focus",
+      "namespace": "sessions",
+      "mutates": true,
+      "dirty_mask": ["SESSIONS"],
+      "request_fields": { "action": "string?", "session_id": "u64", "serial": "string?", "hardware_serial": "string?", "kind": "string?", "display_id": "u32?", "key_window_session_id": "u64?", "status": "string?", "recording_active": "bool?", "audio_enabled": "bool?", "audio_source": "string?", "audio_dup": "bool?", "video_codec": "string?", "suppress_auto_mirror": "bool?", "last_message": "string?" },
+      "response_fields": { "ok": "bool", "focused_session_id": "u64?", "active_serial": "string?", "session_ids": "array", "sessions": "array", "error": "string?" },
+      "description": "Register, focus, update status/recording, or close a mirror/camera/cast/VD session in SessionOrchestrator"
     },
     {
       "op": "adb_devices_list",

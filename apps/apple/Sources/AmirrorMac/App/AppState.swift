@@ -119,7 +119,10 @@ public final class AppState {
     public var deviceBatteryInfo: [String: DeviceBatteryInfo] = [:]
 
     let defaults: UserDefaults
-    let deviceProfileStore: DeviceProfileStore
+    var cachedGlobalPrefs = AmirrorCoreClient.CoreGlobalPrefs()
+    var cachedDeviceProfiles: [String: AmirrorCoreClient.CoreDeviceProfile] = [:]
+    var transientProfileOverrides: [String: AmirrorCoreClient.CoreDeviceProfile] = [:]
+    var focusedSessionId: UInt64?
     var lastWifiAdbEndpoint: String?
     var isLoadingDeviceProfile = false
     private final class DoorbellFlag: @unchecked Sendable {
@@ -164,9 +167,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.videoQuality = videoQuality }) {
-                    $0.mirrorVideoQuality = videoQuality
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorVideoQuality = videoQuality }
             } else {
                 defaults.set(videoQuality, forKey: Keys.videoQuality)
             }
@@ -181,9 +182,7 @@ public final class AppState {
             }
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.videoCodec = normalized }) {
-                    $0.mirrorVideoCodec = normalized
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorVideoCodec = normalized }
             } else {
                 defaults.set(normalized, forKey: Keys.videoCodec)
             }
@@ -193,9 +192,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.targetFps = targetFps }) {
-                    $0.mirrorFps = targetFps
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorFps = targetFps }
             } else {
                 defaults.set(targetFps, forKey: Keys.targetFps)
             }
@@ -205,9 +202,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.audioEnabled = audioEnabled }) {
-                    $0.mirrorAudioEnabled = audioEnabled
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorAudioEnabled = audioEnabled }
             } else {
                 defaults.set(audioEnabled, forKey: Keys.audioEnabled)
             }
@@ -223,7 +218,7 @@ public final class AppState {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
                 let preset = AudioSourcePreset.normalize(normalized)
-                updateDeviceProfile(forKey: key, mutate: { $0.audioSource = normalized }) {
+                updateDeviceProfile(forKey: key) {
                     $0.mirrorAudioSource = preset.rawValue
                     $0.mirrorAudioDup = preset.audioDup
                 }
@@ -242,9 +237,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.autoTurnScreenOff = autoTurnScreenOff }) {
-                    $0.mirrorAutoScreenOff = autoTurnScreenOff
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorAutoScreenOff = autoTurnScreenOff }
             } else {
                 defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff)
             }
@@ -254,9 +247,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key, mutate: { $0.powerOffOnClose = powerOffOnClose }) {
-                    $0.mirrorPowerOffOnClose = powerOffOnClose
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorPowerOffOnClose = powerOffOnClose }
             } else {
                 defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose)
             }
@@ -266,9 +257,7 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
-                updateDeviceProfile(forKey: key, mutate: { $0.directHidKeyMode = directHidKeyMode }) {
-                    $0.mirrorDirectHidMode = directHidKeyMode
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorDirectHidMode = directHidKeyMode }
                 for win in mirrorWindows.values where win.deviceSerial == serial {
                     win.directHidKeyMode = directHidKeyMode
                 }
@@ -282,7 +271,9 @@ public final class AppState {
     }
     public var trackpadGesturesEnabled: Bool {
         didSet {
-            defaults.set(trackpadGesturesEnabled, forKey: Keys.trackpadGesturesEnabled)
+            if !isLoadingDeviceProfile {
+                persistGlobalPrefsPatch { $0.trackpadGesturesEnabled = trackpadGesturesEnabled }
+            }
             for win in mirrorWindows.values {
                 win.trackpadGesturesEnabled = trackpadGesturesEnabled
             }
@@ -295,9 +286,7 @@ public final class AppState {
                 let nextClipMode = deviceClipboardAutoSyncEnabled
                     ? Self.resolveInitialClipboardSyncMode(defaults: defaults)
                     : "off"
-                updateDeviceProfile(forKey: key, mutate: { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }) {
-                    $0.mirrorClipboardSyncMode = nextClipMode
-                }
+                updateDeviceProfile(forKey: key) { $0.mirrorClipboardSyncMode = nextClipMode }
                 for (sid, win) in mirrorWindows where !win.isCastMode && win.deviceSerial == serial {
                     applyClipboardPrivacy(to: sid)
                 }
@@ -315,13 +304,17 @@ public final class AppState {
     }
     public var notificationsEnabled: Bool {
         didSet {
-            defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled)
+            if !isLoadingDeviceProfile {
+                persistGlobalPrefsPatch { $0.notificationsEnabled = notificationsEnabled }
+            }
             notificationClient?.syncPollingState()
         }
     }
     public var notificationRepliesEnabled: Bool {
         didSet {
-            defaults.set(notificationRepliesEnabled, forKey: Keys.notificationRepliesEnabled)
+            if !isLoadingDeviceProfile {
+                persistGlobalPrefsPatch { $0.notificationRepliesEnabled = notificationRepliesEnabled }
+            }
             notificationClient?.syncPollingState()
         }
     }
@@ -338,15 +331,15 @@ public final class AppState {
     }
     public var keepRunningInTray: Bool {
         didSet {
+            guard !isLoadingDeviceProfile else { return }
             defaults.set(keepRunningInTray, forKey: Keys.keepRunningInTray)
             AppDelegateState.shared.keepRunningInTray = keepRunningInTray
-            mirrorGlobalPrefsToCore(keepRunningInTray: keepRunningInTray)
+            persistGlobalPrefsPatch { $0.keepRunningInTray = keepRunningInTray }
         }
     }
 
     public let coreClient: AmirrorCoreClient?
     var mirrorWindows: [UInt64: MirrorWindowController] = [:]
-    var sessionRouter = MirrorSessionRouter()
 
     public static func normalizeVideoCodec(_ raw: String?) -> String {
         switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -437,8 +430,6 @@ public final class AppState {
         clipboardAgentBundled: Bool? = nil
     ) {
         self.defaults = defaults
-        self.deviceProfileStore = DeviceProfileStore(defaults: defaults)
-        self.wirelessEndpoints = SavedWirelessEndpointStore.load(from: defaults)
         self.updateManager = updateManager ?? UpdateManager()
         let iconController = DynamicDockIconController(defaults: defaults)
         self.dynamicDockIconController = iconController
@@ -538,7 +529,7 @@ public final class AppState {
     }
 
     var focusedMirrorWindow: MirrorWindowController? {
-        if let id = sessionRouter.focusedSessionId, let win = mirrorWindows[id] {
+        if let id = focusedSessionId, let win = mirrorWindows[id] {
             return win
         }
         return mirrorWindows.values.first
@@ -755,50 +746,29 @@ public final class AppState {
         evaluateLaunchRoute(initialViewEnv: nil, isReopen: true)
     }
 
-    private func evaluateLaunchRoute(initialViewEnv: String?, isReopen: Bool) -> LaunchRouteDecision {
-        if let client = coreClient {
-            let coreRows: [AmirrorDeviceSnapshotRow]? = devices.isEmpty ? nil : devices.map {
-                AmirrorDeviceSnapshotRow(
-                    serial: $0.serial,
-                    state: $0.online ? "device" : $0.resolution,
-                    online: $0.online,
-                    unauthorized: !$0.online && $0.transportLabel.caseInsensitiveCompare("Unauthorized") == .orderedSame,
-                    model: nil,
-                    product: nil,
-                    transportId: nil,
-                    displayName: $0.displayName,
-                    isWifi: $0.transportLabel == "Wi-Fi" || $0.serial.contains(":") || $0.serial.contains("_adb-tls-connect"),
-                    isEmulator: $0.isEmulator,
-                    transportLabel: $0.transportLabel,
-                    resolution: $0.resolution,
-                    hardwareSerial: resolvedHardwareSerials[$0.serial],
-                    battery: nil
-                )
-            }
-            if let res = try? client.evaluateLaunchRoute(
-                initialView: initialViewEnv,
-                isReopen: isReopen,
-                devices: coreRows
-            ) {
-                switch res.kind {
-                case AmirrorLaunchRoute.mirrorDevice:
-                    if let serial = res.serial, let dev = devices.first(where: { $0.serial == serial }) {
-                        return .mirrorDevice(dev)
-                    }
-                    return .showHub
-                case AmirrorLaunchRoute.showHub:
-                    return .showHub
-                default:
-                    return .stayInTray
-                }
-            }
+    public func evaluateLaunchRoute(initialViewEnv: String?, isReopen: Bool) -> LaunchRouteDecision {
+        guard let client = coreClient else { return isReopen ? .showHub : .stayInTray }
+        let coreRows: [AmirrorDeviceSnapshotRow]? = devices.isEmpty ? nil : devices.map {
+            AmirrorDeviceSnapshotRow(
+                serial: $0.serial,
+                state: $0.online ? "device" : $0.resolution,
+                online: $0.online,
+                unauthorized: !$0.online && $0.transportLabel.caseInsensitiveCompare("Unauthorized") == .orderedSame,
+                model: nil, product: nil, transportId: nil, displayName: $0.displayName,
+                isWifi: $0.transportLabel == "Wi-Fi" || $0.serial.contains(":") || $0.serial.contains("_adb-tls-connect"),
+                isEmulator: $0.isEmulator, transportLabel: $0.transportLabel, resolution: $0.resolution,
+                hardwareSerial: resolvedHardwareSerials[$0.serial], battery: nil
+            )
         }
-        if !isReopen, let route = initialViewEnv, !route.isEmpty {
-            return route == "mirror_cast" ? .stayInTray : .showHub
+        guard let res = try? client.evaluateLaunchRoute(initialView: initialViewEnv, isReopen: isReopen, devices: coreRows) else {
+            return isReopen ? .showHub : .stayInTray
         }
-        let online = devices.filter(\.online)
-        if online.count == 1 { return .mirrorDevice(online[0]) }
-        return isReopen || online.count >= 2 ? .showHub : .stayInTray
+        switch res.kind {
+        case AmirrorLaunchRoute.mirrorDevice:
+            return res.serial.flatMap { s in devices.first { $0.serial == s }.map(LaunchRouteDecision.mirrorDevice) } ?? .showHub
+        case AmirrorLaunchRoute.showHub: return .showHub
+        default: return .stayInTray
+        }
     }
 
     private func completeLaunchRoutingIfNeeded(
@@ -1139,14 +1109,6 @@ public final class AppState {
         }
     }
 
-    func qualityPreset(for quality: String? = nil) -> (maxSize: Int, bitRate: Int) {
-        switch quality ?? videoQuality {
-        case "LowLatency": (1280, 4_000_000)
-        case "HighDetail": (2560, 16_000_000)
-        default: (1920, 8_000_000)
-        }
-    }
-
     public nonisolated static func resolveActiveDisplayId(
         client: AmirrorCoreClient,
         adbPath: String,
@@ -1184,47 +1146,45 @@ public final class AppState {
         cameraConfig: CameraLaunchConfig? = nil,
         clipboardAgentAvailable agentOverride: Bool? = nil
     ) throws -> Data {
+        guard let client = coreClient else { throw AmirrorCoreError.libraryNotFound }
         let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: serial)
-        let preset = qualityPreset(for: effective.videoQuality)
-        let audioSource = AudioSourcePreset.normalize(effective.audioSource)
-        let isCamera = cameraConfig != nil
         let effectiveClipMode = Self.resolveInitialClipboardSyncMode(
             defaults: defaults,
             deviceId: serial,
             hardwareId: hardwareId
         )
-        let hasAgent = agentOverride ?? self.clipboardAgentAvailable
-        // Honest wire boundary: stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE
-        // metadata, so keep clipboard_autosync false unless a live verified ClipboardAgent is active.
-        let safeAutosync = !isCamera && hasAgent && effectiveClipMode != "off" && effective.clipboardAutoSyncEnabled
-        var dict: [String: Any] = [
+        var req: [String: Any] = [
             "adb_path": adbPath,
             "port": 5037,
             "serial": serial,
             "server_jar_path": serverJarPath,
-            "video_codec": Self.normalizeVideoCodec(effective.videoCodec),
-            "max_size": isCamera ? 0 : preset.maxSize,
-            "max_fps": max(1, effective.targetFps),
-            "video_bit_rate": preset.bitRate,
-            "audio_enabled": isCamera ? false : effective.audioEnabled,
-            "audio_source": audioSource.scrcpyAudioSource,
-            "audio_dup": audioSource.audioDup,
-            "clipboard_autosync": safeAutosync,
             "display_id": max(0, displayId),
-            "stay_awake": isCamera ? false : keepScreenAwake,
-            "power_off_on_close": isCamera ? false : effective.powerOffOnClose,
-            "auto_reconnect": isCamera ? false : autoReconnect,
+            "clipboard_agent_available": agentOverride ?? self.clipboardAgentAvailable,
+            "overrides": [
+                "video_quality": effective.videoQuality,
+                "video_codec": effective.videoCodec,
+                "max_fps": max(1, effective.targetFps),
+                "audio_enabled": effective.audioEnabled,
+                "audio_source": effective.audioSource,
+                "clipboard_sync_mode": effectiveClipMode,
+                "clipboard_auto_sync_enabled": effective.clipboardAutoSyncEnabled,
+                "stay_awake": keepScreenAwake,
+                "power_off_on_close": effective.powerOffOnClose,
+                "auto_reconnect": autoReconnect,
+            ],
         ]
+        if let hardwareId, !hardwareId.isEmpty { req["hardware_serial"] = hardwareId }
         if let cameraConfig {
-            for (key, value) in cameraConfig.normalized.toSessionConfigFields() {
-                dict[key] = value
-            }
+            let norm = cameraConfig.normalized
+            var cam: [String: Any] = ["facing": norm.facing.rawValue, "torch": norm.torch]
+            if !norm.size.isEmpty { cam["size"] = norm.size }
+            if let fps = norm.fps { cam["fps"] = fps }
+            if let zoom = norm.zoom, zoom.isFinite, zoom > 0 { cam["zoom"] = zoom }
+            req["camera_config"] = cam
         } else {
-            if let startApp, !startApp.isEmpty {
-                dict["start_app"] = startApp
-            }
+            if let startApp, !startApp.isEmpty { req["start_app"] = startApp }
             if let newDisplay {
-                dict["new_display"] = [
+                req["new_display"] = [
                     "width": newDisplay.width,
                     "height": newDisplay.height,
                     "dpi": newDisplay.dpi,
@@ -1233,15 +1193,14 @@ public final class AppState {
                 ]
             }
         }
-        return try JSONSerialization.data(withJSONObject: dict)
+        return try client.buildSessionConfig(payload: req).configData
     }
 
     func closeExistingMirrors(forSerial serial: String, includeCamera: Bool = true) {
         pendingStartTokens.removeValue(forKey: serial)
-        let existingIds = sessionRouter.sessionIds(forSerial: serial).filter { sid in
-            if includeCamera { return true }
-            return mirrorWindows[sid]?.isCameraMode != true
-        }
+        let existingIds = mirrorWindows.filter { _, win in
+            win.deviceSerial == serial && (includeCamera || !win.isCameraMode)
+        }.map(\.key)
         var removedAny = false
         var closedDeviceKeys = Set<String>()
         for id in existingIds {
@@ -1259,10 +1218,15 @@ public final class AppState {
                 old.close()
             }
             let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
-            sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
+            if let res = try? coreClient?.sessionFocus(action: "close", sessionId: id, keyWindowSessionId: keyId) {
+                focusedSessionId = res.focusedSessionId
+                activeMirrorSerial = res.activeSerial
+            } else {
+                focusedSessionId = mirrorWindows.keys.first
+                activeMirrorSerial = focusedMirrorWindow?.deviceSerial
+            }
         }
         let removedAnySerial = serial
-        activeMirrorSerial = sessionRouter.activeSerial
         stopClipboardAgentIfUnused(forSerial: removedAnySerial)
         if closedDeviceKeys.isEmpty {
             cancelAudioVolumeCheckIfUnused(forSerial: removedAnySerial)
@@ -1388,8 +1352,13 @@ public final class AppState {
             cancelAudioVolumeCheckIfUnused(forDeviceKey: closedDeviceKey, forSerial: closedSerial)
         }
         let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
-        sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
-        activeMirrorSerial = sessionRouter.activeSerial
+        if let res = try? coreClient?.sessionFocus(action: "close", sessionId: closedId, keyWindowSessionId: keyId) {
+            focusedSessionId = res.focusedSessionId
+            activeMirrorSerial = res.activeSerial
+        } else {
+            focusedSessionId = mirrorWindows.keys.first
+            activeMirrorSerial = focusedMirrorWindow?.deviceSerial
+        }
         mirrorStateVersion &+= 1
         syncMenuBar()
         notificationClient?.syncPollingState()
@@ -1549,9 +1518,7 @@ public final class AppState {
             return
         }
         if isCameraMode {
-            let existingCamIds = sessionRouter.sessionIds(forSerial: device.serial).filter {
-                mirrorWindows[$0]?.isCameraMode == true
-            }
+            let existingCamIds = mirrorWindows.filter { $0.value.deviceSerial == device.serial && $0.value.isCameraMode }.map(\.key)
             for id in existingCamIds {
                 if let old = mirrorWindows.removeValue(forKey: id) {
                     old.onClose = nil
@@ -1561,7 +1528,10 @@ public final class AppState {
                     old.close()
                 }
                 let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
-                sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
+                if let res = try? client.sessionFocus(action: "close", sessionId: id, keyWindowSessionId: keyId) {
+                    focusedSessionId = res.focusedSessionId
+                    activeMirrorSerial = res.activeSerial
+                }
             }
         } else if replaceExisting {
             closeExistingMirrors(forSerial: device.serial, includeCamera: false)
@@ -1656,16 +1626,24 @@ public final class AppState {
         }
         controller.onBecomeKey = { [weak self] keySid in
             guard let self else { return }
-            self.sessionRouter.becomeKey(sessionId: keySid)
-            self.activeMirrorSerial = self.sessionRouter.activeSerial
+            if let res = try? client.sessionFocus(action: "focus", sessionId: keySid) {
+                self.focusedSessionId = res.focusedSessionId
+                self.activeMirrorSerial = res.activeSerial
+            }
             self.syncMenuBar()
         }
         controller.onClose = { [weak self] closedId in
             self?.handleMirrorWindowClosed(closedId)
         }
         mirrorWindows[sid] = controller
-        sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
-        activeMirrorSerial = sessionRouter.activeSerial
+        let kind = isCameraMode ? "camera" : (newDisplay != nil ? "virtual_display" : "mirror")
+        if let res = try? client.sessionFocus(action: "register", sessionId: sid, serial: device.serial, hardwareSerial: hardwareId, kind: kind, displayId: displayId) {
+            focusedSessionId = res.focusedSessionId
+            activeMirrorSerial = res.activeSerial
+        } else {
+            focusedSessionId = sid
+            activeMirrorSerial = device.serial
+        }
         mirrorStateVersion &+= 1
         syncMenuBar()
         notificationClient?.syncPollingState()
@@ -1685,7 +1663,7 @@ public final class AppState {
     }
 
     private func deviceKeyForAudioCheck(hardwareId: String?, serial: String) -> String {
-        DeviceProfileStore.profileKey(
+        WirelessAdbHelper.profileKey(
             hardwareSerial: hardwareId ?? resolvedHardwareSerials[serial],
             transportSerial: serial
         )
@@ -1730,23 +1708,18 @@ public final class AppState {
         guard audioVolumeCheckTasks[deviceKey] == nil else { return }
         let token = UUID()
         audioVolumeCheckTokens[deviceKey] = token
-        let isEligible: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run {
-                guard let self else { return false }
-                return self.mirrorWindows.contains { sid, current in
-                    let winKey = self.audioVolumeCheckDeviceKeys[sid]
-                        ?? self.deviceKeyForAudioCheck(hardwareId: nil, serial: current.deviceSerial)
-                    return winKey == deviceKey
-                        && current.isSessionConnected
-                        && RemoteSubmixVolumeHelper.shouldRunCheck(
-                            audioEnabled: current.audioWanted,
-                            audioSource: current.audioSourcePreset,
-                            isCastMode: current.isCastMode,
-                            audioStreamUnsupported: current.audioStreamUnsupported
-                        )
-                }
+        let hasEligibleWindow: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.mirrorWindows.contains { sid, current in
+                let winKey = self.audioVolumeCheckDeviceKeys[sid]
+                    ?? self.deviceKeyForAudioCheck(hardwareId: nil, serial: current.deviceSerial)
+                return winKey == deviceKey && current.isSessionConnected && RemoteSubmixVolumeHelper.shouldRunCheck(
+                    audioEnabled: current.audioWanted, audioSource: current.audioSourcePreset,
+                    isCastMode: current.isCastMode, audioStreamUnsupported: current.audioStreamUnsupported
+                )
             }
         }
+        let isEligible: @Sendable () async -> Bool = { await hasEligibleWindow() }
         let clearTask: @Sendable () async -> Void = { [weak self] in
             _ = await MainActor.run {
                 guard let self, self.audioVolumeCheckTokens[deviceKey] == token else { return }
@@ -1756,20 +1729,12 @@ public final class AppState {
         }
         let task = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: RemoteSubmixVolumeHelper.initialSettleNanoseconds)
-            guard !Task.isCancelled else {
-                await clearTask()
-                return
-            }
-            let stillActive = await isEligible()
-            guard stillActive, !Task.isCancelled else {
+            guard !Task.isCancelled, await isEligible(), !Task.isCancelled else {
                 await clearTask()
                 return
             }
             let warning = await RemoteSubmixVolumeHelper.checkAndRemediate(
-                client: client,
-                adbPath: adbPath,
-                serial: serial,
-                isStillEligible: isEligible
+                client: client, adbPath: adbPath, serial: serial, isStillEligible: isEligible
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -1777,20 +1742,7 @@ public final class AppState {
                     self.audioVolumeCheckTasks.removeValue(forKey: deviceKey)
                     self.audioVolumeCheckTokens.removeValue(forKey: deviceKey)
                 }
-                guard !Task.isCancelled, let warning else { return }
-                let stillHasEligible = self.mirrorWindows.contains { sid, current in
-                    let winKey = self.audioVolumeCheckDeviceKeys[sid]
-                        ?? self.deviceKeyForAudioCheck(hardwareId: nil, serial: current.deviceSerial)
-                    return winKey == deviceKey
-                        && current.isSessionConnected
-                        && RemoteSubmixVolumeHelper.shouldRunCheck(
-                            audioEnabled: current.audioWanted,
-                            audioSource: current.audioSourcePreset,
-                            isCastMode: current.isCastMode,
-                            audioStreamUnsupported: current.audioStreamUnsupported
-                        )
-                }
-                guard stillHasEligible else { return }
+                guard !Task.isCancelled, let warning, hasEligibleWindow() else { return }
                 self.statusMessage = warning
             }
         }
@@ -1818,7 +1770,7 @@ public final class AppState {
         let active = Array(mirrorWindows.values)
         mirrorWindows.removeAll()
         castMirrorWindow = nil
-        sessionRouter = MirrorSessionRouter()
+        focusedSessionId = nil
         activeMirrorSerial = nil
         mirrorStateVersion &+= 1
         for win in active {

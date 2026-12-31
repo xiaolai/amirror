@@ -33,16 +33,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _activeSessionAudioEnabled;
     private bool _startingMirror;
 
-    private static string SessionKeyFor(AndroidDeviceRow d) => DeviceProfileTracker.SessionKeyFor(d);
+    private static string SessionKeyFor(AndroidDeviceRow d) =>
+        string.IsNullOrWhiteSpace(d.HardwareSerial) ? d.Serial : d.HardwareSerial;
     private bool _loadingPrefs;
     private bool _suppressPrefsPersist;
     private bool _applyingCoreSlice;
     private bool _trackingActive;
     private int _wakeupPending;
     private bool _disposed;
+    private string? _loadedProfileSerial;
     private CoreGlobalPrefs _cachedGlobalPrefs = new(SavedWifiEndpoints: []);
     private readonly Dictionary<string, CoreDeviceProfile> _cachedProfiles = new(StringComparer.Ordinal);
-    private readonly DeviceProfileTracker _profileTracker = new();
 
     public bool IsMirrorSurfaceFocused { get; set; }
 
@@ -426,10 +427,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Settings.AudioEnabled = value;
         PersistDeviceProfileIfReady();
         var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
-        if (!DeviceProfileTracker.ShouldApplyLiveAudioChange(_loadingPrefs, _activeSessionKey, selectedKey))
+        if (_loadingPrefs || (!string.IsNullOrEmpty(_activeSessionKey) && !string.Equals(_activeSessionKey, selectedKey, StringComparison.Ordinal)))
         {
             return;
         }
+        try { _core?.SessionSetAudio(muted: !value); } catch { }
         if (!value)
         {
             _activeSessionAudioEnabled = false;
@@ -518,7 +520,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ClipboardDisplayLabel));
         OnPropertyChanged(nameof(ShowClipboardAgentWarning));
         var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
-        if (DeviceProfileTracker.ShouldApplyLiveSessionChange(_loadingPrefs, _activeSessionKey, selectedKey))
+        if (!_loadingPrefs && (string.IsNullOrEmpty(_activeSessionKey) || string.Equals(_activeSessionKey, selectedKey, StringComparison.Ordinal)))
         {
             ClipboardBridge.PushPrivacyToCore(_core, normalized);
         }
@@ -539,13 +541,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             try { core.DeviceSelect(value?.Serial); } catch { }
         }
-        var profileToApply = _profileTracker.ResolveSelection(
-            value?.HardwareSerial,
-            _cachedProfiles,
-            suppressPersist: _suppressPrefsPersist);
-        if (profileToApply is not null)
+        var hw = string.IsNullOrWhiteSpace(value?.HardwareSerial) ? null : value.HardwareSerial;
+        if (_suppressPrefsPersist)
         {
-            ApplyDeviceProfile(profileToApply);
+            _loadedProfileSerial = hw;
+        }
+        else if (!string.Equals(_loadedProfileSerial, hw, StringComparison.Ordinal))
+        {
+            _loadedProfileSerial = hw;
+            ApplyDeviceProfile(hw is not null && _cachedProfiles.TryGetValue(hw, out var stored) ? stored : new CoreDeviceProfile());
         }
 
         Interlocked.Increment(ref _filesScanGeneration);
@@ -839,26 +843,28 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         core.SetVideoCallback(OnNativeVideoPacket);
         core.SetStatusCallback(OnNativeStatusEvent);
 
-        var (maxSize, bitRate) = Settings.QualityPreset();
-        var cfg = new
+        var cfgJson = core.BuildSessionConfigJson(new
         {
+            op = AmirrorDispatchOps.SessionBuildConfig,
             adb_path = adbPath,
             port = 5037,
             serial = dev.Serial,
+            hardware_serial = dev.HardwareSerial,
             server_jar_path = serverJar,
-            video_codec = "h264",
-            max_size = maxSize,
-            max_fps = TargetFps,
-            video_bit_rate = bitRate,
-            audio_enabled = sessionAudio,
-            clipboard_autosync = false, // Privacy-safe default until ClipboardAgent verified
-            stay_awake = KeepScreenAwake,
-            auto_reconnect = AutoReconnect,
-        };
+            clipboard_agent_available = false,
+            overrides = new
+            {
+                video_quality = VideoQuality,
+                max_fps = TargetFps,
+                audio_enabled = sessionAudio,
+                stay_awake = KeepScreenAwake,
+                auto_reconnect = AutoReconnect,
+            },
+        });
 
         try
         {
-            var rc = await Task.Run(() => core.StartMirrorSession(cfg));
+            var rc = await Task.Run(() => core.StartMirrorSessionJson(cfgJson));
             if (rc != 0)
             {
                 StopDecodeWorker();
@@ -875,6 +881,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _sessionStartedWithAudio = sessionAudio;
             _activeSessionKey = SessionKeyFor(dev);
             _activeSessionAudioEnabled = sessionAudio;
+            try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting"); } catch { }
+            try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
@@ -906,6 +914,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var core = _core;
         if (core is not null)
         {
+            try { core.SessionFocus("close"); } catch { }
             core.SetVideoCallback(null);
             core.SetStatusCallback(null);
             await Task.Run(core.StopMirrorSession);
@@ -1290,8 +1299,26 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (_disposed || _core is not { } core) return;
         try
         {
-            var (ok, _, _, slice) = core.SnapshotDevicesSlice(clear: true);
-            if (ok && slice is not null) ApplyDevicesSlice(slice, slice.ScanError is null);
+            var raw = core.DispatchJson(new
+            {
+                op = AmirrorDispatchOps.SnapshotSlice,
+                mask = (ulong)(AmirrorDirtyMask.Devices | AmirrorDirtyMask.Prefs),
+                clear = true,
+            });
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("slices", out var slices))
+            {
+                if (slices.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object)
+                {
+                    var slice = JsonSerializer.Deserialize<AmirrorDevicesSlice>(devEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (slice is not null) ApplyDevicesSlice(slice, slice.ScanError is null);
+                }
+                if (slices.TryGetProperty("prefs", out var prefsEl) && prefsEl.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
+                {
+                    var nextG = JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText());
+                    if (nextG is not null) _cachedGlobalPrefs = nextG;
+                }
+            }
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"snapshot_slice failed: {ex.Message}"); }
     }

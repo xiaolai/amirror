@@ -190,15 +190,21 @@ final class Phase3BTests: XCTestCase {
         XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: false).get())
     }
 
+    @MainActor
     func testNotificationAllowedAppsPersistsAndPopulatesPollRequest() throws {
         let suite = "local.adbmirror.notify.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let parsed = NotificationBridgeClient.parseAllowedPackages("com.slack, org.mozilla.firefox invalid, com.slack")
-        XCTAssertEqual(parsed, ["com.slack", "org.mozilla.firefox"])
-        NotificationBridgeClient.saveAllowedApps(parsed, defaults: defaults, deviceKey: "SER_N1")
-        let loaded = NotificationBridgeClient.loadAllowedApps(defaults: defaults, deviceKey: "SER_N1")
+        let state = AppState(coreClient: nil, defaults: defaults)
+        state.devices = [AndroidDeviceRow(id: "SER_N1", serial: "SER_N1", displayName: "Phone", transportLabel: "USB", online: true, resolution: "Auto")]
+        state.selectedDeviceId = "SER_N1"
+        state.notificationAllowedAppsText = "com.slack, org.mozilla.firefox invalid, com.slack"
+        state.saveNotificationAllowedAppsFromText(normalizeField: true)
+        let loaded = state.allowedNotificationApps(forDeviceKey: "SER_N1")
+        XCTAssertEqual(loaded, ["com.slack", "org.mozilla.firefox"])
+        // Zero new writes to retired UserDefaults key.
+        XCTAssertNil(defaults.object(forKey: NotificationBridgeClient.allowedAppsStoragePrefix + "SER_N1"))
         let req = NotificationBridgeClient.buildPollRequest(
             adbPath: "/opt/homebrew/bin/adb", serial: "SER_N1", hwSerial: "HW_N1",
             apkSha256: String(repeating: "a", count: 64),

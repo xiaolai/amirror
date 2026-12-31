@@ -117,8 +117,8 @@ final class WaveBContinuityTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let ep = SavedWirelessEndpoint(alias: "Pixel Home", hostPort: "192.0.2.42:5555", hardwareSerial: "HW123")
-        SavedWirelessEndpointStore.save([ep], to: defaults)
-        let loaded = SavedWirelessEndpointStore.load(from: defaults)
+        defaults.set(try JSONEncoder().encode([ep]), forKey: WirelessAdbHelper.legacyEndpointsKey)
+        let loaded = WirelessAdbHelper.loadLegacyEndpoints(from: defaults)
         XCTAssertEqual(loaded, [ep])
     }
 
@@ -225,15 +225,20 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(objB["audio_dup"] as? Bool, false)
         XCTAssertEqual(objB["clipboard_autosync"] as? Bool, true)
 
-        // Reload persists Phone A overrides keyed by hardware serial when provided.
-        let store = DeviceProfileStore(defaults: defaults)
-        store.update(forKey: "RO_SERIAL_A") {
-            $0.videoCodec = "h265"
-            $0.clipboardAutoSyncEnabled = false
-        }
-        let reloadedStore = DeviceProfileStore(defaults: defaults)
-        XCTAssertEqual(reloadedStore.profile(forKey: "RO_SERIAL_A")?.videoCodec, "h265")
-        XCTAssertEqual(reloadedStore.profile(forKey: "RO_SERIAL_A")?.clipboardAutoSyncEnabled, false)
+        // Reload persists Phone A overrides keyed by hardware serial in ProfileStore v2 (not UserDefaults).
+        let profileFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-ro-serial-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: profileFile) }
+        let client = try requireCoreClient(profilePath: profileFile.path)
+        _ = try client.setPrefs(serial: "RO_SERIAL_A", profile: .init(
+            mirrorVideoQuality: "Balanced", mirrorFps: 60, mirrorAudioEnabled: true,
+            mirrorAutoReconnect: true, mirrorClipboardSyncMode: "off", mirrorKeepPhoneScreenAwake: false,
+            mirrorVideoCodec: "h265"
+        ))
+        let reloaded = try requireCoreClient(profilePath: profileFile.path).getPrefs()
+        XCTAssertEqual(reloaded.profiles["RO_SERIAL_A"]?.mirrorVideoCodec, "h265")
+        XCTAssertEqual(reloaded.profiles["RO_SERIAL_A"]?.mirrorClipboardSyncMode, "off")
+        XCTAssertNil(defaults.object(forKey: WirelessAdbHelper.legacyProfilesKey))
 
         // Reset restores defaults.
         state.selectedDeviceId = phoneA.id
@@ -244,12 +249,22 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertTrue(state.deviceClipboardAutoSyncEnabled)
     }
 
-    func testAudioOutputEngineGainAndMuteMath() {
-        XCTAssertEqual(AudioOutputEngine.effectiveGain(gain: 0.75, isMuted: false), 0.75)
-        XCTAssertEqual(AudioOutputEngine.effectiveGain(gain: 0.75, isMuted: true), 0.0)
-        XCTAssertEqual(AudioOutputEngine.effectiveGain(gain: 2.0, isMuted: false), 1.0)
-        XCTAssertEqual(AudioOutputEngine.effectiveGain(gain: -0.5, isMuted: false), 0.0)
-        XCTAssertEqual(AudioOutputEngine.effectiveGain(gain: .nan, isMuted: false), 0.0)
+    func testAudioOutputEngineGainAndMuteMath() throws {
+        let client = try requireCoreClient()
+        let sid = client.allocMirrorSession()
+        defer { _ = client.releaseMirrorSession(sid) }
+        let engine = AudioOutputEngine(client: client, sessionId: sid)
+        engine.setVolume(0.75)
+        XCTAssertEqual(engine.volume, 0.75)
+        engine.setVolume(2.0)
+        XCTAssertEqual(engine.volume, 1.0)
+        engine.setVolume(-0.5)
+        XCTAssertEqual(engine.volume, 0.0)
+        engine.setVolume(.nan)
+        XCTAssertEqual(engine.volume, 1.0)
+        engine.setMuted(true)
+        XCTAssertTrue(engine.isMuted)
+        XCTAssertFalse(engine.toggleMute())
 
         var left = [Float](repeating: 0, count: 4)
         var right = [Float](repeating: 0, count: 4)
@@ -263,25 +278,15 @@ final class WaveBContinuityTests: XCTestCase {
                 scratch.withUnsafeMutableBufferPointer { sc in
                     abl[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(4 * stride), mData: lBuf.baseAddress)
                     abl[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(4 * stride), mData: rBuf.baseAddress)
-                    AudioOutputEngine.fillAudioBufferList(abl, frameCount: 4, scratchInterleaved: sc.baseAddress!, scratchMaxFrames: 4, gain: 0.5) { out, count in
+                    AudioOutputEngine.fillAudioBufferList(abl, frameCount: 4, scratchInterleaved: sc.baseAddress!, scratchMaxFrames: 4) { out, count in
                         for i in 0..<Int(count) {
                             out[i * 2] = 0.8
                             out[i * 2 + 1] = -0.4
                         }
                         return count
                     }
-                    XCTAssertEqual(Array(lBuf), [0.4, 0.4, 0.4, 0.4])
-                    XCTAssertEqual(Array(rBuf), [-0.2, -0.2, -0.2, -0.2])
-
-                    AudioOutputEngine.fillAudioBufferList(abl, frameCount: 4, scratchInterleaved: sc.baseAddress!, scratchMaxFrames: 4, gain: 0.0) { out, count in
-                        for i in 0..<Int(count) {
-                            out[i * 2] = 0.8
-                            out[i * 2 + 1] = -0.4
-                        }
-                        return count
-                    }
-                    XCTAssertEqual(Array(lBuf), [0, 0, 0, 0])
-                    XCTAssertEqual(Array(rBuf), [0, 0, 0, 0])
+                    XCTAssertEqual(Array(lBuf), [0.8, 0.8, 0.8, 0.8])
+                    XCTAssertEqual(Array(rBuf), [-0.4, -0.4, -0.4, -0.4])
                 }
             }
         }
@@ -548,19 +553,19 @@ final class WaveBContinuityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let profileFile = dir.appendingPathComponent("profiles.json")
 
-        // Seed legacy UserDefaults with valid ro.serialno, transient ip:port, Wi-Fi endpoint, and tray flag.
-        let legacyStore = DeviceProfileStore(defaults: defaults)
-        legacyStore.update(forKey: "R3CR1234MIG") {
-            $0.videoCodec = "h265"
-            $0.targetFps = 120
-            $0.audioSource = AudioSourcePreset.playbackDup.rawValue
-            $0.clipboardAutoSyncEnabled = false
-        }
-        legacyStore.update(forKey: "192.0.2.55:5555") {
-            $0.videoCodec = "h265"
-        }
+        // Seed legacy UserDefaults directly (simulating v1 install) with valid ro.serialno, transient ip:port, Wi-Fi endpoint, and tray flag.
+        let legacyDict: [String: [String: Any]] = [
+            "R3CR1234MIG": [
+                "videoCodec": "h265",
+                "targetFps": 120,
+                "audioSource": AudioSourcePreset.playbackDup.rawValue,
+                "clipboardAutoSyncEnabled": false,
+            ],
+            "192.0.2.55:5555": ["videoCodec": "h265"],
+        ]
+        defaults.set(try JSONSerialization.data(withJSONObject: legacyDict), forKey: WirelessAdbHelper.legacyProfilesKey)
         let legacyEndpoint = SavedWirelessEndpoint(alias: "Desk Phone", hostPort: "192.0.2.42:5555", hardwareSerial: "R3CR1234MIG")
-        SavedWirelessEndpointStore.save([legacyEndpoint], to: defaults)
+        defaults.set(try JSONEncoder().encode([legacyEndpoint]), forKey: WirelessAdbHelper.legacyEndpointsKey)
         defaults.set(false, forKey: AppState.Keys.keepRunningInTray)
 
         // Failure case: target path is a directory -> must NOT mark migrated.
@@ -577,8 +582,9 @@ final class WaveBContinuityTests: XCTestCase {
 
         let reloaded = try requireCoreClient(profilePath: profileFile.path)
         let snap = try reloaded.getPrefs()
+        XCTAssertEqual(snap.schemaVersion, 2)
         XCTAssertEqual(snap.global.keepRunningInTray, false)
-        XCTAssertEqual(snap.global.savedWifiEndpoints, [.init(alias: "Desk Phone", endpoint: "192.0.2.42:5555")])
+        XCTAssertEqual(snap.global.savedWifiEndpoints, [.init(alias: "Desk Phone", endpoint: "192.0.2.42:5555", hardwareSerial: "R3CR1234MIG")])
         XCTAssertNil(snap.profiles["192.0.2.55:5555"])
         let migProfile = try XCTUnwrap(snap.profiles["R3CR1234MIG"])
         XCTAssertEqual(migProfile.mirrorVideoCodec, "h265")
@@ -587,13 +593,13 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(migProfile.mirrorAudioDup, true)
         XCTAssertEqual(migProfile.mirrorClipboardSyncMode, "off")
 
-        // UserDefaults backup stays intact for rollback.
-        XCTAssertEqual(SavedWirelessEndpointStore.load(from: defaults), [legacyEndpoint])
-        XCTAssertEqual(DeviceProfileStore(defaults: defaults).profile(forKey: "R3CR1234MIG")?.videoCodec, "h265")
-
-        // Future writes mirror through prefs_set (verify via fresh handle reading disk).
-        state.keepRunningInTray = true
+        // UserDefaults backup stays intact for rollback (zero new writes!).
+        XCTAssertEqual(WirelessAdbHelper.loadLegacyEndpoints(from: defaults), [legacyEndpoint])
         state.saveWirelessEndpoint(alias: "Lab", hostPort: "198.51.100.7:5555")
+        XCTAssertEqual(WirelessAdbHelper.loadLegacyEndpoints(from: defaults), [legacyEndpoint])
+
+        // Future writes go solely to ProfileStore v2 (verify via fresh handle reading disk).
+        state.keepRunningInTray = true
         let migPhone = AndroidDeviceRow(
             id: "R3CR1234MIG",
             serial: "R3CR1234MIG",
@@ -637,10 +643,6 @@ final class WaveBContinuityTests: XCTestCase {
                 mirrorWindowVolume: 0.4
             )
         )
-        // Reseed conflicting legacy h265 profile in UserDefaults (cleared by resetSelectedDeviceProfile above).
-        DeviceProfileStore(defaults: defaults).update(forKey: "R3CR1234MIG") {
-            $0.videoCodec = "h265"
-        }
         defaults.set(false, forKey: AppState.Keys.profileStoreMigratedKey)
         defaults.set(false, forKey: AppState.Keys.keepRunningInTray)
         let mergeClient = try requireCoreClient(profilePath: mergeFile.path)
@@ -649,7 +651,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(merged.global.keepRunningInTray, true)
         XCTAssertEqual(
             Set(merged.global.savedWifiEndpoints.map(\.endpoint)),
-            ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
+            ["192.0.2.99:5555", "192.0.2.42:5555"]
         )
         XCTAssertEqual(merged.profiles["R3CR1234MIG"]?.mirrorVideoCodec, "h264")
         XCTAssertTrue(mergeState.wirelessEndpoints.contains { $0.hostPort == "192.0.2.99:5555" })
@@ -661,7 +663,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(afterTrayToggle.global.lastWifiAdbEndpoint, "192.0.2.99:5555")
         XCTAssertEqual(
             Set(afterTrayToggle.global.savedWifiEndpoints.map(\.endpoint)),
-            ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
+            ["192.0.2.99:5555", "192.0.2.42:5555"]
         )
 
         // Updating a single device field patches only that field, preserving core h264 & extended fields.

@@ -955,9 +955,10 @@ fn handle_geometry_pinch_points(raw: &Value) -> Result<Value, i32> {
 
 fn handle_prefs_get(h: &SpinaKernelHandle) -> Result<Value, i32> {
     let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
-    match hub.profiles.snapshot() {
-        Ok((global, profiles)) => Ok(json!({
+    match hub.profiles.snapshot_versioned() {
+        Ok((schema_version, global, profiles)) => Ok(json!({
             "ok": true,
+            "schema_version": schema_version,
             "global": global,
             "profiles": profiles,
         })),

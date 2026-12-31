@@ -387,23 +387,24 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertEqual(client.parseActiveDisplay(from: foldDumpsys), 7)
     }
 
-    func testFocusedMirrorRouterHandlesABRefocusAndClose() {
-        var router = MirrorSessionRouter()
-        router.register(sessionId: 10, serial: "SER_A", displayId: 0)
-        router.register(sessionId: 20, serial: "SER_B", displayId: 0)
-        XCTAssertEqual(router.focusedSessionId, 20)
-        XCTAssertEqual(router.activeSerial, "SER_B")
+    func testFocusedMirrorRouterHandlesABRefocusAndClose() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"] else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        _ = try client.sessionFocus(action: "register", sessionId: 10, serial: "SER_A", displayId: 0)
+        let regB = try client.sessionFocus(action: "register", sessionId: 20, serial: "SER_B", displayId: 0)
+        XCTAssertEqual(regB.focusedSessionId, 20)
+        XCTAssertEqual(regB.activeSerial, "SER_B")
 
-        // User clicks mirror A -> windowDidBecomeKey refocuses A and updates activeMirrorSerial.
-        router.becomeKey(sessionId: 10)
-        XCTAssertEqual(router.focusedSessionId, 10)
-        XCTAssertEqual(router.activeSerial, "SER_A")
+        let focusA = try client.sessionFocus(action: "focus", sessionId: 10)
+        XCTAssertEqual(focusA.focusedSessionId, 10)
+        XCTAssertEqual(focusA.activeSerial, "SER_A")
 
-        // Closing focused mirror A falls back to remaining key mirror B.
-        router.close(sessionId: 10, keyWindowSessionId: 20)
-        XCTAssertEqual(router.focusedSessionId, 20)
-        XCTAssertEqual(router.activeSerial, "SER_B")
-        XCTAssertEqual(router.sessionIds(forSerial: "SER_B"), [20])
+        let closeA = try client.sessionFocus(action: "close", sessionId: 10, serial: "SER_B", keyWindowSessionId: 20)
+        XCTAssertEqual(closeA.focusedSessionId, 20)
+        XCTAssertEqual(closeA.activeSerial, "SER_B")
+        XCTAssertEqual(closeA.sessionIds, [20])
     }
 
     @MainActor

@@ -219,69 +219,32 @@ BatteryStatus dispatchAdbParseBattery(
     return BatteryStatus{true, lvl, resp.value(QStringLiteral("charging")).toBool(false)};
 }
 
-bool dispatchAdbValidateWifiEndpoint(
-    const std::shared_ptr<KernelOwner>& owner,
-    const QString& input,
-    int defaultPort,
-    QString* outEndpoint,
-    QString* outError
-) {
+bool expectOk(const QJsonObject& resp, const char* fallback, QString* outError) {
+    if (resp.value(QStringLiteral("ok")).toBool(false)) return true;
+    if (outError) *outError = resp.value(QStringLiteral("error")).toString(QString::fromLatin1(fallback));
+    return false;
+}
+
+bool dispatchAdbValidateWifiEndpoint(const std::shared_ptr<KernelOwner>& owner, const QString& input, int defaultPort, QString* outEndpoint, QString* outError) {
     if (outEndpoint) outEndpoint->clear();
     if (outError) outError->clear();
-    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
-        {QStringLiteral("op"), QStringLiteral("adb_validate_wifi_endpoint")},
-        {QStringLiteral("input"), input},
-        {QStringLiteral("default_port"), defaultPort},
-    });
-    if (resp.value(QStringLiteral("ok")).toBool(false)) {
-        if (outEndpoint) *outEndpoint = resp.value(QStringLiteral("endpoint")).toString();
-        return true;
-    }
-    if (outError) {
-        *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid Wi-Fi ADB endpoint."));
-    }
-    return false;
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{{QStringLiteral("op"), QStringLiteral("adb_validate_wifi_endpoint")}, {QStringLiteral("input"), input}, {QStringLiteral("default_port"), defaultPort}});
+    if (!expectOk(resp, "Invalid Wi-Fi ADB endpoint.", outError)) return false;
+    if (outEndpoint) *outEndpoint = resp.value(QStringLiteral("endpoint")).toString();
+    return true;
 }
 
-bool dispatchAdbValidatePairingCode(
-    const std::shared_ptr<KernelOwner>& owner,
-    const QString& input,
-    QString* outCode,
-    QString* outError
-) {
+bool dispatchAdbValidatePairingCode(const std::shared_ptr<KernelOwner>& owner, const QString& input, QString* outCode, QString* outError) {
     if (outCode) outCode->clear();
     if (outError) outError->clear();
-    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
-        {QStringLiteral("op"), QStringLiteral("adb_validate_pairing_code")},
-        {QStringLiteral("input"), input},
-    });
-    if (resp.value(QStringLiteral("ok")).toBool(false)) {
-        if (outCode) *outCode = resp.value(QStringLiteral("code")).toString();
-        return true;
-    }
-    if (outError) {
-        *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid pairing code."));
-    }
-    return false;
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{{QStringLiteral("op"), QStringLiteral("adb_validate_pairing_code")}, {QStringLiteral("input"), input}});
+    if (!expectOk(resp, "Invalid pairing code.", outError)) return false;
+    if (outCode) *outCode = resp.value(QStringLiteral("code")).toString();
+    return true;
 }
 
-bool dispatchAdbWifiConnect(
-    const std::shared_ptr<KernelOwner>& owner,
-    const QString& adbPath,
-    const QString& endpoint,
-    int defaultPort,
-    WifiAdbConnectStatus* outStatus,
-    QString* outEndpoint,
-    QString* outMessage
-) {
-    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
-        {QStringLiteral("op"), QStringLiteral("adb_wifi_connect")},
-        {QStringLiteral("adb_path"), adbPath},
-        {QStringLiteral("port"), 5037},
-        {QStringLiteral("endpoint"), endpoint},
-        {QStringLiteral("default_port"), defaultPort},
-        {QStringLiteral("timeout_ms"), 10000},
-    });
+bool dispatchAdbWifiConnect(const std::shared_ptr<KernelOwner>& owner, const QString& adbPath, const QString& endpoint, int defaultPort, WifiAdbConnectStatus* outStatus, QString* outEndpoint, QString* outMessage) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{{QStringLiteral("op"), QStringLiteral("adb_wifi_connect")}, {QStringLiteral("adb_path"), adbPath}, {QStringLiteral("port"), 5037}, {QStringLiteral("endpoint"), endpoint}, {QStringLiteral("default_port"), defaultPort}, {QStringLiteral("timeout_ms"), 10000}});
     if (resp.isEmpty()) {
         if (outStatus) *outStatus = WifiAdbConnectStatus::Failed;
         if (outEndpoint) *outEndpoint = endpoint;
@@ -290,83 +253,34 @@ bool dispatchAdbWifiConnect(
     }
     if (outStatus) *outStatus = wifiConnectStatusFromString(resp.value(QStringLiteral("status")).toString());
     if (outEndpoint) *outEndpoint = resp.value(QStringLiteral("endpoint")).toString(endpoint);
-    if (outMessage) {
-        *outMessage = resp.value(QStringLiteral("message")).toString(QStringLiteral("adb connect failed."));
-    }
+    if (outMessage) *outMessage = resp.value(QStringLiteral("message")).toString(QStringLiteral("adb connect failed."));
     return true;
 }
 
-bool dispatchAdbWifiPair(
-    const std::shared_ptr<KernelOwner>& owner,
-    const QString& adbPath,
-    const QString& endpoint,
-    const QString& code,
-    QString* outMessage
-) {
-    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
-        {QStringLiteral("op"), QStringLiteral("adb_wifi_pair")},
-        {QStringLiteral("adb_path"), adbPath},
-        {QStringLiteral("port"), 5037},
-        {QStringLiteral("endpoint"), endpoint},
-        {QStringLiteral("code"), code},
-        {QStringLiteral("timeout_ms"), 15000},
-    });
+bool dispatchAdbWifiPair(const std::shared_ptr<KernelOwner>& owner, const QString& adbPath, const QString& endpoint, const QString& code, QString* outMessage) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{{QStringLiteral("op"), QStringLiteral("adb_wifi_pair")}, {QStringLiteral("adb_path"), adbPath}, {QStringLiteral("port"), 5037}, {QStringLiteral("endpoint"), endpoint}, {QStringLiteral("code"), code}, {QStringLiteral("timeout_ms"), 15000}});
     const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
-    if (outMessage) {
-        *outMessage = resp.value(QStringLiteral("message")).toString(
-            ok ? QStringLiteral("Paired with %1.").arg(endpoint) : QStringLiteral("adb pair failed.")
-        );
-    }
+    if (outMessage) *outMessage = resp.value(QStringLiteral("message")).toString(ok ? QStringLiteral("Paired with %1.").arg(endpoint) : QStringLiteral("adb pair failed."));
     return ok;
 }
 
-bool dispatchPrefsGet(
-    const std::shared_ptr<KernelOwner>& owner,
-    QJsonObject* outGlobal,
-    QJsonObject* outProfiles,
-    QString* outError
-) {
+bool dispatchPrefsGet(const std::shared_ptr<KernelOwner>& owner, QJsonObject* outGlobal, QJsonObject* outProfiles, QString* outError) {
     if (outGlobal) *outGlobal = {};
     if (outProfiles) *outProfiles = {};
     if (outError) outError->clear();
-    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
-        {QStringLiteral("op"), QStringLiteral("prefs_get")},
-    });
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
-        if (outError) {
-            *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("prefs_get failed"));
-        }
-        return false;
-    }
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{{QStringLiteral("op"), QStringLiteral("prefs_get")}});
+    if (!expectOk(resp, "prefs_get failed", outError)) return false;
     if (outGlobal) *outGlobal = resp.value(QStringLiteral("global")).toObject();
     if (outProfiles) *outProfiles = resp.value(QStringLiteral("profiles")).toObject();
     return true;
 }
 
-bool dispatchPrefsSet(
-    const std::shared_ptr<KernelOwner>& owner,
-    const QJsonObject* globalObj,
-    const QString& serial,
-    const QJsonObject* profileObj,
-    QString* outError
-) {
+bool dispatchPrefsSet(const std::shared_ptr<KernelOwner>& owner, const QJsonObject* globalObj, const QString& serial, const QJsonObject* profileObj, QString* outError) {
     if (outError) outError->clear();
     QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("prefs_set")}};
-    if (globalObj) {
-        cmd.insert(QStringLiteral("global"), *globalObj);
-    }
-    if (!serial.isEmpty() && profileObj) {
-        cmd.insert(QStringLiteral("serial"), serial);
-        cmd.insert(QStringLiteral("profile"), *profileObj);
-    }
-    const QJsonObject resp = dispatchJsonObject(owner, cmd);
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
-        if (outError) {
-            *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("prefs_set failed"));
-        }
-        return false;
-    }
-    return true;
+    if (globalObj) cmd.insert(QStringLiteral("global"), *globalObj);
+    if (!serial.isEmpty() && profileObj) { cmd.insert(QStringLiteral("serial"), serial); cmd.insert(QStringLiteral("profile"), *profileObj); }
+    return expectOk(dispatchJsonObject(owner, cmd), "prefs_set failed", outError);
 }
 
 }  // namespace
@@ -402,93 +316,19 @@ QJsonObject AmirrorBackend::defaultProfileJson() const {
 }
 
 void AmirrorBackend::migrateLegacyLinuxPrefsIfNeeded() {
-    if (!kernel_ || profilePath_.isEmpty()) {
-        return;
-    }
+    if (!kernel_ || profilePath_.isEmpty()) return;
     const QString legacyPath = QFileInfo(profilePath_).dir().filePath(QStringLiteral("linux-prefs.json"));
-    if (!QFileInfo::exists(legacyPath)) {
-        return;
-    }
+    if (!QFileInfo::exists(legacyPath)) return;
     QFile rf(legacyPath);
-    if (!rf.open(QIODevice::ReadOnly)) {
-        return;
-    }
+    if (!rf.open(QIODevice::ReadOnly)) return;
     const auto doc = QJsonDocument::fromJson(rf.readAll());
     rf.close();
-    if (!doc.isObject()) {
-        // Leave corrupt legacy sidecar untouched so data is never silently destroyed.
-        return;
-    }
-    const QJsonObject legacyRoot = doc.object();
-
-    QJsonObject curGlobal;
-    QJsonObject curProfiles;
-    if (!prefsGetViaCore(&curGlobal, &curProfiles, nullptr)) {
-        return;
-    }
-
-    bool globalChanged = false;
-    const QJsonObject legacyGlobal = legacyRoot.value(QStringLiteral(":global")).toObject();
-    if (legacyGlobal.contains(QStringLiteral("keep_running_in_tray")) &&
-        legacyGlobal.value(QStringLiteral("keep_running_in_tray")).isBool() &&
-        curGlobal.value(QStringLiteral("keep_running_in_tray")).isNull()) {
-        curGlobal.insert(
-            QStringLiteral("keep_running_in_tray"),
-            legacyGlobal.value(QStringLiteral("keep_running_in_tray")).toBool()
-        );
-        globalChanged = true;
-    }
-    if (legacyGlobal.contains(QStringLiteral("last_wifi_adb_endpoint")) &&
-        legacyGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).isString() &&
-        curGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).isNull()) {
-        const QString ep = legacyGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).toString().trimmed();
-        if (!ep.isEmpty()) {
-            curGlobal.insert(QStringLiteral("last_wifi_adb_endpoint"), ep);
-            globalChanged = true;
-        }
-    }
-
-    bool allOk = true;
-    bool globalWritten = false;
-    for (auto it = legacyRoot.constBegin(); it != legacyRoot.constEnd(); ++it) {
-        const QString serial = it.key();
-        if (serial == QStringLiteral(":global") || serial.isEmpty() || !it.value().isObject()) {
-            continue;
-        }
-        const QJsonObject entry = it.value().toObject();
-        if (!entry.contains(QStringLiteral("direct_hid_mode")) ||
-            !entry.value(QStringLiteral("direct_hid_mode")).isBool()) {
-            continue;
-        }
-        const bool hadExistingProfile = curProfiles.contains(serial);
-        if (hadExistingProfile &&
-            curProfiles.value(serial).toObject().value(QStringLiteral("mirror_direct_hid_mode")).isBool()) {
-            continue;
-        }
-        QJsonObject prof = hadExistingProfile
-            ? curProfiles.value(serial).toObject()
-            : defaultProfileJson();
-        prof.insert(
-            QStringLiteral("mirror_direct_hid_mode"),
-            entry.value(QStringLiteral("direct_hid_mode")).toBool()
-        );
-        const bool passGlobal = globalChanged && !globalWritten;
-        QString err;
-        const bool ok = prefsSetViaCore(passGlobal ? &curGlobal : nullptr, serial, &prof, &err);
-        if (!ok && err.contains(QStringLiteral("ro.serialno"))) {
-            continue;
-        }
-        allOk = allOk && ok;
-        if (ok && passGlobal) {
-            globalWritten = true;
-        }
-    }
-
-    if (globalChanged && !globalWritten) {
-        allOk = allOk && prefsSetViaCore(&curGlobal, QString(), nullptr, nullptr);
-    }
-
-    if (allOk) {
+    if (!doc.isObject()) return;  // Leave corrupt sidecar untouched.
+    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kPrefsMigrateLegacy)},
+        {QStringLiteral("legacy_linux"), doc.object()},
+    });
+    if (resp.value(QStringLiteral("ok")).toBool(false)) {
         QFile::remove(legacyPath);
     }
 }
@@ -1041,10 +881,29 @@ void AmirrorBackend::stopDeviceTracking() {
 void AmirrorBackend::drainCoreSnapshotDoorbell() {
     wakeupPending_.store(false, std::memory_order_release);
     if (!kernel_ || !alive_->load(std::memory_order_acquire)) return;
-    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)}, {QStringLiteral("mask"), static_cast<qint64>(amirror::protocol::dirty_mask::kDevices)}, {QStringLiteral("clear"), true}});
+    constexpr qint64 kMask = static_cast<qint64>(
+        amirror::protocol::dirty_mask::kDevices |
+        amirror::protocol::dirty_mask::kSessions |
+        amirror::protocol::dirty_mask::kPrefs
+    );
+    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)},
+        {QStringLiteral("mask"), kMask},
+        {QStringLiteral("clear"), true},
+    });
     if (!resp.value(QStringLiteral("ok")).toBool(false)) return;
-    const QJsonObject slice = resp.value(QStringLiteral("slices")).toObject().value(QStringLiteral("devices")).toObject();
-    if (!slice.isEmpty()) applyDevicesSlice(slice, slice.value(QStringLiteral("scan_error")).toString().isEmpty());
+    const QJsonObject slices = resp.value(QStringLiteral("slices")).toObject();
+    const QJsonObject devSlice = slices.value(QStringLiteral("devices")).toObject();
+    if (!devSlice.isEmpty()) applyDevicesSlice(devSlice, devSlice.value(QStringLiteral("scan_error")).toString().isEmpty());
+    const QJsonObject globalObj = slices.value(QStringLiteral("prefs")).toObject().value(QStringLiteral("global")).toObject();
+    if (!globalObj.isEmpty()) {
+        if (globalObj.value(QStringLiteral("keep_running_in_tray")).isBool()) {
+            keepRunningInTray_ = globalObj.value(QStringLiteral("keep_running_in_tray")).toBool(keepRunningInTray_);
+        }
+        if (globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).isString()) {
+            lastWifiAdbEndpoint_ = globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).toString();
+        }
+    }
 }
 
 void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
@@ -1249,6 +1108,16 @@ void AmirrorBackend::setAudioEnabled(bool on) {
     const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
     if (matchesActive) {
         activeSessionAudioEnabled_ = on;
+    }
+    if (sessionId_ > 0) {
+        (void)amirror_audio_set_muted(sessionId_, on ? 0 : 1);
+        if (kernel_) {
+            (void)dispatchJsonObject(kernel_, QJsonObject{
+                {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)},
+                {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)},
+                {QStringLiteral("muted"), !on},
+            });
+        }
     }
     if (!on) {
         if (matchesActive || !mirrorActive_) {
@@ -1544,22 +1413,6 @@ void AmirrorBackend::onHostClipboardChanged() {
     }
 }
 
-void AmirrorBackend::qualityPresetParams(int* outMaxSize, int* outBitRate) const {
-    if (videoQuality_ == QStringLiteral("Low bandwidth")) {
-        *outMaxSize = 1280;
-        *outBitRate = 4000000;
-    } else if (videoQuality_ == QStringLiteral("High quality")) {
-        *outMaxSize = 2560;
-        *outBitRate = 16000000;
-    } else if (videoQuality_ == QStringLiteral("Native resolution")) {
-        *outMaxSize = 4096;
-        *outBitRate = 24000000;
-    } else {
-        *outMaxSize = 1920;
-        *outBitRate = 8000000;
-    }
-}
-
 void AmirrorBackend::refreshDevices() {
     if (demoMode_) {
         deviceModel_.setDevices(DeviceModel::demoDevices());
@@ -1615,7 +1468,7 @@ void AmirrorBackend::refreshDevices() {
             {QStringLiteral("adb_path"), adbPath},
             {QStringLiteral("port"), 5037},
             {QStringLiteral("timeout_ms"), 4000},
-            {QStringLiteral("enrich_serial"), false},
+            {QStringLiteral("enrich_serial"), true},
             {QStringLiteral("enrich_battery"), false},
         });
         if (!alive->load(std::memory_order_acquire) || !self) {
@@ -2222,27 +2075,40 @@ QString AmirrorBackend::startMirrorRequested() {
     sessionConnected_ = false;
     lastLocalClip_.clear();
 
-    int maxSize = 1920;
-    int bitRate = 8000000;
-    qualityPresetParams(&maxSize, &bitRate);
-    // Honest wire boundary: stock scrcpy-server 5.0.1 carries no IS_SENSITIVE metadata,
-    // so keep clipboard_autosync false until a verified ClipboardAgent is active.
-    const QJsonObject cfg{
+    const QJsonObject buildResp = dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionBuildConfig)},
         {QStringLiteral("adb_path"), adbPath},
         {QStringLiteral("port"), 5037},
         {QStringLiteral("serial"), e->serial},
+        {QStringLiteral("hardware_serial"), e->hardwareSerial},
         {QStringLiteral("server_jar_path"), jarPath},
-        {QStringLiteral("video_codec"), QStringLiteral("h264")},
-        {QStringLiteral("max_size"), maxSize},
-        {QStringLiteral("max_fps"), qMax(1, targetFps_)},
-        {QStringLiteral("video_bit_rate"), bitRate},
-        {QStringLiteral("audio_enabled"), audioEnabled_},
-        {QStringLiteral("clipboard_autosync"), false},
-        {QStringLiteral("display_id"), 0},
-        {QStringLiteral("stay_awake"), keepPhoneScreenAwake_},
-        {QStringLiteral("auto_reconnect"), autoReconnect_},
-    };
+        {QStringLiteral("clipboard_agent_available"), false},
+        {QStringLiteral("overrides"), QJsonObject{
+            {QStringLiteral("video_quality"), videoQuality_},
+            {QStringLiteral("max_fps"), qMax(1, targetFps_)},
+            {QStringLiteral("audio_enabled"), audioEnabled_},
+            {QStringLiteral("stay_awake"), keepPhoneScreenAwake_},
+            {QStringLiteral("auto_reconnect"), autoReconnect_},
+        }},
+    });
+    if (!buildResp.value(QStringLiteral("ok")).toBool(false)) {
+        const QString msg = buildResp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid session configuration."));
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return msg;
+    }
+    const QJsonObject cfg = buildResp.value(QStringLiteral("config")).toObject();
     const QByteArray cfgBytes = QJsonDocument(cfg).toJson(QJsonDocument::Compact);
+    (void)amirror_audio_set_muted(sessionId_, audioEnabled_ ? 0 : 1);
+    (void)dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)},
+        {QStringLiteral("action"), QStringLiteral("register")},
+        {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)},
+        {QStringLiteral("serial"), e->serial},
+        {QStringLiteral("hardware_serial"), e->hardwareSerial},
+        {QStringLiteral("status"), QStringLiteral("connecting")},
+    });
 
     activeCbTag_ = std::make_unique<CallbackTag>(CallbackTag{this, gen});
     amirror_set_video_callback(sessionId_, &AmirrorBackend::onVideoPacketCallback, activeCbTag_.get());
@@ -2308,6 +2174,13 @@ QString AmirrorBackend::startMirrorRequested() {
 
 void AmirrorBackend::stopMirroring() {
     stopMirrorThreads(/*asyncTeardown=*/true);
+    if (kernel_ && sessionId_ > 0) {
+        (void)dispatchJsonObject(kernel_, QJsonObject{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)},
+            {QStringLiteral("action"), QStringLiteral("close")},
+            {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)},
+        });
+    }
     mirrorActive_ = false;
     activeSessionSerial_.clear();
     emit mirrorActiveChanged();

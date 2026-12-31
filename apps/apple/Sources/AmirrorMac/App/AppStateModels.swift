@@ -61,50 +61,6 @@ public enum AdbDeviceListParser {
     }
 }
 
-/// Pure deterministic focus router for multi-mirror windows (refocus, close re-resolve, replace).
-public struct MirrorSessionRouter: Sendable, Equatable {
-    public struct Entry: Sendable, Equatable {
-        public let sessionId: UInt64
-        public let serial: String
-        public let displayId: Int
-    }
-
-    public private(set) var entries: [Entry] = []
-    public private(set) var focusedSessionId: UInt64?
-
-    public init() {}
-
-    public mutating func register(sessionId: UInt64, serial: String, displayId: Int) {
-        entries.removeAll { $0.sessionId == sessionId }
-        entries.append(Entry(sessionId: sessionId, serial: serial, displayId: displayId))
-        focusedSessionId = sessionId
-    }
-
-    public mutating func becomeKey(sessionId: UInt64) {
-        if entries.contains(where: { $0.sessionId == sessionId }) {
-            focusedSessionId = sessionId
-        }
-    }
-
-    public mutating func close(sessionId: UInt64, keyWindowSessionId: UInt64?) {
-        entries.removeAll { $0.sessionId == sessionId }
-        if let keyId = keyWindowSessionId, entries.contains(where: { $0.sessionId == keyId }) {
-            focusedSessionId = keyId
-        } else if focusedSessionId == sessionId || focusedSessionId == nil {
-            focusedSessionId = entries.last?.sessionId
-        }
-    }
-
-    public func sessionIds(forSerial serial: String) -> [UInt64] {
-        entries.filter { $0.serial == serial }.map(\.sessionId)
-    }
-
-    public var activeSerial: String? {
-        guard let fid = focusedSessionId else { return entries.last?.serial }
-        return entries.first { $0.sessionId == fid }?.serial ?? entries.last?.serial
-    }
-}
-
 /// Physical display targeting & PNG integrity checks.
 public enum DisplayCaptureHelper {
     public struct DisplayTarget: Equatable, Sendable {

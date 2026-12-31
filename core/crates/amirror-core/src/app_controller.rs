@@ -2,7 +2,8 @@
 //! shared `AdbClient`, revision/dirty-mask atomics, and wakeup emission.
 
 use crate::coordinators::device::{DeviceCoordinator, DeviceEnableWifiResult, DeviceWakeupHooks};
-use crate::generated_protocol::{DevicesSlice, LaunchRoute, DIRTY_ALL, DIRTY_DEVICES};
+use crate::coordinators::session::{SessionCoordinator, SessionWakeupHooks};
+use crate::generated_protocol::{DevicesSlice, LaunchRoute, SessionsSlice, DIRTY_ALL, DIRTY_DEVICES};
 use crate::hub::{DeviceHubState, HubCommand, HubEffect};
 use amirror_adb::AdbClient;
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ pub struct AppController {
     pub session_id: u64,
     pub adb: Arc<AdbClient>,
     devices: DeviceCoordinator,
+    sessions: SessionCoordinator,
     hub: Mutex<DeviceHubState>,
     state_rev: Arc<AtomicU64>,
     dirty_mask: Arc<AtomicU64>,
@@ -47,11 +49,16 @@ impl AppController {
                 notify_wakeup: Arc::clone(&notify_wakeup),
             },
         );
+        let sessions = SessionCoordinator::new(SessionWakeupHooks {
+            mark_dirty: Arc::clone(&mark_dirty),
+            notify_wakeup: Arc::clone(&notify_wakeup),
+        });
         let hub = DeviceHubState::new_with_adb(session_id, Arc::clone(&adb), profile_path)?;
         Ok(Self {
             session_id,
             adb,
             devices,
+            sessions,
             hub: Mutex::new(hub),
             state_rev,
             dirty_mask,
@@ -63,8 +70,18 @@ impl AppController {
         &self.devices
     }
 
+    pub fn sessions(&self) -> &SessionCoordinator {
+        &self.sessions
+    }
+
     pub fn hub(&self) -> &Mutex<DeviceHubState> {
         &self.hub
+    }
+
+    pub fn sessions_slice(&self, audio_codec: &str, opus_supported: bool) -> SessionsSlice {
+        let (_, suppress) = self.devices.header_state();
+        self.sessions
+            .snapshot_slice(audio_codec, opus_supported, suppress)
     }
 
     pub fn state_rev(&self) -> u64 {

@@ -26,19 +26,28 @@ extension AppState {
         ]
     }
 
+    public func allowedNotificationApps(forDeviceKey deviceKey: String) -> [String] {
+        cachedGlobalPrefs.notifyAllowedApps[deviceKey] ?? []
+    }
+
     public func loadNotificationAllowedAppsForSelectedDevice() {
         guard let serial = selectedDevice?.serial else {
             notificationAllowedAppsText = ""
             return
         }
-        let saved = NotificationBridgeClient.loadAllowedApps(defaults: defaults, deviceKey: serial)
-        notificationAllowedAppsText = saved.joined(separator: ", ")
+        notificationAllowedAppsText = allowedNotificationApps(forDeviceKey: serial).joined(separator: ", ")
     }
 
     public func saveNotificationAllowedAppsFromText(normalizeField: Bool = false) {
         guard let serial = selectedDevice?.serial else { return }
         let parsed = NotificationBridgeClient.parseAllowedPackages(notificationAllowedAppsText)
-        NotificationBridgeClient.saveAllowedApps(parsed, defaults: defaults, deviceKey: serial)
+        var nextMap = cachedGlobalPrefs.notifyAllowedApps
+        if parsed.isEmpty {
+            nextMap.removeValue(forKey: serial)
+        } else {
+            nextMap[serial] = parsed
+        }
+        persistGlobalPrefsPatch { $0.notifyAllowedApps = nextMap }
         if normalizeField {
             notificationAllowedAppsText = parsed.joined(separator: ", ")
         }
@@ -46,11 +55,9 @@ extension AppState {
     }
 
     public func loadAppFavorites() {
-        guard let data = defaults.data(forKey: Self.appFavoritesStorageKey),
-              let decoded = try? JSONDecoder().decode([AppFavoriteEntry].self, from: data) else {
-            return
+        appFavorites = cachedGlobalPrefs.appFavorites.flatMap { devId, ids in
+            ids.map { AppFavoriteEntry(id: $0, name: $0, deviceId: devId) }
         }
-        appFavorites = decoded
     }
 
     public func toggleAppFavorite(_ app: LaunchableApp, deviceId: String) {
@@ -59,9 +66,10 @@ extension AppState {
         } else {
             appFavorites.append(AppFavoriteEntry(id: app.id, name: app.name, deviceId: deviceId))
         }
-        if let encoded = try? JSONEncoder().encode(appFavorites) {
-            defaults.set(encoded, forKey: Self.appFavoritesStorageKey)
-        }
+        var favMap = cachedGlobalPrefs.appFavorites
+        let ids = appFavorites.filter { $0.deviceId == deviceId }.map(\.id)
+        if ids.isEmpty { favMap.removeValue(forKey: deviceId) } else { favMap[deviceId] = ids }
+        persistGlobalPrefsPatch { $0.appFavorites = favMap }
         sortLaunchableApps(deviceId: deviceId)
     }
 

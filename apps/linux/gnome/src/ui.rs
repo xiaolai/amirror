@@ -552,6 +552,7 @@ pub fn build_main_window(
                     st.active_session_clip_mode = sync_mode.clone();
                     st.active_session_audio_enabled = audio_on;
                 }
+                let _ = k.session_set_audio(None, Some(!audio_on));
                 if !audio_on {
                     pipewire_audio_stop();
                 }
@@ -962,24 +963,30 @@ pub fn build_main_window(
             };
 
             let prefs = state.borrow().prefs.borrow().clone();
-            let (max_size, bit_rate) = prefs.quality_preset_params();
-            // Honest wire boundary: stock scrcpy-server 5.0.1 carries no IS_SENSITIVE metadata,
-            // so keep clipboard_autosync false until a verified ClipboardAgent is active.
-            let cfg = serde_json::json!({
+            let cfg_req = serde_json::json!({
                 "adb_path": adb_path.to_string_lossy(),
                 "port": 5037,
                 "serial": device.serial,
+                "hardware_serial": device.hardware_serial,
                 "server_jar_path": jar_path.to_string_lossy(),
-                "video_codec": "h264",
-                "max_size": max_size,
-                "max_fps": prefs.target_fps.max(1),
-                "video_bit_rate": bit_rate,
-                "audio_enabled": prefs.audio_enabled,
-                "clipboard_autosync": false,
-                "display_id": 0,
-                "stay_awake": prefs.keep_phone_screen_awake,
-                "auto_reconnect": prefs.auto_reconnect,
+                "clipboard_agent_available": false,
+                "overrides": {
+                    "video_quality": prefs.video_quality,
+                    "max_fps": prefs.target_fps.max(1),
+                    "audio_enabled": prefs.audio_enabled,
+                    "stay_awake": prefs.keep_phone_screen_awake,
+                    "auto_reconnect": prefs.auto_reconnect,
+                },
             });
+            let cfg = match k.session_build_config(&cfg_req) {
+                Ok(c) => c,
+                Err(err) => {
+                    overlay.add_toast(adw::Toast::new(&err));
+                    return;
+                }
+            };
+            let _ = k.session_set_audio(None, Some(!prefs.audio_enabled));
+            k.session_focus("register", Some(&device.serial), device.hardware_serial.as_deref(), Some("connecting"));
 
             let st_cb = Rc::clone(&state);
             let render_cb = Rc::clone(&render);

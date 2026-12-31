@@ -254,15 +254,6 @@ impl AppPreferences {
         }
         .to_string();
     }
-
-    pub fn quality_preset_params(&self) -> (u32, u32) {
-        match self.video_quality.as_str() {
-            "Low bandwidth" => (1280, 4_000_000),
-            "High quality" => (2560, 16_000_000),
-            "Native resolution" => (4096, 24_000_000),
-            _ => (1920, 8_000_000),
-        }
-    }
 }
 
 /// Deterministic preview devices used only when explicitly launched with `--demo`

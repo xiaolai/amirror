@@ -175,6 +175,12 @@ public static partial class CoreInterop
     public static partial uint amirror_audio_read(ulong sessionId, IntPtr outInterleaved, uint frames);
 
     [LibraryImport(NativeLibraryName)]
+    public static partial int amirror_audio_set_gain(ulong sessionId, float gain);
+
+    [LibraryImport(NativeLibraryName)]
+    public static partial int amirror_audio_set_muted(ulong sessionId, byte muted);
+
+    [LibraryImport(NativeLibraryName)]
     public static partial int amirror_set_video_callback(ulong sessionId, IntPtr cb, IntPtr userData);
 
     [LibraryImport(NativeLibraryName)]
@@ -290,14 +296,15 @@ public sealed record CoreAdbCommandResult(
     string Stderr,
     int ExitCode);
 
-public sealed record CoreSavedWifiEndpoint(
-    [property: JsonPropertyName("alias")] string Alias,
-    [property: JsonPropertyName("endpoint")] string Endpoint);
-
 public sealed record CoreGlobalPrefs(
     [property: JsonPropertyName("keep_running_in_tray")] bool? KeepRunningInTray = null,
     [property: JsonPropertyName("last_wifi_adb_endpoint")] string? LastWifiAdbEndpoint = null,
-    [property: JsonPropertyName("saved_wifi_endpoints")] IReadOnlyList<CoreSavedWifiEndpoint>? SavedWifiEndpoints = null);
+    [property: JsonPropertyName("saved_wifi_endpoints")] IReadOnlyList<AmirrorSavedWifiEndpoint>? SavedWifiEndpoints = null,
+    [property: JsonPropertyName("notify_allowed_apps")] IReadOnlyDictionary<string, IReadOnlyList<string>>? NotifyAllowedApps = null,
+    [property: JsonPropertyName("app_favorites")] IReadOnlyDictionary<string, IReadOnlyList<string>>? AppFavorites = null,
+    [property: JsonPropertyName("notifications_enabled")] bool? NotificationsEnabled = null,
+    [property: JsonPropertyName("notification_replies_enabled")] bool? NotificationRepliesEnabled = null,
+    [property: JsonPropertyName("trackpad_gestures_enabled")] bool? TrackpadGesturesEnabled = null);
 
 public sealed record CoreDeviceProfile
 {
@@ -360,65 +367,6 @@ public sealed record CorePrefsSetResult(
     CoreGlobalPrefs? Global,
     CoreDeviceProfile? Profile,
     string? Error);
-
-/// <summary>
-/// Tracks which `ro.serialno` profile is currently loaded so disconnect or switching
-/// to a device with no stored profile resets device-scoped settings to defaults.
-/// </summary>
-public sealed class DeviceProfileTracker
-{
-    public string? LoadedSerial { get; private set; }
-
-    public CoreDeviceProfile? ResolveSelection(
-        string? hardwareSerial,
-        IReadOnlyDictionary<string, CoreDeviceProfile> cachedProfiles,
-        bool suppressPersist = false)
-    {
-        var normalized = string.IsNullOrWhiteSpace(hardwareSerial) ? null : hardwareSerial;
-        if (suppressPersist)
-        {
-            LoadedSerial = normalized;
-            return null;
-        }
-
-        if (normalized is not null)
-        {
-            if (string.Equals(LoadedSerial, normalized, StringComparison.Ordinal))
-            {
-                return null;
-            }
-            LoadedSerial = normalized;
-            return cachedProfiles.TryGetValue(normalized, out var stored)
-                ? stored
-                : new CoreDeviceProfile();
-        }
-
-        if (LoadedSerial is null)
-        {
-            return null;
-        }
-
-        LoadedSerial = null;
-        return new CoreDeviceProfile();
-    }
-
-    public static string SessionKeyFor(AndroidDeviceRow device) =>
-        string.IsNullOrWhiteSpace(device.HardwareSerial) ? device.Serial : device.HardwareSerial;
-
-    public static bool ShouldApplyLiveSessionChange(
-        bool isLoadingPrefs,
-        string? activeSessionKey = null,
-        string? selectedDeviceKey = null) =>
-        !isLoadingPrefs &&
-        (string.IsNullOrEmpty(activeSessionKey) ||
-         string.Equals(activeSessionKey, selectedDeviceKey, StringComparison.Ordinal));
-
-    public static bool ShouldApplyLiveAudioChange(
-        bool isLoadingPrefs,
-        string? activeSessionKey = null,
-        string? selectedDeviceKey = null) =>
-        ShouldApplyLiveSessionChange(isLoadingPrefs, activeSessionKey, selectedDeviceKey);
-}
 
 public sealed record RemoteQueueTransferItem(
     string Id,
@@ -613,16 +561,6 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         return CoreInterop.amirror_set_status_callback(SessionId, (IntPtr)fn, IntPtr.Zero);
     }
 
-    public int StartMirrorSession(object configPayload)
-    {
-        if (SessionId == 0) return -4;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(configPayload);
-        fixed (byte* ptr = bytes)
-        {
-            return CoreInterop.amirror_session_start(SessionId, (IntPtr)ptr, (nuint)bytes.Length);
-        }
-    }
-
     public int StopMirrorSession() =>
         SessionId == 0 ? 0 : CoreInterop.amirror_session_stop(SessionId);
 
@@ -685,43 +623,30 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public int StopRecording() =>
         SessionId == 0 ? -4 : CoreInterop.amirror_session_stop_recording(SessionId);
 
+    private bool DispatchOk(object payload, out JsonDocument doc)
+    {
+        doc = JsonDocument.Parse(DispatchJson(payload));
+        return doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+    }
+
     public (bool Ok, string? Id, string? Error) QueueFilePush(string adbPath, string serial, string folderRel, string localPath, int port = 5037)
     {
-        var raw = DispatchJson(new
+        var ok = DispatchOk(new { op = "files_queue_push", adb_path = adbPath, port, serial, folder = folderRel, local_path = localPath }, out var doc);
+        using (doc)
         {
-            op = "files_queue_push",
-            adb_path = adbPath,
-            port,
-            serial,
-            folder = folderRel,
-            local_path = localPath,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-        var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null;
-        return (ok, id, err);
+            var root = doc.RootElement;
+            return (ok, root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null, root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null);
+        }
     }
 
     public (bool Ok, string? Id, string? Error) QueueFilePull(string adbPath, string serial, string folderRel, string remoteName, string destPath, int port = 5037)
     {
-        var raw = DispatchJson(new
+        var ok = DispatchOk(new { op = "files_queue_pull", adb_path = adbPath, port, serial, folder = folderRel, remote_name = remoteName, dest_path = destPath }, out var doc);
+        using (doc)
         {
-            op = "files_queue_pull",
-            adb_path = adbPath,
-            port,
-            serial,
-            folder = folderRel,
-            remote_name = remoteName,
-            dest_path = destPath,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-        var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null;
-        return (ok, id, err);
+            var root = doc.RootElement;
+            return (ok, root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null, root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null);
+        }
     }
 
     public IReadOnlyList<RemoteQueueTransferItem> GetFilesQueueSnapshot()
@@ -953,6 +878,58 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         }
     }
 
+    public int SetAudioGain(float gain) =>
+        SessionId == 0 || !float.IsFinite(gain) ? -3 : CoreInterop.amirror_audio_set_gain(SessionId, gain);
+
+    public int SetAudioMuted(bool muted) =>
+        SessionId == 0 ? -3 : CoreInterop.amirror_audio_set_muted(SessionId, muted ? (byte)1 : (byte)0);
+
+    public string BuildSessionConfigJson(object requestPayload)
+    {
+        var raw = DispatchJson(requestPayload);
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()) ||
+            !root.TryGetProperty("config", out var cfgEl))
+        {
+            throw new InvalidOperationException("session_build_config failed");
+        }
+        return cfgEl.GetRawText();
+    }
+
+    public (bool Ok, float Gain, bool Muted) SessionSetAudio(float? gain = null, bool? muted = null)
+    {
+        var req = new Dictionary<string, object> { ["op"] = AmirrorDispatchOps.SessionSetAudio, ["session_id"] = SessionId };
+        if (gain is float g) req["gain"] = g;
+        if (muted is bool m) req["muted"] = m;
+        var raw = DispatchJson(req);
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var outGain = root.TryGetProperty("gain", out var gEl) ? gEl.GetSingle() : 1.0f;
+        var outMuted = root.TryGetProperty("muted", out var mEl) && mEl.GetBoolean();
+        return (ok, outGain, outMuted);
+    }
+
+    public void SessionFocus(string action, string? serial = null, string? hardwareSerial = null, string? status = null)
+    {
+        var req = new Dictionary<string, object> { ["op"] = AmirrorDispatchOps.SessionFocus, ["action"] = action, ["session_id"] = SessionId };
+        if (serial is not null) req["serial"] = serial;
+        if (hardwareSerial is not null) req["hardware_serial"] = hardwareSerial;
+        if (status is not null) req["status"] = status;
+        _ = DispatchJson(req);
+    }
+
+    public int StartMirrorSessionJson(string configJson)
+    {
+        if (SessionId == 0) return -4;
+        var bytes = Encoding.UTF8.GetBytes(configJson);
+        fixed (byte* ptr = bytes)
+        {
+            return CoreInterop.amirror_session_start(SessionId, (IntPtr)ptr, (nuint)bytes.Length);
+        }
+    }
+
     public int SetClipboardPrivacy(uint syncMode, bool screenLocked) =>
         CoreInterop.amirror_session_set_clipboard_privacy(SessionId, syncMode, screenLocked ? (byte)1 : (byte)0);
 
@@ -980,165 +957,73 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 
     public (bool Ok, string Endpoint, string? Error) ValidateWifiAdbEndpoint(string input, int defaultPort = 5555)
     {
-        var raw = DispatchJson(new
-        {
-            op = "adb_validate_wifi_endpoint",
-            input,
-            default_port = defaultPort,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var endpoint = root.TryGetProperty("endpoint", out var epEl) && epEl.ValueKind == JsonValueKind.String
-            ? epEl.GetString() ?? string.Empty
-            : string.Empty;
-        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
-            ? errEl.GetString()
-            : null;
-        return (ok, endpoint, error);
+        var ok = DispatchOk(new { op = "adb_validate_wifi_endpoint", input, default_port = defaultPort }, out var doc);
+        using (doc) return (ok, ReadString(doc.RootElement, "endpoint"), doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null);
     }
 
     public (bool Ok, string Code, string? Error) ValidatePairingCode(string input)
     {
-        var raw = DispatchJson(new
-        {
-            op = "adb_validate_pairing_code",
-            input,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var code = root.TryGetProperty("code", out var cEl) && cEl.ValueKind == JsonValueKind.String
-            ? cEl.GetString() ?? string.Empty
-            : string.Empty;
-        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
-            ? errEl.GetString()
-            : null;
-        return (ok, code, error);
+        var ok = DispatchOk(new { op = "adb_validate_pairing_code", input }, out var doc);
+        using (doc) return (ok, ReadString(doc.RootElement, "code"), doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null);
     }
 
-    public CoreWifiConnectResult WifiConnect(
-        string adbPath,
-        string endpoint,
-        int defaultPort = 5555,
-        int timeoutMs = 10_000,
-        int port = 5037)
+    public CoreWifiConnectResult WifiConnect(string adbPath, string endpoint, int defaultPort = 5555, int timeoutMs = 10_000, int port = 5037)
     {
-        var raw = DispatchJson(new
+        var ok = DispatchOk(new { op = "adb_wifi_connect", adb_path = adbPath, port, endpoint, default_port = defaultPort, timeout_ms = timeoutMs }, out var doc);
+        using (doc)
         {
-            op = "adb_wifi_connect",
-            adb_path = adbPath,
-            port,
-            endpoint,
-            default_port = defaultPort,
-            timeout_ms = timeoutMs,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var statusStr = root.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String
-            ? stEl.GetString()
-            : null;
-        var status = statusStr switch
-        {
-            "connected" => WirelessAdbConnectStatus.Connected,
-            "unauthorized" => WirelessAdbConnectStatus.Unauthorized,
-            _ => WirelessAdbConnectStatus.Failed,
-        };
-        return new CoreWifiConnectResult(
-            ok,
-            status,
-            ReadString(root, "endpoint"),
-            ReadString(root, "message"),
-            ReadString(root, "stdout"),
-            ReadString(root, "stderr"),
-            ReadInt32(root, "exit_code", -1));
+            var root = doc.RootElement;
+            var status = ReadString(root, "status") switch
+            {
+                "connected" => WirelessAdbConnectStatus.Connected,
+                "unauthorized" => WirelessAdbConnectStatus.Unauthorized,
+                _ => WirelessAdbConnectStatus.Failed,
+            };
+            return new CoreWifiConnectResult(ok, status, ReadString(root, "endpoint"), ReadString(root, "message"), ReadString(root, "stdout"), ReadString(root, "stderr"), ReadInt32(root, "exit_code", -1));
+        }
     }
 
-    public CoreAdbCommandResult WifiPair(
-        string adbPath,
-        string endpoint,
-        string code,
-        int timeoutMs = 15_000,
-        int port = 5037)
-    {
-        var raw = DispatchJson(new
-        {
-            op = "adb_wifi_pair",
-            adb_path = adbPath,
-            port,
-            endpoint,
-            code,
-            timeout_ms = timeoutMs,
-        });
-        return ParseAdbCommandResult(raw);
-    }
+    public CoreAdbCommandResult WifiPair(string adbPath, string endpoint, string code, int timeoutMs = 15_000, int port = 5037) =>
+        ParseAdbCommandResult(DispatchJson(new { op = "adb_wifi_pair", adb_path = adbPath, port, endpoint, code, timeout_ms = timeoutMs }));
 
-    public CoreAdbCommandResult OpenUrl(
-        string adbPath,
-        string serial,
-        string url,
-        int timeoutMs = 5000,
-        int port = 5037)
-    {
-        var raw = DispatchJson(new
-        {
-            op = "adb_open_url",
-            adb_path = adbPath,
-            port,
-            serial,
-            url,
-            timeout_ms = timeoutMs,
-        });
-        return ParseAdbCommandResult(raw);
-    }
+    public CoreAdbCommandResult OpenUrl(string adbPath, string serial, string url, int timeoutMs = 5000, int port = 5037) =>
+        ParseAdbCommandResult(DispatchJson(new { op = "adb_open_url", adb_path = adbPath, port, serial, url, timeout_ms = timeoutMs }));
 
     public CorePrefsSnapshot GetPrefs()
     {
-        var raw = DispatchJson(new { op = "prefs_get" });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var global = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
-            ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
-            : new CoreGlobalPrefs(SavedWifiEndpoints: []);
-        var profiles = root.TryGetProperty("profiles", out var pEl) && pEl.ValueKind == JsonValueKind.Object
-            ? JsonSerializer.Deserialize<Dictionary<string, CoreDeviceProfile>>(pEl.GetRawText(), CoreJsonOptions)
-                ?? new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal)
-            : new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal);
-        return new CorePrefsSnapshot(ok, global, profiles);
+        var ok = DispatchOk(new { op = "prefs_get" }, out var doc);
+        using (doc)
+        {
+            var root = doc.RootElement;
+            var global = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
+                ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
+                : new CoreGlobalPrefs(SavedWifiEndpoints: []);
+            var profiles = root.TryGetProperty("profiles", out var pEl) && pEl.ValueKind == JsonValueKind.Object
+                ? JsonSerializer.Deserialize<Dictionary<string, CoreDeviceProfile>>(pEl.GetRawText(), CoreJsonOptions) ?? new(StringComparer.Ordinal)
+                : new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal);
+            return new CorePrefsSnapshot(ok, global, profiles);
+        }
     }
 
     public CorePrefsSetResult SetPrefs(object? global = null, string? serial = null, object? profile = null)
     {
         var payload = new Dictionary<string, object> { ["op"] = "prefs_set" };
-        if (global is not null)
+        if (global is not null) payload["global"] = global;
+        if (serial is not null) payload["serial"] = serial;
+        if (profile is not null) payload["profile"] = profile;
+        var ok = DispatchOk(payload, out var doc);
+        using (doc)
         {
-            payload["global"] = global;
+            var root = doc.RootElement;
+            var outGlobal = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
+                ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
+                : null;
+            var outProfile = root.TryGetProperty("profile", out var pEl) && pEl.ValueKind == JsonValueKind.Object
+                ? JsonSerializer.Deserialize<CoreDeviceProfile>(pEl.GetRawText(), CoreJsonOptions)
+                : null;
+            var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String ? errEl.GetString() : null;
+            return new CorePrefsSetResult(ok, outGlobal, outProfile, error);
         }
-        if (serial is not null)
-        {
-            payload["serial"] = serial;
-        }
-        if (profile is not null)
-        {
-            payload["profile"] = profile;
-        }
-
-        var raw = DispatchJson(payload);
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var outGlobal = root.TryGetProperty("global", out var gEl) && gEl.ValueKind == JsonValueKind.Object
-            ? NormalizeGlobalPrefs(JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText(), CoreJsonOptions))
-            : null;
-        var outProfile = root.TryGetProperty("profile", out var pEl) && pEl.ValueKind == JsonValueKind.Object
-            ? JsonSerializer.Deserialize<CoreDeviceProfile>(pEl.GetRawText(), CoreJsonOptions)
-            : null;
-        var error = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
-            ? errEl.GetString()
-            : null;
-        return new CorePrefsSetResult(ok, outGlobal, outProfile, error);
     }
 
     private static CoreGlobalPrefs NormalizeGlobalPrefs(CoreGlobalPrefs? prefs) =>

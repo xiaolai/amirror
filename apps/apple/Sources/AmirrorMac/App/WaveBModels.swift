@@ -10,12 +10,7 @@ public struct SavedWirelessEndpoint: Identifiable, Hashable, Codable, Sendable {
     public var hostPort: String
     public var hardwareSerial: String?
 
-    public init(
-        id: UUID = UUID(),
-        alias: String,
-        hostPort: String,
-        hardwareSerial: String? = nil
-    ) {
+    public init(id: UUID = UUID(), alias: String, hostPort: String, hardwareSerial: String? = nil) {
         self.id = id
         self.alias = alias
         self.hostPort = hostPort
@@ -23,25 +18,22 @@ public struct SavedWirelessEndpoint: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-public enum SavedWirelessEndpointStore {
-    public static let storageKey = "wireless.savedEndpoints.v1"
+public enum WirelessAdbHelper {
+    public static let legacyEndpointsKey = "wireless.savedEndpoints.v1"
+    public static let legacyProfilesKey = "device.profiles.v1"
 
-    public static func load(from defaults: UserDefaults) -> [SavedWirelessEndpoint] {
-        guard let data = defaults.data(forKey: storageKey),
+    public static func profileKey(hardwareSerial: String?, transportSerial: String) -> String {
+        let trimmedHw = hardwareSerial?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmedHw.isEmpty ? transportSerial : trimmedHw
+    }
+
+    public static func loadLegacyEndpoints(from defaults: UserDefaults) -> [SavedWirelessEndpoint] {
+        guard let data = defaults.data(forKey: legacyEndpointsKey),
               let decoded = try? JSONDecoder().decode([SavedWirelessEndpoint].self, from: data) else {
             return []
         }
         return decoded
     }
-
-    public static func save(_ endpoints: [SavedWirelessEndpoint], to defaults: UserDefaults) {
-        if let encoded = try? JSONEncoder().encode(endpoints) {
-            defaults.set(encoded, forKey: storageKey)
-        }
-    }
-}
-
-public enum WirelessAdbHelper {
     public struct PairingCredentials: Equatable, Sendable {
         public let serviceName: String
         public let password: String
@@ -76,23 +68,6 @@ public enum WirelessAdbHelper {
 
     public static func qrPayload(serviceName: String, password: String) -> String {
         PairingCredentials(serviceName: serviceName, password: password).qrPayload
-    }
-
-    public static func validateIPv4(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var octets: [Int] = []
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3, part.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let val = Int(part), (0...255).contains(val) else {
-                return nil
-            }
-            if part.count > 1 && part.hasPrefix("0") { return nil }
-            octets.append(val)
-        }
-        if octets[0] == 0 || octets[0] == 127 { return nil }
-        return trimmed
     }
 
     public static func validateHostPort(_ raw: String, client: AmirrorCoreClient) -> String? {
@@ -178,109 +153,6 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     public static func normalize(_ raw: String?) -> AudioSourcePreset {
         guard let raw else { return .output }
         return AudioSourcePreset(rawValue: raw) ?? .output
-    }
-}
-
-// MARK: - Per-Device Settings Profiles (`ro.serialno`)
-
-public struct DeviceProfile: Codable, Equatable, Sendable {
-    public var videoQuality: String?
-    public var videoCodec: String?
-    public var targetFps: Int?
-    public var audioEnabled: Bool?
-    public var audioSource: String?
-    public var autoTurnScreenOff: Bool?
-    public var powerOffOnClose: Bool?
-    public var directHidKeyMode: Bool?
-    public var clipboardAutoSyncEnabled: Bool?
-
-    public init(
-        videoQuality: String? = nil,
-        videoCodec: String? = nil,
-        targetFps: Int? = nil,
-        audioEnabled: Bool? = nil,
-        audioSource: String? = nil,
-        autoTurnScreenOff: Bool? = nil,
-        powerOffOnClose: Bool? = nil,
-        directHidKeyMode: Bool? = nil,
-        clipboardAutoSyncEnabled: Bool? = nil
-    ) {
-        self.videoQuality = videoQuality
-        self.videoCodec = videoCodec
-        self.targetFps = targetFps
-        self.audioEnabled = audioEnabled
-        self.audioSource = audioSource
-        self.autoTurnScreenOff = autoTurnScreenOff
-        self.powerOffOnClose = powerOffOnClose
-        self.directHidKeyMode = directHidKeyMode
-        self.clipboardAutoSyncEnabled = clipboardAutoSyncEnabled
-    }
-
-    public var hasOverrides: Bool {
-        videoQuality != nil
-            || videoCodec != nil
-            || targetFps != nil
-            || audioEnabled != nil
-            || audioSource != nil
-            || autoTurnScreenOff != nil
-            || powerOffOnClose != nil
-            || directHidKeyMode != nil
-            || clipboardAutoSyncEnabled != nil
-    }
-}
-
-public final class DeviceProfileStore {
-    public static let storageKey = "device.profiles.v1"
-    private let defaults: UserDefaults
-    private var profiles: [String: DeviceProfile]
-
-    public init(defaults: UserDefaults) {
-        self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([String: DeviceProfile].self, from: data) {
-            self.profiles = decoded
-        } else {
-            self.profiles = [:]
-        }
-    }
-
-    public static func profileKey(hardwareSerial: String?, transportSerial: String) -> String {
-        let trimmedHw = hardwareSerial?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmedHw.isEmpty ? transportSerial : trimmedHw
-    }
-
-    public var allProfiles: [String: DeviceProfile] {
-        profiles
-    }
-
-    public func profile(forKey key: String) -> DeviceProfile? {
-        profiles[key]
-    }
-
-    public func hasOverrides(forKey key: String) -> Bool {
-        profiles[key]?.hasOverrides == true
-    }
-
-    public func update(forKey key: String, _ mutate: (inout DeviceProfile) -> Void) {
-        var entry = profiles[key] ?? DeviceProfile()
-        mutate(&entry)
-        if entry.hasOverrides {
-            profiles[key] = entry
-        } else {
-            profiles.removeValue(forKey: key)
-        }
-        persist()
-    }
-
-    public func removeProfile(forKey key: String) {
-        profiles.removeValue(forKey: key)
-        persist()
-    }
-
-    private func persist() {
-        if let encoded = try? JSONEncoder().encode(profiles) {
-            defaults.set(encoded, forKey: Self.storageKey)
-        }
     }
 }
 

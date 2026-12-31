@@ -20,7 +20,7 @@ extension AppState {
 
     public var activeDeviceProfileKey: String? {
         guard let device = selectedDevice else { return nil }
-        return DeviceProfileStore.profileKey(
+        return WirelessAdbHelper.profileKey(
             hardwareSerial: resolvedHardwareSerials[device.serial],
             transportSerial: device.serial
         )
@@ -35,12 +35,16 @@ extension AppState {
 
     public var selectedDeviceHasProfileOverrides: Bool {
         guard let key = activeDeviceProfileKey else { return false }
-        return deviceProfileStore.hasOverrides(forKey: key)
+        return cachedDeviceProfiles[key] != nil || transientProfileOverrides[key] != nil
+    }
+
+    private func profileForKey(_ key: String) -> AmirrorCoreClient.CoreDeviceProfile? {
+        cachedDeviceProfiles[key] ?? transientProfileOverrides[key]
     }
 
     public func effectiveProfileValues(hardwareSerial: String?, serial: String) -> EffectiveDeviceSettings {
-        let key = DeviceProfileStore.profileKey(hardwareSerial: hardwareSerial, transportSerial: serial)
-        let profile = deviceProfileStore.profile(forKey: key)
+        let key = WirelessAdbHelper.profileKey(hardwareSerial: hardwareSerial, transportSerial: serial)
+        let profile = profileForKey(key)
         let globalQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
         let globalCodec = Self.normalizeVideoCodec(defaults.string(forKey: Keys.videoCodec))
         let globalFps = defaults.object(forKey: Keys.targetFps) != nil
@@ -55,16 +59,22 @@ extension AppState {
         let globalDirectHid = defaults.object(forKey: Keys.directHidKeyMode) != nil
             ? defaults.bool(forKey: Keys.directHidKeyMode)
             : true
+        let clipAutoSync: Bool
+        if let profile {
+            clipAutoSync = Self.normalizeClipboardMode(profile.mirrorClipboardSyncMode) != "off"
+        } else {
+            clipAutoSync = true
+        }
         return EffectiveDeviceSettings(
-            videoQuality: profile?.videoQuality ?? globalQuality,
-            videoCodec: Self.normalizeVideoCodec(profile?.videoCodec ?? globalCodec),
-            targetFps: profile?.targetFps ?? globalFps,
-            audioEnabled: profile?.audioEnabled ?? globalAudio,
-            audioSource: AudioSourcePreset.normalize(profile?.audioSource ?? globalAudioSource).rawValue,
-            autoTurnScreenOff: profile?.autoTurnScreenOff ?? globalAutoOff,
-            powerOffOnClose: profile?.powerOffOnClose ?? globalPowerOff,
-            directHidKeyMode: profile?.directHidKeyMode ?? globalDirectHid,
-            clipboardAutoSyncEnabled: profile?.clipboardAutoSyncEnabled ?? true
+            videoQuality: profile?.mirrorVideoQuality ?? globalQuality,
+            videoCodec: Self.normalizeVideoCodec(profile?.mirrorVideoCodec ?? globalCodec),
+            targetFps: profile?.mirrorFps ?? globalFps,
+            audioEnabled: profile?.mirrorAudioEnabled ?? globalAudio,
+            audioSource: AudioSourcePreset.normalize(profile?.mirrorAudioSource ?? globalAudioSource).rawValue,
+            autoTurnScreenOff: profile?.mirrorAutoScreenOff ?? globalAutoOff,
+            powerOffOnClose: profile?.mirrorPowerOffOnClose ?? globalPowerOff,
+            directHidKeyMode: profile?.mirrorDirectHidMode ?? globalDirectHid,
+            clipboardAutoSyncEnabled: clipAutoSync
         )
     }
 
@@ -111,7 +121,7 @@ extension AppState {
     ) -> [UInt64] {
         windows.compactMap { win in
             guard !win.isCastMode else { return nil }
-            let winKey = DeviceProfileStore.profileKey(
+            let winKey = WirelessAdbHelper.profileKey(
                 hardwareSerial: hardwareSerials[win.serial],
                 transportSerial: win.serial
             )
@@ -119,182 +129,149 @@ extension AppState {
         }
     }
 
-    // MARK: - ProfileStore Bridge & One-Time UserDefaults Migration
+    // MARK: - ProfileStore v2 Single-Writer Bridge & One-Time Legacy Migration
 
-    private func makeCoreDeviceProfile(from legacy: DeviceProfile) -> AmirrorCoreClient.CoreDeviceProfile {
-        let globalQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
-        let globalFps = defaults.object(forKey: Keys.targetFps) != nil
-            ? defaults.integer(forKey: Keys.targetFps)
-            : SpinaDefaults.mirrorFps
-        let globalAudio = defaults.object(forKey: Keys.audioEnabled) != nil
-            ? defaults.bool(forKey: Keys.audioEnabled)
-            : SpinaDefaults.mirrorAudioEnabled
-        let globalAutoReconnect = defaults.object(forKey: Keys.autoReconnect) != nil
-            ? defaults.bool(forKey: Keys.autoReconnect)
-            : SpinaDefaults.mirrorAutoReconnect
-        let globalKeepAwake = defaults.object(forKey: Keys.keepScreenAwake) != nil
-            ? defaults.bool(forKey: Keys.keepScreenAwake)
-            : SpinaDefaults.mirrorKeepPhoneScreenAwake
-        let globalClipboardMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
-        let clipMode = legacy.clipboardAutoSyncEnabled == false ? "off" : globalClipboardMode
-        return AmirrorCoreClient.CoreDeviceProfile(
-            mirrorVideoQuality: legacy.videoQuality ?? globalQuality,
-            mirrorFps: legacy.targetFps ?? globalFps,
-            mirrorAudioEnabled: legacy.audioEnabled ?? globalAudio,
+    func defaultCoreDeviceProfile() -> AmirrorCoreClient.CoreDeviceProfile {
+        AmirrorCoreClient.CoreDeviceProfile(
+            mirrorVideoQuality: defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality,
+            mirrorFps: defaults.object(forKey: Keys.targetFps) != nil ? defaults.integer(forKey: Keys.targetFps) : SpinaDefaults.mirrorFps,
+            mirrorAudioEnabled: defaults.object(forKey: Keys.audioEnabled) != nil ? defaults.bool(forKey: Keys.audioEnabled) : SpinaDefaults.mirrorAudioEnabled,
             mirrorDisplayId: SpinaDefaults.mirrorDisplayId,
-            mirrorAutoReconnect: globalAutoReconnect,
-            mirrorClipboardSyncMode: clipMode,
-            mirrorKeepPhoneScreenAwake: globalKeepAwake,
-            mirrorVideoCodec: legacy.videoCodec.map(Self.normalizeVideoCodec),
-            mirrorAudioSource: legacy.audioSource.map { AudioSourcePreset.normalize($0).rawValue },
-            mirrorAudioDup: legacy.audioSource.map { AudioSourcePreset.normalize($0).audioDup },
-            mirrorDirectHidMode: legacy.directHidKeyMode,
-            mirrorAutoScreenOff: legacy.autoTurnScreenOff,
-            mirrorPowerOffOnClose: legacy.powerOffOnClose
+            mirrorAutoReconnect: defaults.object(forKey: Keys.autoReconnect) != nil ? defaults.bool(forKey: Keys.autoReconnect) : SpinaDefaults.mirrorAutoReconnect,
+            mirrorClipboardSyncMode: Self.resolveInitialClipboardSyncMode(defaults: defaults),
+            mirrorKeepPhoneScreenAwake: defaults.object(forKey: Keys.keepScreenAwake) != nil ? defaults.bool(forKey: Keys.keepScreenAwake) : SpinaDefaults.mirrorKeepPhoneScreenAwake,
+            mirrorVideoCodec: Self.normalizeVideoCodec(defaults.string(forKey: Keys.videoCodec)),
+            mirrorAudioSource: AudioSourcePreset.normalize(defaults.string(forKey: Keys.audioSource)).rawValue,
+            mirrorDirectHidMode: defaults.object(forKey: Keys.directHidKeyMode) != nil ? defaults.bool(forKey: Keys.directHidKeyMode) : true,
+            mirrorAutoScreenOff: defaults.bool(forKey: Keys.autoTurnScreenOff),
+            mirrorPowerOffOnClose: defaults.bool(forKey: Keys.powerOffOnClose)
         )
     }
 
-    func updateDeviceProfile(
-        forKey key: String,
-        mutate: (inout DeviceProfile) -> Void,
-        patchCore: (inout AmirrorCoreClient.CoreDeviceProfile) -> Void
-    ) {
-        deviceProfileStore.update(forKey: key, mutate)
-        mirrorDeviceProfileToCore(key: key, patchCore: patchCore)
-    }
-
-    private func hydrateWirelessEndpoints(from coreEndpoints: [AmirrorCoreClient.CoreSavedWifiEndpoint]) {
-        for ep in coreEndpoints where !wirelessEndpoints.contains(where: { $0.hostPort == ep.endpoint }) {
-            wirelessEndpoints.append(SavedWirelessEndpoint(alias: ep.alias, hostPort: ep.endpoint))
-        }
-    }
-
-    func mirrorGlobalPrefsToCore(
-        keepRunningInTray updatedKeepTray: Bool? = nil,
-        lastEndpoint: String? = nil,
-        upsertedEndpoint: AmirrorCoreClient.CoreSavedWifiEndpoint? = nil,
-        removedEndpoint: String? = nil
-    ) {
-        guard let client = coreClient, client.profilePath != nil else { return }
-        guard let existing = try? client.getPrefs().global else { return }
-        var mergedEndpoints = existing.savedWifiEndpoints
-        if let removedEndpoint {
-            mergedEndpoints.removeAll { $0.endpoint == removedEndpoint }
-        }
-        if let upsertedEndpoint {
-            if let idx = mergedEndpoints.firstIndex(where: { $0.endpoint == upsertedEndpoint.endpoint }) {
-                mergedEndpoints[idx] = upsertedEndpoint
-            } else {
-                mergedEndpoints.append(upsertedEndpoint)
-            }
-        }
-        let nextLast = lastEndpoint ?? lastWifiAdbEndpoint ?? existing.lastWifiAdbEndpoint
-        if let lastEndpoint {
-            lastWifiAdbEndpoint = lastEndpoint
-        } else if lastWifiAdbEndpoint == nil {
-            lastWifiAdbEndpoint = existing.lastWifiAdbEndpoint
-        }
-        let global = AmirrorCoreClient.CoreGlobalPrefs(
-            keepRunningInTray: updatedKeepTray ?? existing.keepRunningInTray,
-            lastWifiAdbEndpoint: nextLast,
-            savedWifiEndpoints: mergedEndpoints
-        )
-        _ = try? client.setPrefs(global: global)
-    }
-
-    func mirrorDeviceProfileToCore(
-        key: String,
-        patchCore: (inout AmirrorCoreClient.CoreDeviceProfile) -> Void
-    ) {
-        guard let client = coreClient, client.profilePath != nil else { return }
-        guard let existingProfiles = try? client.getPrefs().profiles else { return }
-        var patched = existingProfiles[key] ?? makeCoreDeviceProfile(from: DeviceProfile())
+    func updateDeviceProfile(forKey key: String, patchCore: (inout AmirrorCoreClient.CoreDeviceProfile) -> Void) {
+        var patched = profileForKey(key) ?? defaultCoreDeviceProfile()
         patchCore(&patched)
-        _ = try? client.setPrefs(serial: key, profile: patched)
+        if let client = coreClient, let res = try? client.setPrefs(serial: key, profile: patched), res.ok {
+            cachedDeviceProfiles[key] = res.profile ?? patched
+            transientProfileOverrides.removeValue(forKey: key)
+        } else {
+            // Transient ip:port keys are rejected by Core ro.serialno validation; hold strictly in memory for the session.
+            transientProfileOverrides[key] = patched
+        }
     }
 
-    /// One-time additive migration from `UserDefaults` into Rust `ProfileStore` (`profiles.json`).
-    /// Keeps `UserDefaults` untouched as a rollback backup and marks migrated only after `prefs_set` succeeds.
+    func hydrateFromCorePrefs(_ snapGlobal: AmirrorCoreClient.CoreGlobalPrefs, profiles: [String: AmirrorCoreClient.CoreDeviceProfile]? = nil) {
+        cachedGlobalPrefs = snapGlobal
+        if let profiles { cachedDeviceProfiles = profiles }
+        lastWifiAdbEndpoint = snapGlobal.lastWifiAdbEndpoint
+        wirelessEndpoints = snapGlobal.savedWifiEndpoints.map {
+            SavedWirelessEndpoint(alias: $0.alias, hostPort: $0.endpoint, hardwareSerial: $0.hardwareSerial)
+        }
+        isLoadingDeviceProfile = true
+        if let n = snapGlobal.notificationsEnabled { notificationsEnabled = n }
+        if let nr = snapGlobal.notificationRepliesEnabled { notificationRepliesEnabled = nr }
+        if let tg = snapGlobal.trackpadGesturesEnabled { trackpadGesturesEnabled = tg }
+        if let tray = snapGlobal.keepRunningInTray {
+            keepRunningInTray = tray
+            AppDelegateState.shared.keepRunningInTray = tray
+        }
+        isLoadingDeviceProfile = false
+    }
+
+    func persistGlobalPrefsPatch(_ mutate: (inout AmirrorCoreClient.CoreGlobalPrefs) -> Void) {
+        var next = (try? coreClient?.getPrefs().global) ?? cachedGlobalPrefs
+        mutate(&next)
+        cachedGlobalPrefs = next
+        if let client = coreClient, let res = try? client.setPrefs(global: next), res.ok, let committed = res.global {
+            cachedGlobalPrefs = committed
+        }
+    }
+
+    /// One-time additive migration from legacy `UserDefaults` (read-only!) into Rust `ProfileStore` v2.
     func migrateUserDefaultsToProfileStoreIfNeeded() {
-        guard let client = coreClient, let path = client.profilePath else { return }
-        let fileExists = FileManager.default.fileExists(atPath: path)
-        let alreadyMigrated = defaults.bool(forKey: Keys.profileStoreMigratedKey)
-        if alreadyMigrated && fileExists {
+        guard let client = coreClient else { return }
+        let fileExists = client.profilePath.map { FileManager.default.fileExists(atPath: $0) } ?? true
+        if client.profilePath != nil && defaults.bool(forKey: Keys.profileStoreMigratedKey) && fileExists {
             if let snap = try? client.getPrefs() {
-                lastWifiAdbEndpoint = snap.global.lastWifiAdbEndpoint
-                hydrateWirelessEndpoints(from: snap.global.savedWifiEndpoints)
+                hydrateFromCorePrefs(snap.global, profiles: snap.profiles)
             }
             return
         }
-        let existing: AmirrorCoreClient.CorePrefsSnapshot?
-        if fileExists {
-            guard let loaded = try? client.getPrefs() else { return }
-            existing = loaded
-        } else {
-            existing = nil
+        let legacyEndpoints = WirelessAdbHelper.loadLegacyEndpoints(from: defaults).map {
+            AmirrorSavedWifiEndpoint(alias: $0.alias, endpoint: $0.hostPort, hardwareSerial: $0.hardwareSerial)
         }
-
-        var mergedEndpoints = existing?.global.savedWifiEndpoints ?? []
-        for ep in wirelessEndpoints where !mergedEndpoints.contains(where: { $0.endpoint == ep.hostPort }) {
-            mergedEndpoints.append(
-                AmirrorCoreClient.CoreSavedWifiEndpoint(alias: ep.alias, endpoint: ep.hostPort)
-            )
+        var legacyFavs: [String: [String]] = [:]
+        if let data = defaults.data(forKey: Self.appFavoritesStorageKey),
+           let decoded = try? JSONDecoder().decode([AppFavoriteEntry].self, from: data) {
+            for fav in decoded { legacyFavs[fav.deviceId, default: []].append(fav.id) }
         }
-        let keepTray: Bool? = existing?.global.keepRunningInTray
-            ?? (defaults.object(forKey: Keys.keepRunningInTray) != nil
-                ? defaults.bool(forKey: Keys.keepRunningInTray)
-                : nil)
-        let mergedGlobal = AmirrorCoreClient.CoreGlobalPrefs(
-            keepRunningInTray: keepTray,
-            lastWifiAdbEndpoint: existing?.global.lastWifiAdbEndpoint,
-            savedWifiEndpoints: mergedEndpoints
+        let legacyGlobal = AmirrorCoreClient.CoreGlobalPrefs(
+            keepRunningInTray: defaults.object(forKey: Keys.keepRunningInTray) != nil ? defaults.bool(forKey: Keys.keepRunningInTray) : nil,
+            savedWifiEndpoints: legacyEndpoints,
+            notifyAllowedApps: NotificationBridgeClient.loadLegacyAllowedApps(defaults: defaults),
+            appFavorites: legacyFavs,
+            notificationsEnabled: defaults.object(forKey: Keys.notificationsEnabled) != nil ? defaults.bool(forKey: Keys.notificationsEnabled) : nil,
+            notificationRepliesEnabled: defaults.object(forKey: Keys.notificationRepliesEnabled) != nil ? defaults.bool(forKey: Keys.notificationRepliesEnabled) : nil,
+            trackpadGesturesEnabled: defaults.object(forKey: Keys.trackpadGesturesEnabled) != nil ? defaults.bool(forKey: Keys.trackpadGesturesEnabled) : nil
         )
-        do {
-            let globalRes = try client.setPrefs(global: mergedGlobal)
-            guard globalRes.ok else { return }
-            let resolvedGlobal = globalRes.global ?? mergedGlobal
-            lastWifiAdbEndpoint = resolvedGlobal.lastWifiAdbEndpoint
-            hydrateWirelessEndpoints(from: resolvedGlobal.savedWifiEndpoints)
-
-            for (key, legacy) in deviceProfileStore.allProfiles {
-                if existing?.profiles[key] != nil { continue }
-                let res = try client.setPrefs(serial: key, profile: makeCoreDeviceProfile(from: legacy))
-                if !res.ok {
-                    // Legacy entries may be keyed by transient `ip:port`; skip those without aborting migration.
-                    if res.error?.contains("ro.serialno") == true {
-                        continue
-                    }
-                    return
+        var legacyProfiles: [String: AmirrorCoreClient.CoreDeviceProfile] = [:]
+        if let data = defaults.data(forKey: WirelessAdbHelper.legacyProfilesKey),
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
+            let base = defaultCoreDeviceProfile()
+            for (k, entry) in raw {
+                var p = base
+                if let v = entry["videoQuality"] as? String { p.mirrorVideoQuality = v }
+                if let v = entry["videoCodec"] as? String { p.mirrorVideoCodec = Self.normalizeVideoCodec(v) }
+                if let v = entry["targetFps"] as? Int { p.mirrorFps = v }
+                if let v = entry["audioEnabled"] as? Bool { p.mirrorAudioEnabled = v }
+                if let v = entry["audioSource"] as? String {
+                    let preset = AudioSourcePreset.normalize(v)
+                    p.mirrorAudioSource = preset.rawValue
+                    p.mirrorAudioDup = preset.audioDup
                 }
+                if let v = entry["autoTurnScreenOff"] as? Bool { p.mirrorAutoScreenOff = v }
+                if let v = entry["powerOffOnClose"] as? Bool { p.mirrorPowerOffOnClose = v }
+                if let v = entry["directHidKeyMode"] as? Bool { p.mirrorDirectHidMode = v }
+                if let v = entry["clipboardAutoSyncEnabled"] as? Bool {
+                    p.mirrorClipboardSyncMode = v ? Self.resolveInitialClipboardSyncMode(defaults: defaults) : "off"
+                }
+                legacyProfiles[k] = p
             }
-            defaults.set(true, forKey: Keys.profileStoreMigratedKey)
-        } catch {
-            return
         }
+        guard let res = try? client.migrateLegacyPrefs(global: legacyGlobal, profiles: legacyProfiles),
+              res.ok, let committed = res.global else { return }
+        if client.profilePath != nil {
+            defaults.set(true, forKey: Keys.profileStoreMigratedKey)
+        }
+        let refreshed = try? client.getPrefs().profiles
+        hydrateFromCorePrefs(committed, profiles: refreshed)
     }
 
     public func resetSelectedDeviceProfile() {
         guard let key = activeDeviceProfileKey, let serial = selectedDevice?.serial else { return }
-        deviceProfileStore.removeProfile(forKey: key)
-        if let client = coreClient, client.profilePath != nil, let existingProfiles = try? client.getPrefs().profiles {
-            var resetProfile = makeCoreDeviceProfile(from: DeviceProfile())
-            if let existing = existingProfiles[key] {
+        transientProfileOverrides.removeValue(forKey: key)
+        if let client = coreClient {
+            var resetProfile = defaultCoreDeviceProfile()
+            resetProfile.mirrorVideoCodec = nil
+            resetProfile.mirrorAudioSource = nil
+            resetProfile.mirrorAudioDup = nil
+            resetProfile.mirrorAutoScreenOff = nil
+            resetProfile.mirrorPowerOffOnClose = nil
+            resetProfile.mirrorDirectHidMode = nil
+            if let existing = cachedDeviceProfiles[key] {
                 resetProfile.mirrorWindowZoom = existing.mirrorWindowZoom
                 resetProfile.mirrorWindowMuted = existing.mirrorWindowMuted
                 resetProfile.mirrorWindowVolume = existing.mirrorWindowVolume
             }
-            _ = try? client.setPrefs(serial: key, profile: resetProfile)
+            if let res = try? client.setPrefs(serial: key, profile: resetProfile), res.ok {
+                cachedDeviceProfiles.removeValue(forKey: key)
+            }
         }
         loadEffectiveSettingsForSelectedDevice()
         let windowSummaries = mirrorWindows.map {
             (sessionId: $0.key, serial: $0.value.deviceSerial, isCastMode: $0.value.isCastMode)
         }
-        let matchingIds = Self.matchingMirrorSessionIds(
-            forProfileKey: key,
-            windows: windowSummaries,
-            hardwareSerials: resolvedHardwareSerials
-        )
-        for sid in matchingIds {
+        for sid in Self.matchingMirrorSessionIds(forProfileKey: key, windows: windowSummaries, hardwareSerials: resolvedHardwareSerials) {
             if let win = mirrorWindows[sid] {
                 win.directHidKeyMode = directHidKeyMode
                 applyClipboardPrivacy(to: sid)
@@ -324,17 +301,23 @@ extension AppState {
                 SavedWirelessEndpoint(alias: displayAlias, hostPort: normalized, hardwareSerial: hardwareSerial)
             )
         }
-        SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
-        mirrorGlobalPrefsToCore(
-            upsertedEndpoint: AmirrorCoreClient.CoreSavedWifiEndpoint(alias: displayAlias, endpoint: normalized)
-        )
+        let entry = AmirrorSavedWifiEndpoint(alias: displayAlias, endpoint: normalized, hardwareSerial: hardwareSerial)
+        persistGlobalPrefsPatch { global in
+            if let idx = global.savedWifiEndpoints.firstIndex(where: { $0.endpoint == normalized }) {
+                global.savedWifiEndpoints[idx] = entry
+            } else {
+                global.savedWifiEndpoints.append(entry)
+            }
+            global.lastWifiAdbEndpoint = lastWifiAdbEndpoint ?? global.lastWifiAdbEndpoint
+        }
     }
 
     public func deleteWirelessEndpoint(id: UUID) {
         let removedEndpoint = wirelessEndpoints.first { $0.id == id }?.hostPort
         wirelessEndpoints.removeAll { $0.id == id }
-        SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
-        mirrorGlobalPrefsToCore(removedEndpoint: removedEndpoint)
+        if let removedEndpoint {
+            persistGlobalPrefsPatch { $0.savedWifiEndpoints.removeAll { $0.endpoint == removedEndpoint } }
+        }
     }
 
     public func pairWirelessAdb(hostPort: String, code: String) async -> Result<String, AmirrorMessageError> {
@@ -426,7 +409,8 @@ extension AppState {
                 lastWifiAdbEndpoint = connectedEndpoint
                 saveWirelessEndpoint(alias: alias, hostPort: connectedEndpoint)
             } else {
-                mirrorGlobalPrefsToCore(lastEndpoint: connectedEndpoint)
+                lastWifiAdbEndpoint = connectedEndpoint
+                persistGlobalPrefsPatch { $0.lastWifiAdbEndpoint = connectedEndpoint }
             }
             refreshDevices()
             statusMessage = "Connected to \(connectedEndpoint)"
@@ -463,7 +447,8 @@ extension AppState {
             lastWifiAdbEndpoint = endpoint
             saveWirelessEndpoint(alias: alias, hostPort: endpoint, hardwareSerial: res.hardwareSerial)
         } else {
-            mirrorGlobalPrefsToCore(lastEndpoint: endpoint)
+            lastWifiAdbEndpoint = endpoint
+            persistGlobalPrefsPatch { $0.lastWifiAdbEndpoint = endpoint }
         }
         refreshDevices()
         statusMessage = "Connected to \(endpoint)"

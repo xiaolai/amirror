@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Amirror.Windows.Core;
 using Spina.Generated;
 using Xunit;
@@ -145,7 +146,7 @@ public sealed class InteropLayoutTests
                     global: new CoreGlobalPrefs(
                         KeepRunningInTray: true,
                         LastWifiAdbEndpoint: "192.0.2.50:5555",
-                        SavedWifiEndpoints: [new CoreSavedWifiEndpoint("Lab", "192.0.2.50:5555")]),
+                        SavedWifiEndpoints: [new AmirrorSavedWifiEndpoint("Lab", "192.0.2.50:5555")]),
                     serial: "R3CR7777WINTEST",
                     profile: new CoreDeviceProfile
                     {
@@ -196,82 +197,30 @@ public sealed class InteropLayoutTests
     }
 
     [Fact]
-    public void DeviceProfileTracker_ResetsOnMissingAndDisconnect_AndGuardsLiveAudioDuringLoad()
+    public void SessionOrchestrator_BuildConfigAndAudioSet_WorkViaCore()
     {
-        var tracker = new DeviceProfileTracker();
-        var storedA = new CoreDeviceProfile
+        var loaded = AmirrorCoreSession.TryOpen(out var session, out _);
+        if (!loaded || session is null) return;
+        using (session)
         {
-            MirrorVideoQuality = "HighDetail",
-            MirrorFps = 120,
-            MirrorAudioEnabled = false,
-            MirrorClipboardSyncMode = "off",
-        };
-        var cached = new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal)
-        {
-            ["R3CR0001A"] = storedA,
-        };
+            var cfgJson = session.BuildSessionConfigJson(new
+            {
+                op = AmirrorDispatchOps.SessionBuildConfig,
+                adb_path = "adb",
+                serial = "R3CR0001A",
+                server_jar_path = "scrcpy-server.jar",
+                overrides = new { video_quality = "HighDetail", video_codec = "hevc", max_fps = 120 },
+            });
+            using var doc = JsonDocument.Parse(cfgJson);
+            Assert.Equal("h265", doc.RootElement.GetProperty("video_codec").GetString());
+            Assert.Equal(2560, doc.RootElement.GetProperty("max_size").GetInt32());
+            Assert.Equal(16_000_000, doc.RootElement.GetProperty("video_bit_rate").GetInt32());
+            Assert.False(doc.RootElement.GetProperty("clipboard_autosync").GetBoolean());
 
-        // Select A -> loads stored A.
-        var appliedA = tracker.ResolveSelection("R3CR0001A", cached);
-        Assert.NotNull(appliedA);
-        Assert.Equal(120L, appliedA!.MirrorFps);
-        Assert.Equal("off", appliedA.MirrorClipboardSyncMode);
-        Assert.False(appliedA.MirrorAudioEnabled);
-
-        // Re-selecting A does not re-apply.
-        Assert.Null(tracker.ResolveSelection("R3CR0001A", cached));
-
-        // Switch to B (missing profile) -> resets to defaults (never inherits A).
-        var appliedB = tracker.ResolveSelection("R3CR0002B", cached);
-        Assert.NotNull(appliedB);
-        Assert.Equal(SpinaDefaults.MirrorFps, appliedB!.MirrorFps);
-        Assert.Equal(SpinaDefaults.MirrorVideoQuality, appliedB.MirrorVideoQuality);
-        Assert.Equal(SpinaDefaults.MirrorClipboardSyncMode, appliedB.MirrorClipboardSyncMode);
-        Assert.Equal(SpinaDefaults.MirrorAudioEnabled, appliedB.MirrorAudioEnabled);
-
-        // Disconnect -> resets to defaults and clears LoadedSerial.
-        var appliedDisconnect = tracker.ResolveSelection(null, cached);
-        Assert.NotNull(appliedDisconnect);
-        Assert.Null(tracker.LoadedSerial);
-        Assert.Equal(SpinaDefaults.MirrorFps, appliedDisconnect!.MirrorFps);
-
-        // Second disconnect with no active serial -> no-op.
-        Assert.Null(tracker.ResolveSelection(null, cached));
-
-        // First connect to unstored B after disconnect -> defaults applied cleanly.
-        var appliedBAgain = tracker.ResolveSelection("R3CR0002B", cached);
-        Assert.NotNull(appliedBAgain);
-        Assert.Equal(SpinaDefaults.MirrorClipboardSyncMode, appliedBAgain!.MirrorClipboardSyncMode);
-
-        // Live AudioBridge side effects must be suppressed while loading profiles
-        // or when the selected device does not match the active mirror session.
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: true));
-        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false));
-
-        var deviceA = new AndroidDeviceRow("usb-a", "192.0.2.10:5555", "Pixel A", "Wi-Fi", true, "Auto", "R3CR0001A");
-        var deviceB = new AndroidDeviceRow("usb-b", "192.0.2.11:5555", "Pixel B", "Wi-Fi", true, "Auto", "R3CR0002B");
-        var deviceNoHw = new AndroidDeviceRow("usb-c", "192.0.2.12:5555", "Pixel C", "Wi-Fi", true, "Auto", null);
-        var keyA = DeviceProfileTracker.SessionKeyFor(deviceA);
-        var keyB = DeviceProfileTracker.SessionKeyFor(deviceB);
-        var keyNoHw = DeviceProfileTracker.SessionKeyFor(deviceNoHw);
-
-        // (a) A on -> select B (off profile loaded) -> A stays on across reconnect.
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: true, keyA, keyB));
-        // (b) Edit B off while A session is active -> leaves A untouched.
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyA, keyB));
-        // (c) Mute A while A is selected -> allowed so reconnect stays muted.
-        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyA, keyA));
-        // (d) Null HardwareSerial falls back to Serial.
-        Assert.Equal("R3CR0001A", keyA);
-        Assert.Equal("192.0.2.12:5555", keyNoHw);
-        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyNoHw));
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyA));
-
-        // Clipboard privacy live mutations share the same active-session identity guard.
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: true, keyA, keyA));
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyA, keyB));
-        Assert.True(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyA, keyA));
-        Assert.True(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, activeSessionKey: null, selectedDeviceKey: keyB));
-        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyNoHw, keyA));
+            var (ok, gain, muted) = session.SessionSetAudio(gain: 0.5f, muted: true);
+            Assert.True(ok);
+            Assert.Equal(0.5f, gain, precision: 3);
+            Assert.True(muted);
+        }
     }
 }
