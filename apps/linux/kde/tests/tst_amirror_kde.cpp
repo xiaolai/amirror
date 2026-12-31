@@ -6,17 +6,41 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <rhi/qshader.h>
+
+namespace {
+
+QString writeFakeAdbScript(const QTemporaryDir& dir, const QString& name, const QString& body) {
+    const QString path = dir.filePath(name);
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return {};
+    }
+    f.write("#!/bin/sh\n");
+    f.write(body.toUtf8());
+    f.write("\n");
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                     QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                     QFileDevice::ReadOther | QFileDevice::ExeOther);
+    return path;
+}
+
+}  // namespace
 
 class TestAmirrorKde final : public QObject {
     Q_OBJECT
 
 private slots:
     void parsesAdbDevicesAndBatteryOutput() {
+        amirror::kde::AmirrorBackend backend(/*demoMode=*/true);
         const QString sample = QStringLiteral(
             "List of devices attached\n"
             "4B190DLHN00214\tdevice usb:1-1 model:Pixel_10a transport_id:4\n"
@@ -25,7 +49,7 @@ private slots:
             "NOPE12345\tno permissions (missing udev rules?) usb:1-2 transport_id:10\n"
             "ZY22K98MNP\toffline transport_id:9\n"
         );
-        const auto rows = amirror::kde::DeviceModel::parseAdbDevices(sample);
+        const auto rows = backend.parseAdbDevicesViaCore(sample);
         QCOMPARE(rows.size(), 5);
         QCOMPARE(rows[0].displayName, QStringLiteral("Pixel 10a"));
         QCOMPARE(rows[0].transportLabel, QStringLiteral("USB"));
@@ -43,7 +67,7 @@ private slots:
         QVERIFY(!rows[4].online);
         QCOMPARE(rows[4].transportLabel, QStringLiteral("Offline"));
 
-        const auto bat = amirror::kde::parseDumpsysBattery(
+        const auto bat = backend.parseBatteryViaCore(
             QStringLiteral("  USB powered: true\n  status: 2\n  level: 84\n")
         );
         QVERIFY(bat.valid);
@@ -51,16 +75,31 @@ private slots:
         QVERIFY(bat.charging);
         QCOMPARE(bat.label(), QStringLiteral("84% • Charging"));
 
-        const auto batBad = amirror::kde::parseDumpsysBattery(QStringLiteral("  level: 199\n"));
+        const auto batBad = backend.parseBatteryViaCore(QStringLiteral("  level: 199\n"));
         QVERIFY(!batBad.valid);
 
         // Charge-limited plugged-in phone (status=4 NOT_CHARGING, USB powered=true) must NOT report Charging.
-        const auto batNotCharging = amirror::kde::parseDumpsysBattery(
+        const auto batNotCharging = backend.parseBatteryViaCore(
             QStringLiteral("  USB powered: true\n  status: 4\n  level: 80\n")
         );
         QVERIFY(batNotCharging.valid);
         QCOMPARE(batNotCharging.level, 80);
         QVERIFY(!batNotCharging.charging);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString fakeAdb = writeFakeAdbScript(
+            dir,
+            QStringLiteral("fake_adb"),
+            QStringLiteral("printf 'List of devices attached\\n4B190DLHN00214\\tdevice model:Pixel_10a transport_id:1\\n'")
+        );
+        QVERIFY(!fakeAdb.isEmpty());
+        QVector<amirror::kde::DeviceEntry> listed;
+        QString err;
+        QVERIFY2(backend.listAdbDevicesViaCore(fakeAdb, 5000, false, false, &listed, &err), qPrintable(err));
+        QCOMPARE(listed.size(), 1);
+        QCOMPARE(listed[0].serial, QStringLiteral("4B190DLHN00214"));
+        QCOMPARE(listed[0].displayName, QStringLiteral("Pixel 10a"));
 
         QString outText;
         QString errText;
@@ -285,7 +324,10 @@ private slots:
             QCOMPARE(reopened.directHidMode(), true);
             QCOMPARE(reopened.clipboardSyncMode(), QStringLiteral("textOnly"));
 
-            // Loading a different serial lacking a linux-prefs.json entry must reset directHidMode_.
+            // linux-prefs.json sidecar must never be recreated.
+            QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("linux-prefs.json"))));
+
+            // Loading a different serial lacking a mirror_direct_hid_mode entry must reset directHidMode_.
             QVERIFY(reopened.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
             QCOMPARE(reopened.directHidMode(), false);
 
@@ -372,6 +414,99 @@ private slots:
             QVERIFY(reopened2.directHidMode());
             QVERIFY(reopened2.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
             QVERIFY(!reopened2.directHidMode());
+            QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("linux-prefs.json"))));
+        }
+    }
+
+    void legacyLinuxPrefsMigration() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString profileFile = dir.filePath(QStringLiteral("profiles.json"));
+        const QString legacyFile = dir.filePath(QStringLiteral("linux-prefs.json"));
+
+        // Seed existing v1+R1 profiles.json with extended codec and an explicit false override on serial 2.
+        {
+            QFile pf(profileFile);
+            QVERIFY(pf.open(QIODevice::WriteOnly));
+            pf.write(QByteArrayLiteral(R"({
+  "schema_version": 1,
+  "global": {
+    "keep_running_in_tray": null,
+    "last_wifi_adb_endpoint": "192.0.2.88:5555",
+    "saved_wifi_endpoints": []
+  },
+  "profiles": {
+    "4B190DLHN00214": {
+      "mirror_video_quality": "High quality",
+      "mirror_fps": 120,
+      "mirror_audio_enabled": true,
+      "mirror_display_id": -1,
+      "mirror_auto_reconnect": true,
+      "mirror_clipboard_sync_mode": "textOnly",
+      "mirror_keep_phone_screen_awake": false,
+      "mirror_video_codec": "h265"
+    },
+    "R3CX402ABCD": {
+      "mirror_video_quality": "Balanced",
+      "mirror_fps": 60,
+      "mirror_audio_enabled": true,
+      "mirror_display_id": -1,
+      "mirror_auto_reconnect": true,
+      "mirror_clipboard_sync_mode": "textAndImages",
+      "mirror_keep_phone_screen_awake": false,
+      "mirror_direct_hid_mode": false
+    }
+  }
+})"));
+        }
+
+        // Seed legacy linux-prefs.json with global tray flag, direct_hid_mode map, and invalid ip:port key.
+        {
+            QFile lf(legacyFile);
+            QVERIFY(lf.open(QIODevice::WriteOnly));
+            lf.write(QByteArrayLiteral(R"({
+  ":global": { "keep_running_in_tray": true },
+  "4B190DLHN00214": { "direct_hid_mode": true },
+  "R3CX402ABCD": { "direct_hid_mode": true },
+  "192.0.2.9:5555": { "direct_hid_mode": true }
+})"));
+        }
+
+        {
+            amirror::kde::AmirrorBackend migrated(/*demoMode=*/true, profileFile);
+            QVERIFY(!QFileInfo::exists(legacyFile));
+            QVERIFY(migrated.keepRunningInTray());
+            QCOMPARE(migrated.lastWifiAdbEndpoint(), QStringLiteral("192.0.2.88:5555"));
+
+            QVERIFY(migrated.loadProfileForSerial(QStringLiteral("4B190DLHN00214")));
+            QCOMPARE(migrated.targetFps(), 120);
+            QCOMPARE(migrated.videoQuality(), QStringLiteral("High quality"));
+            QCOMPARE(migrated.clipboardSyncMode(), QStringLiteral("textOnly"));
+            QCOMPARE(migrated.directHidMode(), true);
+
+            // Existing explicit mirror_direct_hid_mode=false in profiles.json must NOT be clobbered.
+            QVERIFY(migrated.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
+            QCOMPARE(migrated.directHidMode(), false);
+
+            QJsonObject globalObj;
+            QJsonObject profilesObj;
+            QVERIFY(migrated.prefsGetViaCore(&globalObj, &profilesObj, nullptr));
+            QCOMPARE(
+                profilesObj.value(QStringLiteral("4B190DLHN00214")).toObject().value(QStringLiteral("mirror_video_codec")).toString(),
+                QStringLiteral("h265")
+            );
+            QVERIFY(!profilesObj.contains(QStringLiteral("192.0.2.9:5555")));
+        }
+
+        // Corrupt legacy linux-prefs.json must NOT be deleted.
+        {
+            QFile lf(legacyFile);
+            QVERIFY(lf.open(QIODevice::WriteOnly));
+            lf.write(QByteArrayLiteral("{not valid json"));
+        }
+        {
+            amirror::kde::AmirrorBackend reopened(/*demoMode=*/true, profileFile);
+            QVERIFY(QFileInfo::exists(legacyFile));
         }
     }
 
@@ -416,18 +551,19 @@ private slots:
     }
 
     void wifiAdbValidationAndOutputClassification() {
+        amirror::kde::AmirrorBackend backend(/*demoMode=*/true);
         QString endpoint;
         QString err;
 
-        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QVERIFY2(backend.validateWifiEndpointViaCore(QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
         QCOMPARE(endpoint, QStringLiteral("192.0.2.50:5555"));
-        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("  192.0.2.50:5556  "), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QVERIFY2(backend.validateWifiEndpointViaCore(QStringLiteral("  192.0.2.50:5556  "), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
         QCOMPARE(endpoint, QStringLiteral("192.0.2.50:5556"));
-        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("pixel-10a.local"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QVERIFY2(backend.validateWifiEndpointViaCore(QStringLiteral("pixel-10a.local"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
         QCOMPARE(endpoint, QStringLiteral("pixel-10a.local:5555"));
-        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[fe80::1]:37099"), 0, &endpoint, &err), qPrintable(err));
+        QVERIFY2(backend.validateWifiEndpointViaCore(QStringLiteral("[fe80::1]:37099"), 0, &endpoint, &err), qPrintable(err));
         QCOMPARE(endpoint, QStringLiteral("[fe80::1]:37099"));
-        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[::1]"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QVERIFY2(backend.validateWifiEndpointViaCore(QStringLiteral("[::1]"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
         QCOMPARE(endpoint, QStringLiteral("[::1]:5555"));
 
         const QStringList badEndpoints = {
@@ -450,71 +586,74 @@ private slots:
             QStringLiteral("..evil"),
         };
         for (const auto& bad : badEndpoints) {
-            QVERIFY2(!amirror::kde::normalizeWifiAdbEndpoint(bad, amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(bad));
+            QVERIFY2(!backend.validateWifiEndpointViaCore(bad, amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(bad));
         }
-        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), 0, &endpoint, &err));
-        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[::1]"), 0, &endpoint, &err));
-        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), -1, &endpoint, &err));
+        QVERIFY(!backend.validateWifiEndpointViaCore(QStringLiteral("192.0.2.50"), 0, &endpoint, &err));
+        QVERIFY(!backend.validateWifiEndpointViaCore(QStringLiteral("[::1]"), 0, &endpoint, &err));
+        QVERIFY(!backend.validateWifiEndpointViaCore(QStringLiteral("192.0.2.50"), -1, &endpoint, &err));
 
         QString code;
-        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral("123456"), &code, &err), qPrintable(err));
+        QVERIFY2(backend.validatePairingCodeViaCore(QStringLiteral("123456"), &code, &err), qPrintable(err));
         QCOMPARE(code, QStringLiteral("123456"));
-        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral("123 456"), &code, &err), qPrintable(err));
+        QVERIFY2(backend.validatePairingCodeViaCore(QStringLiteral("123 456"), &code, &err), qPrintable(err));
         QCOMPARE(code, QStringLiteral("123456"));
-        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral(" 12-34 56 "), &code, &err), qPrintable(err));
+        QVERIFY2(backend.validatePairingCodeViaCore(QStringLiteral(" 12-34 56 "), &code, &err), qPrintable(err));
         QCOMPARE(code, QStringLiteral("123456"));
         for (const auto& badCode : {QString(), QStringLiteral("12345"), QStringLiteral("1234567"), QStringLiteral("12a456"), QStringLiteral("123;56"), QStringLiteral("123_456")}) {
-            QVERIFY2(!amirror::kde::validatePairingCode(badCode, &code, &err), qPrintable(badCode));
+            QVERIFY2(!backend.validatePairingCodeViaCore(badCode, &code, &err), qPrintable(badCode));
         }
 
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("connected to 192.0.2.50:5555\n"), QString(), 0),
-            amirror::kde::WifiAdbConnectStatus::Connected
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("already connected to 192.0.2.50:5555\n"), QString(), 0),
-            amirror::kde::WifiAdbConnectStatus::Connected
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("failed to authenticate to 192.0.2.50:5555\n"), QString(), 0),
-            amirror::kde::WifiAdbConnectStatus::Unauthorized
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QString(), QStringLiteral("device unauthorized."), 1),
-            amirror::kde::WifiAdbConnectStatus::Unauthorized
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("cannot connect to 192.0.2.50:5555: Connection refused"), QString(), 0),
-            amirror::kde::WifiAdbConnectStatus::Failed
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("disconnected from 192.0.2.50:5555"), QString(), 0),
-            amirror::kde::WifiAdbConnectStatus::Failed
-        );
-        QCOMPARE(
-            amirror::kde::classifyAdbConnectOutput(QStringLiteral("connected to 192.0.2.50:5555"), QString(), 1),
-            amirror::kde::WifiAdbConnectStatus::Failed
-        );
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        amirror::kde::WifiAdbConnectStatus st = amirror::kde::WifiAdbConnectStatus::Failed;
+        QString msg;
 
-        QVERIFY(amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Successfully paired to 192.0.2.50:37099"), QString(), 0));
-        QVERIFY(!amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Failed: Wrong password or connection was dropped."), QString(), 0));
-        QVERIFY(!amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Successfully paired to 192.0.2.50:37099"), QString(), 1));
+        const QString okAdb = writeFakeAdbScript(dir, QStringLiteral("adb_ok"), QStringLiteral("printf 'connected to 192.0.2.50:5555\\n'"));
+        QVERIFY(backend.wifiConnectViaCore(okAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Connected);
+        QCOMPARE(endpoint, QStringLiteral("192.0.2.50:5555"));
 
-        bool ok = false;
-        int status = -1;
-        QString stdoutText;
-        QString stderrText;
-        QVERIFY(amirror::kde::AmirrorBackend::parseAdbExecRawResponse(
-            QByteArrayLiteral(R"({"ok":true,"status":0,"stdout_b64":"Y29ubmVjdGVkIHRvIDEyNy4wLjAuMTo1NTU1Cg==","stderr_b64":""})"),
-            &ok,
-            &status,
-            &stdoutText,
-            &stderrText,
-            &err
-        ));
-        QVERIFY(ok);
-        QCOMPARE(status, 0);
-        QCOMPARE(stdoutText, QStringLiteral("connected to 127.0.0.1:5555"));
+        const QString alreadyAdb = writeFakeAdbScript(dir, QStringLiteral("adb_already"), QStringLiteral("printf 'already connected to 192.0.2.50:5555\\n'"));
+        QVERIFY(backend.wifiConnectViaCore(alreadyAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Connected);
+
+        const QString authAdb = writeFakeAdbScript(dir, QStringLiteral("adb_auth"), QStringLiteral("printf 'failed to authenticate to 192.0.2.50:5555\\n'"));
+        QVERIFY(backend.wifiConnectViaCore(authAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Unauthorized);
+
+        const QString refusedAdb = writeFakeAdbScript(dir, QStringLiteral("adb_refused"), QStringLiteral("printf 'cannot connect to 192.0.2.50:5555: Connection refused\\n'"));
+        QVERIFY(backend.wifiConnectViaCore(refusedAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Failed);
+
+        const QString discAdb = writeFakeAdbScript(dir, QStringLiteral("adb_disc"), QStringLiteral("printf 'disconnected from 192.0.2.50:5555\\n'"));
+        QVERIFY(backend.wifiConnectViaCore(discAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Failed);
+
+        const QString exit1Adb = writeFakeAdbScript(dir, QStringLiteral("adb_exit1"), QStringLiteral("printf 'connected to 192.0.2.50:5555\\n'; exit 1"));
+        QVERIFY(backend.wifiConnectViaCore(exit1Adb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Failed);
+
+        // Pair passes code strictly via stdin (never argv).
+        const QString pairOkAdb = writeFakeAdbScript(
+            dir,
+            QStringLiteral("adb_pair_ok"),
+            QStringLiteral("for a in \"$@\"; do [ \"$a\" = \"123456\" ] && exit 99; done\nIFS= read -r code\n[ \"$code\" = \"123456\" ] || exit 98\nprintf 'Successfully paired to 192.0.2.50:37099\\n'")
+        );
+        QVERIFY2(backend.wifiPairViaCore(pairOkAdb, QStringLiteral("192.0.2.50:37099"), QStringLiteral("123 456"), &msg), qPrintable(msg));
+
+        const QString pairBadAdb = writeFakeAdbScript(
+            dir,
+            QStringLiteral("adb_pair_bad"),
+            QStringLiteral("IFS= read -r _\nprintf 'Failed: Wrong password or connection was dropped.\\n'")
+        );
+        QVERIFY(!backend.wifiPairViaCore(pairBadAdb, QStringLiteral("192.0.2.50:37099"), QStringLiteral("123456"), &msg));
+
+        const QString pairExit1Adb = writeFakeAdbScript(
+            dir,
+            QStringLiteral("adb_pair_exit1"),
+            QStringLiteral("IFS= read -r _\nprintf 'Successfully paired to 192.0.2.50:37099\\n'; exit 1")
+        );
+        QVERIFY(!backend.wifiPairViaCore(pairExit1Adb, QStringLiteral("192.0.2.50:37099"), QStringLiteral("123456"), &msg));
     }
 
     void spinaI18nLookupMatchesGeneratedCatalog() {

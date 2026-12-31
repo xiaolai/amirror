@@ -15,8 +15,8 @@ use crate::core_ffi::{
 use crate::ds_tokens;
 use crate::ffmpeg::{decode_annexb_file, VideoCodecKind};
 use crate::model::{
-    demo_devices, parse_adb_devices, AppPreferences, BatteryInfo, DeviceRow, LaunchOptions,
-    WifiAdbConnectStatus, UNAUTHORIZED_BANNER_MESSAGE,
+    demo_devices, AppPreferences, BatteryInfo, DeviceRow, LaunchOptions, WifiAdbConnectStatus,
+    UNAUTHORIZED_BANNER_MESSAGE,
 };
 use crate::portal::{
     detect_display_server, evaluate_clipboard_policy, open_file_transfer_dialog,
@@ -39,7 +39,7 @@ type MainUiCb<T> = Box<dyn Fn(T)>;
 type SharedUiCb<T> = Rc<dyn Fn(T)>;
 
 thread_local! {
-    static REFRESH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
+    static REFRESH_HANDLER: RefCell<Option<MainUiCb<Result<Vec<DeviceRow>, String>>>> = const { RefCell::new(None) };
     static BATTERY_HANDLER: RefCell<Option<MainUiCb<(String, Option<String>, Option<BatteryInfo>)>>> = const { RefCell::new(None) };
     static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
@@ -53,7 +53,7 @@ static WIFI_DIALOG_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
     std::thread::spawn(move || {
-        let result = kernel.list_adb_devices();
+        let result = kernel.adb_devices_list(4000, false, false);
         gtk::glib::idle_add_once(move || {
             REFRESH_HANDLER.with(|slot| {
                 if let Some(cb) = slot.borrow().as_ref() {
@@ -149,6 +149,21 @@ pub fn build_main_window(
         .or_else(|| if !devices.is_empty() { Some(0) } else { None });
     let pending_initial_select = if opts.demo { None } else { opts.select_device };
 
+    let initial_last_wifi_endpoint = if !opts.demo {
+        kernel
+            .as_ref()
+            .and_then(|k| k.prefs_get().ok())
+            .and_then(|p| {
+                p.get("global")
+                    .and_then(|g| g.get("last_wifi_adb_endpoint"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     let state = Rc::new(RefCell::new(AppUiState {
         devices,
         selected_index,
@@ -167,7 +182,7 @@ pub fn build_main_window(
         session_started_with_audio: false,
         session: None,
         last_local_clip: String::new(),
-        last_wifi_adb_endpoint: String::new(),
+        last_wifi_adb_endpoint: initial_last_wifi_endpoint,
         window_focused: true,
     }));
     let rebuilding = Rc::new(Cell::new(false));
@@ -508,24 +523,29 @@ pub fn build_main_window(
             let Some(ref k) = kernel else {
                 return;
             };
-            let (key, prof_json, session_matches_selected, session_connected, sync_mode, audio_on) = {
+            let (key, session_matches_selected, session_connected, sync_mode, audio_on, prefs_snapshot) = {
                 let st = state.borrow();
                 let selected_dev = st.selected_index.and_then(|i| st.devices.get(i));
                 let key = selected_dev.and_then(|d| d.profile_key().map(ToString::to_string));
                 let matches = st.session.is_some()
                     && selected_dev.map(|d| d.serial.as_str()) == st.active_session_serial.as_deref();
-                let prefs = st.prefs.borrow();
+                let prefs = st.prefs.borrow().clone();
                 (
                     key,
-                    prefs.to_profile_json(),
                     matches,
                     st.session_connected,
                     prefs.clipboard_sync_mode.clone(),
                     prefs.audio_enabled,
+                    prefs,
                 )
             };
             if let Some(hw) = key {
-                let _ = k.profile_set(&hw, &prof_json);
+                let existing = k
+                    .prefs_get()
+                    .ok()
+                    .and_then(|all| all.get("profiles").and_then(|p| p.get(&hw)).cloned());
+                let prof_json = prefs_snapshot.merge_into_profile_json(existing.as_ref());
+                let _ = k.prefs_set(None, Some((&hw, &prof_json)));
             }
             if session_matches_selected {
                 {
@@ -571,7 +591,12 @@ pub fn build_main_window(
                 (key, preserve, matches, st.session_connected)
             };
             if let Some(hw) = key {
-                if let Ok(prof) = k.profile_get(&hw) {
+                if let Ok(all) = k.prefs_get() {
+                    let prof = all
+                        .get("profiles")
+                        .and_then(|p| p.get(&hw))
+                        .cloned()
+                        .unwrap_or_else(|| AppPreferences::default().to_profile_json());
                     suppress.set(true);
                     {
                         let st = state.borrow();
@@ -1441,6 +1466,7 @@ pub fn build_main_window(
         let state = Rc::clone(&state);
         let kernel = kernel.clone();
         let overlay = toast_overlay.clone();
+        let demo_c = opts.demo;
         wifi_adb_action.connect_activate(move |_, _| {
             let Some(win) = win_weak.upgrade() else {
                 return;
@@ -1649,8 +1675,11 @@ pub fn build_main_window(
                         set_busy(false, false);
                         match res {
                             Ok((WifiAdbConnectStatus::Connected, endpoint, msg)) => {
-                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint.clone();
                                 if let Some(ref k) = kernel_c {
+                                    if !demo_c {
+                                        let _ = k.prefs_update_last_wifi_endpoint(&endpoint);
+                                    }
                                     spawn_async_adb_refresh(Arc::clone(k));
                                 }
                                 overlay_c.add_toast(plain_toast(&msg));
@@ -1659,15 +1688,21 @@ pub fn build_main_window(
                                 }
                             }
                             Ok((WifiAdbConnectStatus::Unauthorized, endpoint, msg)) => {
-                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint.clone();
                                 if let Some(ref k) = kernel_c {
+                                    if !demo_c {
+                                        let _ = k.prefs_update_last_wifi_endpoint(&endpoint);
+                                    }
                                     spawn_async_adb_refresh(Arc::clone(k));
                                 }
                                 set_status("dialog-warning-symbolic", &msg);
                             }
                             Ok((WifiAdbConnectStatus::Failed, endpoint, msg)) => {
-                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint.clone();
                                 if let Some(ref k) = kernel_c {
+                                    if !demo_c {
+                                        let _ = k.prefs_update_last_wifi_endpoint(&endpoint);
+                                    }
                                     spawn_async_adb_refresh(Arc::clone(k));
                                 }
                                 set_status("dialog-error-symbolic", &msg);
@@ -1723,7 +1758,7 @@ pub fn build_main_window(
                     set_status("dialog-information-symbolic", "Running adb connect...");
                     let k_bg = Arc::clone(k);
                     std::thread::spawn(move || {
-                        let res = k_bg.adb_connect(&host);
+                        let res = k_bg.adb_wifi_connect(&host);
                         gtk::glib::idle_add_once(move || {
                             if WIFI_DIALOG_GEN.load(Ordering::Acquire) != dialog_gen {
                                 return;
@@ -1768,7 +1803,7 @@ pub fn build_main_window(
                     set_status("dialog-information-symbolic", "Running adb pair...");
                     let k_bg = Arc::clone(k);
                     std::thread::spawn(move || {
-                        let res = k_bg.adb_pair(&pair_ep, &code);
+                        let res = k_bg.adb_wifi_pair(&pair_ep, &code);
                         gtk::glib::idle_add_once(move || {
                             if WIFI_DIALOG_GEN.load(Ordering::Acquire) != dialog_gen {
                                 return;
@@ -1884,8 +1919,7 @@ pub fn build_main_window(
         let k_probe = kernel.clone();
         REFRESH_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |res| match res {
-                Ok(out) => {
-                    let rows = parse_adb_devices(&out);
+                Ok(rows) => {
                     let count = rows.len();
                     let online_count = rows.iter().filter(|d| d.online).count();
                     let has_unauthorized = rows.iter().any(|d| d.is_unauthorized());
@@ -1989,10 +2023,15 @@ pub fn build_main_window(
                                 suppress_bat.set(false);
                             }
                             if let Some(ref k) = k_bat {
-                                if let Ok(mut prof) = k.profile_get(&h) {
+                                if let Ok(all) = k.prefs_get() {
+                                    let mut prof = all
+                                        .get("profiles")
+                                        .and_then(|p| p.get(&h))
+                                        .cloned()
+                                        .unwrap_or_else(|| AppPreferences::default().to_profile_json());
                                     prof["mirror_clipboard_sync_mode"] =
                                         serde_json::json!(override_mode);
-                                    let _ = k.profile_set(&h, &prof);
+                                    let _ = k.prefs_set(None, Some((&h, &prof)));
                                 }
                                 if is_connected {
                                     let _ = k.set_clipboard_privacy(&override_mode, false);
@@ -2002,10 +2041,12 @@ pub fn build_main_window(
                             let resolved_mode = if hw_updated_selected {
                                 state.borrow().prefs.borrow().clipboard_sync_mode.clone()
                             } else if let Some(ref k) = k_bat {
-                                k.profile_get(&h)
+                                k.prefs_get()
                                     .ok()
-                                    .and_then(|p| {
-                                        p.get("mirror_clipboard_sync_mode")
+                                    .and_then(|all| {
+                                        all.get("profiles")
+                                            .and_then(|p| p.get(&h))
+                                            .and_then(|p| p.get("mirror_clipboard_sync_mode"))
                                             .and_then(|v| v.as_str())
                                             .map(ToString::to_string)
                                     })

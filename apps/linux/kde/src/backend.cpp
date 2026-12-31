@@ -23,7 +23,6 @@
 #include <QMetaObject>
 #include <QMimeData>
 #include <QPointer>
-#include <QSaveFile>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QThread>
@@ -96,6 +95,243 @@ bool isWaylandSession() {
     return qEnvironmentVariable("XDG_SESSION_TYPE").compare(QStringLiteral("wayland"), Qt::CaseInsensitive) == 0;
 }
 
+WifiAdbConnectStatus wifiConnectStatusFromString(const QString& s) {
+    if (s == QStringLiteral("connected")) {
+        return WifiAdbConnectStatus::Connected;
+    }
+    if (s == QStringLiteral("unauthorized")) {
+        return WifiAdbConnectStatus::Unauthorized;
+    }
+    return WifiAdbConnectStatus::Failed;
+}
+
+QJsonObject dispatchJsonObject(const std::shared_ptr<KernelOwner>& owner, const QJsonObject& cmd) {
+    const QByteArray raw = dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+    const auto doc = QJsonDocument::fromJson(raw);
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+QVector<DeviceEntry> dispatchAdbParseDevices(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& stdoutText
+) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_parse_devices")},
+        {QStringLiteral("stdout"), stdoutText},
+    });
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        return {};
+    }
+    return DeviceModel::fromCoreJsonArray(resp.value(QStringLiteral("devices")).toArray());
+}
+
+bool dispatchAdbDevicesList(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& adbPath,
+    int timeoutMs,
+    bool enrichBattery,
+    bool enrichSerial,
+    QVector<DeviceEntry>* outRows,
+    QString* outError
+) {
+    if (outRows) outRows->clear();
+    if (outError) outError->clear();
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_devices_list")},
+        {QStringLiteral("adb_path"), adbPath},
+        {QStringLiteral("port"), 5037},
+        {QStringLiteral("timeout_ms"), timeoutMs},
+        {QStringLiteral("enrich_battery"), enrichBattery},
+        {QStringLiteral("enrich_serial"), enrichSerial},
+    });
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        if (outError) {
+            const QString stderrText = resp.value(QStringLiteral("stderr")).toString().trimmed();
+            const int exitCode = resp.value(QStringLiteral("exit_code")).toInt(-1);
+            *outError = stderrText.isEmpty()
+                ? QStringLiteral("adb devices exited with status %1").arg(exitCode)
+                : stderrText;
+        }
+        return false;
+    }
+    if (outRows) {
+        *outRows = DeviceModel::fromCoreJsonArray(resp.value(QStringLiteral("devices")).toArray());
+    }
+    return true;
+}
+
+BatteryStatus dispatchAdbParseBattery(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& stdoutText
+) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_parse_battery")},
+        {QStringLiteral("stdout"), stdoutText},
+    });
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        return {};
+    }
+    const auto lvlVal = resp.value(QStringLiteral("level"));
+    if (!lvlVal.isDouble()) {
+        return {};
+    }
+    const int lvl = lvlVal.toInt(-1);
+    if (lvl < 0 || lvl > 100) {
+        return {};
+    }
+    return BatteryStatus{true, lvl, resp.value(QStringLiteral("charging")).toBool(false)};
+}
+
+bool dispatchAdbValidateWifiEndpoint(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& input,
+    int defaultPort,
+    QString* outEndpoint,
+    QString* outError
+) {
+    if (outEndpoint) outEndpoint->clear();
+    if (outError) outError->clear();
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_validate_wifi_endpoint")},
+        {QStringLiteral("input"), input},
+        {QStringLiteral("default_port"), defaultPort},
+    });
+    if (resp.value(QStringLiteral("ok")).toBool(false)) {
+        if (outEndpoint) *outEndpoint = resp.value(QStringLiteral("endpoint")).toString();
+        return true;
+    }
+    if (outError) {
+        *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid Wi-Fi ADB endpoint."));
+    }
+    return false;
+}
+
+bool dispatchAdbValidatePairingCode(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& input,
+    QString* outCode,
+    QString* outError
+) {
+    if (outCode) outCode->clear();
+    if (outError) outError->clear();
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_validate_pairing_code")},
+        {QStringLiteral("input"), input},
+    });
+    if (resp.value(QStringLiteral("ok")).toBool(false)) {
+        if (outCode) *outCode = resp.value(QStringLiteral("code")).toString();
+        return true;
+    }
+    if (outError) {
+        *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid pairing code."));
+    }
+    return false;
+}
+
+bool dispatchAdbWifiConnect(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& adbPath,
+    const QString& endpoint,
+    int defaultPort,
+    WifiAdbConnectStatus* outStatus,
+    QString* outEndpoint,
+    QString* outMessage
+) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_wifi_connect")},
+        {QStringLiteral("adb_path"), adbPath},
+        {QStringLiteral("port"), 5037},
+        {QStringLiteral("endpoint"), endpoint},
+        {QStringLiteral("default_port"), defaultPort},
+        {QStringLiteral("timeout_ms"), 10000},
+    });
+    if (resp.isEmpty()) {
+        if (outStatus) *outStatus = WifiAdbConnectStatus::Failed;
+        if (outEndpoint) *outEndpoint = endpoint;
+        if (outMessage) *outMessage = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    if (outStatus) *outStatus = wifiConnectStatusFromString(resp.value(QStringLiteral("status")).toString());
+    if (outEndpoint) *outEndpoint = resp.value(QStringLiteral("endpoint")).toString(endpoint);
+    if (outMessage) {
+        *outMessage = resp.value(QStringLiteral("message")).toString(QStringLiteral("adb connect failed."));
+    }
+    return true;
+}
+
+bool dispatchAdbWifiPair(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QString& adbPath,
+    const QString& endpoint,
+    const QString& code,
+    QString* outMessage
+) {
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("adb_wifi_pair")},
+        {QStringLiteral("adb_path"), adbPath},
+        {QStringLiteral("port"), 5037},
+        {QStringLiteral("endpoint"), endpoint},
+        {QStringLiteral("code"), code},
+        {QStringLiteral("timeout_ms"), 15000},
+    });
+    const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
+    if (outMessage) {
+        *outMessage = resp.value(QStringLiteral("message")).toString(
+            ok ? QStringLiteral("Paired with %1.").arg(endpoint) : QStringLiteral("adb pair failed.")
+        );
+    }
+    return ok;
+}
+
+bool dispatchPrefsGet(
+    const std::shared_ptr<KernelOwner>& owner,
+    QJsonObject* outGlobal,
+    QJsonObject* outProfiles,
+    QString* outError
+) {
+    if (outGlobal) *outGlobal = {};
+    if (outProfiles) *outProfiles = {};
+    if (outError) outError->clear();
+    const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+        {QStringLiteral("op"), QStringLiteral("prefs_get")},
+    });
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        if (outError) {
+            *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("prefs_get failed"));
+        }
+        return false;
+    }
+    if (outGlobal) *outGlobal = resp.value(QStringLiteral("global")).toObject();
+    if (outProfiles) *outProfiles = resp.value(QStringLiteral("profiles")).toObject();
+    return true;
+}
+
+bool dispatchPrefsSet(
+    const std::shared_ptr<KernelOwner>& owner,
+    const QJsonObject* globalObj,
+    const QString& serial,
+    const QJsonObject* profileObj,
+    QString* outError
+) {
+    if (outError) outError->clear();
+    QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("prefs_set")}};
+    if (globalObj) {
+        cmd.insert(QStringLiteral("global"), *globalObj);
+    }
+    if (!serial.isEmpty() && profileObj) {
+        cmd.insert(QStringLiteral("serial"), serial);
+        cmd.insert(QStringLiteral("profile"), *profileObj);
+    }
+    const QJsonObject resp = dispatchJsonObject(owner, cmd);
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        if (outError) {
+            *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("prefs_set failed"));
+        }
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 KernelOwner::~KernelOwner() {
@@ -114,79 +350,135 @@ QString AmirrorBackend::defaultProfilePath() {
     return QDir::home().filePath(QStringLiteral(".config/amirror/profiles.json"));
 }
 
-QString AmirrorBackend::linuxExtPrefsPath() const {
-    if (profilePath_.isEmpty()) {
-        return {};
-    }
-    return QFileInfo(profilePath_).dir().filePath(QStringLiteral("linux-prefs.json"));
+QJsonObject AmirrorBackend::defaultProfileJson() const {
+    return QJsonObject{
+        {QStringLiteral("mirror_video_quality"), defaultVideoQuality_},
+        {QStringLiteral("mirror_fps"), defaultTargetFps_},
+        {QStringLiteral("mirror_audio_enabled"), defaultAudioEnabled_},
+        {QStringLiteral("mirror_display_id"), -1},
+        {QStringLiteral("mirror_auto_reconnect"), defaultAutoReconnect_},
+        {QStringLiteral("mirror_clipboard_sync_mode"), defaultClipboardSyncMode_},
+        {QStringLiteral("mirror_keep_phone_screen_awake"), defaultKeepPhoneScreenAwake_},
+        {QStringLiteral("mirror_direct_hid_mode"), false},
+        {QStringLiteral("mirror_window_zoom"), QJsonValue::Null},
+    };
 }
 
-bool AmirrorBackend::saveDirectHidPref(const QString& hardwareSerial, bool directHid) {
-    const QString path = linuxExtPrefsPath();
-    if (path.isEmpty() || !isValidHardwareSerial(hardwareSerial)) {
-        return false;
-    }
-    QJsonObject root;
-    QFile rf(path);
-    if (rf.open(QIODevice::ReadOnly)) {
-        const auto doc = QJsonDocument::fromJson(rf.readAll());
-        if (doc.isObject()) {
-            root = doc.object();
-        }
-    }
-    root.insert(hardwareSerial, QJsonObject{{QStringLiteral("direct_hid_mode"), directHid}});
-    QDir().mkpath(QFileInfo(path).dir().absolutePath());
-    QSaveFile wf(path);
-    if (!wf.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-    wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    return wf.commit();
-}
-
-bool AmirrorBackend::saveGlobalPrefs() {
-    const QString path = linuxExtPrefsPath();
-    if (path.isEmpty()) {
-        return false;
-    }
-    QJsonObject root;
-    QFile rf(path);
-    if (rf.open(QIODevice::ReadOnly)) {
-        const auto doc = QJsonDocument::fromJson(rf.readAll());
-        if (doc.isObject()) {
-            root = doc.object();
-        }
-    }
-    // Use ":global" (contains ':') so it can never collide with a valid hardware ro.serialno.
-    root.insert(
-        QStringLiteral(":global"),
-        QJsonObject{{QStringLiteral("keep_running_in_tray"), keepRunningInTray_}}
-    );
-    QDir().mkpath(QFileInfo(path).dir().absolutePath());
-    QSaveFile wf(path);
-    if (!wf.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-    wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    return wf.commit();
-}
-
-void AmirrorBackend::loadGlobalPrefs() {
-    const QString path = linuxExtPrefsPath();
-    if (path.isEmpty()) {
+void AmirrorBackend::migrateLegacyLinuxPrefsIfNeeded() {
+    if (!kernel_ || profilePath_.isEmpty()) {
         return;
     }
-    QFile rf(path);
+    const QString legacyPath = QFileInfo(profilePath_).dir().filePath(QStringLiteral("linux-prefs.json"));
+    if (!QFileInfo::exists(legacyPath)) {
+        return;
+    }
+    QFile rf(legacyPath);
     if (!rf.open(QIODevice::ReadOnly)) {
         return;
     }
     const auto doc = QJsonDocument::fromJson(rf.readAll());
+    rf.close();
     if (!doc.isObject()) {
+        // Leave corrupt legacy sidecar untouched so data is never silently destroyed.
         return;
     }
-    const auto obj = doc.object().value(QStringLiteral(":global")).toObject();
-    if (obj.contains(QStringLiteral("keep_running_in_tray"))) {
-        keepRunningInTray_ = obj.value(QStringLiteral("keep_running_in_tray")).toBool(keepRunningInTray_);
+    const QJsonObject legacyRoot = doc.object();
+
+    QJsonObject curGlobal;
+    QJsonObject curProfiles;
+    if (!prefsGetViaCore(&curGlobal, &curProfiles, nullptr)) {
+        return;
+    }
+
+    bool globalChanged = false;
+    const QJsonObject legacyGlobal = legacyRoot.value(QStringLiteral(":global")).toObject();
+    if (legacyGlobal.contains(QStringLiteral("keep_running_in_tray")) &&
+        legacyGlobal.value(QStringLiteral("keep_running_in_tray")).isBool() &&
+        curGlobal.value(QStringLiteral("keep_running_in_tray")).isNull()) {
+        curGlobal.insert(
+            QStringLiteral("keep_running_in_tray"),
+            legacyGlobal.value(QStringLiteral("keep_running_in_tray")).toBool()
+        );
+        globalChanged = true;
+    }
+    if (legacyGlobal.contains(QStringLiteral("last_wifi_adb_endpoint")) &&
+        legacyGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).isString() &&
+        curGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).isNull()) {
+        const QString ep = legacyGlobal.value(QStringLiteral("last_wifi_adb_endpoint")).toString().trimmed();
+        if (!ep.isEmpty()) {
+            curGlobal.insert(QStringLiteral("last_wifi_adb_endpoint"), ep);
+            globalChanged = true;
+        }
+    }
+
+    bool allOk = true;
+    bool globalWritten = false;
+    for (auto it = legacyRoot.constBegin(); it != legacyRoot.constEnd(); ++it) {
+        const QString serial = it.key();
+        if (serial == QStringLiteral(":global") || !isValidHardwareSerial(serial) || !it.value().isObject()) {
+            continue;
+        }
+        const QJsonObject entry = it.value().toObject();
+        if (!entry.contains(QStringLiteral("direct_hid_mode")) ||
+            !entry.value(QStringLiteral("direct_hid_mode")).isBool()) {
+            continue;
+        }
+        QJsonObject prof = curProfiles.contains(serial)
+            ? curProfiles.value(serial).toObject()
+            : defaultProfileJson();
+        if (!prof.value(QStringLiteral("mirror_direct_hid_mode")).isNull() &&
+            prof.contains(QStringLiteral("mirror_direct_hid_mode"))) {
+            continue;
+        }
+        prof.insert(
+            QStringLiteral("mirror_direct_hid_mode"),
+            entry.value(QStringLiteral("direct_hid_mode")).toBool()
+        );
+        const bool passGlobal = globalChanged && !globalWritten;
+        const bool ok = prefsSetViaCore(passGlobal ? &curGlobal : nullptr, serial, &prof, nullptr);
+        allOk = allOk && ok;
+        if (ok && passGlobal) {
+            globalWritten = true;
+        }
+    }
+
+    if (globalChanged && !globalWritten) {
+        allOk = allOk && prefsSetViaCore(&curGlobal, QString(), nullptr, nullptr);
+    }
+
+    if (allOk) {
+        QFile::remove(legacyPath);
+    }
+}
+
+bool AmirrorBackend::saveGlobalPrefs() {
+    if (!kernel_) {
+        return false;
+    }
+    QJsonObject globalObj;
+    if (!prefsGetViaCore(&globalObj, nullptr, nullptr)) {
+        return false;
+    }
+    globalObj.insert(QStringLiteral("keep_running_in_tray"), keepRunningInTray_);
+    if (!lastWifiAdbEndpoint_.isEmpty()) {
+        globalObj.insert(QStringLiteral("last_wifi_adb_endpoint"), lastWifiAdbEndpoint_);
+    }
+    return prefsSetViaCore(&globalObj, QString(), nullptr, nullptr);
+}
+
+void AmirrorBackend::loadGlobalPrefs() {
+    if (!kernel_) {
+        return;
+    }
+    QJsonObject globalObj;
+    if (!prefsGetViaCore(&globalObj, nullptr, nullptr)) {
+        return;
+    }
+    if (globalObj.value(QStringLiteral("keep_running_in_tray")).isBool()) {
+        keepRunningInTray_ = globalObj.value(QStringLiteral("keep_running_in_tray")).toBool(keepRunningInTray_);
+    }
+    if (globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).isString()) {
+        lastWifiAdbEndpoint_ = globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).toString();
     }
 }
 
@@ -332,29 +624,6 @@ QString AmirrorBackend::findImageClipboardHelperApk() {
     return {};
 }
 
-bool AmirrorBackend::loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const {
-    const QString path = linuxExtPrefsPath();
-    if (path.isEmpty() || !isValidHardwareSerial(hardwareSerial)) {
-        return false;
-    }
-    QFile rf(path);
-    if (!rf.open(QIODevice::ReadOnly)) {
-        return false;
-    }
-    const auto doc = QJsonDocument::fromJson(rf.readAll());
-    if (!doc.isObject()) {
-        return false;
-    }
-    const auto obj = doc.object().value(hardwareSerial).toObject();
-    if (!obj.contains(QStringLiteral("direct_hid_mode"))) {
-        return false;
-    }
-    if (outDirectHid) {
-        *outDirectHid = obj.value(QStringLiteral("direct_hid_mode")).toBool(false);
-    }
-    return true;
-}
-
 QString AmirrorBackend::findScrcpyServerJar() {
     const QString envPath = qEnvironmentVariable("AMIRROR_SCRCPY_SERVER_PATH");
     if (!envPath.isEmpty() && QFileInfo::exists(envPath) && QFileInfo(envPath).isFile()) {
@@ -380,8 +649,10 @@ AmirrorBackend::AmirrorBackend(bool demoMode, const QString& profilePathOverride
       demoMode_(demoMode),
       profilePath_(profilePathOverride.isEmpty() ? defaultProfilePath() : profilePathOverride) {
     coreReady_ = openKernel(profilePath_);
-    loadGlobalPrefs();
-    if (!coreReady_) {
+    if (coreReady_) {
+        migrateLegacyLinuxPrefsIfNeeded();
+        loadGlobalPrefs();
+    } else {
         statusText_ = QStringLiteral("Core kernel failed to initialize");
     }
     refreshDevices();
@@ -486,22 +757,28 @@ bool AmirrorBackend::openKernel(const QString& profilePath) {
     sessionId_ = static_cast<uint64_t>(obj.value(QStringLiteral("session_id")).toDouble(0));
     const auto defs = obj.value(QStringLiteral("defaults")).toObject();
     if (defs.contains(QStringLiteral("mirror_video_quality"))) {
-        videoQuality_ = defs.value(QStringLiteral("mirror_video_quality")).toString(videoQuality_);
+        defaultVideoQuality_ = defs.value(QStringLiteral("mirror_video_quality")).toString(defaultVideoQuality_);
+        videoQuality_ = defaultVideoQuality_;
     }
     if (defs.contains(QStringLiteral("mirror_fps"))) {
-        targetFps_ = defs.value(QStringLiteral("mirror_fps")).toInt(targetFps_);
+        defaultTargetFps_ = defs.value(QStringLiteral("mirror_fps")).toInt(defaultTargetFps_);
+        targetFps_ = defaultTargetFps_;
     }
     if (defs.contains(QStringLiteral("mirror_audio_enabled"))) {
-        audioEnabled_ = defs.value(QStringLiteral("mirror_audio_enabled")).toBool(audioEnabled_);
+        defaultAudioEnabled_ = defs.value(QStringLiteral("mirror_audio_enabled")).toBool(defaultAudioEnabled_);
+        audioEnabled_ = defaultAudioEnabled_;
     }
     if (defs.contains(QStringLiteral("mirror_auto_reconnect"))) {
-        autoReconnect_ = defs.value(QStringLiteral("mirror_auto_reconnect")).toBool(autoReconnect_);
+        defaultAutoReconnect_ = defs.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_);
+        autoReconnect_ = defaultAutoReconnect_;
     }
     if (defs.contains(QStringLiteral("mirror_keep_phone_screen_awake"))) {
-        keepPhoneScreenAwake_ = defs.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(keepPhoneScreenAwake_);
+        defaultKeepPhoneScreenAwake_ = defs.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(defaultKeepPhoneScreenAwake_);
+        keepPhoneScreenAwake_ = defaultKeepPhoneScreenAwake_;
     }
     if (defs.contains(QStringLiteral("mirror_clipboard_sync_mode"))) {
-        clipboardSyncMode_ = defs.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(clipboardSyncMode_);
+        defaultClipboardSyncMode_ = defs.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(defaultClipboardSyncMode_);
+        clipboardSyncMode_ = defaultClipboardSyncMode_;
     }
     if (defs.contains(QStringLiteral("app_keep_running_in_tray"))) {
         keepRunningInTray_ = defs.value(QStringLiteral("app_keep_running_in_tray")).toBool(keepRunningInTray_);
@@ -517,43 +794,123 @@ QByteArray AmirrorBackend::dispatchJson(const QByteArray& json) const {
     return dispatchWithOwner(kernel_, json);
 }
 
-bool AmirrorBackend::parseAdbExecRawResponse(
-    const QByteArray& raw,
-    bool* outOk,
-    int* outStatus,
-    QString* outStdout,
-    QString* outStderr,
-    QString* outError
-) {
-    if (outOk) *outOk = false;
-    if (outStatus) *outStatus = -1;
-    if (outStdout) outStdout->clear();
-    if (outStderr) outStderr->clear();
-    if (outError) outError->clear();
+QVector<DeviceEntry> AmirrorBackend::parseAdbDevicesViaCore(const QString& stdoutText) const {
+    return dispatchAdbParseDevices(kernel_, stdoutText);
+}
 
-    const auto doc = QJsonDocument::fromJson(raw);
-    if (!doc.isObject()) {
-        if (outError) {
-            *outError = QStringLiteral("invalid adb response");
-        }
+bool AmirrorBackend::listAdbDevicesViaCore(
+    const QString& adbPath,
+    int timeoutMs,
+    bool enrichBattery,
+    bool enrichSerial,
+    QVector<DeviceEntry>* outRows,
+    QString* outError
+) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
         return false;
     }
-    const auto resp = doc.object();
-    const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
-    const auto statusVal = resp.value(QStringLiteral("status"));
-    const int status = statusVal.isDouble() ? statusVal.toInt(-1) : -1;
-    const QByteArray stdoutRaw = QByteArray::fromBase64(
-        resp.value(QStringLiteral("stdout_b64")).toString().toLatin1()
-    );
-    const QByteArray stderrRaw = QByteArray::fromBase64(
-        resp.value(QStringLiteral("stderr_b64")).toString().toLatin1()
-    );
-    if (outOk) *outOk = ok;
-    if (outStatus) *outStatus = status;
-    if (outStdout) *outStdout = QString::fromUtf8(stdoutRaw).trimmed();
-    if (outStderr) *outStderr = QString::fromUtf8(stderrRaw).trimmed();
-    if (outError) *outError = resp.value(QStringLiteral("error")).toString().trimmed();
-    return true;
+    return dispatchAdbDevicesList(kernel_, adbPath, timeoutMs, enrichBattery, enrichSerial, outRows, outError);
+}
+
+BatteryStatus AmirrorBackend::parseBatteryViaCore(const QString& stdoutText) const {
+    return dispatchAdbParseBattery(kernel_, stdoutText);
+}
+
+bool AmirrorBackend::validateWifiEndpointViaCore(
+    const QString& input,
+    int defaultPort,
+    QString* outEndpoint,
+    QString* outError
+) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    return dispatchAdbValidateWifiEndpoint(kernel_, input, defaultPort, outEndpoint, outError);
+}
+
+bool AmirrorBackend::validatePairingCodeViaCore(
+    const QString& input,
+    QString* outCode,
+    QString* outError
+) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    return dispatchAdbValidatePairingCode(kernel_, input, outCode, outError);
+}
+
+bool AmirrorBackend::wifiConnectViaCore(
+    const QString& adbPath,
+    const QString& hostInput,
+    int defaultPort,
+    WifiAdbConnectStatus* outStatus,
+    QString* outEndpoint,
+    QString* outMessage
+) const {
+    if (!kernel_) {
+        if (outStatus) *outStatus = WifiAdbConnectStatus::Failed;
+        if (outEndpoint) outEndpoint->clear();
+        if (outMessage) *outMessage = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    QString endpoint;
+    QString valErr;
+    if (!validateWifiEndpointViaCore(hostInput, defaultPort, &endpoint, &valErr)) {
+        if (outStatus) *outStatus = WifiAdbConnectStatus::Failed;
+        if (outEndpoint) outEndpoint->clear();
+        if (outMessage) *outMessage = valErr;
+        return false;
+    }
+    return dispatchAdbWifiConnect(kernel_, adbPath, endpoint, defaultPort, outStatus, outEndpoint, outMessage);
+}
+
+bool AmirrorBackend::wifiPairViaCore(
+    const QString& adbPath,
+    const QString& pairEndpointInput,
+    const QString& pairingCodeInput,
+    QString* outMessage
+) const {
+    if (!kernel_) {
+        if (outMessage) *outMessage = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    QString endpoint;
+    QString code;
+    QString err;
+    if (!validateWifiEndpointViaCore(pairEndpointInput, 0, &endpoint, &err) ||
+        !validatePairingCodeViaCore(pairingCodeInput, &code, &err)) {
+        if (outMessage) *outMessage = err;
+        return false;
+    }
+    return dispatchAdbWifiPair(kernel_, adbPath, endpoint, code, outMessage);
+}
+
+bool AmirrorBackend::prefsGetViaCore(
+    QJsonObject* outGlobal,
+    QJsonObject* outProfiles,
+    QString* outError
+) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    return dispatchPrefsGet(kernel_, outGlobal, outProfiles, outError);
+}
+
+bool AmirrorBackend::prefsSetViaCore(
+    const QJsonObject* globalObj,
+    const QString& serial,
+    const QJsonObject* profileObj,
+    QString* outError
+) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    return dispatchPrefsSet(kernel_, globalObj, serial, profileObj, outError);
 }
 
 bool AmirrorBackend::parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError) {
@@ -836,50 +1193,45 @@ bool AmirrorBackend::saveProfileForSerial(const QString& hardwareSerial) {
     if (!kernel_ || !isValidHardwareSerial(hardwareSerial)) {
         return false;
     }
-    const QJsonObject profile{
-        {QStringLiteral("mirror_video_quality"), videoQuality_},
-        {QStringLiteral("mirror_fps"), targetFps_},
-        {QStringLiteral("mirror_audio_enabled"), audioEnabled_},
-        {QStringLiteral("mirror_display_id"), -1},
-        {QStringLiteral("mirror_auto_reconnect"), autoReconnect_},
-        {QStringLiteral("mirror_clipboard_sync_mode"), clipboardSyncMode_},
-        {QStringLiteral("mirror_keep_phone_screen_awake"), keepPhoneScreenAwake_},
-        {QStringLiteral("mirror_window_zoom"), QJsonValue::Null},
-    };
-    const QJsonObject cmd{
-        {QStringLiteral("op"), QStringLiteral("profile_set")},
-        {QStringLiteral("serial"), hardwareSerial},
-        {QStringLiteral("profile"), profile},
-    };
-    const auto resp = QJsonDocument::fromJson(dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).object();
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
-        return false;
+    QJsonObject profilesObj;
+    (void)prefsGetViaCore(nullptr, &profilesObj, nullptr);
+    QJsonObject profile = profilesObj.contains(hardwareSerial)
+        ? profilesObj.value(hardwareSerial).toObject()
+        : defaultProfileJson();
+    profile.insert(QStringLiteral("mirror_video_quality"), videoQuality_);
+    profile.insert(QStringLiteral("mirror_fps"), targetFps_);
+    profile.insert(QStringLiteral("mirror_audio_enabled"), audioEnabled_);
+    if (!profile.contains(QStringLiteral("mirror_display_id"))) {
+        profile.insert(QStringLiteral("mirror_display_id"), -1);
     }
-    return saveDirectHidPref(hardwareSerial, directHidMode_);
+    profile.insert(QStringLiteral("mirror_auto_reconnect"), autoReconnect_);
+    profile.insert(QStringLiteral("mirror_clipboard_sync_mode"), clipboardSyncMode_);
+    profile.insert(QStringLiteral("mirror_keep_phone_screen_awake"), keepPhoneScreenAwake_);
+    profile.insert(QStringLiteral("mirror_direct_hid_mode"), directHidMode_);
+    if (!profile.contains(QStringLiteral("mirror_window_zoom"))) {
+        profile.insert(QStringLiteral("mirror_window_zoom"), QJsonValue::Null);
+    }
+    return prefsSetViaCore(nullptr, hardwareSerial, &profile, nullptr);
 }
 
 bool AmirrorBackend::loadProfileForSerial(const QString& hardwareSerial) {
     if (!kernel_ || !isValidHardwareSerial(hardwareSerial)) {
         return false;
     }
-    const QJsonObject cmd{
-        {QStringLiteral("op"), QStringLiteral("profile_get")},
-        {QStringLiteral("serial"), hardwareSerial},
-    };
-    const auto resp = QJsonDocument::fromJson(dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).object();
-    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+    QJsonObject profilesObj;
+    if (!prefsGetViaCore(nullptr, &profilesObj, nullptr)) {
         return false;
     }
-    const auto prof = resp.value(QStringLiteral("profile")).toObject();
+    const bool hasProfile = profilesObj.contains(hardwareSerial);
+    const QJsonObject prof = hasProfile ? profilesObj.value(hardwareSerial).toObject() : defaultProfileJson();
     suppressPersist_ = true;
-    videoQuality_ = prof.value(QStringLiteral("mirror_video_quality")).toString(videoQuality_);
-    targetFps_ = prof.value(QStringLiteral("mirror_fps")).toInt(targetFps_);
-    audioEnabled_ = prof.value(QStringLiteral("mirror_audio_enabled")).toBool(audioEnabled_);
-    autoReconnect_ = prof.value(QStringLiteral("mirror_auto_reconnect")).toBool(autoReconnect_);
-    keepPhoneScreenAwake_ = prof.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(keepPhoneScreenAwake_);
-    clipboardSyncMode_ = prof.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(clipboardSyncMode_);
-    bool hid = false;
-    directHidMode_ = loadDirectHidPref(hardwareSerial, &hid) ? hid : false;
+    videoQuality_ = prof.value(QStringLiteral("mirror_video_quality")).toString(defaultVideoQuality_);
+    targetFps_ = prof.value(QStringLiteral("mirror_fps")).toInt(defaultTargetFps_);
+    audioEnabled_ = prof.value(QStringLiteral("mirror_audio_enabled")).toBool(defaultAudioEnabled_);
+    autoReconnect_ = prof.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_);
+    keepPhoneScreenAwake_ = prof.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(defaultKeepPhoneScreenAwake_);
+    clipboardSyncMode_ = prof.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(defaultClipboardSyncMode_);
+    directHidMode_ = prof.value(QStringLiteral("mirror_direct_hid_mode")).toBool(false);
     suppressPersist_ = false;
     emit prefsChanged();
     return true;
@@ -1058,7 +1410,7 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
                 dispatchWithOwner(owner, QJsonDocument(batCmd).toJson(QJsonDocument::Compact)),
                 &batOut,
                 nullptr)) {
-            bat = parseDumpsysBattery(batOut);
+            bat = dispatchAdbParseBattery(owner, batOut);
         }
         if (!alive->load(std::memory_order_acquire) || !self) {
             return;
@@ -1081,15 +1433,10 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
                             if (matchesSelected) {
                                 resolvedMode = self->clipboardSyncMode_;
                             } else if (self->kernel_) {
-                                const QJsonObject cmd{
-                                    {QStringLiteral("op"), QStringLiteral("profile_get")},
-                                    {QStringLiteral("serial"), hwSerial},
-                                };
-                                const auto resp = QJsonDocument::fromJson(
-                                    self->dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))
-                                ).object();
-                                if (resp.value(QStringLiteral("ok")).toBool(false)) {
-                                    resolvedMode = resp.value(QStringLiteral("profile"))
+                                QJsonObject profilesObj;
+                                if (self->prefsGetViaCore(nullptr, &profilesObj, nullptr) &&
+                                    profilesObj.contains(hwSerial)) {
+                                    resolvedMode = profilesObj.value(hwSerial)
                                         .toObject()
                                         .value(QStringLiteral("mirror_clipboard_sync_mode"))
                                         .toString(QStringLiteral("off"));
@@ -1158,28 +1505,20 @@ void AmirrorBackend::refreshDevices() {
     statusText_ = QStringLiteral("Querying ADB devices asynchronously...");
     emit statusTextChanged();
 
-    const QJsonObject cmd{
-        {QStringLiteral("op"), QStringLiteral("adb_exec")},
-        {QStringLiteral("adb_path"), adbPath},
-        {QStringLiteral("args"), QJsonArray{QStringLiteral("devices"), QStringLiteral("-l")}},
-        {QStringLiteral("timeout_ms"), 4000},
-    };
-    const QByteArray payload = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
 
-    activeWorker_ = QThread::create([self, owner, alive, payload]() {
-        const QByteArray raw = dispatchWithOwner(owner, payload);
-        QString stdoutText;
+    activeWorker_ = QThread::create([self, owner, alive, adbPath]() {
+        QVector<DeviceEntry> rows;
         QString errText;
-        const bool ok = AmirrorBackend::parseAdbExecResponse(raw, &stdoutText, &errText);
+        const bool ok = dispatchAdbDevicesList(owner, adbPath, 4000, false, false, &rows, &errText);
         if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }
         QMetaObject::invokeMethod(
             self.data(),
-            [self, alive, ok, stdoutText, errText]() {
+            [self, alive, ok, rows = std::move(rows), errText]() mutable {
                 if (!alive->load(std::memory_order_acquire) || !self) {
                     return;
                 }
@@ -1202,7 +1541,6 @@ void AmirrorBackend::refreshDevices() {
                         }
                     }
                 }
-                auto rows = DeviceModel::parseAdbDevices(stdoutText);
                 for (auto& r : rows) {
                     if (r.hardwareSerial.isEmpty() && r.online && prevHwSerials.contains(r.serial)) {
                         r.hardwareSerial = prevHwSerials.value(r.serial);
@@ -1266,7 +1604,7 @@ void AmirrorBackend::connectWirelessAdb(const QString& hostInput) {
     }
     QString endpoint;
     QString validationError;
-    if (!normalizeWifiAdbEndpoint(hostInput, kDefaultWifiAdbPort, &endpoint, &validationError)) {
+    if (!validateWifiEndpointViaCore(hostInput, kDefaultWifiAdbPort, &endpoint, &validationError)) {
         wifiAdbStatus_ = validationError;
         wifiAdbSuccess_ = false;
         wifiAdbWarning_ = false;
@@ -1299,49 +1637,35 @@ void AmirrorBackend::connectWirelessAdb(const QString& hostInput) {
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     spawnTrackedThread([self, owner, alive, adbPath, endpoint]() {
-        const QJsonObject cmd{
-            {QStringLiteral("op"), QStringLiteral("adb_exec")},
-            {QStringLiteral("adb_path"), adbPath},
-            {QStringLiteral("args"), QJsonArray{QStringLiteral("connect"), endpoint}},
-            {QStringLiteral("timeout_ms"), 10000},
-        };
-        const QByteArray raw = dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact));
-        bool ok = false;
-        int status = -1;
-        QString stdoutText;
-        QString stderrText;
-        QString errText;
-        (void)AmirrorBackend::parseAdbExecRawResponse(raw, &ok, &status, &stdoutText, &stderrText, &errText);
-        const int exitCode = ok ? status : -1;
-        const auto kind = classifyAdbConnectOutput(stdoutText, stderrText, exitCode);
-        QString detail = errText;
-        if (detail.isEmpty()) {
-            if (!stdoutText.isEmpty() && !stderrText.isEmpty()) {
-                detail = QStringLiteral("%1 (%2)").arg(stdoutText, stderrText);
-            } else if (!stdoutText.isEmpty()) {
-                detail = stdoutText;
-            } else if (!stderrText.isEmpty()) {
-                detail = stderrText;
-            } else {
-                detail = QStringLiteral("adb connect exited %1").arg(exitCode);
-            }
-        }
+        WifiAdbConnectStatus kind = WifiAdbConnectStatus::Failed;
+        QString resolvedEndpoint;
+        QString detail;
+        (void)dispatchAdbWifiConnect(
+            owner,
+            adbPath,
+            endpoint,
+            kDefaultWifiAdbPort,
+            &kind,
+            &resolvedEndpoint,
+            &detail
+        );
         if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }
         QMetaObject::invokeMethod(
             self.data(),
-            [self, alive, endpoint, kind, detail]() {
+            [self, alive, resolvedEndpoint, kind, detail]() {
                 if (!alive->load(std::memory_order_acquire) || !self) {
                     return;
                 }
                 self->wifiAdbBusy_ = false;
-                self->lastWifiAdbEndpoint_ = endpoint;
+                self->lastWifiAdbEndpoint_ = resolvedEndpoint;
+                (void)self->saveGlobalPrefs();
                 if (kind == WifiAdbConnectStatus::Connected) {
                     self->wifiAdbSuccess_ = true;
                     self->wifiAdbWarning_ = false;
                     self->wifiAdbStatus_ = detail.isEmpty()
-                        ? QStringLiteral("Connected to %1.").arg(endpoint)
+                        ? QStringLiteral("Connected to %1.").arg(resolvedEndpoint)
                         : detail;
                     emit self->wifiAdbStateChanged();
                     emit self->notificationRequested(self->wifiAdbStatus_);
@@ -1350,7 +1674,9 @@ void AmirrorBackend::connectWirelessAdb(const QString& hostInput) {
                 } else if (kind == WifiAdbConnectStatus::Unauthorized) {
                     self->wifiAdbSuccess_ = false;
                     self->wifiAdbWarning_ = true;
-                    self->wifiAdbStatus_ = QStringLiteral("Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).");
+                    self->wifiAdbStatus_ = detail.isEmpty()
+                        ? QStringLiteral("Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).")
+                        : detail;
                     emit self->wifiAdbStateChanged();
                     self->refreshDevices();
                 } else {
@@ -1372,7 +1698,7 @@ void AmirrorBackend::pairWirelessAdb(const QString& pairEndpointInput, const QSt
     }
     QString pairEndpoint;
     QString endpointError;
-    if (!normalizeWifiAdbEndpoint(pairEndpointInput, /*defaultPort=*/0, &pairEndpoint, &endpointError)) {
+    if (!validateWifiEndpointViaCore(pairEndpointInput, /*defaultPort=*/0, &pairEndpoint, &endpointError)) {
         wifiAdbStatus_ = endpointError;
         wifiAdbSuccess_ = false;
         wifiAdbWarning_ = false;
@@ -1381,7 +1707,7 @@ void AmirrorBackend::pairWirelessAdb(const QString& pairEndpointInput, const QSt
     }
     QString code;
     QString codeError;
-    if (!validatePairingCode(pairingCodeInput, &code, &codeError)) {
+    if (!validatePairingCodeViaCore(pairingCodeInput, &code, &codeError)) {
         wifiAdbStatus_ = codeError;
         wifiAdbSuccess_ = false;
         wifiAdbWarning_ = false;
@@ -1414,33 +1740,8 @@ void AmirrorBackend::pairWirelessAdb(const QString& pairEndpointInput, const QSt
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     spawnTrackedThread([self, owner, alive, adbPath, pairEndpoint, code]() {
-        const QJsonObject cmd{
-            {QStringLiteral("op"), QStringLiteral("adb_exec")},
-            {QStringLiteral("adb_path"), adbPath},
-            {QStringLiteral("args"), QJsonArray{QStringLiteral("pair"), pairEndpoint, code}},
-            {QStringLiteral("timeout_ms"), 15000},
-        };
-        const QByteArray raw = dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact));
-        bool ok = false;
-        int status = -1;
-        QString stdoutText;
-        QString stderrText;
-        QString errText;
-        (void)AmirrorBackend::parseAdbExecRawResponse(raw, &ok, &status, &stdoutText, &stderrText, &errText);
-        const int exitCode = ok ? status : -1;
-        const bool paired = isAdbPairOutputSuccess(stdoutText, stderrText, exitCode);
-        QString detail = errText;
-        if (detail.isEmpty()) {
-            if (!stdoutText.isEmpty() && !stderrText.isEmpty()) {
-                detail = QStringLiteral("%1 (%2)").arg(stdoutText, stderrText);
-            } else if (!stdoutText.isEmpty()) {
-                detail = stdoutText;
-            } else if (!stderrText.isEmpty()) {
-                detail = stderrText;
-            } else {
-                detail = QStringLiteral("adb pair exited %1").arg(exitCode);
-            }
-        }
+        QString detail;
+        const bool paired = dispatchAdbWifiPair(owner, adbPath, pairEndpoint, code, &detail);
         if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }

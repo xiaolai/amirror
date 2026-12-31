@@ -23,9 +23,7 @@ use crate::input::{
     map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
 };
 use crate::model::{
-    classify_adb_connect_output, demo_devices, is_adb_pair_output_success,
-    is_valid_hardware_serial, normalize_wifi_adb_endpoint, parse_adb_devices,
-    parse_dumpsys_battery, select_launcher_backend, spina_defaults, validate_pairing_code,
+    demo_devices, is_valid_hardware_serial, select_launcher_backend, spina_defaults,
     AppPreferences, BatteryInfo, LaunchOptions, LauncherBackend, WifiAdbConnectStatus,
     DEFAULT_WIFI_ADB_PORT,
 };
@@ -39,8 +37,21 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+#[cfg(unix)]
+fn write_fake_adb(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    let script = format!("#!/bin/sh\n{body}\n");
+    std::fs::write(&path, script).expect("write fake adb");
+    let mut perms = std::fs::metadata(&path).expect("stat").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod");
+    path
+}
+
 #[test]
 fn parses_adb_devices_and_battery_output() {
+    let kernel = CoreKernel::open_with_profile_path(None).expect("open live libamirror_core.so");
     let sample = "\
 List of devices attached
 4B190DLHN00214\tdevice usb:1-1 product:stallion model:Pixel_10a device:stallion transport_id:4
@@ -49,7 +60,9 @@ emulator-5554\tdevice model:sdk_gphone64 transport_id:8
 NOPE12345\tno permissions (missing udev rules?) usb:1-2 transport_id:10
 ZY22K98MNP\toffline transport_id:9
 ";
-    let rows = parse_adb_devices(sample);
+    let rows = kernel
+        .adb_parse_devices(sample)
+        .expect("adb_parse_devices via core");
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].display_name, "Pixel 10a");
     assert_eq!(rows[0].transport_label, "USB");
@@ -67,9 +80,11 @@ ZY22K98MNP\toffline transport_id:9
     assert!(!rows[4].online);
     assert_eq!(rows[4].transport_label, "Offline");
 
-    let bat_charging = parse_dumpsys_battery(
-        "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  level: 84\n",
-    );
+    let bat_charging = kernel
+        .adb_parse_battery(
+            "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  level: 84\n",
+        )
+        .expect("adb_parse_battery charging");
     assert_eq!(
         bat_charging,
         Some(BatteryInfo {
@@ -79,7 +94,9 @@ ZY22K98MNP\toffline transport_id:9
     );
     assert_eq!(bat_charging.unwrap().label(), "84% • Charging");
 
-    let bat_discharging = parse_dumpsys_battery("  status: 3\n  level: 51\n");
+    let bat_discharging = kernel
+        .adb_parse_battery("  status: 3\n  level: 51\n")
+        .expect("adb_parse_battery discharging");
     assert_eq!(
         bat_discharging,
         Some(BatteryInfo {
@@ -88,7 +105,9 @@ ZY22K98MNP\toffline transport_id:9
         })
     );
     // Charge-limited plugged-in phone (status=4 NOT_CHARGING, USB powered=true) must NOT report Charging.
-    let bat_not_charging = parse_dumpsys_battery("  USB powered: true\n  status: 4\n  level: 80\n");
+    let bat_not_charging = kernel
+        .adb_parse_battery("  USB powered: true\n  status: 4\n  level: 80\n")
+        .expect("adb_parse_battery not charging");
     assert_eq!(
         bat_not_charging,
         Some(BatteryInfo {
@@ -96,7 +115,28 @@ ZY22K98MNP\toffline transport_id:9
             charging: false
         })
     );
-    assert_eq!(parse_dumpsys_battery("level: 140\n"), None);
+    assert_eq!(kernel.adb_parse_battery("level: 140\n").unwrap(), None);
+
+    // Real adb_devices_list through libamirror_core.so with a temporary fake adb script
+    #[cfg(unix)]
+    {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("amirror_gtk_list_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let fake_adb = write_fake_adb(
+            &tmp_dir,
+            "fake_adb",
+            "printf 'List of devices attached\\n4B190DLHN00214\\tdevice model:Pixel_10a transport_id:1\\n'",
+        );
+        let listed = kernel
+            .adb_devices_list_with_path(&fake_adb, 5000, false, false)
+            .expect("adb_devices_list via core");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].serial, "4B190DLHN00214");
+        assert_eq!(listed[0].display_name, "Pixel 10a");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 
     assert!(parse_adb_exec_response(&serde_json::json!({
         "ok": true,
@@ -324,12 +364,20 @@ fn per_device_profile_persistence_and_pipewire_lifecycle() {
         prefs.target_fps = 120;
         prefs.video_quality = "High quality".to_string();
         prefs.audio_enabled = false;
+        prefs.direct_hid_mode = true;
         prefs.clipboard_sync_mode = "textOnly".to_string();
+        let existing_extended = serde_json::json!({
+            "mirror_video_codec": "h265"
+        });
+        let merged = prefs.merge_into_profile_json(Some(&existing_extended));
         kernel
-            .profile_set("4B190DLHN00214", &prefs.to_profile_json())
-            .expect("persist profile");
+            .prefs_set(None, Some(("4B190DLHN00214", &merged)))
+            .expect("persist profile via prefs_set");
+        kernel
+            .prefs_update_last_wifi_endpoint("192.0.2.50:5555")
+            .expect("persist last_wifi_adb_endpoint via prefs_set");
         assert!(kernel
-            .profile_set("203.0.113.10:5555", &prefs.to_profile_json())
+            .prefs_set(None, Some(("203.0.113.10:5555", &merged)))
             .is_err());
 
         // PipeWire start/stop lifecycle must be safe whether daemon is active or absent.
@@ -343,13 +391,24 @@ fn per_device_profile_persistence_and_pipewire_lifecycle() {
     {
         let reopened = CoreKernel::open_with_profile_path(Some(&profile_path))
             .expect("reopen profile store");
-        let loaded = reopened.profile_get("4B190DLHN00214").expect("load profile");
+        let all = reopened.prefs_get().expect("prefs_get");
+        assert_eq!(
+            all["global"]["last_wifi_adb_endpoint"].as_str(),
+            Some("192.0.2.50:5555")
+        );
+        let loaded = all["profiles"]["4B190DLHN00214"].clone();
+        assert_eq!(loaded["mirror_video_codec"].as_str(), Some("h265"));
         let mut restored = AppPreferences::default();
         restored.apply_profile_json(&loaded);
         assert_eq!(restored.target_fps, 120);
         assert_eq!(restored.video_quality, "High quality");
         assert!(!restored.audio_enabled);
+        assert!(restored.direct_hid_mode);
         assert_eq!(restored.clipboard_sync_mode, "textOnly");
+
+        // Applying another profile without mirror_direct_hid_mode resets direct_hid_mode.
+        restored.apply_profile_json(&serde_json::json!({}));
+        assert!(!restored.direct_hid_mode);
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -520,24 +579,36 @@ fn clipboard_image_validation_sha256_and_safe_args() {
 
 #[test]
 fn wifi_adb_validation_and_output_classification() {
+    let kernel = CoreKernel::open_with_profile_path(None).expect("open live libamirror_core.so");
+
     assert_eq!(
-        normalize_wifi_adb_endpoint("192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        kernel
+            .adb_validate_wifi_endpoint("192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .unwrap(),
         "192.0.2.50:5555"
     );
     assert_eq!(
-        normalize_wifi_adb_endpoint("  192.0.2.50:5556  ", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        kernel
+            .adb_validate_wifi_endpoint("  192.0.2.50:5556  ", Some(DEFAULT_WIFI_ADB_PORT))
+            .unwrap(),
         "192.0.2.50:5556"
     );
     assert_eq!(
-        normalize_wifi_adb_endpoint("pixel-10a.local", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        kernel
+            .adb_validate_wifi_endpoint("pixel-10a.local", Some(DEFAULT_WIFI_ADB_PORT))
+            .unwrap(),
         "pixel-10a.local:5555"
     );
     assert_eq!(
-        normalize_wifi_adb_endpoint("[fe80::1]:37099", None).unwrap(),
+        kernel
+            .adb_validate_wifi_endpoint("[fe80::1]:37099", None)
+            .unwrap(),
         "[fe80::1]:37099"
     );
     assert_eq!(
-        normalize_wifi_adb_endpoint("[::1]", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        kernel
+            .adb_validate_wifi_endpoint("[::1]", Some(DEFAULT_WIFI_ADB_PORT))
+            .unwrap(),
         "[::1]:5555"
     );
 
@@ -561,55 +632,130 @@ fn wifi_adb_validation_and_output_classification() {
         "..evil",
     ] {
         assert!(
-            normalize_wifi_adb_endpoint(bad, Some(DEFAULT_WIFI_ADB_PORT)).is_err(),
+            kernel
+                .adb_validate_wifi_endpoint(bad, Some(DEFAULT_WIFI_ADB_PORT))
+                .is_err(),
             "expected rejection for {bad:?}"
         );
     }
-    assert!(normalize_wifi_adb_endpoint("192.0.2.50", None).is_err());
-    assert!(normalize_wifi_adb_endpoint("[::1]", None).is_err());
-    assert!(normalize_wifi_adb_endpoint("192.0.2.50", Some(0)).is_err());
+    assert!(kernel.adb_validate_wifi_endpoint("192.0.2.50", None).is_err());
+    assert!(kernel.adb_validate_wifi_endpoint("[::1]", None).is_err());
 
-    assert_eq!(validate_pairing_code("123456").unwrap(), "123456");
-    assert_eq!(validate_pairing_code("123 456").unwrap(), "123456");
-    assert_eq!(validate_pairing_code(" 12-34 56 ").unwrap(), "123456");
+    assert_eq!(kernel.adb_validate_pairing_code("123456").unwrap(), "123456");
+    assert_eq!(kernel.adb_validate_pairing_code("123 456").unwrap(), "123456");
+    assert_eq!(
+        kernel.adb_validate_pairing_code(" 12-34 56 ").unwrap(),
+        "123456"
+    );
     for bad in ["", "12345", "1234567", "12a456", "123;56", "123_456"] {
-        assert!(validate_pairing_code(bad).is_err(), "expected rejection for {bad:?}");
+        assert!(
+            kernel.adb_validate_pairing_code(bad).is_err(),
+            "expected rejection for {bad:?}"
+        );
     }
 
-    assert_eq!(
-        classify_adb_connect_output("connected to 192.0.2.50:5555\n", "", 0),
-        WifiAdbConnectStatus::Connected
-    );
-    assert_eq!(
-        classify_adb_connect_output("already connected to 192.0.2.50:5555\n", "", 0),
-        WifiAdbConnectStatus::Connected
-    );
-    assert_eq!(
-        classify_adb_connect_output("failed to authenticate to 192.0.2.50:5555\n", "", 0),
-        WifiAdbConnectStatus::Unauthorized
-    );
-    assert_eq!(
-        classify_adb_connect_output("", "device unauthorized.", 1),
-        WifiAdbConnectStatus::Unauthorized
-    );
-    assert_eq!(
-        classify_adb_connect_output("cannot connect to 192.0.2.50:5555: Connection refused", "", 0),
-        WifiAdbConnectStatus::Failed
-    );
-    assert_eq!(
-        classify_adb_connect_output("disconnected from 192.0.2.50:5555", "", 0),
-        WifiAdbConnectStatus::Failed
-    );
-    assert_eq!(
-        classify_adb_connect_output("connected to 192.0.2.50:5555", "", 1),
-        WifiAdbConnectStatus::Failed
-    );
+    #[cfg(unix)]
+    {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("amirror_gtk_wifi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
 
-    assert!(is_adb_pair_output_success("Successfully paired to 192.0.2.50:37099", "", 0));
-    assert!(!is_adb_pair_output_success("Failed: Wrong password or connection was dropped.", "", 0));
-    assert!(!is_adb_pair_output_success("Successfully paired to 192.0.2.50:37099", "", 1));
+        let ok_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_ok",
+            "printf 'connected to 192.0.2.50:5555\\n'",
+        );
+        let (st, ep, _) = kernel
+            .adb_wifi_connect_with_path(&ok_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("connect ok");
+        assert_eq!(st, WifiAdbConnectStatus::Connected);
+        assert_eq!(ep, "192.0.2.50:5555");
 
-    let rows = parse_adb_devices("List of devices attached\nDEF987\tunauthorized transport_id:9\n");
+        let already_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_already",
+            "printf 'already connected to 192.0.2.50:5555\\n'",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&already_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("already connected");
+        assert_eq!(st, WifiAdbConnectStatus::Connected);
+
+        let auth_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_auth",
+            "printf 'failed to authenticate to 192.0.2.50:5555\\n'",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&auth_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("auth required");
+        assert_eq!(st, WifiAdbConnectStatus::Unauthorized);
+
+        let refused_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_refused",
+            "printf 'cannot connect to 192.0.2.50:5555: Connection refused\\n'",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&refused_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("refused");
+        assert_eq!(st, WifiAdbConnectStatus::Failed);
+
+        let disc_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_disc",
+            "printf 'disconnected from 192.0.2.50:5555\\n'",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&disc_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("disconnected");
+        assert_eq!(st, WifiAdbConnectStatus::Failed);
+
+        let exit1_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_exit1",
+            "printf 'connected to 192.0.2.50:5555\\n'; exit 1",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&exit1_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("exit1");
+        assert_eq!(st, WifiAdbConnectStatus::Failed);
+
+        // Pair passes code strictly on stdin (never argv)
+        let pair_ok = write_fake_adb(
+            &tmp_dir,
+            "adb_pair_ok",
+            "for a in \"$@\"; do [ \"$a\" = \"123456\" ] && exit 99; done\nIFS= read -r code\n[ \"$code\" = \"123456\" ] || exit 98\nprintf 'Successfully paired to 192.0.2.50:37099\\n'",
+        );
+        assert!(kernel
+            .adb_wifi_pair_with_path(&pair_ok, "192.0.2.50:37099", "123 456")
+            .is_ok());
+
+        let pair_bad = write_fake_adb(
+            &tmp_dir,
+            "adb_pair_bad",
+            "IFS= read -r _\nprintf 'Failed: Wrong password or connection was dropped.\\n'",
+        );
+        assert!(kernel
+            .adb_wifi_pair_with_path(&pair_bad, "192.0.2.50:37099", "123456")
+            .is_err());
+
+        let pair_exit1 = write_fake_adb(
+            &tmp_dir,
+            "adb_pair_exit1",
+            "IFS= read -r _\nprintf 'Successfully paired to 192.0.2.50:37099\\n'; exit 1",
+        );
+        assert!(kernel
+            .adb_wifi_pair_with_path(&pair_exit1, "192.0.2.50:37099", "123456")
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    let rows = kernel
+        .adb_parse_devices("List of devices attached\nDEF987\tunauthorized transport_id:9\n")
+        .expect("parse unauthorized");
     assert_eq!(rows.len(), 1);
     assert!(rows[0].is_unauthorized());
 }

@@ -2,8 +2,7 @@
 
 #include "input_map.hpp"
 
-#include <QRegularExpression>
-#include <QStringList>
+#include <QJsonObject>
 
 namespace amirror::kde {
 
@@ -98,40 +97,25 @@ const DeviceEntry* DeviceModel::entryAt(int row) const {
     return &entries_.at(row);
 }
 
-QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
+QVector<DeviceEntry> DeviceModel::fromCoreJsonArray(const QJsonArray& devices) {
     QVector<DeviceEntry> out;
-    const auto lines = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (const auto& raw : lines) {
-        const QString line = raw.trimmed();
-        if (line.isEmpty() || line.startsWith(QStringLiteral("List of devices")) ||
-            line.startsWith(QLatin1Char('*'))) {
+    out.reserve(devices.size());
+    for (const auto& item : devices) {
+        if (!item.isObject()) {
             continue;
         }
-        const auto parts = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-        if (parts.size() < 2) {
+        const QJsonObject obj = item.toObject();
+        const QString serial = obj.value(QStringLiteral("serial")).toString();
+        if (serial.isEmpty()) {
             continue;
         }
-        const QString serial = parts.at(0);
-        QString state = parts.at(1);
-        int metaStart = 2;
-        if (parts.size() >= 3 && parts.at(1) == QStringLiteral("no") &&
-            parts.at(2) == QStringLiteral("permissions")) {
-            state = QStringLiteral("no permissions");
-            metaStart = 3;
+        const QString state = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
+        const bool online = obj.value(QStringLiteral("online")).toBool(false);
+        QString displayName = obj.value(QStringLiteral("display_name")).toString();
+        if (displayName.isEmpty()) {
+            displayName = serial;
         }
-        const bool online = (state == QStringLiteral("device"));
-        QString model = serial;
-        for (int i = metaStart; i < parts.size(); ++i) {
-            const auto& tok = parts.at(i);
-            if (tok.startsWith(QStringLiteral("model:"))) {
-                QString val = tok.mid(6);
-                if (!val.isEmpty()) {
-                    model = val.replace(QLatin1Char('_'), QLatin1Char(' '));
-                }
-            }
-        }
-        const bool isWifi = serial.contains(QLatin1Char(':')) ||
-                            serial.contains(QStringLiteral("_adb-tls-connect"));
+        const bool isWifi = obj.value(QStringLiteral("is_wifi")).toBool(false);
         const bool isEmulator = serial.startsWith(QStringLiteral("emulator-"));
         QString transport;
         if (online) {
@@ -145,15 +129,33 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
         } else {
             transport = state.left(1).toUpper() + state.mid(1);
         }
+        QString hwSerial = obj.value(QStringLiteral("hardware_serial")).toString();
+        if (!isValidHardwareSerial(hwSerial)) {
+            hwSerial = isValidHardwareSerial(serial) ? serial : QString();
+        }
+        int batteryLevel = -1;
+        bool batteryCharging = false;
+        const auto batVal = obj.value(QStringLiteral("battery"));
+        if (batVal.isObject()) {
+            const auto batObj = batVal.toObject();
+            const auto lvlVal = batObj.value(QStringLiteral("level"));
+            if (lvlVal.isDouble()) {
+                const int lvl = lvlVal.toInt(-1);
+                if (lvl >= 0 && lvl <= 100) {
+                    batteryLevel = lvl;
+                    batteryCharging = batObj.value(QStringLiteral("charging")).toBool(false);
+                }
+            }
+        }
         out.push_back(DeviceEntry{
             .serial = serial,
-            .hardwareSerial = isValidHardwareSerial(serial) ? serial : QString(),
-            .displayName = model,
+            .hardwareSerial = hwSerial,
+            .displayName = displayName,
             .transportLabel = transport,
             .online = online,
             .resolution = online ? QStringLiteral("Unknown") : state,
-            .batteryLevel = -1,
-            .batteryCharging = false,
+            .batteryLevel = batteryLevel,
+            .batteryCharging = batteryCharging,
         });
     }
     return out;

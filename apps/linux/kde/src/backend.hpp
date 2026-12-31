@@ -1,9 +1,11 @@
 #pragma once
 
 #include "device_model.hpp"
+#include "input_map.hpp"
 #include "pipewire_audio.hpp"
 
 #include <QImage>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -208,14 +210,48 @@ public:
     Q_INVOKABLE void stopAudioHookForTest();
 
     static bool parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError);
-    static bool parseAdbExecRawResponse(
-        const QByteArray& raw,
-        bool* outOk,
-        int* outStatus,
-        QString* outStdout,
-        QString* outStderr,
+    QVector<DeviceEntry> parseAdbDevicesViaCore(const QString& stdoutText) const;
+    bool listAdbDevicesViaCore(
+        const QString& adbPath,
+        int timeoutMs,
+        bool enrichBattery,
+        bool enrichSerial,
+        QVector<DeviceEntry>* outRows,
         QString* outError
-    );
+    ) const;
+    BatteryStatus parseBatteryViaCore(const QString& stdoutText) const;
+    bool validateWifiEndpointViaCore(
+        const QString& input,
+        int defaultPort,
+        QString* outEndpoint,
+        QString* outError
+    ) const;
+    bool validatePairingCodeViaCore(
+        const QString& input,
+        QString* outCode,
+        QString* outError
+    ) const;
+    bool wifiConnectViaCore(
+        const QString& adbPath,
+        const QString& hostInput,
+        int defaultPort,
+        WifiAdbConnectStatus* outStatus,
+        QString* outEndpoint,
+        QString* outMessage
+    ) const;
+    bool wifiPairViaCore(
+        const QString& adbPath,
+        const QString& pairEndpointInput,
+        const QString& pairingCodeInput,
+        QString* outMessage
+    ) const;
+    bool prefsGetViaCore(QJsonObject* outGlobal, QJsonObject* outProfiles, QString* outError) const;
+    bool prefsSetViaCore(
+        const QJsonObject* globalObj,
+        const QString& serial,
+        const QJsonObject* profileObj,
+        QString* outError
+    ) const;
     static QString defaultProfilePath();
     static QString findScrcpyServerJar();
 
@@ -250,9 +286,8 @@ private:
     void closeKernel();
     void spawnTrackedThread(std::function<void()> worker);
     void joinAllBgThreads();
-    QString linuxExtPrefsPath() const;
-    bool saveDirectHidPref(const QString& hardwareSerial, bool directHid);
-    bool loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const;
+    void migrateLegacyLinuxPrefsIfNeeded();
+    QJsonObject defaultProfileJson() const;
     bool saveGlobalPrefs();
     void loadGlobalPrefs();
     void probeDeviceMetaAsync(const QString& serial, bool needHwSerial);
@@ -323,6 +358,13 @@ private:
     mutable std::mutex latestFrameMutex_;
     QImage latestFrame_;
     std::atomic<bool> frameEmitPending_{false};
+
+    QString defaultVideoQuality_ = QStringLiteral("Balanced");
+    int defaultTargetFps_ = 60;
+    bool defaultAudioEnabled_ = true;
+    bool defaultAutoReconnect_ = true;
+    bool defaultKeepPhoneScreenAwake_ = false;
+    QString defaultClipboardSyncMode_ = QStringLiteral("textAndImages");
 
     QString videoQuality_ = QStringLiteral("Balanced");
     int targetFps_ = 60;

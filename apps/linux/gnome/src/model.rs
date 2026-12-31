@@ -21,42 +21,17 @@ impl BatteryInfo {
     }
 }
 
-/// Parses `adb shell dumpsys battery` output. Returns `None` if level is absent/invalid.
-pub fn parse_dumpsys_battery(output: &str) -> Option<BatteryInfo> {
-    let mut level: Option<i32> = None;
-    let mut powered = false;
-    let mut status = 0i32;
-    for raw in output.lines() {
-        let line = raw.trim();
-        if let Some(v) = line.strip_prefix("level:") {
-            if let Ok(n) = v.trim().parse::<i32>() {
-                if (0..=100).contains(&n) {
-                    level = Some(n);
-                }
-            }
-        } else if let Some(v) = line
-            .strip_prefix("AC powered:")
-            .or_else(|| line.strip_prefix("USB powered:"))
-            .or_else(|| line.strip_prefix("Wireless powered:"))
-        {
-            if v.trim().eq_ignore_ascii_case("true") {
-                powered = true;
-            }
-        } else if let Some(v) = line.strip_prefix("status:") {
-            if let Ok(s) = v.trim().parse::<i32>() {
-                status = s;
-            }
-        }
+/// Converts a `battery` object returned by Rust core (`adb_parse_battery` or `adb_devices_list`)
+/// into the thin GTK DTO. Returns `None` if `level` is absent or out of range.
+pub fn battery_info_from_core_json(v: &serde_json::Value) -> Option<BatteryInfo> {
+    let level = v.get("level")?.as_i64()?;
+    if !(0..=100).contains(&level) {
+        return None;
     }
-    level.map(|lvl| BatteryInfo {
-        level: lvl,
-        // Android BatteryManager.BATTERY_STATUS_NOT_CHARGING == 4 overrides powered=true
-        // on charge-limited plugged-in phones.
-        charging: if status == 4 {
-            false
-        } else {
-            powered || status == 2 || status == 5
-        },
+    let charging = v.get("charging").and_then(|c| c.as_bool()).unwrap_or(false);
+    Some(BatteryInfo {
+        level: level as i32,
+        charging,
     })
 }
 
@@ -71,186 +46,12 @@ pub enum WifiAdbConnectStatus {
     Failed,
 }
 
-/// Validates and normalizes a Wi-Fi ADB endpoint (`host`, `host:port`, `[ipv6]`, or `[ipv6]:port`).
-/// Passing `default_port = None` requires an explicit port (used for Android 11+ `adb pair`).
-pub fn normalize_wifi_adb_endpoint(
-    input: &str,
-    default_port: Option<u16>,
-) -> Result<String, String> {
-    if default_port == Some(0) {
-        return Err("Default port must be between 1 and 65535.".to_string());
+pub fn wifi_connect_status_from_str(status: &str) -> WifiAdbConnectStatus {
+    match status {
+        "connected" => WifiAdbConnectStatus::Connected,
+        "unauthorized" => WifiAdbConnectStatus::Unauthorized,
+        _ => WifiAdbConnectStatus::Failed,
     }
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err(if default_port.is_none() {
-            "Enter the pairing IP:port shown in Wireless debugging.".to_string()
-        } else {
-            "Enter a device IP address or hostname.".to_string()
-        });
-    }
-    if trimmed.starts_with('-') {
-        return Err("Host must not start with '-'.".to_string());
-    }
-    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("Endpoint must not contain whitespace or control characters.".to_string());
-    }
-
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let Some(close_idx) = rest.find(']') else {
-            return Err("Invalid IPv6 endpoint format. Use [ipv6]:port.".to_string());
-        };
-        let ipv6 = &rest[..close_idx];
-        if ipv6.is_empty()
-            || ipv6.len() > 45
-            || !ipv6.contains(':')
-            || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
-        {
-            return Err("Invalid IPv6 address inside brackets.".to_string());
-        }
-        let remainder = &rest[close_idx + 1..];
-        if remainder.is_empty() {
-            let Some(port) = default_port else {
-                return Err(
-                    "Enter the pairing port after the IPv6 address (e.g. [::1]:37099).".to_string(),
-                );
-            };
-            return Ok(format!("[{ipv6}]:{port}"));
-        }
-        let Some(port_part) = remainder.strip_prefix(':') else {
-            return Err("Invalid IPv6 endpoint format. Use [ipv6]:port.".to_string());
-        };
-        let port = parse_wifi_adb_port(port_part)?;
-        return Ok(format!("[{ipv6}]:{port}"));
-    }
-
-    if let Some((host, port_part)) = trimmed.split_once(':') {
-        if port_part.contains(':') {
-            return Err("Use [ipv6]:port format for IPv6 addresses.".to_string());
-        }
-        validate_wifi_adb_host(host)?;
-        let port = parse_wifi_adb_port(port_part)?;
-        return Ok(format!("{host}:{port}"));
-    }
-
-    validate_wifi_adb_host(trimmed)?;
-    let Some(port) = default_port else {
-        return Err(
-            "Enter the pairing IP:port shown in Wireless debugging (port required).".to_string(),
-        );
-    };
-    Ok(format!("{trimmed}:{port}"))
-}
-
-fn validate_wifi_adb_host(host: &str) -> Result<(), String> {
-    if host.is_empty() || host.len() > 253 {
-        return Err("Enter a valid IP address or hostname.".to_string());
-    }
-    if host.starts_with('-') || host.starts_with('.') || host.contains("..") {
-        return Err("Host contains invalid leading or repeated punctuation.".to_string());
-    }
-    if !host
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err("Host contains unsupported or unsafe characters.".to_string());
-    }
-    Ok(())
-}
-
-fn parse_wifi_adb_port(port_part: &str) -> Result<u16, String> {
-    if port_part.is_empty()
-        || port_part.len() > 5
-        || !port_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err("Port must contain digits only (1–65535).".to_string());
-    }
-    let port: u16 = port_part
-        .parse()
-        .map_err(|_| "Port must be between 1 and 65535.".to_string())?;
-    if port == 0 {
-        return Err("Port must be between 1 and 65535.".to_string());
-    }
-    Ok(port)
-}
-
-/// Validates an Android 11+ Wireless Debugging pairing code (6 ASCII digits; spaces/hyphens stripped).
-pub fn validate_pairing_code(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err("Enter the 6-digit Wi-Fi pairing code.".to_string());
-    }
-    let mut digits = String::with_capacity(6);
-    for ch in trimmed.chars() {
-        if ch == ' ' || ch == '-' {
-            continue;
-        }
-        if !ch.is_ascii_digit() {
-            return Err(
-                "Pairing code must contain exactly 6 digits (spaces or hyphens allowed)."
-                    .to_string(),
-            );
-        }
-        if digits.len() == 6 {
-            return Err("Pairing code must contain exactly 6 digits.".to_string());
-        }
-        digits.push(ch);
-    }
-    if digits.len() != 6 {
-        return Err("Pairing code must contain exactly 6 digits.".to_string());
-    }
-    Ok(digits)
-}
-
-/// Classifies `adb connect` output (note: `adb connect` often exits 0 on authentication or socket failure).
-pub fn classify_adb_connect_output(
-    stdout: &str,
-    stderr: &str,
-    exit_code: i32,
-) -> WifiAdbConnectStatus {
-    let lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
-    if lower.contains("failed to authenticate") || lower.contains("unauthorized") {
-        return WifiAdbConnectStatus::Unauthorized;
-    }
-    if lower.contains("failed to connect")
-        || lower.contains("cannot connect")
-        || lower.contains("unable to connect")
-        || lower.contains("connection refused")
-        || lower.contains("connection timed out")
-        || lower.contains("timed out")
-        || lower.contains("no route to host")
-        || lower.contains("protocol fault")
-    {
-        return WifiAdbConnectStatus::Failed;
-    }
-    if exit_code == 0 {
-        for raw_line in lower.lines() {
-            let line = raw_line.trim();
-            if line.starts_with("connected to ") || line.starts_with("already connected to ") {
-                return WifiAdbConnectStatus::Connected;
-            }
-        }
-    }
-    WifiAdbConnectStatus::Failed
-}
-
-pub fn is_adb_pair_output_success(stdout: &str, stderr: &str, exit_code: i32) -> bool {
-    if exit_code != 0 {
-        return false;
-    }
-    let lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
-    if lower.contains("failed:")
-        || lower.contains("failed to ")
-        || lower.contains("wrong password")
-        || lower.contains("unable to ")
-        || lower.contains("cannot ")
-        || lower.contains("error:")
-        || lower.contains("protocol fault")
-        || lower.contains("connection refused")
-        || lower.contains("timed out")
-    {
-        return false;
-    }
-    lower.contains("successfully paired")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,17 +154,45 @@ impl AppPreferences {
         }
     }
 
+    pub fn merge_into_profile_json(&self, existing: Option<&serde_json::Value>) -> serde_json::Value {
+        let mut obj = existing
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        obj.insert(
+            "mirror_video_quality".to_string(),
+            serde_json::json!(self.video_quality),
+        );
+        obj.insert("mirror_fps".to_string(), serde_json::json!(self.target_fps));
+        obj.insert(
+            "mirror_audio_enabled".to_string(),
+            serde_json::json!(self.audio_enabled),
+        );
+        obj.entry("mirror_display_id".to_string())
+            .or_insert_with(|| serde_json::json!(spina_defaults::DEFAULT_MIRROR_DISPLAY_ID));
+        obj.insert(
+            "mirror_auto_reconnect".to_string(),
+            serde_json::json!(self.auto_reconnect),
+        );
+        obj.insert(
+            "mirror_clipboard_sync_mode".to_string(),
+            serde_json::json!(self.clipboard_sync_mode),
+        );
+        obj.insert(
+            "mirror_keep_phone_screen_awake".to_string(),
+            serde_json::json!(self.keep_phone_screen_awake),
+        );
+        obj.insert(
+            "mirror_direct_hid_mode".to_string(),
+            serde_json::json!(self.direct_hid_mode),
+        );
+        obj.entry("mirror_window_zoom".to_string())
+            .or_insert(serde_json::Value::Null);
+        serde_json::Value::Object(obj)
+    }
+
     pub fn to_profile_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "mirror_video_quality": self.video_quality,
-            "mirror_fps": self.target_fps,
-            "mirror_audio_enabled": self.audio_enabled,
-            "mirror_display_id": spina_defaults::DEFAULT_MIRROR_DISPLAY_ID,
-            "mirror_auto_reconnect": self.auto_reconnect,
-            "mirror_clipboard_sync_mode": self.clipboard_sync_mode,
-            "mirror_keep_phone_screen_awake": self.keep_phone_screen_awake,
-            "mirror_window_zoom": serde_json::Value::Null,
-        })
+        self.merge_into_profile_json(None)
     }
 
     pub fn apply_profile_json(&mut self, profile: &serde_json::Value) {
@@ -385,6 +214,10 @@ impl AppPreferences {
         if let Some(mode) = profile.get("mirror_clipboard_sync_mode").and_then(|v| v.as_str()) {
             self.clipboard_sync_mode = mode.to_string();
         }
+        self.direct_hid_mode = profile
+            .get("mirror_direct_hid_mode")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     }
 
     pub fn video_quality_index(&self) -> u32 {
@@ -449,68 +282,57 @@ impl AppPreferences {
     }
 }
 
-/// Parses `adb devices -l` stdout into normalized device rows.
-pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
-    let mut rows = Vec::new();
-    for raw_line in output.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 2 {
-            continue;
-        }
-        let serial = parts[0];
-        let (state, meta_start) = if parts.len() >= 3 && parts[1] == "no" && parts[2] == "permissions" {
-            ("no permissions", 3)
+/// Converts a device row returned by Rust core (`adb_parse_devices` or `adb_devices_list`)
+/// into the thin GTK DTO.
+pub fn device_row_from_core_json(v: &serde_json::Value) -> Option<DeviceRow> {
+    let serial = v.get("serial")?.as_str()?.to_string();
+    let state = v.get("state").and_then(|s| s.as_str()).unwrap_or("offline");
+    let online = v.get("online").and_then(|b| b.as_bool()).unwrap_or(false);
+    let display_name = v
+        .get("display_name")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&serial)
+        .to_string();
+    let is_wifi = v.get("is_wifi").and_then(|b| b.as_bool()).unwrap_or(false);
+    let is_emulator = serial.starts_with("emulator-");
+    let transport_label = if online {
+        if is_emulator {
+            "Emulator".to_string()
+        } else if is_wifi {
+            "Wi-Fi".to_string()
         } else {
-            (parts[1], 2)
-        };
-        let online = state == "device";
-        let mut display_name = serial.to_string();
-        for token in &parts[meta_start..] {
-            if let Some(model) = token.strip_prefix("model:") {
-                if !model.is_empty() {
-                    display_name = model.replace('_', " ");
-                }
-            }
+            "USB".to_string()
         }
-        let is_wifi = serial.contains(':') || serial.contains("_adb-tls-connect");
-        let is_emulator = serial.starts_with("emulator-");
-        let transport_label = if online {
-            if is_emulator {
-                "Emulator".to_string()
-            } else if is_wifi {
-                "Wi-Fi".to_string()
-            } else {
-                "USB".to_string()
-            }
-        } else if state == "no permissions" {
-            "No Permissions".to_string()
+    } else if state == "no permissions" {
+        "No Permissions".to_string()
+    } else {
+        let mut chars = state.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+            None => "Offline".to_string(),
+        }
+    };
+    let hardware_serial = v
+        .get("hardware_serial")
+        .and_then(|s| s.as_str())
+        .filter(|s| is_valid_hardware_serial(s))
+        .map(ToString::to_string)
+        .or_else(|| is_valid_hardware_serial(&serial).then(|| serial.clone()));
+    let battery = v.get("battery").and_then(battery_info_from_core_json);
+    Some(DeviceRow {
+        serial,
+        hardware_serial,
+        display_name,
+        transport_label,
+        online,
+        resolution: if online {
+            "Unknown".to_string()
         } else {
-            let mut chars = state.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => "Offline".to_string(),
-            }
-        };
-        let hardware_serial = is_valid_hardware_serial(serial).then(|| serial.to_string());
-        rows.push(DeviceRow {
-            serial: serial.to_string(),
-            hardware_serial,
-            display_name,
-            transport_label,
-            online,
-            resolution: if online {
-                "Unknown".to_string()
-            } else {
-                state.to_string()
-            },
-            battery: None,
-        });
-    }
-    rows
+            state.to_string()
+        },
+        battery,
+    })
 }
 
 /// Deterministic preview devices used only when explicitly launched with `--demo`

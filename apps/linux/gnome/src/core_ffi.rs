@@ -2,8 +2,8 @@
 //! and the native `libpipewire-0.3` RT playback hook.
 
 use crate::model::{
-    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
-    parse_dumpsys_battery, validate_pairing_code, BatteryInfo, WifiAdbConnectStatus,
+    battery_info_from_core_json, device_row_from_core_json, is_valid_hardware_serial,
+    wifi_connect_status_from_str, BatteryInfo, DeviceRow, WifiAdbConnectStatus,
     DEFAULT_WIFI_ADB_PORT,
 };
 use std::ffi::c_void;
@@ -333,74 +333,284 @@ impl CoreKernel {
         parse_adb_exec_response(&resp)
     }
 
-    pub fn adb_exec_raw(
-        &self,
-        adb_path: &Path,
-        args: &[&str],
-        timeout_ms: u64,
-    ) -> Result<AdbExecRawOutput, String> {
+    pub fn adb_parse_devices(&self, stdout: &str) -> Result<Vec<DeviceRow>, String> {
         let cmd = serde_json::json!({
-            "op": "adb_exec",
-            "adb_path": adb_path.to_string_lossy(),
-            "args": args,
-            "timeout_ms": timeout_ms,
+            "op": "adb_parse_devices",
+            "stdout": stdout,
         });
         let resp = self.dispatch(&cmd)?;
-        parse_adb_exec_raw_response(&resp)
+        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("adb_parse_devices failed")
+                .to_string());
+        }
+        let rows = resp
+            .get("devices")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "missing devices array".to_string())?
+            .iter()
+            .filter_map(device_row_from_core_json)
+            .collect();
+        Ok(rows)
     }
 
-    pub fn adb_connect(&self, host_input: &str) -> Result<(WifiAdbConnectStatus, String, String), String> {
-        let endpoint = normalize_wifi_adb_endpoint(host_input, Some(DEFAULT_WIFI_ADB_PORT))?;
+    pub fn adb_devices_list(
+        &self,
+        timeout_ms: u64,
+        enrich_battery: bool,
+        enrich_serial: bool,
+    ) -> Result<Vec<DeviceRow>, String> {
         let adb_path = crate::clipboard_image::locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
-        let raw = self.adb_exec_raw(&adb_path, &["connect", &endpoint], 10_000)?;
-        let exit_code = if raw.ok { raw.status.unwrap_or(-1) } else { -1 };
-        let status = classify_adb_connect_output(&raw.stdout, &raw.stderr, exit_code);
-        let detail = combine_adb_detail(&raw, exit_code, "adb connect");
-        let message = match status {
-            WifiAdbConnectStatus::Connected => {
-                if detail.is_empty() {
-                    format!("Connected to {endpoint}.")
-                } else {
-                    detail
-                }
-            }
-            WifiAdbConnectStatus::Unauthorized => {
-                "Device requires authorization — tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).".to_string()
-            }
-            WifiAdbConnectStatus::Failed => detail,
-        };
-        Ok((status, endpoint, message))
+        self.adb_devices_list_with_path(&adb_path, timeout_ms, enrich_battery, enrich_serial)
     }
 
-    pub fn adb_pair(&self, pair_endpoint_input: &str, pairing_code_input: &str) -> Result<String, String> {
-        let pair_endpoint = normalize_wifi_adb_endpoint(pair_endpoint_input, None)?;
-        let code = validate_pairing_code(pairing_code_input)?;
-        let adb_path = crate::clipboard_image::locate_adb_path()
-            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
-        let raw = self.adb_exec_raw(&adb_path, &["pair", &pair_endpoint, &code], 15_000)?;
-        let exit_code = if raw.ok { raw.status.unwrap_or(-1) } else { -1 };
-        let detail = combine_adb_detail(&raw, exit_code, "adb pair");
-        if is_adb_pair_output_success(&raw.stdout, &raw.stderr, exit_code) {
-            Ok(if detail.is_empty() {
-                format!("Paired with {pair_endpoint}.")
-            } else {
-                detail
-            })
+    pub fn adb_devices_list_with_path(
+        &self,
+        adb_path: &Path,
+        timeout_ms: u64,
+        enrich_battery: bool,
+        enrich_serial: bool,
+    ) -> Result<Vec<DeviceRow>, String> {
+        let cmd = serde_json::json!({
+            "op": "adb_devices_list",
+            "adb_path": adb_path.to_string_lossy(),
+            "port": 5037,
+            "timeout_ms": timeout_ms,
+            "enrich_battery": enrich_battery,
+            "enrich_serial": enrich_serial,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let stderr = resp
+                .get("stderr")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let code = resp.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(-1);
+            return Err(stderr
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("adb devices exited with status {code}")));
+        }
+        let rows = resp
+            .get("devices")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "missing devices array".to_string())?
+            .iter()
+            .filter_map(device_row_from_core_json)
+            .collect();
+        Ok(rows)
+    }
+
+    pub fn adb_parse_battery(&self, stdout: &str) -> Result<Option<BatteryInfo>, String> {
+        let cmd = serde_json::json!({
+            "op": "adb_parse_battery",
+            "stdout": stdout,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("adb_parse_battery failed")
+                .to_string());
+        }
+        Ok(battery_info_from_core_json(&resp))
+    }
+
+    pub fn adb_validate_wifi_endpoint(
+        &self,
+        input: &str,
+        default_port: Option<u16>,
+    ) -> Result<String, String> {
+        let cmd = serde_json::json!({
+            "op": "adb_validate_wifi_endpoint",
+            "input": input,
+            "default_port": default_port.unwrap_or(0),
+        });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            resp.get("endpoint")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .ok_or_else(|| "missing endpoint".to_string())
         } else {
-            Err(detail)
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Invalid Wi-Fi ADB endpoint.")
+                .to_string())
         }
     }
 
-    pub fn list_adb_devices(&self) -> Result<String, String> {
-        self.adb_exec(&["devices", "-l"], 4000)
+    pub fn adb_validate_pairing_code(&self, input: &str) -> Result<String, String> {
+        let cmd = serde_json::json!({
+            "op": "adb_validate_pairing_code",
+            "input": input,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            resp.get("code")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .ok_or_else(|| "missing pairing code".to_string())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Invalid pairing code.")
+                .to_string())
+        }
+    }
+
+    pub fn adb_wifi_connect(
+        &self,
+        host_input: &str,
+    ) -> Result<(WifiAdbConnectStatus, String, String), String> {
+        let endpoint = self.adb_validate_wifi_endpoint(host_input, Some(DEFAULT_WIFI_ADB_PORT))?;
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
+        self.adb_wifi_connect_with_path(&adb_path, &endpoint, Some(DEFAULT_WIFI_ADB_PORT))
+    }
+
+    pub fn adb_wifi_connect_with_path(
+        &self,
+        adb_path: &Path,
+        host_input: &str,
+        default_port: Option<u16>,
+    ) -> Result<(WifiAdbConnectStatus, String, String), String> {
+        let validated = self.adb_validate_wifi_endpoint(host_input, default_port)?;
+        let cmd = serde_json::json!({
+            "op": "adb_wifi_connect",
+            "adb_path": adb_path.to_string_lossy(),
+            "port": 5037,
+            "endpoint": validated,
+            "default_port": default_port.unwrap_or(0),
+            "timeout_ms": 10_000,
+        });
+        let resp = self.dispatch(&cmd)?;
+        let status = wifi_connect_status_from_str(
+            resp.get("status").and_then(|v| v.as_str()).unwrap_or("failed"),
+        );
+        let endpoint = resp
+            .get("endpoint")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&validated)
+            .to_string();
+        let message = resp
+            .get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("adb connect finished ({})", endpoint));
+        Ok((status, endpoint, message))
+    }
+
+    pub fn adb_wifi_pair(
+        &self,
+        pair_endpoint_input: &str,
+        pairing_code_input: &str,
+    ) -> Result<String, String> {
+        let pair_endpoint = self.adb_validate_wifi_endpoint(pair_endpoint_input, None)?;
+        let code = self.adb_validate_pairing_code(pairing_code_input)?;
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
+        self.adb_wifi_pair_with_path(&adb_path, &pair_endpoint, &code)
+    }
+
+    pub fn adb_wifi_pair_with_path(
+        &self,
+        adb_path: &Path,
+        pair_endpoint_input: &str,
+        pairing_code_input: &str,
+    ) -> Result<String, String> {
+        let pair_endpoint = self.adb_validate_wifi_endpoint(pair_endpoint_input, None)?;
+        let code = self.adb_validate_pairing_code(pairing_code_input)?;
+        let cmd = serde_json::json!({
+            "op": "adb_wifi_pair",
+            "adb_path": adb_path.to_string_lossy(),
+            "port": 5037,
+            "endpoint": pair_endpoint,
+            "code": code,
+            "timeout_ms": 15_000,
+        });
+        let resp = self.dispatch(&cmd)?;
+        let message = resp
+            .get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("adb pair finished ({pair_endpoint})"));
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(message)
+        } else {
+            Err(message)
+        }
+    }
+
+    pub fn prefs_get(&self) -> Result<serde_json::Value, String> {
+        let cmd = serde_json::json!({ "op": "prefs_get" });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(resp)
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("prefs_get failed")
+                .to_string())
+        }
+    }
+
+    pub fn prefs_set(
+        &self,
+        global: Option<&serde_json::Value>,
+        device: Option<(&str, &serde_json::Value)>,
+    ) -> Result<serde_json::Value, String> {
+        let mut cmd = serde_json::json!({ "op": "prefs_set" });
+        if let Some(map) = cmd.as_object_mut() {
+            if let Some(g) = global {
+                map.insert("global".to_string(), g.clone());
+            }
+            if let Some((serial, profile)) = device {
+                map.insert("serial".to_string(), serde_json::json!(serial));
+                map.insert("profile".to_string(), profile.clone());
+            }
+        }
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(resp)
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("prefs_set failed")
+                .to_string())
+        }
+    }
+
+    pub fn prefs_update_last_wifi_endpoint(&self, endpoint: &str) -> Result<(), String> {
+        let current = self.prefs_get()?;
+        let mut global = current
+            .get("global")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        global.insert(
+            "last_wifi_adb_endpoint".to_string(),
+            serde_json::json!(endpoint),
+        );
+        self.prefs_set(Some(&serde_json::Value::Object(global)), None)?;
+        Ok(())
     }
 
     pub fn query_battery(&self, serial: &str) -> Option<BatteryInfo> {
         let out = self
             .adb_exec(&["-s", serial, "shell", "dumpsys", "battery"], 2500)
             .ok()?;
-        parse_dumpsys_battery(&out)
+        self.adb_parse_battery(&out).ok().flatten()
     }
 
     pub fn query_hardware_serial(&self, serial: &str) -> Option<String> {
@@ -408,11 +618,7 @@ impl CoreKernel {
             .adb_exec(&["-s", serial, "shell", "getprop", "ro.serialno"], 2000)
             .ok()?;
         let trimmed = out.trim();
-        if trimmed.is_empty() || trimmed.contains(':') {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
+        is_valid_hardware_serial(trimmed).then(|| trimmed.to_string())
     }
 
     pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
@@ -457,6 +663,7 @@ impl CoreKernel {
         }
     }
 
+    #[allow(dead_code)]
     pub fn profile_get(&self, hardware_serial: &str) -> Result<serde_json::Value, String> {
         let cmd = serde_json::json!({
             "op": "profile_get",
@@ -476,6 +683,7 @@ impl CoreKernel {
         }
     }
 
+    #[allow(dead_code)]
     pub fn profile_set(
         &self,
         hardware_serial: &str,
@@ -685,64 +893,6 @@ impl Drop for CoreKernel {
             self.handle = ptr::null_mut();
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdbExecRawOutput {
-    pub ok: bool,
-    pub status: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
-    pub error: Option<String>,
-}
-
-pub fn parse_adb_exec_raw_response(resp: &serde_json::Value) -> Result<AdbExecRawOutput, String> {
-    let ok = resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-    let status = resp.get("status").and_then(|v| v.as_i64()).map(|s| s as i32);
-    let stdout = resp
-        .get("stdout_b64")
-        .and_then(|v| v.as_str())
-        .map(decode_base64_lossy)
-        .transpose()?
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let stderr = resp
-        .get("stderr_b64")
-        .and_then(|v| v.as_str())
-        .map(decode_base64_lossy)
-        .transpose()?
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let error = resp
-        .get("error")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    Ok(AdbExecRawOutput {
-        ok,
-        status,
-        stdout,
-        stderr,
-        error,
-    })
-}
-
-fn combine_adb_detail(raw: &AdbExecRawOutput, exit_code: i32, op_name: &str) -> String {
-    if let Some(ref err) = raw.error {
-        return err.trim().to_string();
-    }
-    if !raw.stdout.is_empty() && !raw.stderr.is_empty() {
-        return format!("{} ({})", raw.stdout, raw.stderr);
-    }
-    if !raw.stdout.is_empty() {
-        return raw.stdout.clone();
-    }
-    if !raw.stderr.is_empty() {
-        return raw.stderr.clone();
-    }
-    format!("{op_name} exited {exit_code}")
 }
 
 pub fn parse_adb_exec_response(resp: &serde_json::Value) -> Result<String, String> {
