@@ -321,9 +321,11 @@ impl CoreKernel {
     }
 
     pub fn adb_exec(&self, args: &[&str], timeout_ms: u64) -> Result<String, String> {
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         let cmd = serde_json::json!({
             "op": "adb_exec",
-            "adb_path": "adb",
+            "adb_path": adb_path.to_string_lossy(),
             "args": args,
             "timeout_ms": timeout_ms,
         });
@@ -364,7 +366,7 @@ impl CoreKernel {
                 }
             }
             WifiAdbConnectStatus::Unauthorized => {
-                "Device requires authorization — tap Allow USB debugging on your phone, then click Refresh.".to_string()
+                "Device requires authorization — tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).".to_string()
             }
             WifiAdbConnectStatus::Failed => detail,
         };
@@ -432,9 +434,11 @@ impl CoreKernel {
         text: &str,
         paste: bool,
     ) -> Result<(), String> {
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         let cmd = serde_json::json!({
             "op": "send_clipboard_text",
-            "adb_path": "adb",
+            "adb_path": adb_path.to_string_lossy(),
             "port": 5037,
             "serial": serial,
             "server_jar_path": server_jar_path.to_string_lossy(),

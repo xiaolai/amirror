@@ -72,7 +72,10 @@ public sealed partial class WirelessAdbDialog : ContentDialog
                     return;
                 case WirelessAdbConnectStatus.Unauthorized:
                     args.Cancel = true;
-                    ShowStatus(InfoBarSeverity.Warning, "Authorization Required", message);
+                    ShowStatus(
+                        InfoBarSeverity.Warning,
+                        "Authorization Required",
+                        "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).");
                     return;
                 default:
                     args.Cancel = true;

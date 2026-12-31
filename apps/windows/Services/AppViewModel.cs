@@ -1118,7 +1118,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return status switch
             {
                 WirelessAdbConnectStatus.Connected => (status, string.IsNullOrWhiteSpace(detail) ? $"Connected to {endpoint}." : detail),
-                WirelessAdbConnectStatus.Unauthorized => (status, "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Refresh."),
+                WirelessAdbConnectStatus.Unauthorized => (status, "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh)."),
                 _ => (WirelessAdbConnectStatus.Failed, detail),
             };
         }

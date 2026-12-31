@@ -1009,15 +1009,19 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
     if (!kernel_ || serial.isEmpty()) {
         return;
     }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        return;
+    }
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread([self, owner, alive, serial, needHwSerial]() {
+    spawnTrackedThread([self, owner, alive, adbPath, serial, needHwSerial]() {
         QString hwSerial;
         if (needHwSerial) {
             const QJsonObject hwCmd{
                 {QStringLiteral("op"), QStringLiteral("adb_exec")},
-                {QStringLiteral("adb_path"), QStringLiteral("adb")},
+                {QStringLiteral("adb_path"), adbPath},
                 {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("shell"), QStringLiteral("getprop"), QStringLiteral("ro.serialno")}},
                 {QStringLiteral("timeout_ms"), 2000},
             };
@@ -1034,7 +1038,7 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
         }
         const QJsonObject batCmd{
             {QStringLiteral("op"), QStringLiteral("adb_exec")},
-            {QStringLiteral("adb_path"), QStringLiteral("adb")},
+            {QStringLiteral("adb_path"), adbPath},
             {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("shell"), QStringLiteral("dumpsys"), QStringLiteral("battery")}},
             {QStringLiteral("timeout_ms"), 2500},
         };
@@ -1129,13 +1133,24 @@ void AmirrorBackend::refreshDevices() {
         delete activeWorker_;
         activeWorker_ = nullptr;
     }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        deviceModel_.setDevices({});
+        selectedIndex_ = -1;
+        statusText_ = QStringLiteral("adb was not found on PATH or standard SDK locations.");
+        emit selectedIndexChanged();
+        emit selectedDeviceChanged();
+        emit statusTextChanged();
+        return;
+    }
+
     refreshInFlight_ = true;
     statusText_ = QStringLiteral("Querying ADB devices asynchronously...");
     emit statusTextChanged();
 
     const QJsonObject cmd{
         {QStringLiteral("op"), QStringLiteral("adb_exec")},
-        {QStringLiteral("adb_path"), QStringLiteral("adb")},
+        {QStringLiteral("adb_path"), adbPath},
         {QStringLiteral("args"), QJsonArray{QStringLiteral("devices"), QStringLiteral("-l")}},
         {QStringLiteral("timeout_ms"), 4000},
     };
@@ -1325,7 +1340,7 @@ void AmirrorBackend::connectWirelessAdb(const QString& hostInput) {
                 } else if (kind == WifiAdbConnectStatus::Unauthorized) {
                     self->wifiAdbSuccess_ = false;
                     self->wifiAdbWarning_ = true;
-                    self->wifiAdbStatus_ = QStringLiteral("Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Refresh.");
+                    self->wifiAdbStatus_ = QStringLiteral("Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).");
                     emit self->wifiAdbStateChanged();
                     self->refreshDevices();
                 } else {
@@ -1823,6 +1838,15 @@ QString AmirrorBackend::startMirrorRequested() {
         return msg;
     }
 
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        const QString msg = QStringLiteral("adb was not found on PATH or standard SDK locations.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return msg;
+    }
+
     // Ensure previous session teardown completed before reusing sessionId_ callbacks.
     stopMirrorThreads(/*asyncTeardown=*/false);
     emit frameCleared();
@@ -1843,7 +1867,7 @@ QString AmirrorBackend::startMirrorRequested() {
     // Honest wire boundary: stock scrcpy-server 5.0.1 carries no IS_SENSITIVE metadata,
     // so keep clipboard_autosync false until a verified ClipboardAgent is active.
     const QJsonObject cfg{
-        {QStringLiteral("adb_path"), QStringLiteral("adb")},
+        {QStringLiteral("adb_path"), adbPath},
         {QStringLiteral("port"), 5037},
         {QStringLiteral("serial"), e->serial},
         {QStringLiteral("server_jar_path"), jarPath},
@@ -1966,14 +1990,19 @@ void AmirrorBackend::sendText(const QString& text) {
         emit notificationRequested(QStringLiteral("Start mirroring or set AMIRROR_SCRCPY_SERVER_PATH to send text."));
         return;
     }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        emit notificationRequested(QStringLiteral("adb was not found on PATH or standard SDK locations."));
+        return;
+    }
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     const QString serial = e->serial;
-    spawnTrackedThread([self, owner, alive, serial, jarPath, text]() {
+    spawnTrackedThread([self, owner, alive, adbPath, serial, jarPath, text]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("send_clipboard_text")},
-            {QStringLiteral("adb_path"), QStringLiteral("adb")},
+            {QStringLiteral("adb_path"), adbPath},
             {QStringLiteral("port"), 5037},
             {QStringLiteral("serial"), serial},
             {QStringLiteral("server_jar_path"), jarPath},
@@ -2185,16 +2214,21 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
         emit notificationRequested(QStringLiteral("Invalid local file selected."));
         return;
     }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        emit notificationRequested(QStringLiteral("adb was not found on PATH or standard SDK locations."));
+        return;
+    }
     const QString remote = QStringLiteral("/sdcard/Download/%1").arg(fileName);
     const QString serial = e->serial;
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     emit notificationRequested(QStringLiteral("Transferring file via ADB..."));
-    spawnTrackedThread([self, owner, alive, serial, localPath, remote]() {
+    spawnTrackedThread([self, owner, alive, adbPath, serial, localPath, remote]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("adb_exec")},
-            {QStringLiteral("adb_path"), QStringLiteral("adb")},
+            {QStringLiteral("adb_path"), adbPath},
             {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("push"), localPath, remote}},
             {QStringLiteral("timeout_ms"), 60000},
         };

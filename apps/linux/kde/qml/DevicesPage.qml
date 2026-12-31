@@ -180,9 +180,11 @@ Kirigami.ScrollablePage {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 visible: amirrorBackend.wifiAdbStatus.length > 0
-                type: amirrorBackend.wifiAdbSuccess
-                    ? Kirigami.MessageType.Positive
-                    : (amirrorBackend.wifiAdbWarning ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
+                type: amirrorBackend.wifiAdbBusy
+                    ? Kirigami.MessageType.Information
+                    : (amirrorBackend.wifiAdbSuccess
+                        ? Kirigami.MessageType.Positive
+                        : (amirrorBackend.wifiAdbWarning ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error))
                 text: amirrorBackend.wifiAdbStatus
             }
         }

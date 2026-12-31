@@ -43,11 +43,12 @@ thread_local! {
     static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
     static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
-    static WIFI_CONNECT_HANDLER: RefCell<Option<SharedUiCb<Result<(WifiAdbConnectStatus, String, String), String>>>> = const { RefCell::new(None) };
-    static WIFI_PAIR_HANDLER: RefCell<Option<SharedUiCb<Result<String, String>>>> = const { RefCell::new(None) };
+    static WIFI_CONNECT_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<(WifiAdbConnectStatus, String, String), String>>)>> = const { RefCell::new(None) };
+    static WIFI_PAIR_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<String, String>>)>> = const { RefCell::new(None) };
 }
 
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+static WIFI_DIALOG_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
     std::thread::spawn(move || {
@@ -728,6 +729,8 @@ pub fn build_main_window(
 
                 status_label.set_label(&if device.is_unauthorized() {
                     UNAUTHORIZED_BANNER_MESSAGE.to_string()
+                } else if st.status_line == UNAUTHORIZED_BANNER_MESSAGE {
+                    format!("{} • Serial {}", device.transport_label, device.serial)
                 } else {
                     format!("{} • Serial {}", st.status_line, device.serial)
                 });
@@ -922,12 +925,20 @@ pub fn build_main_window(
                 return;
             };
 
+            let Some(adb_path) = locate_adb_path() else {
+                let msg = "adb was not found on PATH or standard SDK locations.";
+                state.borrow_mut().status_line = msg.to_string();
+                render();
+                overlay.add_toast(adw::Toast::new(msg));
+                return;
+            };
+
             let prefs = state.borrow().prefs.borrow().clone();
             let (max_size, bit_rate) = prefs.quality_preset_params();
             // Honest wire boundary: stock scrcpy-server 5.0.1 carries no IS_SENSITIVE metadata,
             // so keep clipboard_autosync false until a verified ClipboardAgent is active.
             let cfg = serde_json::json!({
-                "adb_path": "adb",
+                "adb_path": adb_path.to_string_lossy(),
                 "port": 5037,
                 "serial": device.serial,
                 "server_jar_path": jar_path.to_string_lossy(),
@@ -1545,54 +1556,81 @@ pub fn build_main_window(
             toolbar.set_content(Some(&scroll));
             dialog.set_child(Some(&toolbar));
 
+            let dialog_gen = WIFI_DIALOG_GEN.fetch_add(1, Ordering::AcqRel) + 1;
             let busy = Rc::new(Cell::new(false));
             let set_busy: Rc<dyn Fn(bool, bool)> = {
                 let busy = Rc::clone(&busy);
-                let connect_btn = connect_btn.clone();
-                let pair_btn = pair_btn.clone();
-                let host_row = host_row.clone();
-                let pair_endpoint_row = pair_endpoint_row.clone();
-                let pair_code_row = pair_code_row.clone();
-                let connect_spinner = connect_spinner.clone();
-                let pair_spinner = pair_spinner.clone();
+                let connect_btn_weak = connect_btn.downgrade();
+                let pair_btn_weak = pair_btn.downgrade();
+                let host_row_weak = host_row.downgrade();
+                let pair_endpoint_row_weak = pair_endpoint_row.downgrade();
+                let pair_code_row_weak = pair_code_row.downgrade();
+                let connect_spinner_weak = connect_spinner.downgrade();
+                let pair_spinner_weak = pair_spinner.downgrade();
                 Rc::new(move |is_busy, is_pair| {
                     busy.set(is_busy);
-                    connect_btn.set_sensitive(!is_busy);
-                    pair_btn.set_sensitive(!is_busy);
-                    host_row.set_sensitive(!is_busy);
-                    pair_endpoint_row.set_sensitive(!is_busy);
-                    pair_code_row.set_sensitive(!is_busy);
-                    connect_spinner.set_visible(is_busy && !is_pair);
-                    connect_spinner.set_spinning(is_busy && !is_pair);
-                    pair_spinner.set_visible(is_busy && is_pair);
-                    pair_spinner.set_spinning(is_busy && is_pair);
+                    if let Some(w) = connect_btn_weak.upgrade() {
+                        w.set_sensitive(!is_busy);
+                    }
+                    if let Some(w) = pair_btn_weak.upgrade() {
+                        w.set_sensitive(!is_busy);
+                    }
+                    if let Some(w) = host_row_weak.upgrade() {
+                        w.set_sensitive(!is_busy);
+                    }
+                    if let Some(w) = pair_endpoint_row_weak.upgrade() {
+                        w.set_sensitive(!is_busy);
+                    }
+                    if let Some(w) = pair_code_row_weak.upgrade() {
+                        w.set_sensitive(!is_busy);
+                    }
+                    if let Some(w) = connect_spinner_weak.upgrade() {
+                        w.set_visible(is_busy && !is_pair);
+                        w.set_spinning(is_busy && !is_pair);
+                    }
+                    if let Some(w) = pair_spinner_weak.upgrade() {
+                        w.set_visible(is_busy && is_pair);
+                        w.set_spinning(is_busy && is_pair);
+                    }
                 })
             };
             let set_status: Rc<dyn Fn(&str, &str)> = {
-                let status_banner = status_banner.clone();
-                let status_icon = status_icon.clone();
-                let status_lbl = status_lbl.clone();
+                let status_banner_weak = status_banner.downgrade();
+                let status_icon_weak = status_icon.downgrade();
+                let status_lbl_weak = status_lbl.downgrade();
                 Rc::new(move |icon_name, msg| {
-                    status_icon.set_icon_name(Some(icon_name));
-                    status_lbl.set_label(msg);
-                    status_banner.set_visible(true);
+                    if let Some(w) = status_icon_weak.upgrade() {
+                        w.set_icon_name(Some(icon_name));
+                    }
+                    if let Some(w) = status_lbl_weak.upgrade() {
+                        w.set_label(msg);
+                    }
+                    if let Some(w) = status_banner_weak.upgrade() {
+                        w.set_visible(true);
+                    }
                 })
             };
 
             for row in [&host_row, &pair_endpoint_row, &pair_code_row] {
                 let busy = Rc::clone(&busy);
-                let status_banner = status_banner.clone();
+                let status_banner_weak = status_banner.downgrade();
                 row.connect_changed(move |_| {
-                    if !busy.get() && status_banner.is_visible() {
-                        status_banner.set_visible(false);
+                    if !busy.get() {
+                        if let Some(banner) = status_banner_weak.upgrade() {
+                            if banner.is_visible() {
+                                banner.set_visible(false);
+                            }
+                        }
                     }
                 });
             }
 
             {
-                let dialog_c = dialog.clone();
+                let dialog_weak = dialog.downgrade();
                 cancel_btn.connect_clicked(move |_| {
-                    dialog_c.close();
+                    if let Some(dlg) = dialog_weak.upgrade() {
+                        dlg.close();
+                    }
                 });
             }
 
@@ -1604,7 +1642,7 @@ pub fn build_main_window(
                 let set_busy = Rc::clone(&set_busy);
                 let set_status = Rc::clone(&set_status);
                 WIFI_CONNECT_HANDLER.with(|slot| {
-                    *slot.borrow_mut() = Some(Rc::new(move |res| {
+                    *slot.borrow_mut() = Some((dialog_gen, Rc::new(move |res| {
                         set_busy(false, false);
                         match res {
                             Ok((WifiAdbConnectStatus::Connected, endpoint, msg)) => {
@@ -1635,7 +1673,7 @@ pub fn build_main_window(
                                 set_status("dialog-error-symbolic", &err);
                             }
                         }
-                    }));
+                    })));
                 });
             }
 
@@ -1643,7 +1681,7 @@ pub fn build_main_window(
                 let set_busy = Rc::clone(&set_busy);
                 let set_status = Rc::clone(&set_status);
                 WIFI_PAIR_HANDLER.with(|slot| {
-                    *slot.borrow_mut() = Some(Rc::new(move |res| {
+                    *slot.borrow_mut() = Some((dialog_gen, Rc::new(move |res| {
                         set_busy(false, true);
                         match res {
                             Ok(msg) => {
@@ -1656,14 +1694,14 @@ pub fn build_main_window(
                                 set_status("dialog-error-symbolic", &err);
                             }
                         }
-                    }));
+                    })));
                 });
             }
 
             {
                 let busy = Rc::clone(&busy);
                 let kernel_c = kernel.clone();
-                let host_row = host_row.clone();
+                let host_row_weak = host_row.downgrade();
                 let set_busy = Rc::clone(&set_busy);
                 let set_status = Rc::clone(&set_status);
                 connect_btn.connect_clicked(move |_| {
@@ -1674,6 +1712,9 @@ pub fn build_main_window(
                         set_status("dialog-error-symbolic", "Core kernel unavailable.");
                         return;
                     };
+                    let Some(host_row) = host_row_weak.upgrade() else {
+                        return;
+                    };
                     let host = host_row.text().to_string();
                     set_busy(true, false);
                     set_status("dialog-information-symbolic", "Running adb connect...");
@@ -1681,7 +1722,15 @@ pub fn build_main_window(
                     std::thread::spawn(move || {
                         let res = k_bg.adb_connect(&host);
                         gtk::glib::idle_add_once(move || {
-                            let cb = WIFI_CONNECT_HANDLER.with(|slot| slot.borrow().clone());
+                            if WIFI_DIALOG_GEN.load(Ordering::Acquire) != dialog_gen {
+                                return;
+                            }
+                            let cb = WIFI_CONNECT_HANDLER.with(|slot| {
+                                slot.borrow()
+                                    .as_ref()
+                                    .filter(|(g, _)| *g == dialog_gen)
+                                    .map(|(_, cb)| Rc::clone(cb))
+                            });
                             if let Some(cb) = cb {
                                 cb(res);
                             }
@@ -1693,8 +1742,8 @@ pub fn build_main_window(
             {
                 let busy = Rc::clone(&busy);
                 let kernel_c = kernel.clone();
-                let pair_endpoint_row = pair_endpoint_row.clone();
-                let pair_code_row = pair_code_row.clone();
+                let pair_endpoint_row_weak = pair_endpoint_row.downgrade();
+                let pair_code_row_weak = pair_code_row.downgrade();
                 let set_busy = Rc::clone(&set_busy);
                 let set_status = Rc::clone(&set_status);
                 pair_btn.connect_clicked(move |_| {
@@ -1705,7 +1754,12 @@ pub fn build_main_window(
                         set_status("dialog-error-symbolic", "Core kernel unavailable.");
                         return;
                     };
-                    let pair_ep = pair_endpoint_row.text().to_string();
+                    let (Some(pair_ep_row), Some(pair_code_row)) =
+                        (pair_endpoint_row_weak.upgrade(), pair_code_row_weak.upgrade())
+                    else {
+                        return;
+                    };
+                    let pair_ep = pair_ep_row.text().to_string();
                     let code = pair_code_row.text().to_string();
                     set_busy(true, true);
                     set_status("dialog-information-symbolic", "Running adb pair...");
@@ -1713,7 +1767,15 @@ pub fn build_main_window(
                     std::thread::spawn(move || {
                         let res = k_bg.adb_pair(&pair_ep, &code);
                         gtk::glib::idle_add_once(move || {
-                            let cb = WIFI_PAIR_HANDLER.with(|slot| slot.borrow().clone());
+                            if WIFI_DIALOG_GEN.load(Ordering::Acquire) != dialog_gen {
+                                return;
+                            }
+                            let cb = WIFI_PAIR_HANDLER.with(|slot| {
+                                slot.borrow()
+                                    .as_ref()
+                                    .filter(|(g, _)| *g == dialog_gen)
+                                    .map(|(_, cb)| Rc::clone(cb))
+                            });
                             if let Some(cb) = cb {
                                 cb(res);
                             }
@@ -1722,9 +1784,23 @@ pub fn build_main_window(
                 });
             }
 
-            dialog.connect_closed(|_| {
-                WIFI_CONNECT_HANDLER.with(|s| *s.borrow_mut() = None);
-                WIFI_PAIR_HANDLER.with(|s| *s.borrow_mut() = None);
+            dialog.connect_closed(move |_| {
+                let _ = WIFI_DIALOG_GEN.compare_exchange(
+                    dialog_gen,
+                    dialog_gen.wrapping_add(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                WIFI_CONNECT_HANDLER.with(|s| {
+                    if s.borrow().as_ref().is_some_and(|(g, _)| *g == dialog_gen) {
+                        *s.borrow_mut() = None;
+                    }
+                });
+                WIFI_PAIR_HANDLER.with(|s| {
+                    if s.borrow().as_ref().is_some_and(|(g, _)| *g == dialog_gen) {
+                        *s.borrow_mut() = None;
+                    }
+                });
             });
 
             dialog.present(Some(&win));
