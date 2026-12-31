@@ -29,6 +29,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _sessionStartedWithAudio;
     private bool _sessionAudioUnsupported;
     private bool _startingMirror;
+    private bool _loadingPrefs;
+    private bool _suppressPrefsPersist;
+    private bool _disposed;
+    private CoreGlobalPrefs _cachedGlobalPrefs = new(SavedWifiEndpoints: []);
+    private readonly Dictionary<string, CoreDeviceProfile> _cachedProfiles = new(StringComparer.Ordinal);
+    private string? _loadedProfileSerial;
 
     public bool IsMirrorSurfaceFocused { get; set; }
 
@@ -131,21 +137,37 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         IsInspectorOpen = options.OpenInspector;
         Navigation.IsInspectorOpen = options.OpenInspector;
 
-        if (options.EnableSettingsToggles)
-        {
-            AutoReconnect = true;
-            KeepScreenAwake = true;
-            DirectHidKeyMode = true;
-            KeepRunningInTray = true;
-            AudioEnabled = true;
-        }
+        _suppressPrefsPersist = options.EnableSettingsToggles;
 
         HasAdbExecutable = LocateAdbPath() is not null;
         OnPropertyChanged(nameof(CanPushFiles));
         OnPropertyChanged(nameof(FilesEmptyDetail));
 
-        CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg);
+        var profilePath = options.EnableSettingsToggles
+            ? null
+            : AmirrorCoreSession.DefaultProfileStorePath();
+        CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg, profilePath);
         CoreStatus = msg;
+        if (CoreAvailable)
+        {
+            LoadPrefsFromCore();
+        }
+        if (options.EnableSettingsToggles)
+        {
+            _loadingPrefs = true;
+            try
+            {
+                AutoReconnect = true;
+                KeepScreenAwake = true;
+                DirectHidKeyMode = true;
+                KeepRunningInTray = true;
+                AudioEnabled = true;
+            }
+            finally
+            {
+                _loadingPrefs = false;
+            }
+        }
         AudioBridge.StatusChanged += summary => EnqueueUi(() => AudioStatus = summary);
         ApplyAudioCodecStatus(CoreAvailable && _core?.OpusSupported == true);
         NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
@@ -251,11 +273,144 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         KeepRunningInTray = Settings.KeepRunningInTray;
     }
 
-    partial void OnVideoQualityChanged(string value) => Settings.VideoQuality = value;
-    partial void OnTargetFpsChanged(int value) => Settings.TargetFps = value;
+    private void LoadPrefsFromCore()
+    {
+        var core = _core;
+        if (core is null || _disposed) return;
+
+        try
+        {
+            var snap = core.GetPrefs();
+            if (!snap.Ok) return;
+
+            _cachedGlobalPrefs = snap.Global;
+            _cachedProfiles.Clear();
+            foreach (var (serial, profile) in snap.Profiles)
+            {
+                _cachedProfiles[serial] = profile;
+            }
+
+            _loadingPrefs = true;
+            try
+            {
+                if (snap.Global.KeepRunningInTray is { } keepInTray)
+                {
+                    KeepRunningInTray = keepInTray;
+                }
+                LastWifiAdbEndpoint = snap.Global.LastWifiAdbEndpoint ?? string.Empty;
+            }
+            finally
+            {
+                _loadingPrefs = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"prefs_get failed: {ex.Message}");
+        }
+    }
+
+    private void ApplyDeviceProfile(CoreDeviceProfile profile)
+    {
+        _loadingPrefs = true;
+        try
+        {
+            VideoQuality = profile.MirrorVideoQuality;
+            TargetFps = (int)profile.MirrorFps;
+            AudioEnabled = profile.MirrorAudioEnabled;
+            AutoReconnect = profile.MirrorAutoReconnect;
+            KeepScreenAwake = profile.MirrorKeepPhoneScreenAwake;
+            DirectHidKeyMode = profile.MirrorDirectHidMode ?? false;
+        }
+        finally
+        {
+            _loadingPrefs = false;
+        }
+    }
+
+    private void PersistGlobalPrefs()
+    {
+        if (_loadingPrefs || _suppressPrefsPersist || _disposed || _core is null) return;
+
+        var nextGlobal = _cachedGlobalPrefs with
+        {
+            KeepRunningInTray = KeepRunningInTray,
+            LastWifiAdbEndpoint = string.IsNullOrWhiteSpace(LastWifiAdbEndpoint)
+                ? null
+                : LastWifiAdbEndpoint.Trim(),
+            SavedWifiEndpoints = _cachedGlobalPrefs.SavedWifiEndpoints ?? [],
+        };
+        try
+        {
+            var res = _core.SetPrefs(global: nextGlobal);
+            if (res.Ok && res.Global is not null)
+            {
+                _cachedGlobalPrefs = res.Global;
+            }
+            else if (!res.Ok)
+            {
+                System.Diagnostics.Debug.WriteLine($"prefs_set (global) rejected: {res.Error}");
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"prefs_set (global) failed: {ex.Message}");
+        }
+    }
+
+    private void PersistDeviceProfileIfReady()
+    {
+        if (_loadingPrefs || _suppressPrefsPersist || _disposed || _core is null) return;
+
+        var hwSerial = SelectedDevice?.HardwareSerial;
+        if (string.IsNullOrWhiteSpace(hwSerial)) return;
+
+        var baseProfile = _cachedProfiles.TryGetValue(hwSerial, out var existing)
+            ? existing
+            : new CoreDeviceProfile();
+        var nextProfile = baseProfile with
+        {
+            MirrorVideoQuality = VideoQuality,
+            MirrorFps = TargetFps,
+            MirrorAudioEnabled = AudioEnabled,
+            MirrorAutoReconnect = AutoReconnect,
+            MirrorKeepPhoneScreenAwake = KeepScreenAwake,
+            MirrorDirectHidMode = DirectHidKeyMode,
+        };
+        try
+        {
+            var res = _core.SetPrefs(serial: hwSerial, profile: nextProfile);
+            if (res.Ok && res.Profile is not null)
+            {
+                _cachedProfiles[hwSerial] = res.Profile;
+            }
+            else if (!res.Ok)
+            {
+                System.Diagnostics.Debug.WriteLine($"prefs_set (profile) rejected: {res.Error}");
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"prefs_set (profile) failed: {ex.Message}");
+        }
+    }
+
+    partial void OnVideoQualityChanged(string value)
+    {
+        Settings.VideoQuality = value;
+        PersistDeviceProfileIfReady();
+    }
+
+    partial void OnTargetFpsChanged(int value)
+    {
+        Settings.TargetFps = value;
+        PersistDeviceProfileIfReady();
+    }
+
     partial void OnAudioEnabledChanged(bool value)
     {
         Settings.AudioEnabled = value;
+        PersistDeviceProfileIfReady();
         if (!value)
         {
             AudioBridge.Stop();
@@ -281,13 +436,36 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
         }
     }
-    partial void OnAutoReconnectChanged(bool value) => Settings.AutoReconnect = value;
-    partial void OnKeepScreenAwakeChanged(bool value) => Settings.KeepScreenAwake = value;
-    partial void OnDirectHidKeyModeChanged(bool value) => Settings.DirectHidKeyMode = value;
+
+    partial void OnAutoReconnectChanged(bool value)
+    {
+        Settings.AutoReconnect = value;
+        PersistDeviceProfileIfReady();
+    }
+
+    partial void OnKeepScreenAwakeChanged(bool value)
+    {
+        Settings.KeepScreenAwake = value;
+        PersistDeviceProfileIfReady();
+    }
+
+    partial void OnDirectHidKeyModeChanged(bool value)
+    {
+        Settings.DirectHidKeyMode = value;
+        PersistDeviceProfileIfReady();
+    }
+
     partial void OnNotificationsEnabledChanged(bool value) => Settings.NotificationsEnabled = value;
     partial void OnNotificationRepliesEnabledChanged(bool value) => Settings.NotificationRepliesEnabled = value;
     partial void OnNotificationAllowedAppsChanged(string value) => Settings.NotificationAllowedApps = value;
-    partial void OnKeepRunningInTrayChanged(bool value) => Settings.KeepRunningInTray = value;
+
+    partial void OnKeepRunningInTrayChanged(bool value)
+    {
+        Settings.KeepRunningInTray = value;
+        PersistGlobalPrefs();
+    }
+
+    partial void OnLastWifiAdbEndpointChanged(string value) => PersistGlobalPrefs();
 
     public void SetClipboardListenerStatus(bool attached, string detail)
     {
@@ -331,6 +509,27 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDeviceChanged(AndroidDeviceRow? value)
     {
+        var hwSerial = value?.HardwareSerial;
+        if (!string.IsNullOrWhiteSpace(hwSerial))
+        {
+            if (!string.Equals(_loadedProfileSerial, hwSerial, StringComparison.Ordinal) && !_suppressPrefsPersist)
+            {
+                if (_cachedProfiles.TryGetValue(hwSerial, out var storedProfile))
+                {
+                    ApplyDeviceProfile(storedProfile);
+                }
+                else if (_loadedProfileSerial is not null)
+                {
+                    ApplyDeviceProfile(new CoreDeviceProfile());
+                }
+            }
+            _loadedProfileSerial = hwSerial;
+        }
+        else
+        {
+            _loadedProfileSerial = null;
+        }
+
         Interlocked.Increment(ref _filesScanGeneration);
         RemoteFiles.Clear();
         _hasLoadedRemoteFiles = false;
@@ -470,8 +669,19 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private void LoadPreviewFixture(string fixturePath)
     {
+        if (_core is null)
+        {
+            HasScanError = false;
+            IsPreviewFixtureMode = true;
+            ReplaceDevices([]);
+            DeviceBannerMessage = "Core library unavailable — preview fixture parsing requires amirror_core.dll.";
+            StatusMessage = "Core library unavailable";
+            UpdateBannerState();
+            return;
+        }
+
         var content = File.ReadAllText(fixturePath, Encoding.UTF8);
-        var parsed = AdbDeviceListParser.Parse(content);
+        var parsed = AdbDeviceListParser.Parse(_core, content);
         HasScanError = false;
         IsPreviewFixtureMode = true;
         ReplaceDevices(parsed);
@@ -1011,15 +1221,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var res = await Task.Run(() => core.AdbExec(adbPath, ["devices", "-l"], timeoutMs: 5000));
+            var res = await Task.Run(() => core.ListAdbDevices(adbPath, timeoutMs: 5000, enrichBattery: false, enrichSerial: true));
             if (gen != Volatile.Read(ref _scanGeneration))
             {
                 return;
             }
-            if (!res.Ok || res.Status != 0)
+            if (!res.Ok)
             {
-                var err = res.Error ?? Encoding.UTF8.GetString(res.Stderr).Trim();
-                var message = string.IsNullOrWhiteSpace(err) ? $"adb devices exited {res.Status}" : err;
+                var err = res.Stderr.Trim();
+                var message = string.IsNullOrWhiteSpace(err) ? $"adb devices exited {res.ExitCode}" : err;
                 HasScanError = true;
                 ReplaceDevices([]);
                 StatusMessage = message;
@@ -1029,8 +1239,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
 
             HasScanError = false;
-            var text = Encoding.UTF8.GetString(res.Stdout);
-            var parsed = AdbDeviceListParser.Parse(text);
+            var parsed = res.Devices.Select(AdbDeviceListParser.ToDeviceRow).ToList();
             ReplaceDevices(parsed);
             var online = parsed.Count(d => d.Online);
             var hasUnauthorized = parsed.Any(d => d.Unauthorized);
@@ -1090,15 +1299,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task<(WirelessAdbConnectStatus Status, string Message)> ConnectWirelessAdbAsync(string hostInput)
     {
-        if (!WirelessAdbValidator.TryNormalizeEndpoint(hostInput, WirelessAdbValidator.DefaultConnectPort, out var endpoint, out var validationError))
-        {
-            return (WirelessAdbConnectStatus.Failed, validationError);
-        }
-
         var core = _core;
         if (core is null)
         {
             return (WirelessAdbConnectStatus.Failed, "Core library unavailable.");
+        }
+
+        if (!WirelessAdbValidator.TryNormalizeEndpoint(core, hostInput, WirelessAdbValidator.DefaultConnectPort, out var endpoint, out var validationError))
+        {
+            return (WirelessAdbConnectStatus.Failed, validationError);
         }
 
         var adbPath = LocateAdbPath();
@@ -1109,20 +1318,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var res = await Task.Run(() => core.AdbExec(adbPath, ["connect", endpoint], timeoutMs: 10_000));
-            var stdout = Encoding.UTF8.GetString(res.Stdout).Trim();
-            var stderr = Encoding.UTF8.GetString(res.Stderr).Trim();
-            var exitCode = res.Ok ? (res.Status ?? -1) : -1;
-            var status = WirelessAdbValidator.ClassifyConnectOutput(stdout, stderr, exitCode);
-            var detail = CombineAdbDetail(stdout, stderr, res.Error, $"adb connect exited {exitCode}");
+            var res = await Task.Run(() => core.WifiConnect(adbPath, endpoint, WirelessAdbValidator.DefaultConnectPort, timeoutMs: 10_000));
+            var detail = string.IsNullOrWhiteSpace(res.Message) ? $"adb connect exited {res.ExitCode}" : res.Message;
 
-            LastWifiAdbEndpoint = endpoint;
+            LastWifiAdbEndpoint = string.IsNullOrWhiteSpace(res.Endpoint) ? endpoint : res.Endpoint;
             await RefreshDevicesAsync();
 
-            return status switch
+            return res.Status switch
             {
-                WirelessAdbConnectStatus.Connected => (status, string.IsNullOrWhiteSpace(detail) ? $"Connected to {endpoint}." : detail),
-                WirelessAdbConnectStatus.Unauthorized => (status, "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh)."),
+                WirelessAdbConnectStatus.Connected => (res.Status, string.IsNullOrWhiteSpace(res.Message) ? $"Connected to {endpoint}." : res.Message),
+                WirelessAdbConnectStatus.Unauthorized => (res.Status, "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh)."),
                 _ => (WirelessAdbConnectStatus.Failed, detail),
             };
         }
@@ -1134,20 +1339,20 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task<(bool Ok, string Message)> PairWirelessAdbAsync(string pairEndpointInput, string pairingCodeInput)
     {
-        if (!WirelessAdbValidator.TryNormalizeEndpoint(pairEndpointInput, defaultPort: 0, out var pairEndpoint, out var endpointError))
-        {
-            return (false, endpointError);
-        }
-
-        if (!WirelessAdbValidator.TryValidatePairingCode(pairingCodeInput, out var code, out var codeError))
-        {
-            return (false, codeError);
-        }
-
         var core = _core;
         if (core is null)
         {
             return (false, "Core library unavailable.");
+        }
+
+        if (!WirelessAdbValidator.TryNormalizeEndpoint(core, pairEndpointInput, defaultPort: 0, out var pairEndpoint, out var endpointError))
+        {
+            return (false, endpointError);
+        }
+
+        if (!WirelessAdbValidator.TryValidatePairingCode(core, pairingCodeInput, out var code, out var codeError))
+        {
+            return (false, codeError);
         }
 
         var adbPath = LocateAdbPath();
@@ -1158,39 +1363,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var res = await Task.Run(() => core.AdbExec(adbPath, ["pair", pairEndpoint, code], timeoutMs: 15_000));
-            var stdout = Encoding.UTF8.GetString(res.Stdout).Trim();
-            var stderr = Encoding.UTF8.GetString(res.Stderr).Trim();
-            var exitCode = res.Ok ? (res.Status ?? -1) : -1;
-            var detail = CombineAdbDetail(stdout, stderr, res.Error, $"adb pair exited {exitCode}");
-            var ok = WirelessAdbValidator.IsPairOutputSuccess(stdout, stderr, exitCode);
-            return (ok, ok && string.IsNullOrWhiteSpace(detail) ? $"Paired with {pairEndpoint}." : detail);
+            var res = await Task.Run(() => core.WifiPair(adbPath, pairEndpoint, code, timeoutMs: 15_000));
+            var detail = string.IsNullOrWhiteSpace(res.Message) ? $"adb pair exited {res.ExitCode}" : res.Message;
+            return (res.Ok, res.Ok && string.IsNullOrWhiteSpace(res.Message) ? $"Paired with {pairEndpoint}." : detail);
         }
         catch (Exception ex)
         {
             return (false, ex.Message);
         }
-    }
-
-    private static string CombineAdbDetail(string stdout, string stderr, string? error, string fallback)
-    {
-        if (!string.IsNullOrWhiteSpace(error))
-        {
-            return error.Trim();
-        }
-        if (!string.IsNullOrWhiteSpace(stdout) && !string.IsNullOrWhiteSpace(stderr))
-        {
-            return $"{stdout} ({stderr})";
-        }
-        if (!string.IsNullOrWhiteSpace(stdout))
-        {
-            return stdout;
-        }
-        if (!string.IsNullOrWhiteSpace(stderr))
-        {
-            return stderr;
-        }
-        return fallback;
     }
 
     public (bool Ok, string Message) ParseCastPairingUrl(string pairingUrl)
@@ -1433,6 +1613,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _queuePollCts?.Cancel();
         StopDecodeWorker();
         AudioBridge.Dispose();

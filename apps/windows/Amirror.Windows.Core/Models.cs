@@ -8,7 +8,8 @@ public sealed record AndroidDeviceRow(
     string DisplayName,
     string TransportLabel,
     bool Online,
-    string Resolution)
+    string Resolution,
+    string? HardwareSerial = null)
 {
     public bool Unauthorized => !Online && string.Equals(TransportLabel, "Unauthorized", StringComparison.OrdinalIgnoreCase);
     public string StatusBadge => Online ? "Online" : TransportLabel;

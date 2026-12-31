@@ -103,40 +103,93 @@ public sealed class InteropLayoutTests
     [Fact]
     public void LiveCoreDll_OpensAndDispatchesPing()
     {
-        var candidates = new[]
+        using var session = TestCoreHelper.OpenLiveSession();
+        Assert.Equal(1u, session.KernelAbiVersion);
+        Assert.Equal(1u, session.MediaAbiVersion);
+        var expectOpusEnv = Environment.GetEnvironmentVariable("AMIRROR_EXPECT_OPUS");
+        var expectOpus = !string.Equals(expectOpusEnv, "0", StringComparison.OrdinalIgnoreCase);
+        if (expectOpus)
         {
-            Environment.GetEnvironmentVariable("AMIRROR_CORE_LIB"),
-            Path.Combine(AppContext.BaseDirectory, "amirror_core.dll"),
-            Path.Combine(AppContext.BaseDirectory, "native", "amirror_core.dll"),
-        }.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).ToArray();
-
-        Assert.True(candidates.Length > 0, "amirror_core.dll not found (set AMIRROR_CORE_LIB or stage native/amirror_core.dll).");
-
-        Environment.SetEnvironmentVariable("AMIRROR_CORE_LIB", candidates[0]);
-        Assert.True(AmirrorCoreSession.TryOpen(out var session, out var status), status);
-        using (session)
+            Assert.True(session.OpusSupported, $"Expected live amirror_core.dll built with audio-opus (AMIRROR_EXPECT_OPUS={expectOpusEnv ?? "<unset>"}, codec={session.AudioCodec}).");
+            Assert.Equal("opus", session.AudioCodec);
+        }
+        else
         {
-            Assert.NotNull(session);
-            Assert.Equal(1u, session!.KernelAbiVersion);
-            Assert.Equal(1u, session.MediaAbiVersion);
-            var expectOpusEnv = Environment.GetEnvironmentVariable("AMIRROR_EXPECT_OPUS");
-            var expectOpus = !string.Equals(expectOpusEnv, "0", StringComparison.OrdinalIgnoreCase);
-            if (expectOpus)
+            Assert.False(session.OpusSupported, $"Expected live amirror_core.dll built without audio-opus (AMIRROR_EXPECT_OPUS=0, codec={session.AudioCodec}).");
+            Assert.Equal("raw", session.AudioCodec);
+        }
+        var ping = session.DispatchJson(new { op = "ping" });
+        Assert.Contains("\"ok\":true", ping);
+        var snap = session.SnapshotJson();
+        Assert.Contains("\"media_abi_version\":1", snap);
+        Assert.Contains($"\"opus_supported\":{(expectOpus ? "true" : "false")}", snap);
+        Assert.Contains($"\"audio_codec\":\"{(expectOpus ? "opus" : "raw")}\"", snap);
+    }
+
+    [Fact]
+    public void LiveCoreDll_OpenWithTempProfilePath_PersistsGlobalAndDeviceProfiles()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"amirror_r3_profiles_{Guid.NewGuid():N}");
+        var profilePath = Path.Combine(tempDir, "profiles.json");
+        try
+        {
+            using (var session = TestCoreHelper.OpenLiveSession(profilePath))
             {
-                Assert.True(session.OpusSupported, $"Expected live amirror_core.dll built with audio-opus (AMIRROR_EXPECT_OPUS={expectOpusEnv ?? "<unset>"}, status={status}, codec={session.AudioCodec}).");
-                Assert.Equal("opus", session.AudioCodec);
+                var badSerial = session.SetPrefs(
+                    serial: "192.0.2.50:5555",
+                    profile: new CoreDeviceProfile { MirrorFps = 90 });
+                Assert.False(badSerial.Ok);
+                Assert.False(string.IsNullOrWhiteSpace(badSerial.Error));
+
+                var saved = session.SetPrefs(
+                    global: new CoreGlobalPrefs(
+                        KeepRunningInTray: true,
+                        LastWifiAdbEndpoint: "192.0.2.50:5555",
+                        SavedWifiEndpoints: [new CoreSavedWifiEndpoint("Lab", "192.0.2.50:5555")]),
+                    serial: "R3CR7777WINTEST",
+                    profile: new CoreDeviceProfile
+                    {
+                        MirrorVideoQuality = "HighDetail",
+                        MirrorFps = 120,
+                        MirrorAudioEnabled = false,
+                        MirrorAutoReconnect = false,
+                        MirrorKeepPhoneScreenAwake = true,
+                        MirrorDirectHidMode = true,
+                        MirrorVideoCodec = "h265",
+                        MirrorWindowVolume = 0.65,
+                    });
+                Assert.True(saved.Ok, saved.Error);
             }
-            else
+
+            Assert.True(File.Exists(profilePath));
+
+            using (var reopened = TestCoreHelper.OpenLiveSession(profilePath))
             {
-                Assert.False(session.OpusSupported, $"Expected live amirror_core.dll built without audio-opus (AMIRROR_EXPECT_OPUS=0, status={status}, codec={session.AudioCodec}).");
-                Assert.Equal("raw", session.AudioCodec);
+                var prefs = reopened.GetPrefs();
+                Assert.True(prefs.Ok);
+                Assert.True(prefs.Global.KeepRunningInTray);
+                Assert.Equal("192.0.2.50:5555", prefs.Global.LastWifiAdbEndpoint);
+                Assert.NotNull(prefs.Global.SavedWifiEndpoints);
+                Assert.Single(prefs.Global.SavedWifiEndpoints!);
+                Assert.Equal("Lab", prefs.Global.SavedWifiEndpoints![0].Alias);
+
+                Assert.True(prefs.Profiles.TryGetValue("R3CR7777WINTEST", out var profile));
+                Assert.Equal("HighDetail", profile!.MirrorVideoQuality);
+                Assert.Equal(120L, profile.MirrorFps);
+                Assert.False(profile.MirrorAudioEnabled);
+                Assert.False(profile.MirrorAutoReconnect);
+                Assert.True(profile.MirrorKeepPhoneScreenAwake);
+                Assert.Equal(true, profile.MirrorDirectHidMode);
+                Assert.Equal("h265", profile.MirrorVideoCodec);
+                Assert.Equal(0.65, profile.MirrorWindowVolume);
             }
-            var ping = session.DispatchJson(new { op = "ping" });
-            Assert.Contains("\"ok\":true", ping);
-            var snap = session.SnapshotJson();
-            Assert.Contains("\"media_abi_version\":1", snap);
-            Assert.Contains($"\"opus_supported\":{(expectOpus ? "true" : "false")}", snap);
-            Assert.Contains($"\"audio_codec\":\"{(expectOpus ? "opus" : "raw")}\"", snap);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
         }
     }
 }
