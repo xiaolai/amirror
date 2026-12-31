@@ -993,7 +993,7 @@ public final class AppState {
         }
     }
 
-    private nonisolated func scheduleDoorbellDrain() {
+    nonisolated func scheduleDoorbellDrain() {
         guard doorbell.arm() else { return }
         Task { @MainActor [weak self] in
             self?.drainCoreSnapshotDoorbell()

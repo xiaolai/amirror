@@ -706,4 +706,133 @@ final class Phase3BTests: XCTestCase {
         let msg = AppState.formatDropOutcome(ok: true, succeeded: 1, failed: 0, skipped: nonFile, displayName: "Pixel", error: nil)
         XCTAssertTrue(msg.contains("sent 1") && msg.contains("skipped 1"))
     }
+
+    @MainActor
+    func testCastLifecycleWakeupDrainSlotExhaustionAndStoppedCleanup() async throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"], !env.isEmpty else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let suiteName = "local.adbmirror.tests.cast-lifecycle.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let state = AppState(coreClient: client, defaults: defaults)
+        defer { state.stopCastListener() }
+
+        // P1 #1: startCastListener preserves the shared doorbell wakeup (non-Cast DIRTY_CLIPBOARD still drains)
+        // and stopCastListener does not tear down the shared wakeup.
+        state.startCastListener()
+        let sidA = try XCTUnwrap(state.castListenerSessionId, "expected active LAN listener")
+        func readClipboardDirtyAndRev() -> (dirty: UInt64, rev: UInt64)? {
+            guard let d = try? client.dispatchJSON([
+                "op": AmirrorDispatchOp.snapshotSlice,
+                "mask": AmirrorDirtyMask.clipboard.rawValue,
+                "clear": false,
+            ]),
+                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+            return ((o["dirty_mask"] as? NSNumber)?.uint64Value ?? 0, (o["state_rev"] as? NSNumber)?.uint64Value ?? 0)
+        }
+        func waitForClipboardCleared(afterRev revBefore: UInt64, timeout: TimeInterval = 2.0) async -> Bool {
+            let end = Date().addingTimeInterval(timeout)
+            while Date() < end {
+                if let snap = readClipboardDirtyAndRev(),
+                   snap.rev > revBefore,
+                   (snap.dirty & AmirrorDirtyMask.clipboard.rawValue) == 0 {
+                    return true
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        let rev0 = readClipboardDirtyAndRev()?.rev ?? 0
+        _ = try client.dispatchJSON([
+            "op": "clipboard_set_capability",
+            "serial": "WAKE_TEST",
+            "capability": "read_always",
+            "sync_mode": "textOnly",
+        ])
+        let drainedWhileCastActive = await waitForClipboardCleared(afterRev: rev0)
+        XCTAssertTrue(drainedWhileCastActive, "startCastListener must keep shared doorbell wakeup active for DIRTY_CLIPBOARD")
+
+        // P1 #2: stale detached drain for listener A MUST NOT clear listener B's castDrainInFlight or castDrainDirty.
+        state.drainCastEventsIfNeeded()
+        state.castListenerSessionId = sidA &+ 999_999
+        state.castDrainInFlight = true
+        state.castDrainDirty = true
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(state.castDrainInFlight, "stale drain for old session must not clear new session's in-flight flag")
+        XCTAssertTrue(state.castDrainDirty, "stale drain for old session must not consume new session's dirty flag")
+        state.castListenerSessionId = sidA
+        state.castDrainInFlight = false
+        state.castDrainDirty = false
+
+        // P1 #3: slot exhaustion on `status` preserves slot-busy error AND uses `continue` so trailing events run.
+        var allocs: [UInt64] = []
+        while true {
+            let s = client.allocMirrorSession()
+            if s == 0 { break }
+            allocs.append(s)
+        }
+        defer { for s in allocs { _ = client.releaseMirrorSession(s) } }
+        state.processCastSnapshot(sessionId: sidA, snapshot: [
+            "events": [
+                ["kind": "status", "status": [
+                    "deviceId": "slot-test-dev", "deviceName": "Slot Phone",
+                    "controlsActive": true, "screenLocked": false, "blockedReason": "",
+                ]],
+            ],
+        ])
+        XCTAssertNil(state.castMirrorWindow)
+        XCTAssertEqual(state.castPairingStatus, "Cannot open Cast window: all session slots busy")
+
+        // P1 #3 (trailing event) + P1 #4 (`stopped` removes session from Rust registry & keeps disconnect status).
+        state.processCastSnapshot(sessionId: sidA, snapshot: [
+            "events": [
+                ["kind": "status", "status": [
+                    "deviceId": "slot-test-dev", "deviceName": "Slot Phone",
+                    "controlsActive": true, "screenLocked": false, "blockedReason": "",
+                ]],
+                ["kind": "stopped", "reason": "remote_closed"],
+            ],
+        ])
+        XCTAssertNil(state.castListenerSessionId)
+        XCTAssertEqual(state.castPairingStatus, "Helper disconnected (remote_closed)")
+        let afterStop = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.castListenerStatus,
+            "session_id": sidA,
+            "drain_events": false,
+        ])
+        let stillRegistered = afterStop
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
+        XCTAssertFalse(stillRegistered, "stopped event must dispatch cast_stop_listener to remove session from Rust registry")
+
+        // Verify shared wakeup remains alive after stopCastListener.
+        let rev1 = readClipboardDirtyAndRev()?.rev ?? 0
+        _ = try client.dispatchJSON([
+            "op": "clipboard_set_capability",
+            "serial": "WAKE_TEST",
+            "capability": "read_always",
+            "sync_mode": "off",
+        ])
+        let drainedAfterStop = await waitForClipboardCleared(afterRev: rev1)
+        XCTAssertTrue(drainedAfterStop, "stopCastListener must not clear shared effect wakeup")
+
+        // P1 #4 (else branch): stopped for an older non-active listener still removes it without clearing active sidB.
+        if let lanIP = AppState.detectPrivateLANIPv4(),
+           let d1 = try? client.dispatchJSON(["op": "cast_start_listener", "advertise_ip": lanIP, "port": 0, "ttl_secs": 30]),
+           let o1 = (try? JSONSerialization.jsonObject(with: d1)) as? [String: Any],
+           let s1 = ((o1["session"] as? [String: Any])?["session_id"] as? NSNumber)?.uint64Value,
+           let d2 = try? client.dispatchJSON(["op": "cast_start_listener", "advertise_ip": lanIP, "port": 0, "ttl_secs": 30]),
+           let o2 = (try? JSONSerialization.jsonObject(with: d2)) as? [String: Any],
+           let s2 = ((o2["session"] as? [String: Any])?["session_id"] as? NSNumber)?.uint64Value {
+            defer { _ = try? client.dispatchJSON(["op": "cast_stop_listener", "session_id": s2]) }
+            state.castListenerSessionId = s2
+            state.processCastSnapshot(sessionId: s1, snapshot: ["events": [["kind": "stopped", "reason": "stale_drop"]]])
+            XCTAssertEqual(state.castListenerSessionId, s2)
+            let s1Data = try? client.dispatchJSON(["op": AmirrorDispatchOp.castListenerStatus, "session_id": s1, "drain_events": false])
+            let s1Ok = s1Data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
+            XCTAssertFalse(s1Ok, "non-active stopped listener must still be removed from Rust registry")
+            XCTAssertEqual(state.castPairingStatus, "Helper disconnected (stale_drop)")
+        }
+    }
 }

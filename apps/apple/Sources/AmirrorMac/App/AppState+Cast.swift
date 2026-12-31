@@ -114,13 +114,9 @@ extension AppState {
         castFingerprintHex = sess["pin_hex"] as? String ?? ""
         castListenerPort = UInt16((sess["port"] as? NSNumber)?.intValue ?? 0)
         castPairingStatus = "Listening on \(lanIP):\(castListenerPort) (TLS P-256 pinned)"
-        // Ensure effect wakeup is armed even when ADB is absent so Helper Cast stays event-driven.
-        client.setEffectWakeup { [weak self] _, _ in self?.drainCastEventsIfNeededFromCallback() }
+        // Re-arm the shared doorbell wakeup (never replace with a Cast-only callback) so all slices keep updating even without ADB.
+        client.setEffectWakeup { [weak self] _, _ in self?.scheduleDoorbellDrain() }
         drainCastEventsIfNeeded()
-    }
-
-    private nonisolated func drainCastEventsIfNeededFromCallback() {
-        Task { @MainActor [weak self] in self?.drainCastEventsIfNeeded() }
     }
 
     public func stopCastListener() {
@@ -191,10 +187,9 @@ extension AppState {
                 "drain_events": true,
             ])
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.castListenerSessionId == sessionId else { return }
                 self.castDrainInFlight = false
-                let stillSame = self.castListenerSessionId == sessionId
-                if stillSame, let data,
+                if let data,
                    let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                    obj["ok"] as? Bool == true,
                    let sess = obj["session"] as? [String: Any] {
@@ -241,19 +236,21 @@ extension AppState {
                     castBoundSerial = bindTarget
                     castPendingBindSerial = nil
                 }
-                openCastMirrorWindowIfNeeded(castSessionId: sessionId)
-                castMirrorWindow?.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
-                castMirrorWindow?.window?.title = devName
+                guard let win = openCastMirrorWindowIfNeeded(castSessionId: sessionId) else { continue }
+                win.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
+                win.window?.title = devName
                 castPairingStatus = controls ? "Connected (JPEG-25fps control active)" : "Connected (view-only)"
             case "clipboard":
                 deliverCastClipboardEvent(ev)
             case "stopped":
                 let reason = ev["reason"] as? String ?? "stopped"
-                castPairingStatus = "Helper disconnected (\(reason))"
                 stepCastHandoff(event: "helper_lost", adbReady: !mirrorWindows.isEmpty, helperLive: false)
-                castConnectedDeviceId = nil
-                if castListenerSessionId == sessionId { castListenerSessionId = nil }
-                if castAttachedSessionId == sessionId { castAttachedSessionId = nil }
+                if castListenerSessionId == sessionId { stopCastListener() } else {
+                    _ = try? coreClient?.dispatchJSON(["op": "cast_stop_listener", "session_id": sessionId])
+                    castConnectedDeviceId = nil
+                    if castAttachedSessionId == sessionId { castAttachedSessionId = nil }
+                }
+                castPairingStatus = "Helper disconnected (\(reason))"
                 castMirrorWindow?.exitCastMode()
             default:
                 break
