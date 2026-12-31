@@ -19,6 +19,8 @@ pub const PINNED_SCRCPY_SERVER_SHA256: &str =
 pub const MAX_SCRCPY_BITRATE: u32 = 100_000_000;
 pub const MIN_SCRCPY_BITRATE: u32 = 100_000;
 pub const MAX_SCRCPY_SIZE: u32 = 4_096;
+/// Upper bound for explicit `camera_size=WxH` (Pixel 10a front sensor reports `4208x3072`).
+pub const MAX_CAMERA_SIZE: u32 = 8_192;
 pub const MAX_SCRCPY_FPS: u32 = 240;
 
 /// Exact `AudioSource` names verified via `dexdump` on `scrcpy-server` 5.0.1.
@@ -55,6 +57,54 @@ impl VideoCodecArg {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VideoSourceArg {
+    #[default]
+    Display,
+    Camera,
+}
+
+impl VideoSourceArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Camera => "camera",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraFacingArg {
+    Back,
+    Front,
+}
+
+impl CameraFacingArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Back => "back",
+            Self::Front => "front",
+        }
+    }
+}
+
+/// Strictly validates `camera_size` as `<W>x<H>` with ASCII digits and `1..=MAX_CAMERA_SIZE`.
+pub fn is_valid_camera_size(size: &str) -> bool {
+    let Some((w_str, h_str)) = size.split_once('x') else {
+        return false;
+    };
+    if h_str.contains('x') || w_str.is_empty() || h_str.is_empty() {
+        return false;
+    }
+    if !w_str.bytes().all(|b| b.is_ascii_digit()) || !h_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match (w_str.parse::<u32>(), h_str.parse::<u32>()) {
+        (Ok(w), Ok(h)) => (1..=MAX_CAMERA_SIZE).contains(&w) && (1..=MAX_CAMERA_SIZE).contains(&h),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualDisplaySpec {
     pub width: u32,
@@ -68,6 +118,7 @@ pub struct VirtualDisplaySpec {
 pub struct ServerLaunchConfig {
     pub scid: u32,
     pub remote_jar_path: String,
+    pub video_source: VideoSourceArg,
     pub video_codec: VideoCodecArg,
     pub audio_codec: AudioCodecKind,
     pub max_size: u32,
@@ -81,6 +132,11 @@ pub struct ServerLaunchConfig {
     pub clipboard_autosync: bool,
     pub display_id: u32,
     pub new_display: Option<VirtualDisplaySpec>,
+    pub camera_facing: Option<CameraFacingArg>,
+    pub camera_size: Option<String>,
+    pub camera_fps: Option<u32>,
+    pub camera_torch: bool,
+    pub camera_zoom: Option<f32>,
     pub stay_awake: bool,
     pub power_off_on_close: bool,
     pub tunnel_forward: bool,
@@ -92,6 +148,7 @@ impl ServerLaunchConfig {
         Self {
             scid: masked_scid,
             remote_jar_path: format!("/data/local/tmp/amirror-scrcpy-{masked_scid:08x}.jar"),
+            video_source: VideoSourceArg::Display,
             video_codec: VideoCodecArg::H264,
             audio_codec: active_audio_codec(),
             max_size: 1920,
@@ -105,6 +162,11 @@ impl ServerLaunchConfig {
             clipboard_autosync: false,
             display_id: 0,
             new_display: None,
+            camera_facing: None,
+            camera_size: None,
+            camera_fps: None,
+            camera_torch: false,
+            camera_zoom: None,
             stay_awake: false,
             power_off_on_close: false,
             tunnel_forward: false,
@@ -161,12 +223,67 @@ impl ServerLaunchConfig {
                 return Err("virtual display dpi out of range");
             }
         }
+        match self.video_source {
+            VideoSourceArg::Display => {
+                if self.camera_facing.is_some()
+                    || self.camera_size.is_some()
+                    || self.camera_fps.is_some()
+                    || self.camera_torch
+                    || self.camera_zoom.is_some()
+                {
+                    return Err("camera options require video_source=camera");
+                }
+            }
+            VideoSourceArg::Camera => {
+                if self.new_display.is_some() {
+                    return Err("video_source=camera cannot be combined with new_display");
+                }
+                if self.camera_facing.is_none() {
+                    return Err("camera_facing is required when video_source=camera");
+                }
+                if let Some(ref sz) = self.camera_size {
+                    if !is_valid_camera_size(sz) {
+                        return Err("camera_size must be strict WxH within [1, 8192]");
+                    }
+                }
+                if let Some(fps) = self.camera_fps {
+                    if fps == 0 || fps > MAX_SCRCPY_FPS {
+                        return Err("camera_fps must be in [1, 240]");
+                    }
+                }
+                if self.camera_torch && self.camera_facing != Some(CameraFacingArg::Back) {
+                    return Err("camera_torch requires camera_facing=back");
+                }
+                if let Some(zoom) = self.camera_zoom {
+                    if !zoom.is_finite() || zoom <= 0.0 {
+                        return Err("camera_zoom must be finite and > 0");
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Returns effective control socket setting (`false` enforced for `video_source=camera`).
+    pub fn effective_control_enabled(&self) -> bool {
+        if self.video_source == VideoSourceArg::Camera {
+            false
+        } else {
+            self.control_enabled
+        }
     }
 
     /// Builds `adb shell` argv passed directly to `app_process` without shell interpolation.
     pub fn to_adb_shell_args(&self, serial: &str) -> Result<Vec<String>, &'static str> {
         self.validate()?;
+        let effective_control = self.effective_control_enabled();
+        let effective_autosync = effective_control && self.clipboard_autosync;
+        let is_camera = self.video_source == VideoSourceArg::Camera;
+        let effective_max_size = if is_camera && self.camera_size.is_some() {
+            0
+        } else {
+            self.max_size
+        };
         let mut args = vec![
             "-s".to_string(),
             serial.to_string(),
@@ -181,18 +298,21 @@ impl ServerLaunchConfig {
             format!("video={}", self.video_enabled),
             format!("video_codec={}", self.video_codec.as_str()),
             format!("video_bit_rate={}", self.video_bit_rate),
-            format!("max_size={}", self.max_size),
+            format!("max_size={effective_max_size}"),
             format!("max_fps={}", self.max_fps),
             format!("audio={}", self.audio_enabled),
             format!("audio_codec={}", self.audio_codec.as_str()),
-            format!("control={}", self.control_enabled),
-            format!("clipboard_autosync={}", self.clipboard_autosync),
+            format!("control={effective_control}"),
+            format!("clipboard_autosync={effective_autosync}"),
             "send_device_meta=false".to_string(),
             "send_frame_meta=true".to_string(),
             "send_stream_meta=true".to_string(),
             format!("tunnel_forward={}", self.tunnel_forward),
-            format!("stay_awake={}", self.stay_awake),
-            format!("power_off_on_close={}", self.power_off_on_close),
+            format!("stay_awake={}", if is_camera { false } else { self.stay_awake }),
+            format!(
+                "power_off_on_close={}",
+                if is_camera { false } else { self.power_off_on_close }
+            ),
         ];
         if let Some(ref src) = self.audio_source {
             args.push(format!("audio_source={src}"));
@@ -200,7 +320,27 @@ impl ServerLaunchConfig {
         if self.audio_dup {
             args.push("audio_dup=true".to_string());
         }
-        if let Some(ref vd) = self.new_display {
+        if is_camera {
+            args.push("video_source=camera".to_string());
+            // scrcpy-server 5.0.1 defaults i-frame-interval to 10s; camera mode has control=false
+            // (no RESET_VIDEO), so request 1s GOP cadence for responsive mid-session recordings.
+            args.push("video_codec_options=i-frame-interval=1".to_string());
+            if let Some(facing) = self.camera_facing {
+                args.push(format!("camera_facing={}", facing.as_str()));
+            }
+            if let Some(ref sz) = self.camera_size {
+                args.push(format!("camera_size={sz}"));
+            }
+            if let Some(fps) = self.camera_fps {
+                args.push(format!("camera_fps={fps}"));
+            }
+            if self.camera_torch {
+                args.push("camera_torch=true".to_string());
+            }
+            if let Some(zoom) = self.camera_zoom {
+                args.push(format!("camera_zoom={zoom}"));
+            }
+        } else if let Some(ref vd) = self.new_display {
             args.push(format!("new_display={}x{}/{}", vd.width, vd.height, vd.dpi));
             if vd.flex_display {
                 args.push("flex_display=true".to_string());
@@ -829,5 +969,83 @@ mod tests {
         for allowed in ALLOWED_AUDIO_SOURCES {
             assert!(is_valid_audio_source(allowed));
         }
+    }
+
+    #[test]
+    fn camera_config_validation_forces_control_false_and_formats_exact_args() {
+        let mut cfg = ServerLaunchConfig::new(0x2040);
+        cfg.video_source = VideoSourceArg::Camera;
+        cfg.control_enabled = true;
+        cfg.clipboard_autosync = true;
+        cfg.stay_awake = true;
+        cfg.power_off_on_close = true;
+        assert!(cfg.validate().is_err(), "camera_facing required");
+
+        cfg.camera_facing = Some(CameraFacingArg::Back);
+        cfg.camera_size = Some("1280x720".to_string());
+        cfg.camera_fps = Some(30);
+        cfg.camera_torch = true;
+        cfg.camera_zoom = Some(1.5);
+        cfg.audio_enabled = false;
+
+        let args = cfg.to_adb_shell_args("PIXEL").expect("valid back camera");
+        assert!(args.contains(&"video_source=camera".to_string()));
+        assert!(args.contains(&"video_codec_options=i-frame-interval=1".to_string()));
+        assert!(args.contains(&"camera_facing=back".to_string()));
+        assert!(args.contains(&"camera_size=1280x720".to_string()));
+        assert!(args.contains(&"camera_fps=30".to_string()));
+        assert!(args.contains(&"camera_torch=true".to_string()));
+        assert!(args.contains(&"camera_zoom=1.5".to_string()));
+        assert!(args.contains(&"control=false".to_string()));
+        assert!(args.contains(&"clipboard_autosync=false".to_string()));
+        assert!(args.contains(&"stay_awake=false".to_string()));
+        assert!(args.contains(&"power_off_on_close=false".to_string()));
+        assert!(args.contains(&"max_size=0".to_string()));
+        assert!(args.contains(&"audio=false".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("display_id=")));
+        assert!(!args.iter().any(|a| a.starts_with("new_display=")));
+
+        // Front camera accepts native high-res size (4208x3072) and rejects torch.
+        cfg.camera_facing = Some(CameraFacingArg::Front);
+        cfg.camera_size = Some("4208x3072".to_string());
+        assert!(cfg.validate().is_err(), "torch must fail on front camera");
+        cfg.camera_torch = false;
+        let front_args = cfg.to_adb_shell_args("PIXEL").expect("valid front camera");
+        assert!(front_args.contains(&"camera_facing=front".to_string()));
+        assert!(!front_args.iter().any(|a| a.starts_with("camera_torch=")));
+
+        // Reject malformed camera_size, fps, zoom, new_display, and display+camera mixing.
+        for bad in ["", "0x720", "1280x0", "1280X720", "1280x720;id", "9000x100", "1280x720x1"] {
+            assert!(!is_valid_camera_size(bad), "expected reject for {bad}");
+        }
+        assert!(is_valid_camera_size("4000x3000"));
+        cfg.camera_size = Some("bad".to_string());
+        assert!(cfg.validate().is_err());
+        cfg.camera_size = Some("1280x720".to_string());
+        cfg.camera_fps = Some(0);
+        assert!(cfg.validate().is_err());
+        cfg.camera_fps = Some(241);
+        assert!(cfg.validate().is_err());
+        cfg.camera_fps = Some(60);
+        for bad_zoom in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            cfg.camera_zoom = Some(bad_zoom);
+            assert!(cfg.validate().is_err(), "expected reject for zoom {bad_zoom}");
+        }
+        cfg.camera_zoom = None;
+        cfg.new_display = Some(VirtualDisplaySpec {
+            width: 720,
+            height: 1280,
+            dpi: 320,
+            flex_display: false,
+            no_vd_destroy_content: false,
+        });
+        assert!(cfg.validate().is_err());
+
+        let mut disp = ServerLaunchConfig::new(0x2041);
+        disp.camera_torch = true;
+        assert!(disp.validate().is_err());
+        disp.camera_torch = false;
+        disp.camera_facing = Some(CameraFacingArg::Back);
+        assert!(disp.validate().is_err());
     }
 }

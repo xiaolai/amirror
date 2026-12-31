@@ -229,6 +229,106 @@ public struct VirtualDisplayConfig: Equatable, Sendable {
     }
 }
 
+public enum CameraFacing: String, CaseIterable, Sendable {
+    case back
+    case front
+
+    public var toggled: CameraFacing {
+        self == .back ? .front : .back
+    }
+
+    public var displayLabel: String {
+        self == .back ? "Back" : "Front"
+    }
+
+    public var supportsTorch: Bool {
+        self == .back
+    }
+}
+
+public struct CameraLaunchConfig: Equatable, Sendable {
+    public static let defaultSize = "1280x720"
+    public static let maxDimension = 8192
+
+    public var facing: CameraFacing
+    public var size: String
+    public var fps: Int?
+    public var torch: Bool
+    public var zoom: Float?
+
+    public init(
+        facing: CameraFacing = .back,
+        size: String = CameraLaunchConfig.defaultSize,
+        fps: Int? = nil,
+        torch: Bool = false,
+        zoom: Float? = nil
+    ) {
+        self.facing = facing
+        self.size = size
+        self.fps = fps
+        self.torch = facing.supportsTorch && torch
+        self.zoom = zoom
+    }
+
+    public var normalized: CameraLaunchConfig {
+        CameraLaunchConfig(
+            facing: facing,
+            size: size,
+            fps: fps,
+            torch: facing.supportsTorch && torch,
+            zoom: zoom
+        )
+    }
+
+    public static func isValidCameraSize(_ size: String) -> Bool {
+        let parts = size.split(separator: "x", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let wStr = parts[0]
+        let hStr = parts[1]
+        guard !wStr.isEmpty, !hStr.isEmpty,
+              wStr.allSatisfy({ $0.isASCII && $0.isNumber }),
+              hStr.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let w = Int(wStr), let h = Int(hStr) else {
+            return false
+        }
+        return (1...maxDimension).contains(w) && (1...maxDimension).contains(h)
+    }
+
+    public func isValid() -> Bool {
+        if !size.isEmpty && !Self.isValidCameraSize(size) {
+            return false
+        }
+        if let fps, !(1...240).contains(fps) {
+            return false
+        }
+        if torch && !facing.supportsTorch {
+            return false
+        }
+        if let zoom, (!zoom.isFinite || zoom <= 0) {
+            return false
+        }
+        return true
+    }
+
+    public func toSessionConfigFields() -> [String: Any] {
+        var out: [String: Any] = [
+            "video_source": "camera",
+            "camera_facing": facing.rawValue,
+            "camera_torch": facing.supportsTorch && torch,
+        ]
+        if !size.isEmpty {
+            out["camera_size"] = size
+        }
+        if let fps {
+            out["camera_fps"] = fps
+        }
+        if let zoom, zoom.isFinite, zoom > 0 {
+            out["camera_zoom"] = zoom
+        }
+        return out
+    }
+}
+
 public struct LaunchableApp: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let name: String

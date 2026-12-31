@@ -1,17 +1,13 @@
 use super::*;
 
-pub(crate) fn insert_dummy_session_for_test(
+pub(crate) fn insert_dummy_session_for_test_with_addr(
     session_id: u64,
     recording: RecordingSlot,
     stream_cache: Arc<Mutex<StreamCache>>,
+    addr: std::net::SocketAddr,
 ) {
     let adb = Arc::new(AdbClient::new().expect("adb client"));
     let _guard = adb.runtime().enter();
-    let listener = adb
-        .runtime()
-        .block_on(TcpListener::bind("127.0.0.1:0"))
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
     let client = adb
         .runtime()
         .block_on(tokio::net::TcpStream::connect(addr))
@@ -22,7 +18,7 @@ pub(crate) fn insert_dummy_session_for_test(
         session_id,
         ActiveSession {
             token,
-            writer,
+            writer: Some(writer),
             scid: 1,
             bg_id: 0,
             adb_path: PathBuf::from("/usr/bin/true"),
@@ -36,6 +32,49 @@ pub(crate) fn insert_dummy_session_for_test(
             stream_cache,
             keyboard_fsm: Arc::new(Mutex::new(KeyboardModeFsm::from_cached(UHID_CACHE_UNKNOWN))),
             clip_sync: Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new())),
+            flex_resize_gen: Arc::new(AtomicU64::new(0)),
+            decoded_frames: Arc::new(AtomicU64::new(0)),
+        },
+    );
+}
+
+pub(crate) fn insert_dummy_session_for_test(
+    session_id: u64,
+    recording: RecordingSlot,
+    stream_cache: Arc<Mutex<StreamCache>>,
+) {
+    let adb = Arc::new(AdbClient::new().expect("adb client"));
+    let _guard = adb.runtime().enter();
+    let client_listener = adb
+        .runtime()
+        .block_on(TcpListener::bind("127.0.0.1:0"))
+        .expect("bind");
+    let caddr = client_listener.local_addr().expect("addr");
+    let client = adb
+        .runtime()
+        .block_on(tokio::net::TcpStream::connect(caddr))
+        .expect("connect");
+    let (writer, _) = split_control_stream(client);
+    let (token, _) = begin_session_token(session_id).expect("token");
+    active_sessions().lock().unwrap().insert(
+        session_id,
+        ActiveSession {
+            token,
+            writer: Some(writer),
+            scid: 1,
+            bg_id: 0,
+            adb_path: PathBuf::from("/usr/bin/true"),
+            port: 5037,
+            serial: "TEST".to_string(),
+            remote_jar_path: String::new(),
+            adb,
+            live_scids: live_scids().clone(),
+            tasks: Vec::new(),
+            recording,
+            stream_cache,
+            keyboard_fsm: Arc::new(Mutex::new(KeyboardModeFsm::from_cached(UHID_CACHE_UNKNOWN))),
+            clip_sync: Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new())),
+            flex_resize_gen: Arc::new(AtomicU64::new(0)),
             decoded_frames: Arc::new(AtomicU64::new(0)),
         },
     );
@@ -151,4 +190,15 @@ fn session_start_config_deserializes_audio_source_and_dup_defaults() {
     let cfg_full: SessionStartConfig = serde_json::from_str(full).expect("full");
     assert_eq!(cfg_full.audio_source.as_deref(), Some("playback"));
     assert!(cfg_full.audio_dup);
+    assert!(cfg_min.video_source.is_none());
+    assert!(!cfg_min.camera_torch);
+
+    let cam_json = r#"{"adb_path":"/usr/bin/adb","serial":"PIXEL","server_jar_path":"/tmp/s.jar","video_source":"camera","camera_facing":"back","camera_size":"1280x720","camera_fps":30,"camera_torch":true,"camera_zoom":1.5}"#;
+    let cfg_cam: SessionStartConfig = serde_json::from_str(cam_json).expect("cam");
+    assert_eq!(cfg_cam.video_source.as_deref(), Some("camera"));
+    assert_eq!(cfg_cam.camera_facing.as_deref(), Some("back"));
+    assert_eq!(cfg_cam.camera_size.as_deref(), Some("1280x720"));
+    assert_eq!(cfg_cam.camera_fps, Some(30));
+    assert!(cfg_cam.camera_torch);
+    assert_eq!(cfg_cam.camera_zoom, Some(1.5));
 }

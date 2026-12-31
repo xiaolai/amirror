@@ -60,6 +60,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
         updateDockVisibility()
+        AppDelegateState.shared.state?.syncMenuBar()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -243,6 +244,9 @@ struct AmirrorApp: App {
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                 Button(MenuCommandCatalog.title(.toggleRecording)) { state.handleMenuCommand(.toggleRecording) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
+                Divider()
+                Button(MenuCommandCatalog.title(.openPhoneCamera)) { state.handleMenuCommand(.openPhoneCamera) }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
                 Divider()
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.openUrlOnPhone)) { state.handleMenuCommand(.openUrlOnPhone) }

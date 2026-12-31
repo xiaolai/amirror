@@ -28,9 +28,9 @@ use amirror_proto::reconnect::{
 };
 use amirror_proto::scrcpy_msg::encode_uhid_create;
 use amirror_scrcpy::{
-    active_audio_codec, split_control_stream, verify_file_sha256,
+    active_audio_codec, split_control_stream, verify_file_sha256, CameraFacingArg,
     ControlWriterHandle, LiveScidSet, ServerLaunchConfig, StreamCodec, VideoCodecArg,
-    PINNED_SCRCPY_SERVER_SHA256,
+    VideoSourceArg, PINNED_SCRCPY_SERVER_SHA256,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -77,7 +77,7 @@ pub(crate) const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct ActiveSession {
     pub(crate) token: u64,
-    pub(crate) writer: ControlWriterHandle,
+    pub(crate) writer: Option<ControlWriterHandle>,
     pub(crate) scid: u32,
     pub(crate) bg_id: u64,
     pub(crate) adb_path: PathBuf,
@@ -91,6 +91,7 @@ pub(crate) struct ActiveSession {
     pub(crate) stream_cache: Arc<Mutex<StreamCache>>,
     pub(crate) keyboard_fsm: Arc<Mutex<KeyboardModeFsm>>,
     pub(crate) clip_sync: ClipboardSync,
+    pub(crate) flex_resize_gen: Arc<AtomicU64>,
     decoded_frames: Arc<AtomicU64>,
 }
 
@@ -274,6 +275,18 @@ pub(crate) struct SessionStartConfig {
     #[serde(default)]
     start_app: Option<String>,
     #[serde(default)]
+    video_source: Option<String>,
+    #[serde(default)]
+    camera_facing: Option<String>,
+    #[serde(default)]
+    camera_size: Option<String>,
+    #[serde(default)]
+    camera_fps: Option<u32>,
+    #[serde(default)]
+    camera_torch: bool,
+    #[serde(default)]
+    camera_zoom: Option<f32>,
+    #[serde(default)]
     stay_awake: bool,
     #[serde(default)]
     power_off_on_close: bool,
@@ -299,8 +312,10 @@ fn default_bitrate() -> u32 {
 
 fn teardown_session_owned(mut sess: ActiveSession, session_id: u64, emit_disconnected: bool) {
     let rt = sess.adb.runtime();
-    crate::media_input::flush_pending_paste_restore(&sess.clip_sync, &sess.writer, rt);
-    rt.block_on(sess.writer.shutdown());
+    if let Some(ref writer) = sess.writer {
+        crate::media_input::flush_pending_paste_restore(&sess.clip_sync, writer, rt);
+        rt.block_on(writer.shutdown());
+    }
     for task in sess.tasks.drain(..) {
         task.abort();
     }
@@ -609,8 +624,47 @@ fn start_session_attempt(
         VideoCodecArg::H265 => StreamCodec::Hevc,
     };
     let audio_codec = active_audio_codec();
+    let video_source = match cfg.video_source.as_deref() {
+        None | Some("display") => VideoSourceArg::Display,
+        Some("camera") => VideoSourceArg::Camera,
+        Some(_) => {
+            emit_status(
+                session_id,
+                AMIRROR_STATUS_TEARDOWN_ERROR,
+                ERR_INVALID_ARG,
+                "invalid video_source (expected display or camera)",
+            );
+            return ERR_INVALID_ARG;
+        }
+    };
+    let camera_facing = match cfg.camera_facing.as_deref() {
+        None => None,
+        Some("back") => Some(CameraFacingArg::Back),
+        Some("front") => Some(CameraFacingArg::Front),
+        Some(_) => {
+            emit_status(
+                session_id,
+                AMIRROR_STATUS_TEARDOWN_ERROR,
+                ERR_INVALID_ARG,
+                "invalid camera_facing (expected back or front)",
+            );
+            return ERR_INVALID_ARG;
+        }
+    };
+    let is_camera = video_source == VideoSourceArg::Camera;
+    if is_camera && cfg.start_app.is_some() {
+        emit_status(
+            session_id,
+            AMIRROR_STATUS_TEARDOWN_ERROR,
+            ERR_INVALID_ARG,
+            "start_app cannot be combined with video_source=camera",
+        );
+        return ERR_INVALID_ARG;
+    }
+
     let scid = alloc_next_scid();
     let mut launch = ServerLaunchConfig::new(scid);
+    launch.video_source = video_source;
     launch.video_codec = video_codec;
     launch.audio_codec = audio_codec;
     launch.max_size = cfg.max_size;
@@ -619,7 +673,15 @@ fn start_session_attempt(
     launch.audio_enabled = cfg.audio_enabled;
     launch.audio_source = cfg.audio_source.clone();
     launch.audio_dup = cfg.audio_dup;
-    launch.clipboard_autosync = cfg.clipboard_autosync;
+    launch.control_enabled = !is_camera;
+    launch.clipboard_autosync = !is_camera && cfg.clipboard_autosync;
+    if is_camera {
+        launch.camera_facing = Some(camera_facing.unwrap_or(CameraFacingArg::Back));
+        launch.camera_size = cfg.camera_size.clone();
+        launch.camera_fps = cfg.camera_fps;
+        launch.camera_torch = cfg.camera_torch;
+        launch.camera_zoom = cfg.camera_zoom;
+    }
     if let Some(ref pkg) = cfg.start_app {
         if !amirror_scrcpy::is_valid_android_package(pkg) {
             emit_status(
@@ -657,33 +719,42 @@ fn start_session_attempt(
     emit_status(session_id, AMIRROR_STATUS_CONNECTING, 0, "connecting");
 
     let adb_path = PathBuf::from(&cfg.adb_path);
-    let hw_serial = query_hardware_serial(&adb, &adb_path, cfg.port, &cfg.serial);
-    let cached_uhid = hw_serial
-        .as_deref()
-        .and_then(|s| uhid_cache().lock().ok().map(|c| c.get(s)))
-        .unwrap_or(UHID_CACHE_UNKNOWN);
-    let effective_cached = if cached_uhid == UHID_CACHE_UNKNOWN {
-        if cancelled.load(Ordering::Acquire) {
-            return OK;
-        }
-        match probe_device_uhid(&adb, &adb_path, cfg.port, &cfg.serial) {
-            Some(ok) => {
-                let ev = if ok { KB_EVENT_PROBE_OK } else { KB_EVENT_PROBE_FAIL };
-                if let Some(ref hs) = hw_serial {
-                    uhid_cache()
-                        .lock()
-                        .map(|mut c| c.record_event(hs, ev))
-                        .unwrap_or(cached_uhid)
-                } else if ok {
-                    amirror_proto::keyboard::UHID_CACHE_SUPPORTED
-                } else {
-                    amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
-                }
+    let want_control = launch.effective_control_enabled();
+    let hw_serial = if want_control {
+        query_hardware_serial(&adb, &adb_path, cfg.port, &cfg.serial)
+    } else {
+        None
+    };
+    let effective_cached = if want_control {
+        let cached_uhid = hw_serial
+            .as_deref()
+            .and_then(|s| uhid_cache().lock().ok().map(|c| c.get(s)))
+            .unwrap_or(UHID_CACHE_UNKNOWN);
+        if cached_uhid == UHID_CACHE_UNKNOWN {
+            if cancelled.load(Ordering::Acquire) {
+                return OK;
             }
-            None => amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED,
+            match probe_device_uhid(&adb, &adb_path, cfg.port, &cfg.serial) {
+                Some(ok) => {
+                    let ev = if ok { KB_EVENT_PROBE_OK } else { KB_EVENT_PROBE_FAIL };
+                    if let Some(ref hs) = hw_serial {
+                        uhid_cache()
+                            .lock()
+                            .map(|mut c| c.record_event(hs, ev))
+                            .unwrap_or(cached_uhid)
+                    } else if ok {
+                        amirror_proto::keyboard::UHID_CACHE_SUPPORTED
+                    } else {
+                        amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
+                    }
+                }
+                None => amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED,
+            }
+        } else {
+            cached_uhid
         }
     } else {
-        cached_uhid
+        amirror_proto::keyboard::UHID_CACHE_UNSUPPORTED
     };
     let keyboard_fsm = Arc::new(Mutex::new(KeyboardModeFsm::from_cached(effective_cached)));
 
@@ -810,7 +881,11 @@ fn start_session_attempt(
             } else {
                 None
             };
-            let ctrl_sock = accept_cancellable(&listener, Duration::from_secs(5), &cancelled)?;
+            let ctrl_sock = if want_control {
+                Some(accept_cancellable(&listener, Duration::from_secs(5), &cancelled)?)
+            } else {
+                None
+            };
             Ok::<_, Result<(), String>>((video_sock, audio_sock, ctrl_sock))
         })()
     };
@@ -843,59 +918,61 @@ fn start_session_attempt(
     }
 
     let _rt_guard = adb.runtime().enter();
-    let (writer, ctrl_reader) = split_control_stream(ctrl_sock);
+    let (writer, ctrl_reader) = match ctrl_sock {
+        Some(sock) => {
+            let (w, r) = split_control_stream(sock);
+            (Some(w), Some(r))
+        }
+        None => (None, None),
+    };
 
-    // Register virtual UHID boot keyboard before any UHID_INPUT frame.
-    let should_create_uhid = keyboard_fsm
-        .lock()
-        .map(|g| g.mode == KB_MODE_UHID)
-        .unwrap_or(false);
-    if should_create_uhid {
-        let sent_ok = encode_uhid_create(
-            DEFAULT_UHID_KEYBOARD_ID,
-            0x18D1,
-            0x4EE7,
-            "aMirror Keyboard",
-            BOOT_KEYBOARD_REPORT_DESC,
-        )
-        .is_ok_and(|frame| writer.try_send(frame).is_ok());
-        if !sent_ok {
-            let uhid_failed_retry =
-                record_runtime_uhid_failure(hw_serial.as_deref(), &keyboard_fsm);
-            if uhid_failed_retry && cfg.auto_reconnect {
-                adb.runtime().block_on(writer.shutdown());
-                adb.stop_background_blocking(bg_id);
-                remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-                remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
-                drop(scid_guard);
-                spawn_reconnect_loop(ReconnectContext {
-                    session_id,
-                    cfg,
-                    token,
-                    cancelled,
-                    had_decoded_frame: false,
-                    initial_attempts: reconnect_attempts,
-                    initial_started_at: reconnect_started_at,
-                    uhid_fallback: true,
-                });
-                return OK;
+    // Register virtual UHID boot keyboard only when control channel is active.
+    if let Some(ref w) = writer {
+        let should_create_uhid = keyboard_fsm
+            .lock()
+            .map(|g| g.mode == KB_MODE_UHID)
+            .unwrap_or(false);
+        if should_create_uhid {
+            let sent_ok = encode_uhid_create(
+                DEFAULT_UHID_KEYBOARD_ID,
+                0x18D1,
+                0x4EE7,
+                "aMirror Keyboard",
+                BOOT_KEYBOARD_REPORT_DESC,
+            )
+            .is_ok_and(|frame| w.try_send(frame).is_ok());
+            if !sent_ok {
+                let uhid_failed_retry =
+                    record_runtime_uhid_failure(hw_serial.as_deref(), &keyboard_fsm);
+                if uhid_failed_retry && cfg.auto_reconnect {
+                    adb.runtime().block_on(w.shutdown());
+                    adb.stop_background_blocking(bg_id);
+                    remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
+                    remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
+                    drop(scid_guard);
+                    spawn_reconnect_loop(ReconnectContext {
+                        session_id,
+                        cfg,
+                        token,
+                        cancelled,
+                        had_decoded_frame: false,
+                        initial_attempts: reconnect_attempts,
+                        initial_started_at: reconnect_started_at,
+                        uhid_fallback: true,
+                    });
+                    return OK;
+                }
             }
         }
     }
 
     let rec_arc: RecordingSlot = new_recording_slot();
-    let stream_cache = Arc::new(Mutex::new(StreamCache {
-        codec: stream_codec,
-        width: 0,
-        height: 0,
-        fps: cfg.max_fps.max(1),
-        last_config: None,
-        last_pts_us: 0,
-    }));
+    let stream_cache = Arc::new(Mutex::new(StreamCache::new(stream_codec, cfg.max_fps.max(1))));
     let clip_sync: ClipboardSync = Arc::new((
-        Mutex::new(ClipboardSyncState::new(cfg.clipboard_autosync)),
+        Mutex::new(ClipboardSyncState::new(!is_camera && cfg.clipboard_autosync)),
         Condvar::new(),
     ));
+    let flex_resize_gen = Arc::new(AtomicU64::new(0));
     let decoded_frames = Arc::new(AtomicU64::new(0));
 
     // Lock order ALWAYS `cancel_flags()` -> `active_sessions()` so concurrent release cannot
@@ -903,7 +980,9 @@ fn start_session_attempt(
     let jar_path = launch.remote_jar_path.clone();
     let inserted = {
         let Ok(lc) = cancel_flags().lock() else {
-            adb.runtime().block_on(writer.shutdown());
+            if let Some(ref w) = writer {
+                adb.runtime().block_on(w.shutdown());
+            }
             adb.stop_background_blocking(bg_id);
             remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
             remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
@@ -915,7 +994,9 @@ fn start_session_attempt(
         });
         let Ok(mut sessions) = active_sessions().lock() else {
             drop(lc);
-            adb.runtime().block_on(writer.shutdown());
+            if let Some(ref w) = writer {
+                adb.runtime().block_on(w.shutdown());
+            }
             adb.stop_background_blocking(bg_id);
             remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
             remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
@@ -943,6 +1024,7 @@ fn start_session_attempt(
                     stream_cache: Arc::clone(&stream_cache),
                     keyboard_fsm: Arc::clone(&keyboard_fsm),
                     clip_sync: Arc::clone(&clip_sync),
+                    flex_resize_gen,
                     decoded_frames: Arc::clone(&decoded_frames),
                 },
             );
@@ -950,7 +1032,9 @@ fn start_session_attempt(
         }
     };
     if !inserted {
-        adb.runtime().block_on(writer.shutdown());
+        if let Some(ref w) = writer {
+            adb.runtime().block_on(w.shutdown());
+        }
         adb.stop_background_blocking(bg_id);
         remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
         remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);

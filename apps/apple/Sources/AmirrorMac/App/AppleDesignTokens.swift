@@ -66,7 +66,7 @@ enum AppleDesignTokens {
     static let settingsMinHeight: CGFloat = 520
     static let settingsHeight: CGFloat = 700
     static let settingsMaxHeight: CGFloat = 1040
-    static let menuBarPanelWidth: CGFloat = 280
+    static let menuBarPanelWidth: CGFloat = 320
 
     // Semantic adaptive surfaces
     static let windowBackground = Color(nsColor: .windowBackgroundColor)

@@ -168,6 +168,34 @@ fn display_action_6_encodes_resize_display_and_validates_bounds() {
     assert_eq!(build_display_action_frames(&zero_w), Err(ERR_INVALID_ARG));
     let huge_h = AmirrorInputEvent { arg1: 4097, ..ok_evt };
     assert_eq!(build_display_action_frames(&huge_h), Err(ERR_INVALID_ARG));
+
+    let reset_evt = AmirrorInputEvent { action: 7, ..ok_evt };
+    assert_eq!(build_display_action_frames(&reset_evt), Ok(vec![vec![17]]));
+}
+
+#[test]
+fn schedule_post_resize_reset_coalesces_rapid_resizes_and_emits_opcode_17() {
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let _g = rt.enter();
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = rt.spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        let _ = sock.read_to_end(&mut buf).await;
+        buf
+    });
+    let client = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("conn");
+    let (writer, _) = split_control_stream(client);
+    let gen = Arc::new(AtomicU64::new(0));
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
+    rt.block_on(tokio::time::sleep(Duration::from_millis(120)));
+    rt.block_on(writer.shutdown());
+    let received = rt.block_on(server).expect("server");
+    assert_eq!(received, vec![17u8], "coalesced resizes must emit exactly one RESET_VIDEO");
 }
 
 #[test]

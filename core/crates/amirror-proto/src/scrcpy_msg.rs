@@ -27,6 +27,8 @@ pub const CTRL_TYPE_ROTATE_DEVICE: u8 = 11;
 pub const CTRL_TYPE_UHID_CREATE: u8 = 12;
 pub const CTRL_TYPE_UHID_INPUT: u8 = 13;
 pub const CTRL_TYPE_UHID_DESTROY: u8 = 14;
+/// Verified against `scrcpy-server` 5.0.1 `ControlMessage.TYPE_RESET_VIDEO`.
+pub const CTRL_TYPE_RESET_VIDEO: u8 = 17;
 /// Verified against `scrcpy-server` 5.0.1 `ControlMessage.TYPE_RESIZE_DISPLAY`.
 pub const CTRL_TYPE_RESIZE_DISPLAY: u8 = 21;
 
@@ -385,6 +387,12 @@ pub fn encode_uhid_destroy(id: u16) -> [u8; 3] {
     out
 }
 
+/// Encodes `RESET_VIDEO` (type 17, 1 byte: `[17]`).
+/// Verified via `dexdump` against `scrcpy-server` 5.0.1 `ControlMessageReader` (`createEmpty(17)`).
+pub fn encode_reset_video() -> [u8; 1] {
+    [CTRL_TYPE_RESET_VIDEO]
+}
+
 /// Encodes `RESIZE_DISPLAY` (type 21, 5 bytes: `[21, w_hi, w_lo, h_hi, h_lo]`).
 /// Verified against `scrcpy-server` 5.0.1 `ControlMessageReader.parseResizeDisplay()`.
 pub fn encode_resize_display(width: u16, height: u16) -> [u8; 5] {
@@ -478,6 +486,8 @@ mod tests {
         let neg_scroll = encode_inject_scroll(10, 20, 1080, 2400, -1.0, -16.0, 0);
         assert_eq!(i16::from_be_bytes([neg_scroll[13], neg_scroll[14]]), -0x0800);
         assert_eq!(i16::from_be_bytes([neg_scroll[15], neg_scroll[16]]), i16::MIN);
+        // scrcpy 5.0.1 ControlMessage.TYPE_RESET_VIDEO == 17, zero payload bytes
+        assert_eq!(encode_reset_video(), [17]);
         // scrcpy 5.0.1 ControlMessage.TYPE_RESIZE_DISPLAY == 21, two BE u16 dimensions
         let resize = encode_resize_display(1080, 2400);
         assert_eq!(resize, [21, 0x04, 0x38, 0x09, 0x60]);

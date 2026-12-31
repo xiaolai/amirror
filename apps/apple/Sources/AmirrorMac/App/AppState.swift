@@ -618,7 +618,14 @@ public final class AppState {
     public func isDeviceMirroring(_ device: AndroidDeviceRow) -> Bool {
         _ = mirrorStateVersion
         return mirrorWindows.values.contains {
-            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
+        }
+    }
+
+    public func isDeviceCameraOpen(_ device: AndroidDeviceRow) -> Bool {
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && $0.isCameraMode
         }
     }
 
@@ -771,9 +778,16 @@ public final class AppState {
         showOrStartMirroring(device)
     }
 
+    public func handleMenuBarCameraTap(_ device: AndroidDeviceRow) {
+        if Self.shouldRetargetSelectionForTrayAction(activeSheet: activeSheet) {
+            selectedDeviceId = device.id
+        }
+        showOrStartCameraMirroring(device)
+    }
+
     public func showOrStartMirroring(_ device: AndroidDeviceRow) {
         if let win = mirrorWindows.values.first(where: {
-            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
         }) {
             if NSApp.activationPolicy() != .regular {
                 NSApp.setActivationPolicy(.regular)
@@ -787,14 +801,45 @@ public final class AppState {
         startMirroring(device)
     }
 
+    public func showOrStartCameraMirroring(
+        _ device: AndroidDeviceRow,
+        facing: CameraFacing = .back,
+        torch: Bool = false
+    ) {
+        if let win = mirrorWindows.values.first(where: {
+            $0.deviceSerial == device.serial && $0.isCameraMode
+        }) {
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            onWindowVisibilityChanged?()
+            if win.isSessionConnected || win.isCameraRestarting || win.isSessionStartInFlight {
+                return
+            }
+            // Existing camera window disconnected or failed: restart cleanly in-place (preserving facing/torch).
+            if let cfgJSON = win.onCameraRestartConfig?(win.cameraConfig) {
+                win.restartCameraSession(config: win.cameraConfig, configJSON: cfgJSON)
+            } else {
+                startCameraMirroring(device, facing: win.cameraConfig.facing, torch: win.cameraConfig.torch)
+            }
+            return
+        }
+        startCameraMirroring(device, facing: facing, torch: torch)
+    }
+
     public func isDeviceRecording(_ device: AndroidDeviceRow) -> Bool {
         _ = mirrorStateVersion
-        return mirrorWindows.values.contains { $0.deviceSerial == device.serial && $0.isRecording }
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isRecording
+        }
     }
 
     public func toggleRecording(for device: AndroidDeviceRow) {
         guard let win = mirrorWindows.values.first(where: {
-            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
         }) else {
             statusMessage = "Open a mirror window for \(device.displayName) to record."
             return
@@ -803,7 +848,9 @@ public final class AppState {
     }
 
     public func requestClipboardGet(for device: AndroidDeviceRow) {
-        guard let win = mirrorWindows.values.first(where: { $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected }) else {
+        guard let win = mirrorWindows.values.first(where: {
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
+        }) else {
             statusMessage = "Open a mirror window for \(device.displayName) to fetch clipboard."
             return
         }
@@ -946,7 +993,7 @@ public final class AppState {
 
     private func followFoldablePostureChanges(adbPath: String, rows: [AndroidDeviceRow]) {
         guard let client = coreClient else { return }
-        for win in mirrorWindows.values where !win.isCastMode {
+        for win in mirrorWindows.values where !win.isCastMode && !win.isCameraMode {
             let serial = win.deviceSerial
             guard pendingStartTokens[serial] == nil,
                   let dev = rows.first(where: { $0.serial == serial && $0.online }) else {
@@ -1024,11 +1071,13 @@ public final class AppState {
         hardwareId: String? = nil,
         startApp: String? = nil,
         newDisplay: VirtualDisplayConfig? = nil,
+        cameraConfig: CameraLaunchConfig? = nil,
         clipboardAgentAvailable agentOverride: Bool? = nil
     ) throws -> Data {
         let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: serial)
         let preset = qualityPreset(for: effective.videoQuality)
         let audioSource = AudioSourcePreset.normalize(effective.audioSource)
+        let isCamera = cameraConfig != nil
         let effectiveClipMode = Self.resolveInitialClipboardSyncMode(
             defaults: defaults,
             deviceId: serial,
@@ -1037,43 +1086,52 @@ public final class AppState {
         let hasAgent = agentOverride ?? self.clipboardAgentAvailable
         // Honest wire boundary: stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE
         // metadata, so keep clipboard_autosync false unless a live verified ClipboardAgent is active.
-        let safeAutosync = hasAgent && effectiveClipMode != "off" && effective.clipboardAutoSyncEnabled
+        let safeAutosync = !isCamera && hasAgent && effectiveClipMode != "off" && effective.clipboardAutoSyncEnabled
         var dict: [String: Any] = [
             "adb_path": adbPath,
             "port": 5037,
             "serial": serial,
             "server_jar_path": serverJarPath,
             "video_codec": Self.normalizeVideoCodec(effective.videoCodec),
-            "max_size": preset.maxSize,
+            "max_size": isCamera ? 0 : preset.maxSize,
             "max_fps": max(1, effective.targetFps),
             "video_bit_rate": preset.bitRate,
-            "audio_enabled": effective.audioEnabled,
+            "audio_enabled": isCamera ? false : effective.audioEnabled,
             "audio_source": audioSource.scrcpyAudioSource,
             "audio_dup": audioSource.audioDup,
             "clipboard_autosync": safeAutosync,
             "display_id": max(0, displayId),
-            "stay_awake": keepScreenAwake,
-            "power_off_on_close": effective.powerOffOnClose,
-            "auto_reconnect": autoReconnect,
+            "stay_awake": isCamera ? false : keepScreenAwake,
+            "power_off_on_close": isCamera ? false : effective.powerOffOnClose,
+            "auto_reconnect": isCamera ? false : autoReconnect,
         ]
-        if let startApp, !startApp.isEmpty {
-            dict["start_app"] = startApp
-        }
-        if let newDisplay {
-            dict["new_display"] = [
-                "width": newDisplay.width,
-                "height": newDisplay.height,
-                "dpi": newDisplay.dpi,
-                "flex_display": newDisplay.flexDisplay,
-                "no_vd_destroy_content": newDisplay.noVdDestroyContent,
-            ]
+        if let cameraConfig {
+            for (key, value) in cameraConfig.normalized.toSessionConfigFields() {
+                dict[key] = value
+            }
+        } else {
+            if let startApp, !startApp.isEmpty {
+                dict["start_app"] = startApp
+            }
+            if let newDisplay {
+                dict["new_display"] = [
+                    "width": newDisplay.width,
+                    "height": newDisplay.height,
+                    "dpi": newDisplay.dpi,
+                    "flex_display": newDisplay.flexDisplay,
+                    "no_vd_destroy_content": newDisplay.noVdDestroyContent,
+                ]
+            }
         }
         return try JSONSerialization.data(withJSONObject: dict)
     }
 
-    func closeExistingMirrors(forSerial serial: String) {
+    func closeExistingMirrors(forSerial serial: String, includeCamera: Bool = true) {
         pendingStartTokens.removeValue(forKey: serial)
-        let existingIds = sessionRouter.sessionIds(forSerial: serial)
+        let existingIds = sessionRouter.sessionIds(forSerial: serial).filter { sid in
+            if includeCamera { return true }
+            return mirrorWindows[sid]?.isCameraMode != true
+        }
         var removedAny = false
         var closedDeviceKeys = Set<String>()
         for id in existingIds {
@@ -1201,8 +1259,36 @@ public final class AppState {
         )
     }
 
-    private func stopClipboardAgentIfUnused(forSerial serial: String) {
-        let stillUsed = mirrorWindows.values.contains { !$0.isCastMode && $0.deviceSerial == serial }
+    func handleMirrorWindowClosed(_ closedId: UInt64) {
+        let closedDeviceKey = audioVolumeCheckDeviceKeys.removeValue(forKey: closedId)
+        sessionAutosyncEnabled.remove(closedId)
+        liveClipboardAgentSessions.remove(closedId)
+        var closedSerial: String?
+        if let closed = mirrorWindows.removeValue(forKey: closedId) {
+            closedSerial = closed.deviceSerial
+            if !closed.isCameraMode {
+                pendingStartTokens.removeValue(forKey: closed.deviceSerial)
+            }
+            if closed === castMirrorWindow {
+                castMirrorWindow = nil
+            }
+        }
+        if let closedSerial {
+            stopClipboardAgentIfUnused(forSerial: closedSerial)
+            cancelAudioVolumeCheckIfUnused(forDeviceKey: closedDeviceKey, forSerial: closedSerial)
+        }
+        let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
+        sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
+        activeMirrorSerial = sessionRouter.activeSerial
+        mirrorStateVersion &+= 1
+        syncMenuBar()
+        notificationClient?.syncPollingState()
+        onWindowVisibilityChanged?()
+    }
+    func stopClipboardAgentIfUnused(forSerial serial: String) {
+        let stillUsed = mirrorWindows.values.contains {
+            !$0.isCastMode && !$0.isCameraMode && $0.deviceSerial == serial
+        }
         if !stillUsed {
             clipboardAgentBridge.stop(serial: serial)
             clipboardAgentStates.removeValue(forKey: serial)
@@ -1219,7 +1305,7 @@ public final class AppState {
             return
         }
         var seenSerials = Set<String>()
-        for (sid, win) in mirrorWindows where !win.isCastMode && win.isSessionConnected {
+        for (sid, win) in mirrorWindows where !win.isCastMode && !win.isCameraMode && win.isSessionConnected {
             if seenSerials.insert(win.deviceSerial).inserted {
                 startClipboardAgentIfNeeded(for: win.deviceSerial, sessionId: sid)
             }
@@ -1288,6 +1374,42 @@ public final class AppState {
         }
     }
 
+    public func startCameraMirroring(
+        _ device: AndroidDeviceRow,
+        facing: CameraFacing = .back,
+        torch: Bool = false
+    ) {
+        guard device.online else {
+            statusMessage = "\(device.displayName) is \(device.transportLabel)"
+            return
+        }
+        guard let client = coreClient else {
+            statusMessage = "Cannot open camera: libamirror_core.dylib unavailable."
+            return
+        }
+        guard let adbPath = Self.locateAdbPath() else {
+            statusMessage = "Cannot open camera: adb executable not found."
+            return
+        }
+        guard let jarPath = Self.locateServerJarPath() else {
+            statusMessage = "Cannot open camera: bundled scrcpy/scrcpy-server not found."
+            return
+        }
+        let camConfig = CameraLaunchConfig(facing: facing, torch: torch).normalized
+        statusMessage = "Opening \(device.displayName) camera…"
+        openMirrorWindow(
+            device: device,
+            client: client,
+            adbPath: adbPath,
+            jarPath: jarPath,
+            displayId: 0,
+            hardwareId: resolvedHardwareSerials[device.serial],
+            replaceExisting: false,
+            isCameraMode: true,
+            cameraConfig: camConfig
+        )
+    }
+
     func openMirrorWindow(
         device: AndroidDeviceRow,
         client: AmirrorCoreClient,
@@ -1297,7 +1419,9 @@ public final class AppState {
         hardwareId: String?,
         startApp: String? = nil,
         newDisplay: VirtualDisplayConfig? = nil,
-        replaceExisting: Bool = true
+        replaceExisting: Bool = true,
+        isCameraMode: Bool = false,
+        cameraConfig: CameraLaunchConfig? = nil
     ) {
         // Keep stock scrcpy-server clipboard_autosync false in live sessions; ClipboardAgentBridge
         // provides the verified IS_SENSITIVE-filtering bidirectional clipboard channel.
@@ -1309,26 +1433,51 @@ public final class AppState {
             hardwareId: hardwareId,
             startApp: startApp,
             newDisplay: newDisplay,
+            cameraConfig: isCameraMode ? (cameraConfig ?? CameraLaunchConfig()) : nil,
             clipboardAgentAvailable: false
         ) else {
             statusMessage = "Cannot mirror: invalid session configuration."
             return
         }
-        if replaceExisting {
-            closeExistingMirrors(forSerial: device.serial)
+        if isCameraMode {
+            let existingCamIds = sessionRouter.sessionIds(forSerial: device.serial).filter {
+                mirrorWindows[$0]?.isCameraMode == true
+            }
+            for id in existingCamIds {
+                if let old = mirrorWindows.removeValue(forKey: id) {
+                    old.onClose = nil
+                    old.onBecomeKey = nil
+                    old.onSessionStateChanged = nil
+                    old.stopAndDrain()
+                    old.close()
+                }
+                let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
+                sessionRouter.close(sessionId: id, keyWindowSessionId: keyId)
+            }
+        } else if replaceExisting {
+            closeExistingMirrors(forSerial: device.serial, includeCamera: false)
         }
-        let matchesCast = replaceExisting && matchesActiveCastDevice(serial: device.serial, hardwareId: hardwareId)
+        let matchesCast = !isCameraMode && replaceExisting && matchesActiveCastDevice(serial: device.serial, hardwareId: hardwareId)
         if matchesCast {
             castHandoffTargetSerial = device.serial
             stepCastHandoff(event: "adb_begin_probe", adbReady: false, helperLive: true, targetSerial: device.serial, hardwareId: hardwareId)
         }
 
-        let title = startApp.map { "\(device.displayName) — \($0)" } ?? device.displayName
+        let effectiveCamera = isCameraMode ? (cameraConfig ?? CameraLaunchConfig()).normalized : nil
+        let title: String = if let effectiveCamera {
+            "\(device.displayName) — Camera (\(effectiveCamera.facing.displayLabel))"
+        } else if let startApp {
+            "\(device.displayName) — \(startApp)"
+        } else {
+            device.displayName
+        }
         let controller = MirrorWindowController(
             title: title,
             deviceSerial: device.serial,
             displayId: displayId,
-            client: client
+            client: client,
+            isCameraMode: isCameraMode,
+            cameraConfig: effectiveCamera
         )
         guard !controller.allocationFailed, controller.mirrorSessionId != 0 else {
             statusMessage = "Cannot mirror: all mirror session slots are occupied."
@@ -1339,8 +1488,22 @@ public final class AppState {
         controller.directHidKeyMode = effective.directHidKeyMode
         controller.trackpadGesturesEnabled = trackpadGesturesEnabled
         controller.audioSourcePreset = effectiveAudioSource
-        controller.isFlexDisplay = (newDisplay?.flexDisplay == true)
-        controller.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !effective.clipboardAutoSyncEnabled
+        controller.isFlexDisplay = !isCameraMode && (newDisplay?.flexDisplay == true)
+        controller.clipboardLocallyDisabled = isCameraMode || (clipboardSyncMode == "off") || !effective.clipboardAutoSyncEnabled
+        if isCameraMode {
+            controller.onCameraRestartConfig = { [weak self] nextCam in
+                guard let self else { return nil }
+                return try? self.buildSessionConfigJSON(
+                    adbPath: adbPath,
+                    serial: device.serial,
+                    serverJarPath: jarPath,
+                    displayId: 0,
+                    hardwareId: hardwareId,
+                    cameraConfig: nextCam,
+                    clipboardAgentAvailable: false
+                )
+            }
+        }
         let sid = controller.mirrorSessionId
         if let obj = try? JSONSerialization.jsonObject(with: cfgJSON) as? [String: Any],
            obj["clipboard_autosync"] as? Bool == true {
@@ -1359,7 +1522,7 @@ public final class AppState {
             self?.handleDroppedFiles(urls, onDeviceSerial: device.serial, displayName: device.displayName)
         }
         controller.onSessionConnected = { [weak self] connectedSid in
-            guard let self else { return }
+            guard let self, !isCameraMode else { return }
             self.applyClipboardPrivacy(to: connectedSid)
             self.startClipboardAgentIfNeeded(for: device.serial, sessionId: connectedSid)
             self.scheduleRemoteSubmixVolumeCheck(
@@ -1374,7 +1537,7 @@ public final class AppState {
         }
         let mirrorHardwareId = hardwareId
         controller.onFirstDecodedFrame = { [weak self] frameSid in
-            guard let self else { return }
+            guard let self, !isCameraMode else { return }
             if effective.autoTurnScreenOff, let win = self.mirrorWindows[frameSid], !win.isCastMode {
                 _ = win.setScreenPower(on: false)
             }
@@ -1389,29 +1552,7 @@ public final class AppState {
             self.syncMenuBar()
         }
         controller.onClose = { [weak self] closedId in
-            guard let self else { return }
-            let closedDeviceKey = self.audioVolumeCheckDeviceKeys.removeValue(forKey: closedId)
-            self.sessionAutosyncEnabled.remove(closedId)
-            self.liveClipboardAgentSessions.remove(closedId)
-            var closedSerial: String?
-            if let closed = self.mirrorWindows.removeValue(forKey: closedId) {
-                closedSerial = closed.deviceSerial
-                self.pendingStartTokens.removeValue(forKey: closed.deviceSerial)
-                if closed === self.castMirrorWindow {
-                    self.castMirrorWindow = nil
-                }
-            }
-            if let closedSerial {
-                self.stopClipboardAgentIfUnused(forSerial: closedSerial)
-                self.cancelAudioVolumeCheckIfUnused(forDeviceKey: closedDeviceKey, forSerial: closedSerial)
-            }
-            let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
-            self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
-            self.activeMirrorSerial = self.sessionRouter.activeSerial
-            self.mirrorStateVersion &+= 1
-            self.syncMenuBar()
-            self.notificationClient?.syncPollingState()
-            self.onWindowVisibilityChanged?()
+            self?.handleMirrorWindowClosed(closedId)
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)
@@ -1423,7 +1564,11 @@ public final class AppState {
             NSApp.setActivationPolicy(.regular)
         }
         controller.showWindow(nil)
-        controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: effective.audioEnabled)
+        controller.startMirrorSession(
+            configJSON: cfgJSON,
+            audioEnabled: isCameraMode ? false : effective.audioEnabled,
+            useSerialCameraQueue: isCameraMode
+        )
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
         controller.window?.makeFirstResponder(controller.videoViewForTesting())

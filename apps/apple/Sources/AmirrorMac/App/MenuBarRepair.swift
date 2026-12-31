@@ -24,6 +24,7 @@ public enum MenuBarRepair {
         [.volumeUp, .volumeDown, .volumeMute, .toggleWindowMute, .powerLock],
         [.screenOff, .screenOn],
         [.rotate, .screenshot, .copyScreenshot, .toggleRecording],
+        [.openPhoneCamera],
         [.sendText, .openUrlOnPhone, .getClipboard],
     ]
 
@@ -32,13 +33,37 @@ public enum MenuBarRepair {
         hasActiveMirror: Bool,
         hasOnlineSelection: Bool = false,
         isRecording: Bool = false,
-        isWindowMuted: Bool = false
+        isWindowMuted: Bool = false,
+        isCameraMode: Bool = false
     ) {
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
-        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false, isWindowMuted: false)
-        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording, isWindowMuted: isWindowMuted)
-        ensure([.connectWireless, .reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: false, isWindowMuted: false)
+        ensure(
+            viewCommands,
+            in: submenu(MenuCommandCatalog.viewMenu, in: main),
+            enabled: hasActiveMirror,
+            hasOnlineSelection: false,
+            isRecording: false,
+            isWindowMuted: false,
+            isCameraMode: isCameraMode
+        )
+        ensureDeviceMenu(
+            in: submenu(MenuCommandCatalog.deviceMenu, in: main),
+            enabled: hasActiveMirror,
+            hasOnlineSelection: hasOnlineSelection,
+            isRecording: isRecording,
+            isWindowMuted: isWindowMuted,
+            isCameraMode: isCameraMode
+        )
+        ensure(
+            [.connectWireless, .reconnectDevice, .disconnectDevice],
+            in: submenu(MenuCommandCatalog.fileMenu, in: main),
+            enabled: hasActiveMirror,
+            hasOnlineSelection: hasOnlineSelection,
+            isRecording: false,
+            isWindowMuted: false,
+            isCameraMode: isCameraMode
+        )
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
     }
@@ -75,13 +100,40 @@ public enum MenuBarRepair {
         return menu
     }
 
+    private static func isEnabled(
+        _ id: MenuCommandID,
+        hasActiveMirror: Bool,
+        hasOnlineSelection: Bool,
+        isCameraMode: Bool
+    ) -> Bool {
+        if id == .reconnectDevice || id == .connectWireless {
+            return true
+        }
+        if id == .openPhoneCamera {
+            return hasOnlineSelection || hasActiveMirror
+        }
+        if isCameraMode {
+            switch id {
+            case .zoomIn, .zoomOut, .actualSize, .fitWindow, .alwaysOnTop,
+                 .disconnectDevice, .screenshot, .copyScreenshot, .toggleRecording,
+                 .openUrlOnPhone:
+                return hasActiveMirror
+            default:
+                return false
+            }
+        }
+        let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)
+        return hasActiveMirror || standaloneOk
+    }
+
     private static func ensure(
         _ ids: [MenuCommandID],
         in menu: NSMenu,
         enabled: Bool,
         hasOnlineSelection: Bool,
         isRecording: Bool,
-        isWindowMuted: Bool
+        isWindowMuted: Bool,
+        isCameraMode: Bool
     ) {
         var keepers: [NSMenuItem] = []
         for id in ids {
@@ -102,8 +154,12 @@ public enum MenuBarRepair {
             keeper.title = title
             keeper.representedObject = id.rawValue
             keeper.isHidden = false
-            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)
-            keeper.isEnabled = enabled || id == .reconnectDevice || id == .connectWireless || standaloneOk
+            keeper.isEnabled = isEnabled(
+                id,
+                hasActiveMirror: enabled,
+                hasOnlineSelection: hasOnlineSelection,
+                isCameraMode: isCameraMode
+            )
             if id == .toggleRecording {
                 keeper.state = isRecording ? .on : .off
             } else if id == .toggleWindowMute {
@@ -125,7 +181,8 @@ public enum MenuBarRepair {
         enabled: Bool,
         hasOnlineSelection: Bool,
         isRecording: Bool,
-        isWindowMuted: Bool
+        isWindowMuted: Bool,
+        isCameraMode: Bool
     ) {
         let flat = deviceCommands.flatMap { $0 }
         let catalogIds = Set(flat.map(\.rawValue))
@@ -146,8 +203,12 @@ public enum MenuBarRepair {
                 if groupIndex > 0 { menu.addItem(.separator()) }
                 for id in group {
                     let item = makeItem(id)
-                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)
-                    item.isEnabled = enabled || standaloneOk
+                    item.isEnabled = isEnabled(
+                        id,
+                        hasActiveMirror: enabled,
+                        hasOnlineSelection: hasOnlineSelection,
+                        isCameraMode: isCameraMode
+                    )
                     if id == .toggleRecording {
                         item.state = isRecording ? .on : .off
                     } else if id == .toggleWindowMute {
@@ -162,7 +223,15 @@ public enum MenuBarRepair {
             menu.autoenablesItems = false
             menu.update()
         } else {
-            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording, isWindowMuted: isWindowMuted)
+            ensure(
+                flat,
+                in: menu,
+                enabled: enabled,
+                hasOnlineSelection: hasOnlineSelection,
+                isRecording: isRecording,
+                isWindowMuted: isWindowMuted,
+                isCameraMode: isCameraMode
+            )
         }
     }
 

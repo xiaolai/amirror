@@ -33,8 +33,16 @@ extension AppState {
             hasActiveMirror: !mirrorWindows.isEmpty,
             hasOnlineSelection: selectedDevice?.online == true,
             isRecording: focusedMirrorWindow?.isRecording == true,
-            isWindowMuted: focusedMirrorWindow?.isAudioMuted == true
+            isWindowMuted: focusedMirrorWindow?.isAudioMuted == true,
+            isCameraMode: Self.isCameraMenuMode(
+                isHubKey: isHubKey,
+                focusedWindowIsCamera: focusedMirrorWindow?.isCameraMode == true
+            )
         )
+    }
+
+    public static func isCameraMenuMode(isHubKey: Bool, focusedWindowIsCamera: Bool) -> Bool {
+        !isHubKey && focusedWindowIsCamera
     }
 
     nonisolated static func fetchValidatedScreenshotPNG(
@@ -103,6 +111,14 @@ extension AppState {
     }
 
     private func performScreenshotCapture(saveToDesktop: Bool) {
+        if !isHubKey, let camWin = focusedMirrorWindow, camWin.isCameraMode {
+            if saveToDesktop {
+                _ = camWin.saveSnapshot()
+            } else {
+                _ = camWin.copySnapshotToClipboard()
+            }
+            return
+        }
         let targetSerial = isHubKey
             ? (selectedDevice?.serial ?? activeMirrorSerial)
             : (focusedMirrorWindow?.deviceSerial ?? activeMirrorSerial ?? selectedDevice?.serial)
@@ -168,12 +184,44 @@ extension AppState {
             : "Sends text via a transient scrcpy control connection."
     }
 
-    func promptSendText() {
-        let focused = focusedMirrorWindow.map {
-            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
+    public enum OpenCameraTarget: Equatable, Sendable {
+        case device(AndroidDeviceRow)
+        case disconnected(name: String)
+        case none
+    }
+
+    public static func resolveOpenCameraTarget(
+        isHubKey: Bool,
+        focusedSerial: String?,
+        hubSelectedSerial: String?,
+        devices: [AndroidDeviceRow]
+    ) -> OpenCameraTarget {
+        if !isHubKey, let serial = focusedSerial {
+            guard let dev = devices.first(where: { $0.serial == serial }) else {
+                return .disconnected(name: serial)
+            }
+            return dev.online ? .device(dev) : .disconnected(name: dev.displayName)
         }
-        // Exclude Helper Cast windows from Hub-key clipboard-preserving text-injection reuse.
-        let openList = mirrorWindows.values.filter { !$0.isCastMode }.map {
+        if let serial = hubSelectedSerial {
+            guard let dev = devices.first(where: { $0.serial == serial }) else {
+                return .disconnected(name: serial)
+            }
+            return dev.online ? .device(dev) : .disconnected(name: dev.displayName)
+        }
+        return .none
+    }
+
+    func promptSendText() {
+        if !isHubKey, let fw = focusedMirrorWindow, fw.isCameraMode {
+            statusMessage = "Send Text is unavailable in Phone Camera mode"
+            return
+        }
+        let focused = focusedMirrorWindow.flatMap { win -> (sessionId: UInt64, serial: String, connected: Bool)? in
+            guard !win.isCameraMode else { return nil }
+            return (sessionId: win.mirrorSessionId, serial: win.deviceSerial, connected: win.isSessionConnected)
+        }
+        // Exclude Helper Cast and Phone Camera windows from Hub-key text-injection reuse.
+        let openList = mirrorWindows.values.filter { !$0.isCastMode && !$0.isCameraMode }.map {
             (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
         }
         let target = Self.resolveSendTextTarget(
@@ -306,6 +354,21 @@ extension AppState {
         case .screenshot: captureScreenshot()
         case .copyScreenshot: copyScreenshotToClipboard()
         case .toggleRecording: _ = targetMirror?.toggleRecording()
+        case .openPhoneCamera:
+            let target = Self.resolveOpenCameraTarget(
+                isHubKey: isHubKey,
+                focusedSerial: focusedMirrorWindow?.deviceSerial,
+                hubSelectedSerial: selectedDevice?.serial,
+                devices: devices
+            )
+            switch target {
+            case let .device(dev):
+                showOrStartCameraMirroring(dev)
+            case let .disconnected(name):
+                statusMessage = "\(name) is disconnected — cannot open Phone Camera"
+            case .none:
+                statusMessage = "Select a connected Android device before opening Phone Camera"
+            }
         case .sendText: promptSendText()
         case .openUrlOnPhone: promptOpenUrlOnPhone()
         case .getClipboard:

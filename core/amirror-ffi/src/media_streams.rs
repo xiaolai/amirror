@@ -10,7 +10,7 @@ use crate::media::{
 use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_producer_for_session};
 use crate::media_input::{handle_incoming_clipboard_with_meta, probe_device_uhid, ClipboardSync};
 use crate::media_recording::{
-    activate_pending_recording, finalize_recording_arc, finalize_recording_owned, RecordingEntry,
+    finalize_recording_arc, finalize_recording_owned, update_cache_and_recording_locked,
     RecordingSlot, StreamCache,
 };
 use amirror_adb::AdbClient;
@@ -18,13 +18,9 @@ use amirror_proto::keyboard::{KeyboardModeFsm, KB_MODE_UHID};
 use amirror_proto::scrcpy_msg::ScrcpyDeviceMessage;
 use amirror_scrcpy::{
     push_raw_pcm_i16le_with, run_device_msg_reader, run_video_reader_with_watchdog, AudioCodecKind,
-    ControlWriterHandle, DeviceReaderExit, LiveScidGuard, OpusRingDecoder, RecordingEvent,
-    RecordingSink, VideoReaderExit, CODEC_ID_OPUS, CODEC_ID_RAW, VIDEO_FLAG_CONFIG,
-    VIDEO_FLAG_KEYFRAME,
+    ControlWriterHandle, DeviceReaderExit, LiveScidGuard, OpusRingDecoder, VideoReaderExit,
+    CODEC_ID_OPUS, CODEC_ID_RAW,
 };
-use std::fs::File;
-use std::io::BufWriter;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -64,8 +60,8 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) video_sock: TcpStream,
     pub(crate) audio_sock: Option<TcpStream>,
     pub(crate) audio_codec: AudioCodecKind,
-    pub(crate) ctrl_reader: OwnedReadHalf,
-    pub(crate) writer: ControlWriterHandle,
+    pub(crate) ctrl_reader: Option<OwnedReadHalf>,
+    pub(crate) writer: Option<ControlWriterHandle>,
     pub(crate) rec_arc: RecordingSlot,
     pub(crate) stream_cache: Arc<Mutex<StreamCache>>,
     pub(crate) keyboard_fsm: Arc<Mutex<KeyboardModeFsm>>,
@@ -137,78 +133,13 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             decoded_for_video.clone(),
             Some(FIRST_FRAME_TIMEOUT),
             |meta, data| {
-                let is_config = (meta.flags & VIDEO_FLAG_CONFIG) != 0;
-                let is_key = (meta.flags & VIDEO_FLAG_KEYFRAME) != 0;
-                let cache_snap = cache_for_video.lock().ok().map(|mut c| {
-                    c.codec = meta.codec;
-                    if meta.width > 0 {
-                        c.width = meta.width;
-                    }
-                    if meta.height > 0 {
-                        c.height = meta.height;
-                    }
-                    if is_config {
-                        c.last_config = Some(data.to_vec());
-                    } else {
-                        c.last_pts_us = meta.pts_us;
-                    }
-                    c.clone()
-                });
-                let mut finish_reconfigured: Option<(PathBuf, PathBuf, RecordingSink<BufWriter<File>>, &'static str)> =
-                    None;
-                let mut write_failed = false;
-                if let Ok(mut g) = rec_for_video.lock() {
-                    if let Some(RecordingEntry::Pending { path }) = g.entry.as_ref() {
-                        if let Some(ref snap) = cache_snap {
-                            if snap.width > 0 && snap.height > 0 {
-                                let p = path.clone();
-                                match activate_pending_recording(p.clone(), snap, !is_config) {
-                                    Ok((temp_path, sink)) => {
-                                        g.entry = Some(RecordingEntry::Active {
-                                            path: p,
-                                            temp_path,
-                                            sink: Box::new(sink),
-                                        });
-                                    }
-                                    Err(_) => {
-                                        g.entry = None;
-                                        write_failed = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(RecordingEntry::Active { sink, .. }) = g.entry.as_mut() {
-                        match sink.push_packet_ext(meta.codec, data, meta.pts_us, is_config, is_key)
-                        {
-                            Ok(RecordingEvent::Continue) => {}
-                            Ok(RecordingEvent::ConfigChanged) => {
-                                if let Some(RecordingEntry::Active {
-                                    path,
-                                    temp_path,
-                                    sink,
-                                }) = g.entry.take()
-                                {
-                                    finish_reconfigured = Some((path, temp_path, *sink, " (stopped on config change)"));
-                                }
-                            }
-                            Err(_) => {
-                                if let Some(RecordingEntry::Active {
-                                    path,
-                                    temp_path,
-                                    sink,
-                                }) = g.entry.take()
-                                {
-                                    // Preserve already-flushed fragments via verify_mp4_reader instead of blind delete.
-                                    finish_reconfigured = Some((path, temp_path, *sink, " (stopped on write error)"));
-                                } else {
-                                    write_failed = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some((path, temp_path, mut sink, suffix)) = finish_reconfigured {
+                let locked = update_cache_and_recording_locked(
+                    &rec_for_video,
+                    &cache_for_video,
+                    &meta,
+                    data,
+                );
+                if let Some((path, temp_path, mut sink, suffix)) = locked.finish_reconfigured {
                     let _ = finalize_recording_owned(
                         path,
                         temp_path,
@@ -217,7 +148,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                         suffix,
                     );
                 }
-                if write_failed {
+                if locked.write_failed {
                     emit_status(
                         session_id,
                         AMIRROR_STATUS_RECORDING_CORRUPT,
@@ -255,7 +186,9 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         });
         if let Some(mut sess) = taken {
             let had_decoded = decoded_for_video.load(Ordering::Acquire) > 0;
-            let _ = sess.writer.shutdown().await;
+            if let Some(ref w) = sess.writer {
+                let _ = w.shutdown().await;
+            }
             // Await any in-flight `/dev/uhid` probe BEFORE aborting sibling tasks, and never
             // abort this `video_task` from inside itself.
             if let Some(Some(false)) = await_uhid_probe_result(
@@ -439,80 +372,81 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         }
     }
 
-    let ctrl_writer_for_teardown = writer.clone();
-    let clip_for_ctrl = Arc::clone(&clip_sync);
-    let ctrl_task = adb.runtime().spawn(async move {
-        let mut saw_uhid_output = false;
-        let exit = run_device_msg_reader(ctrl_reader, |msg| match msg {
-            ScrcpyDeviceMessage::Clipboard(text) => {
-                // Stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE metadata;
-                // the Android clipboard companion reports lock/sensitive state via
-                // `amirror_session_set_clipboard_privacy`.
-                if handle_incoming_clipboard_with_meta(
-                    &clip_for_ctrl,
-                    &text,
-                    &serial_for_clip,
-                    &[],
-                    None,
-                    false,
-                ) {
-                    emit_status(session_id, AMIRROR_STATUS_CLIPBOARD, 0, &text);
+    if let (Some(ctrl_reader), Some(ctrl_writer_for_teardown)) = (ctrl_reader, writer) {
+        let clip_for_ctrl = Arc::clone(&clip_sync);
+        let ctrl_task = adb.runtime().spawn(async move {
+            let mut saw_uhid_output = false;
+            let exit = run_device_msg_reader(ctrl_reader, |msg| match msg {
+                ScrcpyDeviceMessage::Clipboard(text) => {
+                    // Stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE metadata;
+                    // the Android clipboard companion reports lock/sensitive state via
+                    // `amirror_session_set_clipboard_privacy`.
+                    if handle_incoming_clipboard_with_meta(
+                        &clip_for_ctrl,
+                        &text,
+                        &serial_for_clip,
+                        &[],
+                        None,
+                        false,
+                    ) {
+                        emit_status(session_id, AMIRROR_STATUS_CLIPBOARD, 0, &text);
+                    }
                 }
-            }
-            ScrcpyDeviceMessage::UhidOutput { .. } => {
-                saw_uhid_output = true;
-            }
-            ScrcpyDeviceMessage::AckClipboard { .. } => {}
-        })
-        .await;
-        if !cancelled_for_ctrl.load(Ordering::Acquire)
-            && !saw_uhid_output
-            && decoded_for_ctrl.load(Ordering::Acquire) == 0
-            && kb_for_ctrl.lock().map(|g| g.mode == KB_MODE_UHID).unwrap_or(false)
-        {
-            // Control socket dropped before any UHID output or decoded frame: run `/dev/uhid`
-            // probe on a blocking worker broadcasting via `watch` so aborting `ctrl_task` on
-            // early video EOF never kills or loses the in-flight probe result.
-            let adb_p = cfg_for_ctrl.adb_path.clone();
-            let port = cfg_for_ctrl.port;
-            let serial = cfg_for_ctrl.serial.clone();
-            let adb_c = Arc::clone(&adb_for_ctrl);
-            let kb_c = Arc::clone(&kb_for_ctrl);
-            let tx_c = uhid_probe_tx.clone();
-            uhid_in_flight_for_ctrl.store(true, Ordering::Release);
-            tokio::task::spawn_blocking(move || {
-                let r = probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial);
-                let _ = tx_c.send(Some(r));
-            });
-            let mut can_uhid = *uhid_rx_for_ctrl.borrow();
-            if can_uhid.is_none() && uhid_rx_for_ctrl.changed().await.is_ok() {
-                can_uhid = *uhid_rx_for_ctrl.borrow();
-            }
-            if can_uhid == Some(Some(false))
-                && !uhid_handled_for_ctrl.swap(true, Ordering::AcqRel)
+                ScrcpyDeviceMessage::UhidOutput { .. } => {
+                    saw_uhid_output = true;
+                }
+                ScrcpyDeviceMessage::AckClipboard { .. } => {}
+            })
+            .await;
+            if !cancelled_for_ctrl.load(Ordering::Acquire)
+                && !saw_uhid_output
+                && decoded_for_ctrl.load(Ordering::Acquire) == 0
+                && kb_for_ctrl.lock().map(|g| g.mode == KB_MODE_UHID).unwrap_or(false)
             {
-                let cache_key = hw_serial.as_deref().unwrap_or(&cfg_for_ctrl.serial);
-                let should_retry_sdk = record_runtime_uhid_failure(
-                    if hw_serial.is_some() { Some(cache_key) } else { None },
-                    &kb_c,
-                );
-                if should_retry_sdk {
-                    uhid_fb_for_ctrl.store(true, Ordering::Release);
+                // Control socket dropped before any UHID output or decoded frame: run `/dev/uhid`
+                // probe on a blocking worker broadcasting via `watch` so aborting `ctrl_task` on
+                // early video EOF never kills or loses the in-flight probe result.
+                let adb_p = cfg_for_ctrl.adb_path.clone();
+                let port = cfg_for_ctrl.port;
+                let serial = cfg_for_ctrl.serial.clone();
+                let adb_c = Arc::clone(&adb_for_ctrl);
+                let kb_c = Arc::clone(&kb_for_ctrl);
+                let tx_c = uhid_probe_tx.clone();
+                uhid_in_flight_for_ctrl.store(true, Ordering::Release);
+                tokio::task::spawn_blocking(move || {
+                    let r = probe_device_uhid(&adb_c, std::path::Path::new(&adb_p), port, &serial);
+                    let _ = tx_c.send(Some(r));
+                });
+                let mut can_uhid = *uhid_rx_for_ctrl.borrow();
+                if can_uhid.is_none() && uhid_rx_for_ctrl.changed().await.is_ok() {
+                    can_uhid = *uhid_rx_for_ctrl.borrow();
                 }
+                if can_uhid == Some(Some(false))
+                    && !uhid_handled_for_ctrl.swap(true, Ordering::AcqRel)
+                {
+                    let cache_key = hw_serial.as_deref().unwrap_or(&cfg_for_ctrl.serial);
+                    let should_retry_sdk = record_runtime_uhid_failure(
+                        if hw_serial.is_some() { Some(cache_key) } else { None },
+                        &kb_c,
+                    );
+                    if should_retry_sdk {
+                        uhid_fb_for_ctrl.store(true, Ordering::Release);
+                    }
+                    ctrl_writer_for_teardown.shutdown().await;
+                }
+            }
+            if !matches!(exit, DeviceReaderExit::Eof) {
+                emit_status(
+                    session_id,
+                    AMIRROR_STATUS_TEARDOWN_ERROR,
+                    ERR_IO,
+                    &format!("control_fail_closed:{exit:?}"),
+                );
                 ctrl_writer_for_teardown.shutdown().await;
             }
-        }
-        if !matches!(exit, DeviceReaderExit::Eof) {
-            emit_status(
-                session_id,
-                AMIRROR_STATUS_TEARDOWN_ERROR,
-                ERR_IO,
-                &format!("control_fail_closed:{exit:?}"),
-            );
-            ctrl_writer_for_teardown.shutdown().await;
-        }
-    });
-    tasks.push(ctrl_task);
+        });
+        tasks.push(ctrl_task);
+    }
     tasks
 }
 

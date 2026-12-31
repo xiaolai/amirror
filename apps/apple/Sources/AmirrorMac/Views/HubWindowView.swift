@@ -374,12 +374,28 @@ struct HubWindowView: View {
                 Spacer(minLength: AppleDesignTokens.space8)
 
                 if isActive || device.online {
-                    Button(isActive ? "Show" : "Mirror") {
-                        state.selectedDeviceId = device.id
-                        state.showOrStartMirroring(device)
+                    HStack(spacing: AppleDesignTokens.space8) {
+                        if device.online {
+                            Button {
+                                state.selectedDeviceId = device.id
+                                state.showOrStartCameraMirroring(device)
+                            } label: {
+                                Label("Camera", systemImage: "video")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Open Phone Camera (⇧⌘V)")
+                            .accessibilityLabel("Open Phone Camera for \(device.displayName)")
+                        }
+
+                        Button(isActive ? "Show" : "Mirror") {
+                            state.selectedDeviceId = device.id
+                            state.showOrStartMirroring(device)
+                        }
+                        .adaptiveGlassButton(prominent: !isActive)
+                        .controlSize(.small)
                     }
-                    .adaptiveGlassButton(prominent: !isActive)
-                    .controlSize(.small)
                 }
             }
             .frame(minHeight: AppleDesignTokens.controlHeight)
@@ -421,6 +437,12 @@ struct HubWindowView: View {
         Button("Apps…", systemImage: "square.grid.2x2") {
             state.selectedDeviceId = device.id
             state.activeSheet = .apps
+        }
+        .disabled(!device.online)
+
+        Button("Open Phone Camera", systemImage: "video") {
+            state.selectedDeviceId = device.id
+            state.showOrStartCameraMirroring(device)
         }
         .disabled(!device.online)
 
