@@ -47,6 +47,7 @@ public sealed partial class MirrorSurface : UserControl
 
     public AppViewModel? ViewModel { get; set; }
     private readonly D3D11VideoPresenter _presenter = new();
+    private readonly KeyPressTracker _keyTracker = new();
     private bool _leftButtonDown;
     private uint _activePointerId;
 
@@ -57,6 +58,7 @@ public sealed partial class MirrorSurface : UserControl
         InitializeComponent();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        LostFocus += OnLostFocus;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -66,7 +68,7 @@ public sealed partial class MirrorSurface : UserControl
         if (ViewModel is not null)
         {
             ViewModel.AttachMirrorSurface(this);
-            if (ViewModel.LatestDecodedFrame is { } frame)
+            if (ViewModel.MirrorConnected && ViewModel.LatestDecodedFrame is { } frame)
             {
                 PresentDecodedFrame(frame);
             }
@@ -75,8 +77,27 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        FlushPressedKeys();
         ViewModel?.DetachMirrorSurface(this);
         _presenter.Dispose();
+    }
+
+    private void OnLostFocus(object sender, RoutedEventArgs e)
+    {
+        FlushPressedKeys();
+    }
+
+    private void FlushPressedKeys()
+    {
+        if (ViewModel is null)
+        {
+            _ = _keyTracker.DrainPressed();
+            return;
+        }
+        foreach (var kc in _keyTracker.DrainPressed())
+        {
+            ViewModel.SendKeyEvent(kc, InputMapping.KeyActionUp);
+        }
     }
 
     public void ApplyPacketMetadata(in AmirrorVideoPacket packet)
@@ -99,6 +120,7 @@ public sealed partial class MirrorSurface : UserControl
         var ok = _presenter.PresentBgra(frame, out var err);
         if (ok)
         {
+            VideoSwapChainPanel.Visibility = Visibility.Visible;
             EmptyOverlay.Visibility = Visibility.Collapsed;
             LiveStreamBadge.Visibility = Visibility.Visible;
             var backend = _presenter.UsingWarpFallback ? "WARP" : "D3D11";
@@ -153,16 +175,13 @@ public sealed partial class MirrorSurface : UserControl
         else if (props.IsLeftButtonPressed)
         {
             button = MirrorMouseButton.Left;
-            _leftButtonDown = true;
-            _activePointerId = pt.PointerId;
-            StageContainer.CapturePointer(e.Pointer);
         }
         else
         {
             return;
         }
 
-        ViewModel.SendPointerEvent(
+        var accepted = ViewModel.SendPointerEvent(
             button,
             InputMapping.TouchActionDown,
             pt.Position.X,
@@ -171,7 +190,17 @@ public sealed partial class MirrorSurface : UserControl
             StageContainer.ActualHeight,
             LastWidth,
             LastHeight);
-        e.Handled = true;
+
+        if (accepted && button == MirrorMouseButton.Left)
+        {
+            _leftButtonDown = true;
+            _activePointerId = pt.PointerId;
+            StageContainer.CapturePointer(e.Pointer);
+        }
+        if (accepted)
+        {
+            e.Handled = true;
+        }
     }
 
     private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e)
@@ -259,9 +288,8 @@ public sealed partial class MirrorSurface : UserControl
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
-        // Only send printable keys as keycodes when modifiers are held; plain text goes through CharacterReceived (TSF/Unicode safe).
-        var isPrintable = vk is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
-        if (!isPrintable || ctrl || alt)
+        // Plain Latin printable keys route through CharacterReceived; modified/control keys route as keycodes.
+        if (_keyTracker.TryPress(vk, keycode, ctrl, alt))
         {
             ViewModel.SendKeyEvent(keycode, InputMapping.KeyActionDown, InputMapping.PackMetaState(shift, ctrl, alt));
             e.Handled = true;
@@ -273,17 +301,13 @@ public sealed partial class MirrorSurface : UserControl
         if (ViewModel is null) return;
         var vk = (int)e.Key;
         var keycode = InputMapping.MapVirtualKeyToAndroidKeycode(vk);
-        if (keycode == 0) return;
+        if (!_keyTracker.TryRelease(keycode)) return;
 
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var isPrintable = vk is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
-        if (!isPrintable || ctrl || alt)
-        {
-            ViewModel.SendKeyEvent(keycode, InputMapping.KeyActionUp, InputMapping.PackMetaState(shift, ctrl, alt));
-            e.Handled = true;
-        }
+        ViewModel.SendKeyEvent(keycode, InputMapping.KeyActionUp, InputMapping.PackMetaState(shift, ctrl, alt));
+        e.Handled = true;
     }
 
     private void OnSurfaceCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
@@ -300,10 +324,15 @@ public sealed partial class MirrorSurface : UserControl
         if (d is MirrorSurface surface)
         {
             var live = (bool)e.NewValue;
+            surface.VideoSwapChainPanel.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
             surface.EmptyOverlay.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
             if (!live)
             {
                 surface.LiveStreamBadge.Visibility = Visibility.Collapsed;
+                surface.LastWidth = 0;
+                surface.LastHeight = 0;
+                surface.FlushPressedKeys();
+                surface._leftButtonDown = false;
             }
         }
     }

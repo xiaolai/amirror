@@ -23,8 +23,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _hasLoadedRemoteFiles;
     private long _scanGeneration;
     private long _filesScanGeneration;
+    private long _decodeGeneration;
     private bool _firstDecodedNotified;
     private bool _previewStreamActive;
+    private bool _sessionStartedWithAudio;
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
@@ -127,6 +129,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg);
         CoreStatus = msg;
+        AudioBridge.StatusChanged += summary => EnqueueUi(() => AudioStatus = summary);
         AudioStatus = AudioBridge.StatusSummary;
         NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
@@ -156,7 +159,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void AttachMirrorSurface(MirrorSurface surface)
     {
         _mirrorSurface = surface;
-        if (LatestDecodedFrame is { } frame)
+        if (MirrorConnected && LatestDecodedFrame is { } frame)
         {
             surface.PresentDecodedFrame(frame);
         }
@@ -216,8 +219,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         else if (IsMirrorSessionActive)
         {
-            AudioBridge.Start(_core);
-            AudioStatus = AudioBridge.StatusSummary;
+            if (_sessionStartedWithAudio)
+            {
+                AudioBridge.Start(_core);
+                AudioStatus = AudioBridge.StatusSummary;
+            }
+            else
+            {
+                AudioStatus = "Audio takes effect on next mirror session (current session started muted).";
+            }
         }
     }
     partial void OnAutoReconnectChanged(bool value) => Settings.AutoReconnect = value;
@@ -520,10 +530,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return;
         }
 
+        _sessionStartedWithAudio = AudioEnabled;
         IsMirrorSessionActive = true;
         MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
         MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
-        if (AudioEnabled)
+        if (_sessionStartedWithAudio)
         {
             AudioBridge.Start(core);
             AudioStatus = AudioBridge.StatusSummary;
@@ -533,6 +544,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task StopMirrorAsync()
     {
+        _sessionStartedWithAudio = false;
         AudioBridge.Stop();
         AudioStatus = AudioBridge.StatusSummary;
         StopDecodeWorker();
@@ -555,23 +567,25 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private void EnsureDecodeWorkerStarted()
     {
         StopDecodeWorker();
+        var myGen = Interlocked.Increment(ref _decodeGeneration);
         _decoder ??= new MediaFoundationDecoder();
-        _videoChannel = Channel.CreateBounded<VideoPacketPayload>(new BoundedChannelOptions(24)
+        var myChannel = Channel.CreateBounded<VideoPacketPayload>(new BoundedChannelOptions(24)
         {
             SingleReader = true,
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest,
         });
+        _videoChannel = myChannel;
         _decodeCts = new CancellationTokenSource();
         var ct = _decodeCts.Token;
-        var reader = _videoChannel.Reader;
+        var reader = myChannel.Reader;
         _decodeTask = Task.Run(async () =>
         {
             try
             {
                 await foreach (var pkt in reader.ReadAllAsync(ct))
                 {
-                    if (_decoder is null || pkt.Codec == VideoCodec.Jpeg)
+                    if (myGen != Volatile.Read(ref _decodeGeneration) || _decoder is null || pkt.Codec == VideoCodec.Jpeg)
                     {
                         continue;
                     }
@@ -589,6 +603,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
                     foreach (var frame in frames)
                     {
+                        if (myGen != Volatile.Read(ref _decodeGeneration) || ct.IsCancellationRequested)
+                        {
+                            return;
+                        }
                         if (!_firstDecodedNotified)
                         {
                             _firstDecodedNotified = true;
@@ -597,6 +615,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                         LatestDecodedFrame = frame;
                         EnqueueUi(() =>
                         {
+                            if (myGen != Volatile.Read(ref _decodeGeneration))
+                            {
+                                return;
+                            }
                             MirrorConnected = true;
                             _mirrorSurface?.PresentDecodedFrame(frame);
                         });
@@ -609,7 +631,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
             catch (Exception ex)
             {
-                _videoChannel?.Writer.TryComplete(ex);
+                // Never tear down a replacement session after this worker has been superseded/cancelled.
+                if (myGen != Volatile.Read(ref _decodeGeneration) || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                myChannel.Writer.TryComplete(ex);
                 var core = _core;
                 if (core is not null)
                 {
@@ -627,6 +654,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 AudioBridge.Stop();
                 EnqueueUi(() =>
                 {
+                    if (myGen != Volatile.Read(ref _decodeGeneration))
+                    {
+                        return;
+                    }
+                    _sessionStartedWithAudio = false;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
@@ -643,6 +675,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private void StopDecodeWorker()
     {
+        Interlocked.Increment(ref _decodeGeneration);
         _videoChannel?.Writer.TryComplete();
         var cts = _decodeCts;
         _decodeCts = null;
@@ -690,8 +723,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     StatusMessage = $"Undecodable video packet: {evt.Message}";
                     break;
                 case StatusEvent.Disconnected:
+                    _sessionStartedWithAudio = false;
+                    AudioBridge.Stop();
+                    AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
+                    LatestDecodedFrame = null;
                     StatusMessage = string.IsNullOrWhiteSpace(evt.Message) ? "Disconnected" : $"Disconnected: {evt.Message}";
                     UpdateBannerState();
                     break;
@@ -703,7 +740,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         });
     }
 
-    public void SendPointerEvent(
+    public bool SendPointerEvent(
         MirrorMouseButton button,
         uint touchAction,
         double surfaceX,
@@ -714,14 +751,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         uint videoH)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive) return;
+        if (core is null || !IsMirrorSessionActive) return false;
 
         var evt = InputMapping.MapMouseEvent(
             core.SessionId, button, touchAction, surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
         if (evt is { } e)
         {
             core.SendInput(e);
+            return true;
         }
+        return false;
     }
 
     public void SendScrollEvent(

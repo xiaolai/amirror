@@ -44,13 +44,13 @@ public static class CapabilityCatalog
             "Media Foundation H.264/HEVC + D3D11",
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
-            "Pure C# Media Foundation MFT decoder (inbox msmpeg2vdec H.264 + runtime-probed HEVCVideoExtension) with VirtIO-safe CPU-upload ID3D11Texture2D SwapChainPanel."),
+            "Fixture-verified pure C# Media Foundation MFT decode (msmpeg2vdec H.264 + runtime-probed HEVCVideoExtension, via drainAfterInput) and VirtIO-safe CPU-upload ID3D11Texture2D SwapChainPanel. Live Android scrcpy-server streaming is HARDWARE-PENDING (adb.exe absent on windows_gui)."),
         new(
             "audio.wasapi_raw",
             "Audio (Raw 48kHz PCM -> WASAPI)",
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
-            "WASAPI shared-mode IAudioClient/IAudioRenderClient consuming raw 48 kHz stereo float32 PCM from amirror_audio_read (audio_codec=raw)."),
+            "WASAPI shared-mode IAudioClient/IAudioRenderClient consuming raw 48 kHz stereo float32 PCM from amirror_audio_read (audio_codec=raw); live speaker playback is HARDWARE-PENDING."),
         new(
             "audio.opus_wasapi",
             "Audio Codec (Opus)",
@@ -62,13 +62,13 @@ public static class CapabilityCatalog
             "AV1 Hardware Decode",
             CapabilitySupportStatus.Phase2,
             "PHASE-2",
-            "H.264/HEVC Media Foundation decode is supported; AV1 is not bundled (no silent software dav1d fallback)."),
+            "H.264/HEVC Media Foundation decode is fixture-verified; AV1 is not bundled (no silent software dav1d fallback)."),
         new(
             "input.pointer_hid",
-            "Pointer, Scroll, Keys & Text Input",
+            "Pointer, Scroll, Keys & Latin Text",
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
-            "Left pointer down/move/up, wheel scroll, right-click Back, middle-click Home, keyboard, and Unicode/TSF text commit wired to amirror_send_input."),
+            "Left pointer down/move/up, wheel scroll, right-click Back, middle-click Home, keycodes (with KeyPressTracker), and Latin/non-IME CharacterReceived wired to amirror_send_input. CJK / TSF IME composition is PHASE-2 / UNSUPPORTED."),
         new(
             "clipboard.privacy",
             "Clipboard Privacy Listener",

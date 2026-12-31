@@ -29,6 +29,7 @@
                 x:Name="VideoSwapChainPanel"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
+                Visibility="Collapsed"
                 IsHitTestVisible="False"
                 AutomationProperties.AutomationId="MirrorSwapChainPanel"
                 AutomationProperties.Name="Mirror video presentation surface" />

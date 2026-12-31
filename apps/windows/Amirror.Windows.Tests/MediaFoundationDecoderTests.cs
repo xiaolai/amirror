@@ -198,10 +198,16 @@ public sealed class MediaFoundationDecoderTests
     public void WasapiAudioBridge_LifecycleGuard_And_HonestOpusUnsupportedLabel()
     {
         using var bridge = new WasapiAudioBridge();
+        var events = new List<string>();
+        bridge.StatusChanged += events.Add;
+
         Assert.Equal(AudioBridgeState.Idle, bridge.State);
         Assert.Contains("Opus UNSUPPORTED", bridge.StatusSummary, StringComparison.OrdinalIgnoreCase);
         Assert.False(bridge.Start(null));
+        Assert.NotEqual(AudioBridgeState.RawPcmActive, bridge.State);
         Assert.False(bridge.IsRunning);
+        Assert.NotEmpty(events);
+        Assert.Contains("Opus UNSUPPORTED", events[^1], StringComparison.OrdinalIgnoreCase);
 
         var buf = new float[16];
         Array.Fill(buf, 0.5f);

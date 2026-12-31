@@ -242,4 +242,42 @@ public static class InputMapping
         MemoryMarshal.Write(buf.AsSpan(4, 4), in py);
         return buf;
     }
+
+    public static bool IsPrintableVirtualKey(int virtualKey) =>
+        virtualKey is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
+}
+
+/// <summary>
+/// Tracks forwarded Android keycodes across KeyDown/KeyUp so releasing Ctrl/Alt
+/// before a modified key (e.g. Ctrl+C) still emits the matching Android KeyUp.
+/// </summary>
+public sealed class KeyPressTracker
+{
+    private readonly HashSet<int> _pressedKeycodes = [];
+
+    public bool TryPress(int virtualKey, int androidKeycode, bool ctrlDown, bool altDown)
+    {
+        if (androidKeycode <= 0)
+        {
+            return false;
+        }
+        // Plain printable keys go through CharacterReceived (Latin/non-IME); modified keys go as keycodes.
+        if (InputMapping.IsPrintableVirtualKey(virtualKey) && !ctrlDown && !altDown)
+        {
+            return false;
+        }
+        _pressedKeycodes.Add(androidKeycode);
+        return true;
+    }
+
+    public bool TryRelease(int androidKeycode) =>
+        androidKeycode > 0 && _pressedKeycodes.Remove(androidKeycode);
+
+    public int[] DrainPressed()
+    {
+        if (_pressedKeycodes.Count == 0) return [];
+        var copy = _pressedKeycodes.ToArray();
+        _pressedKeycodes.Clear();
+        return copy;
+    }
 }

@@ -6,6 +6,7 @@ namespace Amirror.Windows.Services;
 public enum AudioBridgeState
 {
     Idle,
+    Starting,
     RawPcmActive,
     Unavailable,
     Stopped,
@@ -61,18 +62,40 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _renderTask;
     private string _detail = "Raw 48 kHz stereo PCM via WASAPI (Opus UNSUPPORTED in Windows core build)";
+    private long _generation;
 
     public AudioBridgeState State { get; private set; } = AudioBridgeState.Idle;
     public bool IsRunning => _renderTask is { IsCompleted: false };
     public long FramesWritten { get; private set; }
+    public event Action<string>? StatusChanged;
 
     public string StatusSummary => State switch
     {
+        AudioBridgeState.Starting => "Starting WASAPI raw PCM stream (48 kHz stereo; Opus UNSUPPORTED)...",
         AudioBridgeState.RawPcmActive => "WASAPI Raw PCM active (48 kHz stereo; Opus UNSUPPORTED)",
         AudioBridgeState.Unavailable => _detail,
         AudioBridgeState.Stopped => "Stopped (Opus UNSUPPORTED; raw PCM ready)",
         _ => "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)",
     };
+
+    private void SetState(AudioBridgeState state, string? detail = null, long? expectedGen = null)
+    {
+        string summary;
+        lock (_gate)
+        {
+            if (expectedGen is long g && g != _generation)
+            {
+                return;
+            }
+            State = state;
+            if (detail is not null)
+            {
+                _detail = detail;
+            }
+            summary = StatusSummary;
+        }
+        StatusChanged?.Invoke(summary);
+    }
 
     public bool Start(AmirrorCoreSession? core)
     {
@@ -82,19 +105,23 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
             if (core is null || core.SessionId == 0)
             {
                 State = AudioBridgeState.Idle;
+                StatusChanged?.Invoke(StatusSummary);
                 return false;
             }
             if (!OperatingSystem.IsWindows())
             {
                 State = AudioBridgeState.Unavailable;
                 _detail = "WASAPI requires Windows";
+                StatusChanged?.Invoke(StatusSummary);
                 return false;
             }
 
             _cts = new CancellationTokenSource();
             var ct = _cts.Token;
-            State = AudioBridgeState.RawPcmActive;
-            _renderTask = Task.Factory.StartNew(() => RenderLoop(core, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var myGen = ++_generation;
+            State = AudioBridgeState.Starting;
+            StatusChanged?.Invoke(StatusSummary);
+            _renderTask = Task.Factory.StartNew(() => RenderLoop(core, ct, myGen), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             return true;
         }
     }
@@ -110,14 +137,13 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
         return core.ReadAudioFrames(destinationInterleaved);
     }
 
-    private void RenderLoop(AmirrorCoreSession core, CancellationToken ct)
+    private void RenderLoop(AmirrorCoreSession core, CancellationToken ct, long myGen)
     {
         var comHr = CoInitializeEx(IntPtr.Zero, COINIT_MULTITHREADED);
         var didCoInit = comHr is S_OK or S_FALSE;
         if (comHr < 0 && comHr != RPC_E_CHANGED_MODE)
         {
-            State = AudioBridgeState.Unavailable;
-            _detail = $"WASAPI CoInitializeEx failed (0x{comHr:X8})";
+            SetState(AudioBridgeState.Unavailable, $"WASAPI CoInitializeEx failed (0x{comHr:X8})", myGen);
             return;
         }
 
@@ -130,8 +156,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
             var hr = CoCreateInstance(CLSID_MMDeviceEnumerator, IntPtr.Zero, CLSCTX_ALL, IID_IMMDeviceEnumerator, out enumerator);
             if (hr < 0 || enumerator == IntPtr.Zero)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"MMDeviceEnumerator unavailable (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"MMDeviceEnumerator unavailable (0x{hr:X8})", myGen);
                 return;
             }
 
@@ -139,16 +164,14 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
             hr = GetDefaultAudioEndpoint(enumerator, 0, 1, out device);
             if (hr < 0 || device == IntPtr.Zero)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"No default audio output endpoint (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"No default audio output endpoint (0x{hr:X8})", myGen);
                 return;
             }
 
             hr = Activate(device, IID_IAudioClient, CLSCTX_ALL, IntPtr.Zero, out audioClient);
             if (hr < 0 || audioClient == IntPtr.Zero)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"IAudioClient activate failed (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"IAudioClient activate failed (0x{hr:X8})", myGen);
                 return;
             }
 
@@ -175,34 +198,32 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
                 IntPtr.Zero);
             if (hr < 0)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"WASAPI Initialize(48kHz f32) failed (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"WASAPI Initialize(48kHz f32) failed (0x{hr:X8})", myGen);
                 return;
             }
 
             hr = GetBufferSize(audioClient, out var bufferFrames);
             if (hr < 0 || bufferFrames == 0)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"WASAPI GetBufferSize failed (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"WASAPI GetBufferSize failed (0x{hr:X8})", myGen);
                 return;
             }
 
             hr = GetService(audioClient, IID_IAudioRenderClient, out renderClient);
             if (hr < 0 || renderClient == IntPtr.Zero)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"IAudioRenderClient unavailable (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"IAudioRenderClient unavailable (0x{hr:X8})", myGen);
                 return;
             }
 
             hr = StartAudioClient(audioClient);
             if (hr < 0)
             {
-                State = AudioBridgeState.Unavailable;
-                _detail = $"WASAPI Start failed (0x{hr:X8})";
+                SetState(AudioBridgeState.Unavailable, $"WASAPI Start failed (0x{hr:X8})", myGen);
                 return;
             }
+
+            SetState(AudioBridgeState.RawPcmActive, expectedGen: myGen);
 
             var scratch = new float[bufferFrames * Channels];
             while (!ct.IsCancellationRequested)
@@ -248,8 +269,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
         }
         catch (Exception ex)
         {
-            State = AudioBridgeState.Unavailable;
-            _detail = $"WASAPI error: {ex.Message}";
+            SetState(AudioBridgeState.Unavailable, $"WASAPI error: {ex.Message}", myGen);
         }
         finally
         {
@@ -271,6 +291,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
 
     private void StopLocked()
     {
+        ++_generation;
         var cts = _cts;
         _cts = null;
         if (cts is not null)
@@ -287,9 +308,10 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
             cts.Dispose();
         }
         _renderTask = null;
-        if (State == AudioBridgeState.RawPcmActive)
+        if (State is AudioBridgeState.RawPcmActive or AudioBridgeState.Starting)
         {
             State = AudioBridgeState.Stopped;
+            StatusChanged?.Invoke(StatusSummary);
         }
     }
 

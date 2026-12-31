@@ -84,4 +84,36 @@ public sealed class InputMappingTests
         Assert.Equal(7, InputMapping.MapVirtualKeyToAndroidKeycode(0x30));  // 0
         Assert.Equal(0x1003u, InputMapping.PackMetaState(shift: true, ctrl: true, alt: true));
     }
+
+    [Fact]
+    public void KeyPressTracker_EmitsKeyUpEvenWhenCtrlReleasedBeforeKey()
+    {
+        var tracker = new KeyPressTracker();
+        // Plain 'C' (0x43) without Ctrl/Alt goes via CharacterReceived, not keycode.
+        Assert.False(tracker.TryPress(0x43, 31, ctrlDown: false, altDown: false));
+        Assert.False(tracker.TryRelease(31));
+
+        // Ctrl+C pressed -> records Android KEYCODE_C (31).
+        Assert.True(tracker.TryPress(0x43, 31, ctrlDown: true, altDown: false));
+        // Even after Ctrl is released first (ctrlDown=false), C key-up MUST be consumed and forwarded.
+        Assert.True(tracker.TryRelease(31));
+        Assert.False(tracker.TryRelease(31));
+
+        // DrainPressed emits remaining held keys on focus loss / stream stop.
+        Assert.True(tracker.TryPress(0x41, 29, ctrlDown: false, altDown: true));
+        Assert.Equal([29], tracker.DrainPressed());
+        Assert.Empty(tracker.DrainPressed());
+    }
+
+    [Fact]
+    public void LetterboxPressSequence_RejectsMarginDownAndSkipsCapture()
+    {
+        // Portrait 100x200 inside 200x200 square -> video spans x=[50..150].
+        var downMargin = InputMapping.MapMouseEvent(1, MirrorMouseButton.Left, InputMapping.TouchActionDown, 10, 100, 200, 200, 100, 200);
+        Assert.Null(downMargin);
+
+        var downInside = InputMapping.MapMouseEvent(1, MirrorMouseButton.Left, InputMapping.TouchActionDown, 100, 100, 200, 200, 100, 200);
+        Assert.NotNull(downInside);
+        Assert.Equal(0.5, downInside!.Value.X, precision: 4);
+    }
 }
