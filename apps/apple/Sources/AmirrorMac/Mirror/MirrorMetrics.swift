@@ -34,4 +34,9 @@ public enum MirrorMetrics {
     public static let batteryPollIntervalSeconds: UInt64 = 30
     public static let usbTcpipPort: Int = 5555
     public static let usbTcpipSettleNanoseconds: UInt64 = 650_000_000
+    public static let usbTcpipRetryDelaysNanoseconds: [UInt64] = [
+        1_000_000_000,
+        1_500_000_000,
+        2_000_000_000,
+    ]
 }

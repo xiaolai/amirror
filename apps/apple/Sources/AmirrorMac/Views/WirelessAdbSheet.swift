@@ -19,6 +19,7 @@ final class WirelessPairingCoordinator {
     private var pairingBrowser: NWBrowser?
     private var connectBrowser: NWBrowser?
     private var resolvingConnections: [NWConnection] = []
+    private var resolvingConnectNames = Set<String>()
     private var attemptedEndpoints = Set<String>()
     private weak var appState: AppState?
     private var autoConnectPending = false
@@ -30,6 +31,7 @@ final class WirelessPairingCoordinator {
         generation &+= 1
         let gen = generation
         attemptedEndpoints.removeAll()
+        resolvingConnectNames.removeAll()
         hasPairedCurrentToken = false
         autoConnectPending = false
         pairedHostIP = nil
@@ -92,6 +94,7 @@ final class WirelessPairingCoordinator {
             conn.cancel()
         }
         resolvingConnections.removeAll()
+        resolvingConnectNames.removeAll()
     }
 
     private func handlePairingResults(_ results: Set<NWBrowser.Result>, generation gen: UInt64) {
@@ -116,29 +119,54 @@ final class WirelessPairingCoordinator {
         }
     }
 
+    nonisolated static func shouldAttemptConnect(
+        serviceName: String,
+        resolvedHost: String,
+        expectedPairedHost: String?,
+        attempted: Set<String>
+    ) -> Bool {
+        let key = "connect:\(serviceName)"
+        guard !attempted.contains(key) else { return false }
+        if let expectedPairedHost,
+           stripZone(resolvedHost) != stripZone(expectedPairedHost) {
+            return false
+        }
+        return true
+    }
+
     private func handleConnectResults(_ results: Set<NWBrowser.Result>, generation gen: UInt64) {
         guard self.generation == gen, autoConnectPending else { return }
         for result in results {
             guard case let .service(name, _, _, _) = result.endpoint else { continue }
             let key = "connect:\(name)"
-            guard attemptedEndpoints.insert(key).inserted else { continue }
+            guard !attemptedEndpoints.contains(key),
+                  resolvingConnectNames.insert(key).inserted else { continue }
             resolveEndpoint(result.endpoint, generation: gen) { [weak self] host, port in
                 Task { @MainActor in
-                    guard let self, self.generation == gen, self.autoConnectPending else { return }
-                    if let expectedIP = self.pairedHostIP,
-                       Self.stripZone(host) != Self.stripZone(expectedIP) {
+                    guard let self, self.generation == gen else { return }
+                    self.resolvingConnectNames.remove(key)
+                    guard self.autoConnectPending else { return }
+                    guard Self.shouldAttemptConnect(
+                        serviceName: name,
+                        resolvedHost: host,
+                        expectedPairedHost: self.pairedHostIP,
+                        attempted: self.attemptedEndpoints
+                    ) else {
                         return
                     }
                     guard let hostPort = Self.formatHostPort(host: host, port: port),
                           let state = self.appState else { return }
+                    self.attemptedEndpoints.insert(key)
                     self.autoConnectPending = false
                     self.pairingStatus = "Connecting to \(hostPort)…"
                     let result = await state.connectWirelessAdb(hostPort: hostPort)
+                    guard self.generation == gen else { return }
                     switch result {
                     case .success:
                         self.lastError = nil
                         self.pairingStatus = "Connected to \(hostPort)"
                     case let .failure(err):
+                        self.attemptedEndpoints.remove(key)
                         self.autoConnectPending = true
                         self.lastError = err.message
                     }
@@ -161,6 +189,11 @@ final class WirelessPairingCoordinator {
             pairedHostIP = host
             autoConnectPending = true
             pairingStatus = "Paired with \(hostPort) — waiting for connect port…"
+            // Re-scan already-discovered connect services because browseResultsChangedHandler
+            // may not re-fire if _adb-tls-connect._tcp arrived before pairing finished.
+            if let existing = connectBrowser?.browseResults, !existing.isEmpty {
+                handleConnectResults(existing, generation: gen)
+            }
         case let .failure(err):
             lastError = err.message
             pairingStatus = "Pairing failed"

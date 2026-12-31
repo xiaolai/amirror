@@ -103,13 +103,38 @@ extension AppState {
         deviceClipboardAutoSyncEnabled = eff.clipboardAutoSyncEnabled
     }
 
+    public nonisolated static func matchingMirrorSessionIds(
+        forProfileKey targetKey: String,
+        windows: [(sessionId: UInt64, serial: String, isCastMode: Bool)],
+        hardwareSerials: [String: String]
+    ) -> [UInt64] {
+        windows.compactMap { win in
+            guard !win.isCastMode else { return nil }
+            let winKey = DeviceProfileStore.profileKey(
+                hardwareSerial: hardwareSerials[win.serial],
+                transportSerial: win.serial
+            )
+            return winKey == targetKey ? win.sessionId : nil
+        }
+    }
+
     public func resetSelectedDeviceProfile() {
         guard let key = activeDeviceProfileKey, let serial = selectedDevice?.serial else { return }
         deviceProfileStore.removeProfile(forKey: key)
         loadEffectiveSettingsForSelectedDevice()
-        for (sid, win) in mirrorWindows where !win.isCastMode && win.deviceSerial == serial {
-            win.directHidKeyMode = directHidKeyMode
-            applyClipboardPrivacy(to: sid)
+        let windowSummaries = mirrorWindows.map {
+            (sessionId: $0.key, serial: $0.value.deviceSerial, isCastMode: $0.value.isCastMode)
+        }
+        let matchingIds = Self.matchingMirrorSessionIds(
+            forProfileKey: key,
+            windows: windowSummaries,
+            hardwareSerials: resolvedHardwareSerials
+        )
+        for sid in matchingIds {
+            if let win = mirrorWindows[sid] {
+                win.directHidKeyMode = directHidKeyMode
+                applyClipboardPrivacy(to: sid)
+            }
         }
         statusMessage = "Reset overrides for \(selectedDevice?.displayName ?? serial)"
     }
@@ -213,6 +238,26 @@ extension AppState {
         return outcome
     }
 
+    public static func connectWithRetry(
+        delaysNanoseconds: [UInt64] = MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
+        sleep: @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
+        connect: () async -> Result<String, AmirrorMessageError>
+    ) async -> Result<String, AmirrorMessageError> {
+        let attempts = max(1, delaysNanoseconds.count)
+        var lastError = AmirrorMessageError("Wireless ADB connection failed.")
+        for idx in 0..<attempts {
+            await sleep(delaysNanoseconds[idx])
+            let result = await connect()
+            switch result {
+            case .success:
+                return result
+            case let .failure(err):
+                lastError = err
+            }
+        }
+        return .failure(lastError)
+    }
+
     public func enableWirelessAdb(usbSerial: String, alias: String? = nil) async -> Result<String, AmirrorMessageError> {
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
@@ -264,8 +309,9 @@ extension AppState {
             return .failure(err)
         case let .success((ip, hw)):
             let hostPort = "\(ip):\(MirrorMetrics.usbTcpipPort)"
-            try? await Task.sleep(nanoseconds: MirrorMetrics.usbTcpipSettleNanoseconds)
-            let connectRes = await connectWirelessAdb(hostPort: hostPort)
+            let connectRes = await Self.connectWithRetry {
+                await connectWirelessAdb(hostPort: hostPort)
+            }
             if case .success = connectRes, let alias, !alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 saveWirelessEndpoint(alias: alias, hostPort: hostPort, hardwareSerial: hw)
             }

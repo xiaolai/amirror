@@ -331,4 +331,114 @@ final class WaveBContinuityTests: XCTestCase {
         let resized = controller.windowWillResize(try XCTUnwrap(controller.window), to: NSSize(width: 900, height: 600))
         XCTAssertEqual(resized.width, 900, accuracy: 2)
     }
+
+    func testWirelessCoordinatorConnectAttemptGating() {
+        XCTAssertFalse(
+            WirelessPairingCoordinator.shouldAttemptConnect(
+                serviceName: "adb-other",
+                resolvedHost: "192.0.2.99",
+                expectedPairedHost: "192.0.2.42",
+                attempted: []
+            ),
+            "Mismatched IP must not start connect"
+        )
+        XCTAssertTrue(
+            WirelessPairingCoordinator.shouldAttemptConnect(
+                serviceName: "adb-pixel",
+                resolvedHost: "192.0.2.42%en0",
+                expectedPairedHost: "192.0.2.42",
+                attempted: []
+            ),
+            "Matching IP (ignoring zone ID) should connect"
+        )
+        XCTAssertFalse(
+            WirelessPairingCoordinator.shouldAttemptConnect(
+                serviceName: "adb-pixel",
+                resolvedHost: "192.0.2.42",
+                expectedPairedHost: "192.0.2.42",
+                attempted: ["connect:adb-pixel"]
+            ),
+            "Already-attempted connect service must be skipped"
+        )
+    }
+
+    @MainActor
+    func testEnableWirelessAdbRetryDelaysAndBoundedAttempts() async {
+        XCTAssertEqual(
+            MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
+            [1_000_000_000, 1_500_000_000, 2_000_000_000]
+        )
+
+        final class Box: @unchecked Sendable {
+            var sleeps: [UInt64] = []
+            var calls = 0
+        }
+        let box1 = Box()
+        let okThird = await AppState.connectWithRetry(
+            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
+            sleep: { box1.sleeps.append($0) }
+        ) {
+            box1.calls += 1
+            return box1.calls < 3
+                ? .failure(AmirrorMessageError("refused \(box1.calls)"))
+                : .success("192.0.2.42:5555")
+        }
+        XCTAssertEqual(okThird, .success("192.0.2.42:5555"))
+        XCTAssertEqual(box1.calls, 3)
+        XCTAssertEqual(box1.sleeps, [1_000_000_000, 1_500_000_000, 2_000_000_000])
+
+        let box2 = Box()
+        let okFirst = await AppState.connectWithRetry(
+            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
+            sleep: { box2.sleeps.append($0) }
+        ) {
+            box2.calls += 1
+            return .success("192.0.2.42:5555")
+        }
+        XCTAssertEqual(okFirst, .success("192.0.2.42:5555"))
+        XCTAssertEqual(box2.calls, 1)
+        XCTAssertEqual(box2.sleeps, [1_000_000_000])
+
+        let box3 = Box()
+        let failAll = await AppState.connectWithRetry(
+            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
+            sleep: { box3.sleeps.append($0) }
+        ) {
+            box3.calls += 1
+            return .failure(AmirrorMessageError("fail \(box3.calls)"))
+        }
+        XCTAssertEqual(failAll, .failure(AmirrorMessageError("fail 3")))
+        XCTAssertEqual(box3.calls, 3)
+    }
+
+    func testResetProfileMatchesAllWindowsSharingHardwareSerial() {
+        let windows: [(sessionId: UInt64, serial: String, isCastMode: Bool)] = [
+            (1, "USB-PIXEL", false),
+            (2, "192.0.2.42:5555", false),
+            (3, "192.0.2.42:5555", true),
+            (4, "USB-OTHER", false),
+        ]
+        let hwMap = [
+            "USB-PIXEL": "RO_PIXEL_10A",
+            "192.0.2.42:5555": "RO_PIXEL_10A",
+            "USB-OTHER": "RO_S25",
+        ]
+        XCTAssertEqual(
+            AppState.matchingMirrorSessionIds(
+                forProfileKey: "RO_PIXEL_10A",
+                windows: windows,
+                hardwareSerials: hwMap
+            ),
+            [1, 2]
+        )
+    }
+
+    func testUrlHandoffQuotesShellMetacharactersForRemotePosixSh() throws {
+        let tricky = try XCTUnwrap(UrlHandoffHelper.validate("https://example.com/p?a=1&b='x';$(id)"))
+        let args = UrlHandoffHelper.buildAdbArgs(serial: "SER1", url: tricky)
+        let dIdx = try XCTUnwrap(args.firstIndex(of: "-d"))
+        let quoted = args[dIdx + 1]
+        XCTAssertTrue(quoted.hasPrefix("'") && quoted.hasSuffix("'"))
+        XCTAssertEqual(quoted, "'https://example.com/p?a=1&b='\\''x'\\'';$(id)'")
+    }
 }

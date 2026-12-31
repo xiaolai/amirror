@@ -453,6 +453,10 @@ public enum UrlHandoffHelper {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
+    /// Builds `adb shell am start -a VIEW -d '<url>'` args.
+    /// Single-quoting `-d` is required because Android `adb shell` concatenates arguments and
+    /// passes them to remote POSIX `/bin/sh`, where unquoted `&`, `;`, `$`, or `'` would execute
+    /// or split the URL instead of forwarding it literally to `am start`.
     public static func buildAdbArgs(serial: String, url: URL) -> [String] {
         [
             "-s",
