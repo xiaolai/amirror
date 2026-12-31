@@ -16,7 +16,7 @@ pub mod phase3_dispatch;
 pub use media_input::amirror_session_set_clipboard_privacy;
 
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
-use amirror_core::{defaults, protocol, DeviceHubState, HubCommand};
+use amirror_core::{defaults, protocol, DeviceHubState, HubCommand, TrackWakeupHooks};
 use core_rt::{SpscAudioRing, DEFAULT_STEREO_SAMPLES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -558,15 +558,20 @@ pub unsafe extern "C" fn spina_kernel_open(
         let dirty_mask = Arc::new(AtomicU64::new(0));
         let rev_hook = Arc::clone(&state_rev);
         let mask_hook = Arc::clone(&dirty_mask);
-        hub_state.set_wakeup_hook(Arc::new(move |bits| {
-            let rev = rev_hook.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-            let mask = if bits != 0 {
-                mask_hook.fetch_or(bits, Ordering::AcqRel) | bits
-            } else {
-                mask_hook.load(Ordering::Acquire)
-            };
-            media_callbacks::emit_effect_wakeup(session_id, rev, mask);
-        }));
+        hub_state.set_wakeup_hooks(TrackWakeupHooks {
+            mark_dirty: Arc::new(move |bits| {
+                let rev = rev_hook.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                let mask = if bits != 0 {
+                    mask_hook.fetch_or(bits, Ordering::AcqRel) | bits
+                } else {
+                    mask_hook.load(Ordering::Acquire)
+                };
+                (rev, mask)
+            }),
+            notify_wakeup: Arc::new(move |rev, mask| {
+                media_callbacks::emit_effect_wakeup(session_id, rev, mask);
+            }),
+        });
         let adb = Arc::clone(&hub_state.adb);
         if let Ok(mut areg) = adb_registry().lock() {
             areg.insert(session_id, Arc::clone(&adb));

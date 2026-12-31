@@ -375,7 +375,7 @@ pub(crate) fn remove_reverse_tunnel(
     let _ = adb.exec_blocking(&req);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

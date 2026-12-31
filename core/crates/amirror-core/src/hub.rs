@@ -124,7 +124,13 @@ pub enum HubCommand {
     },
 }
 
-pub type WakeupHook = Arc<dyn Fn(u64) + Send + Sync>;
+/// Separates state-revision/dirty-mask marking (run before enqueueing the notification so
+/// no racing `snapshot_slice` can observe new device state with an old revision) from the
+/// external wakeup callback (run after enqueueing, strictly outside all mutexes).
+pub struct TrackWakeupHooks {
+    pub mark_dirty: Arc<dyn Fn(u64) -> (u64, u64) + Send + Sync>,
+    pub notify_wakeup: Arc<dyn Fn(u64, u64) + Send + Sync>,
+}
 
 pub struct DeviceHubState {
     pub session_id: u64,
@@ -135,7 +141,7 @@ pub struct DeviceHubState {
     pub profiles: ProfileStore,
     effects: Arc<Mutex<VecDeque<HubEffect>>>,
     track_rx: Option<mpsc::Receiver<TrackNotification>>,
-    wakeup_hook: Option<WakeupHook>,
+    wakeup_hooks: Option<TrackWakeupHooks>,
     relay_task: Option<tokio::task::JoinHandle<()>>,
     track_relayed: bool,
 }
@@ -162,16 +168,16 @@ impl DeviceHubState {
             profiles,
             effects: Arc::new(Mutex::new(VecDeque::new())),
             track_rx: None,
-            wakeup_hook: None,
+            wakeup_hooks: None,
             relay_task: None,
             track_relayed: false,
         })
     }
 
-    /// Registers a wakeup callback invoked strictly outside all mutexes whenever
-    /// an asynchronous `TrackNotification` arrives from the ADB tracker stream.
-    pub fn set_wakeup_hook(&mut self, hook: WakeupHook) {
-        self.wakeup_hook = Some(hook);
+    /// Registers split dirty-mark and wakeup hooks invoked strictly outside all mutexes
+    /// whenever an asynchronous `TrackNotification` arrives from the ADB tracker stream.
+    pub fn set_wakeup_hooks(&mut self, hooks: TrackWakeupHooks) {
+        self.wakeup_hooks = Some(hooks);
     }
 
     pub fn is_track_relayed(&self) -> bool {
@@ -190,15 +196,21 @@ impl DeviceHubState {
         self.stop_track_relay();
         let (tx, rx) = mpsc::channel(64);
         self.track_rx = Some(rx);
-        if let Some(hook) = self.wakeup_hook.as_ref().map(Arc::clone) {
+        if let Some(hooks) = self.wakeup_hooks.as_ref() {
+            let mark_dirty = Arc::clone(&hooks.mark_dirty);
+            let notify_wakeup = Arc::clone(&hooks.notify_wakeup);
             let (raw_tx, mut raw_rx) = mpsc::channel(64);
             self.track_relayed = true;
             self.relay_task = Some(self.adb.runtime().spawn(async move {
                 while let Some(note) = raw_rx.recv().await {
+                    if tx.is_closed() {
+                        break;
+                    }
+                    let (rev, mask) = mark_dirty(crate::protocol::DIRTY_DEVICES);
                     if tx.send(note).await.is_err() {
                         break;
                     }
-                    hook(crate::protocol::DIRTY_DEVICES);
+                    notify_wakeup(rev, mask);
                 }
             }));
             raw_tx
