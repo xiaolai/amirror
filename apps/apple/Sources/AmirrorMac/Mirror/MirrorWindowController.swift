@@ -8,6 +8,7 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64 = 0
     private var invalidated = false
+    private var lastRecordingFinalization: (event: UInt32, message: String)?
     private var videoHandler: (@Sendable (UInt64, VideoPacketMeta, Data) -> Void)?
     private var statusHandler: (@Sendable (UInt64, UInt32, Int32, String) -> Void)?
 
@@ -30,6 +31,27 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
         videoHandler = nil
         statusHandler = nil
         lock.unlock()
+    }
+
+    func currentGeneration() -> UInt64 {
+        lock.lock()
+        let gen = generation
+        lock.unlock()
+        return gen
+    }
+
+    func resetLastRecordingFinalization() {
+        lock.lock()
+        lastRecordingFinalization = nil
+        lock.unlock()
+    }
+
+    func takeLastRecordingFinalization() -> (event: UInt32, message: String)? {
+        lock.lock()
+        let value = lastRecordingFinalization
+        lastRecordingFinalization = nil
+        lock.unlock()
+        return value
     }
 
     func isValid(generation expected: UInt64) -> Bool {
@@ -58,6 +80,23 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
         lock.lock()
         let gen = generation
         let fn = statusHandler
+        if event == AmirrorCoreClient.StatusEvent.recordingSaved.rawValue
+            || event == AmirrorCoreClient.StatusEvent.recordingPartial.rawValue
+            || event == AmirrorCoreClient.StatusEvent.recordingCorrupt.rawValue {
+            lastRecordingFinalization = (event: event, message: message)
+        }
+        lock.unlock()
+        fn?(gen, event, code, message)
+    }
+
+    func replayStatus(generation gen: UInt64, event: UInt32, code: Int32, message: String) {
+        lock.lock()
+        let fn = statusHandler
+        if event == AmirrorCoreClient.StatusEvent.recordingSaved.rawValue
+            || event == AmirrorCoreClient.StatusEvent.recordingPartial.rawValue
+            || event == AmirrorCoreClient.StatusEvent.recordingCorrupt.rawValue {
+            lastRecordingFinalization = (event: event, message: message)
+        }
         lock.unlock()
         fn?(gen, event, code, message)
     }
@@ -473,6 +512,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         isCastMode = false
         isSessionStartInFlight = true
         setSessionConnected(false)
+        updateCameraToolbarItems()
         showOverlay(isCameraMode ? "Connecting camera…" : "Connecting…")
         relay.configure(
             onVideo: { [weak self] gen, meta, data in
@@ -516,6 +556,19 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                     self.onStatusMessage?("Mirror start failed (err \(rc))")
                 }
                 onStartComplete?()
+                if self.isCameraMode {
+                    guard !self.sessionReleased else {
+                        self.pendingCameraRestart = nil
+                        self.isCameraRestarting = false
+                        return
+                    }
+                    if let next = self.pendingCameraRestart {
+                        self.pendingCameraRestart = nil
+                        self.restartCameraSession(config: next.config, configJSON: next.configJSON)
+                    } else {
+                        self.updateCameraToolbarItems()
+                    }
+                }
             }
         }
         if let testOverride = startSessionOverrideForTesting {
@@ -524,7 +577,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         let core = client
         let sid = mirrorSessionId
-        let targetQueue = useSerialCameraQueue ? cameraLifecycleQueue : DispatchQueue.global(qos: .userInitiated)
+        let targetQueue = (useSerialCameraQueue || isCameraMode)
+            ? cameraLifecycleQueue
+            : DispatchQueue.global(qos: .userInitiated)
         targetQueue.async {
             let rc = core.startSession(sessionId: sid, configJSON: configJSON)
             finish(rc)
@@ -542,9 +597,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         var drainedRecordingURL: URL?
         var drainedRecordingStopRc: Int32?
         if isRecording {
+            relay.resetLastRecordingFinalization()
             drainedRecordingURL = recordingURL
             drainedRecordingStopRc = stopRecording()
         }
+        let drainedFinalization = relay.takeLastRecordingFinalization()
         let core = client
         let sid = mirrorSessionId
         let shouldStop = sessionActive || retainedRelay != nil
@@ -560,9 +617,26 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         // Invalidate queued main-actor callback tasks immediately without blocking @MainActor.
         relay.clearAndInvalidate()
-        if let url = drainedRecordingURL, let rc = drainedRecordingStopRc, rc == 0 {
-            if FileManager.default.fileExists(atPath: url.path) {
-                onStatusMessage?("Saved recording: \(url.lastPathComponent)")
+        if let url = drainedRecordingURL {
+            if let final = drainedFinalization,
+               let kind = AmirrorCoreClient.StatusEvent(rawValue: final.event) {
+                switch kind {
+                case .recordingSaved:
+                    onStatusMessage?("Saved recording: \(Self.displayRecordingLabel(from: final.message))")
+                case .recordingPartial:
+                    onStatusMessage?("Saved partial recording: \(Self.displayRecordingLabel(from: final.message))")
+                case .recordingCorrupt:
+                    onStatusMessage?(
+                        final.message.isEmpty
+                            ? "Recording ended without saved video"
+                            : "Recording error: \(final.message)"
+                    )
+                default:
+                    onStatusMessage?("Recording ended without saved video")
+                }
+            } else if let rc = drainedRecordingStopRc, rc == 0,
+                      FileManager.default.fileExists(atPath: url.path) {
+                onStatusMessage?("Recording stopped: \(url.lastPathComponent)")
             } else {
                 onStatusMessage?("Recording ended without saved video")
             }
@@ -746,12 +820,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func updateCameraToolbarItems() {
+        let busy = isCameraRestarting || isSessionStartInFlight
         if let flip = flipCameraToolbarItem {
             let nextLabel = cameraConfig.facing.toggled.displayLabel
             flip.label = "Flip"
             flip.image = NSImage(systemSymbolName: "camera.rotate", accessibilityDescription: "Flip Camera")
-            flip.toolTip = isCameraRestarting ? "Switching camera…" : "Switch to \(nextLabel) Camera"
-            flip.isEnabled = isCameraMode && !isCameraRestarting && mirrorSessionId != 0
+            flip.toolTip = busy ? "Switching camera…" : "Switch to \(nextLabel) Camera"
+            flip.isEnabled = isCameraMode && !busy && mirrorSessionId != 0
         }
         if let torch = torchToolbarItem {
             let supported = cameraConfig.facing.supportsTorch
@@ -762,8 +837,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 : "Torch is only available on the back camera"
             torch.label = "Torch"
             torch.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
-            torch.toolTip = isCameraRestarting ? "Updating torch…" : desc
-            torch.isEnabled = isCameraMode && !isCameraRestarting && supported && mirrorSessionId != 0
+            torch.toolTip = busy ? "Updating torch…" : desc
+            torch.isEnabled = isCameraMode && !busy && supported && mirrorSessionId != 0
         }
         if let snap = snapshotToolbarItem {
             snap.label = "Snapshot"
@@ -841,9 +916,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard isCameraMode else { return }
         let normalized = config.normalized
         cameraConfig = normalized
-        if isCameraRestarting {
-            // Coalesce rapid Flip/Torch requests so amirror_session_start never overlaps
-            // and the session always converges on the latest requested configuration.
+        if isCameraRestarting || isSessionStartInFlight {
+            // Coalesce rapid Flip/Torch requests during initial startup or restart so
+            // amirror_session_start never overlaps and always converges on the latest config.
             pendingCameraRestart = (normalized, configJSON)
             updateCameraToolbarItems()
             return
@@ -863,18 +938,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             audioEnabled: false,
             useSerialCameraQueue: true,
             onStartComplete: { [weak self] in
-                guard let self else { return }
-                self.isCameraRestarting = false
-                guard !self.sessionReleased else {
-                    self.pendingCameraRestart = nil
-                    return
-                }
-                if let next = self.pendingCameraRestart {
-                    self.pendingCameraRestart = nil
-                    self.restartCameraSession(config: next.config, configJSON: next.configJSON)
-                } else {
-                    self.updateCameraToolbarItems()
-                }
+                self?.isCameraRestarting = false
             }
         )
     }
@@ -936,9 +1000,24 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         return false
     }
 
+    func currentRelayGenerationForTesting() -> UInt64 {
+        relay.currentGeneration()
+    }
+
+    func replayRelayStatusForTesting(generation: UInt64, event: UInt32, code: Int32 = 0, message: String = "") {
+        relay.replayStatus(generation: generation, event: event, code: code, message: message)
+    }
+
+    func recordFinalizationBeforeStopForTesting(event: UInt32, message: String) {
+        relay.handleStatus(event: event, code: 0, message: message)
+    }
+
+    var onStopRecordingForTesting: (() -> Void)?
+
     @discardableResult
     public func stopRecording() -> Int32 {
         guard isRecording || recordingURL != nil else { return 0 }
+        onStopRecordingForTesting?()
         let rc = client.stopRecording(sessionId: mirrorSessionId)
         setRecording(false)
         recordingURL = nil
@@ -1195,11 +1274,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             height: contentSize.height,
             backingScale: backingScale
         ) else { return }
-        // Ignore no-op resizes matching current native dimensions so the watchdog never false-alarms.
-        if hasReceivedNativeSize,
+        // Ignore no-op resizes matching current native dimensions ONLY when no resize is in flight,
+        // so reversing 800x640 -> 1000x640 -> 800x640 while 1000x640 is pending still dispatches.
+        if pendingFlexResizeTarget == nil,
+           hasReceivedNativeSize,
            abs(Double(dims.width) - Double(nativeSize.width)) <= 1,
            abs(Double(dims.height) - Double(nativeSize.height)) <= 1 {
-            cancelFlexResizeWatchdog()
             return
         }
         armFlexResizeWatchdog(targetWidth: dims.width, targetHeight: dims.height)
@@ -1890,11 +1970,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         if item.itemIdentifier == Self.itemMute {
             return !isCastMode && !isCameraMode
         }
+        let busy = isCameraRestarting || isSessionStartInFlight
         if item.itemIdentifier == Self.itemFlipCamera {
-            return isCameraMode && !isCameraRestarting && mirrorSessionId != 0
+            return isCameraMode && !busy && mirrorSessionId != 0
         }
         if item.itemIdentifier == Self.itemTorch {
-            return isCameraMode && !isCameraRestarting && cameraConfig.facing.supportsTorch && mirrorSessionId != 0
+            return isCameraMode && !busy && cameraConfig.facing.supportsTorch && mirrorSessionId != 0
         }
         if item.itemIdentifier == Self.itemSnapshot {
             return isCameraMode && isSessionConnected && mirrorSessionId != 0

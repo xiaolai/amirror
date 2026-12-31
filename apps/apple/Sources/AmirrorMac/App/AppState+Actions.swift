@@ -34,8 +34,15 @@ extension AppState {
             hasOnlineSelection: selectedDevice?.online == true,
             isRecording: focusedMirrorWindow?.isRecording == true,
             isWindowMuted: focusedMirrorWindow?.isAudioMuted == true,
-            isCameraMode: focusedMirrorWindow?.isCameraMode == true
+            isCameraMode: Self.isCameraMenuMode(
+                isHubKey: isHubKey,
+                focusedWindowIsCamera: focusedMirrorWindow?.isCameraMode == true
+            )
         )
+    }
+
+    public static func isCameraMenuMode(isHubKey: Bool, focusedWindowIsCamera: Bool) -> Bool {
+        !isHubKey && focusedWindowIsCamera
     }
 
     nonisolated static func fetchValidatedScreenshotPNG(

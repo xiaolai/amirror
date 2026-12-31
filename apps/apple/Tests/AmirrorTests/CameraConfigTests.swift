@@ -218,11 +218,76 @@ final class CameraConfigTests: XCTestCase {
         XCTAssertNil(state.clipboardAgentStates["A"], "camera-only session must not keep ClipboardAgent alive")
         camCloseWin.stopAndDrain(waitForTeardown: true)
 
-        // Calling showOrStartCameraMirroring on a disconnected camera window attempts restart (not dead focus).
+        // Calling showOrStartCameraMirroring on a disconnected camera window must invoke a new
+        // session start with the preserved camera config JSON (not merely focus a dead window).
         camWin.setSessionConnectedForTesting(false)
-        state.statusMessage = ""
+        var retriedPayloads: [[String: Any]] = []
+        camWin.onCameraRestartConfig = { cfg in
+            try? JSONSerialization.data(withJSONObject: cfg.toSessionConfigFields())
+        }
+        camWin.startSessionOverrideForTesting = { data, finish in
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                retriedPayloads.append(obj)
+            }
+            finish(0)
+        }
         state.showOrStartCameraMirroring(devA)
-        XCTAssertFalse(state.statusMessage.isEmpty, "disconnected camera window must trigger restart attempt")
+        XCTAssertEqual(retriedPayloads.count, 1)
+        XCTAssertEqual(retriedPayloads.first?["video_source"] as? String, "camera")
+        XCTAssertEqual(retriedPayloads.first?["camera_facing"] as? String, "back")
+
+        // Hub Send Text stays enabled when Hub is key with online device B even while camera A is open.
+        XCTAssertFalse(AppState.isCameraMenuMode(isHubKey: true, focusedWindowIsCamera: true))
+        XCTAssertTrue(AppState.isCameraMenuMode(isHubKey: false, focusedWindowIsCamera: true))
+        let hubMain = NSMenu(title: "Main")
+        hubMain.addItem(NSMenuItem(title: "File", action: nil, keyEquivalent: ""))
+        hubMain.addItem(NSMenuItem(title: "Window", action: nil, keyEquivalent: ""))
+        state.selectedDeviceId = "B"
+        MenuBarRepair.apply(
+            to: hubMain,
+            hasActiveMirror: true,
+            hasOnlineSelection: state.selectedDevice?.online == true,
+            isCameraMode: AppState.isCameraMenuMode(isHubKey: true, focusedWindowIsCamera: true)
+        )
+        let hubDeviceMenu = hubMain.items.first { $0.title == MenuCommandCatalog.deviceMenu }?.submenu
+        let sendTextWhenHubKey = hubDeviceMenu?.items.first {
+            ($0.representedObject as? String) == MenuCommandID.sendText.rawValue
+        }?.isEnabled
+        XCTAssertEqual(sendTextWhenHubKey, true)
+    }
+
+    @MainActor
+    func testStopAndDrainReportsHonestPartialRecordingStatus() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let win = MirrorWindowController(
+            title: "Pixel 10a — Camera",
+            deviceSerial: "PIXEL10A",
+            client: client,
+            mirrorSessionId: 777_030,
+            isCameraMode: true
+        )
+        var statusMessages: [String] = []
+        win.onStatusMessage = { statusMessages.append($0) }
+        win.setRecordingForTesting(true, url: URL(fileURLWithPath: "/tmp/static-cam.mp4"))
+        win.onStopRecordingForTesting = { [weak win] in
+            win?.recordFinalizationBeforeStopForTesting(
+                event: AmirrorCoreClient.StatusEvent.recordingPartial.rawValue,
+                message: "/tmp/static-cam.mp4 (no new frames captured)"
+            )
+        }
+        win.stopAndDrain(waitForTeardown: true)
+        XCTAssertTrue(
+            statusMessages.contains(where: { $0.hasPrefix("Saved partial recording:") }),
+            "expected honest partial recording status, got \(statusMessages)"
+        )
+        XCTAssertFalse(
+            statusMessages.contains(where: { $0.hasPrefix("Saved recording:") }),
+            "stopAndDrain must never fabricate Saved recording for a PARTIAL finalization"
+        )
     }
 
     @MainActor
@@ -276,45 +341,59 @@ final class CameraConfigTests: XCTestCase {
             try? JSONSerialization.data(withJSONObject: cfg.toSessionConfigFields())
         }
 
-        // Fire 3 rapid requests while #1 is still in flight -> must serialize & coalesce to latest.
-        win.flipCamera() // front (starts #1)
-        XCTAssertTrue(win.isCameraRestarting)
+        // Start initial camera session (must serialize Flip/Torch during initial start too!).
+        win.startMirrorSession(
+            configJSON: try! JSONSerialization.data(
+                withJSONObject: CameraLaunchConfig(facing: .back, torch: false).toSessionConfigFields()
+            ),
+            audioEnabled: false
+        )
+        XCTAssertTrue(win.isSessionStartInFlight)
         XCTAssertEqual(win.flipCameraToolbarItemForTesting()?.isEnabled, false)
         XCTAssertEqual(win.torchToolbarItemForTesting()?.isEnabled, false)
-        win.flipCamera() // back (queued)
-        win.flipCamera() // front (replaces queued)
-        XCTAssertEqual(tracker.maxInFlight, 1)
-        XCTAssertEqual(startedFacings, ["front"])
+        let preRestartGen = win.currentRelayGenerationForTesting()
 
-        // Superseded recording finalization toast must still surface without clobbering active state.
+        // Fire 3 rapid requests while initial start #1 is still in flight -> must serialize & coalesce to latest.
+        win.flipCamera() // front (queued)
+        win.flipCamera() // back (queued)
+        win.toggleCameraTorch() // back + torch (replaces queued)
+        XCTAssertEqual(tracker.maxInFlight, 1)
+        XCTAssertEqual(startedFacings, ["back"])
+
+        // Deliver a recordingSaved callback through the real relay closure using the superseded
+        // generation after restart bumps generation -> toast must still surface without clobbering active state.
         var toasts: [String] = []
         win.onStatusMessage = { toasts.append($0) }
-        win.setRecordingForTesting(true, url: URL(fileURLWithPath: "/tmp/new-rec.mp4"))
-        win.handleSessionStatusForTesting(
-            event: AmirrorCoreClient.StatusEvent.recordingSaved.rawValue,
-            message: "/tmp/old-rec.mp4",
-            isSupersededGeneration: true
-        )
-        XCTAssertEqual(toasts.last, "Saved recording: old-rec.mp4")
-        XCTAssertTrue(win.isRecording, "superseded toast must not clear newer active recording")
-        win.setRecordingForTesting(false, url: nil)
-
-        // Complete #1 -> queued latest ("front") starts, then completes cleanly.
-        let exp = expectation(description: "restarts settle")
-        completions.removeFirst()(0)
+        let restartDone = expectation(description: "initial + coalesced restart settle")
+        completions.removeFirst()(0) // completes initial back start -> triggers queued back+torch restart
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             XCTAssertEqual(tracker.maxInFlight, 1)
-            XCTAssertEqual(startedFacings, ["front", "front"])
-            completions.removeFirst()(0)
+            XCTAssertEqual(startedFacings, ["back", "back"])
+            let postRestartGen = win.currentRelayGenerationForTesting()
+            XCTAssertNotEqual(preRestartGen, postRestartGen)
+            win.setRecordingForTesting(true, url: URL(fileURLWithPath: "/tmp/new-rec.mp4"))
+            win.replayRelayStatusForTesting(
+                generation: preRestartGen,
+                event: AmirrorCoreClient.StatusEvent.recordingSaved.rawValue,
+                message: "/tmp/old-rec.mp4"
+            )
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                XCTAssertFalse(win.isCameraRestarting)
-                XCTAssertEqual(win.cameraConfig.facing, .front)
-                exp.fulfill()
+                XCTAssertEqual(toasts.last, "Saved recording: old-rec.mp4")
+                XCTAssertTrue(win.isRecording, "superseded toast must not clear newer active recording")
+                win.setRecordingForTesting(false, url: nil)
+                completions.removeFirst()(0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    XCTAssertFalse(win.isCameraRestarting)
+                    XCTAssertFalse(win.isSessionStartInFlight)
+                    XCTAssertEqual(win.cameraConfig.facing, .back)
+                    XCTAssertTrue(win.cameraConfig.torch)
+                    restartDone.fulfill()
+                }
             }
         }
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [restartDone], timeout: 2.0)
 
-        // Flex resize watchdog: no-op resize does not arm; stale dimensions do not cancel target.
+        // Flex resize watchdog: no-op at rest does not arm; stale dims do not cancel; reversal back to nativeSize while pending dispatches!
         let flex = MirrorWindowController(
             title: "Flex",
             deviceSerial: "PIXEL10A",
@@ -324,22 +403,26 @@ final class CameraConfigTests: XCTestCase {
         defer { flex.stopAndDrain(waitForTeardown: true) }
         flex.isFlexDisplay = true
         flex.setSessionConnectedForTesting(true)
-        flex.updateNativeSize(CGSize(width: 720, height: 1280))
-        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 720, height: 1280), backingScale: 1)
-        XCTAssertNil(flex.pendingFlexResizeTargetForTesting(), "no-op resize must not arm watchdog")
+        flex.updateNativeSize(CGSize(width: 800, height: 640))
+        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 800, height: 640), backingScale: 1)
+        XCTAssertNil(flex.pendingFlexResizeTargetForTesting(), "no-op resize at rest must not arm watchdog")
 
-        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 900, height: 1600), backingScale: 1)
-        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 900, height: 1600))
+        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 1000, height: 640), backingScale: 1)
+        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 1000, height: 640))
         let staleMeta = VideoPacketMeta(
             sessionId: 777_021, ptsUs: 1000, frameSeq: 1,
-            width: 800, height: 1400, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
+            width: 900, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
             codec: 0, flags: 0, colorSpace: VideoColorSpaceTag()
         )
         flex.submitEncodedPacket(meta: staleMeta, data: Data())
-        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 900, height: 1600), "stale size must not cancel newer target watchdog")
+        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 1000, height: 640), "stale size must not cancel newer target watchdog")
+
+        // Reverse 1000x640 -> 800x640 while 1000x640 is still pending: must NOT drop reversal as no-op!
+        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 800, height: 640), backingScale: 1)
+        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 800, height: 640))
         let targetMeta = VideoPacketMeta(
             sessionId: 777_021, ptsUs: 2000, frameSeq: 2,
-            width: 900, height: 1600, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
+            width: 800, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
             codec: 0, flags: 0, colorSpace: VideoColorSpaceTag()
         )
         flex.submitEncodedPacket(meta: targetMeta, data: Data())

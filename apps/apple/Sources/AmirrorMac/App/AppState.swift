@@ -819,8 +819,12 @@ public final class AppState {
                 onWindowVisibilityChanged?()
                 return
             }
-            // Existing camera window disconnected or failed: restart cleanly instead of focusing a dead stream.
-            startCameraMirroring(device, facing: win.cameraConfig.facing, torch: win.cameraConfig.torch)
+            // Existing camera window disconnected or failed: restart cleanly in-place (preserving facing/torch).
+            if let cfgJSON = win.onCameraRestartConfig?(win.cameraConfig) {
+                win.restartCameraSession(config: win.cameraConfig, configJSON: cfgJSON)
+            } else {
+                startCameraMirroring(device, facing: win.cameraConfig.facing, torch: win.cameraConfig.torch)
+            }
             return
         }
         startCameraMirroring(device, facing: facing, torch: torch)
@@ -1562,7 +1566,8 @@ public final class AppState {
         controller.showWindow(nil)
         controller.startMirrorSession(
             configJSON: cfgJSON,
-            audioEnabled: isCameraMode ? false : effective.audioEnabled
+            audioEnabled: isCameraMode ? false : effective.audioEnabled,
+            useSerialCameraQueue: isCameraMode
         )
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)

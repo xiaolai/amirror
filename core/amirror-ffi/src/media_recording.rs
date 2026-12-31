@@ -7,7 +7,7 @@ use crate::media::{
 };
 use crate::media_callbacks::emit_status;
 use amirror_proto::scrcpy_msg::encode_reset_video;
-use amirror_scrcpy::{RecordingSink, StreamCodec};
+use amirror_scrcpy::{RecordingEvent, RecordingSink, StreamCodec, VideoFrameMeta, VIDEO_FLAG_CONFIG, VIDEO_FLAG_KEYFRAME};
 use std::fs::File;
 use std::io::BufWriter;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -233,10 +233,98 @@ pub(crate) fn finalize_recording_owned(
     OK
 }
 
+/// Updates the GOP cache and active recording slot under the global lock order
+/// `recording` -> `stream_cache` so mid-session `amirror_session_start_recording` can
+/// never miss or duplicate packets straddling the snapshot/activation handoff.
+pub(crate) struct VideoPacketLockedOutcome {
+    pub(crate) finish_reconfigured: Option<(PathBuf, PathBuf, RecordingSink<BufWriter<File>>, &'static str)>,
+    pub(crate) write_failed: bool,
+}
+
+pub(crate) fn update_cache_and_recording_locked(
+    rec_arc: &RecordingSlot,
+    cache_arc: &Arc<Mutex<StreamCache>>,
+    meta: &VideoFrameMeta,
+    data: &[u8],
+) -> VideoPacketLockedOutcome {
+    let is_config = (meta.flags & VIDEO_FLAG_CONFIG) != 0;
+    let is_key = (meta.flags & VIDEO_FLAG_KEYFRAME) != 0;
+    let mut outcome = VideoPacketLockedOutcome {
+        finish_reconfigured: None,
+        write_failed: false,
+    };
+    if let Ok(mut g) = rec_arc.lock() {
+        let cache_snap = cache_arc.lock().ok().map(|mut c| {
+            c.codec = meta.codec;
+            if meta.width > 0 {
+                c.width = meta.width;
+            }
+            if meta.height > 0 {
+                c.height = meta.height;
+            }
+            if is_config {
+                c.record_config(data);
+            } else {
+                c.record_frame(data, meta.pts_us, is_key);
+            }
+            c.clone()
+        });
+        if let Some(RecordingEntry::Pending { path }) = g.entry.as_ref() {
+            if let Some(ref snap) = cache_snap {
+                if snap.width > 0 && snap.height > 0 {
+                    let p = path.clone();
+                    match activate_pending_recording(p.clone(), snap, !is_config) {
+                        Ok((temp_path, sink)) => {
+                            g.entry = Some(RecordingEntry::Active {
+                                path: p,
+                                temp_path,
+                                sink: Box::new(sink),
+                            });
+                        }
+                        Err(_) => {
+                            g.entry = None;
+                            outcome.write_failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(RecordingEntry::Active { sink, .. }) = g.entry.as_mut() {
+            match sink.push_packet_ext(meta.codec, data, meta.pts_us, is_config, is_key) {
+                Ok(RecordingEvent::Continue) => {}
+                Ok(RecordingEvent::ConfigChanged) => {
+                    if let Some(RecordingEntry::Active {
+                        path,
+                        temp_path,
+                        sink,
+                    }) = g.entry.take()
+                    {
+                        outcome.finish_reconfigured =
+                            Some((path, temp_path, *sink, " (stopped on config change)"));
+                    }
+                }
+                Err(_) => {
+                    if let Some(RecordingEntry::Active {
+                        path,
+                        temp_path,
+                        sink,
+                    }) = g.entry.take()
+                    {
+                        outcome.finish_reconfigured =
+                            Some((path, temp_path, *sink, " (stopped on write error)"));
+                    } else {
+                        outcome.write_failed = true;
+                    }
+                }
+            }
+        }
+    }
+    outcome
+}
+
 /// Starts streaming fMP4 recording to the UTF-8 path at `(path_utf8, path_len)`.
-/// Holds the per-session `RecordingSlot` mutex across `closed` check, occupancy check, and
-/// `File::create` so a concurrent session teardown cannot finalize/remove the slot between lookup
-/// and file creation (never truncating a destination file after teardown).
+/// Enforces global lock order `recording` -> `stream_cache` so the GOP snapshot and
+/// slot activation execute atomically relative to the video reader callback.
 ///
 /// # Safety
 /// `path_utf8` must be valid for reading `path_len` bytes when `path_len > 0`.
@@ -268,10 +356,6 @@ pub unsafe extern "C" fn amirror_session_start_recording(
             return ERR_NOT_FOUND;
         };
         let path = PathBuf::from(path_str);
-        let cache = cache_arc.lock().ok().map(|g| g.clone());
-        let Some(cache) = cache else {
-            return ERR_PANIC;
-        };
         let activated_mid_stream = {
             let Ok(mut state) = rec_arc.lock() else {
                 return ERR_PANIC;
@@ -282,6 +366,9 @@ pub unsafe extern "C" fn amirror_session_start_recording(
             if state.entry.is_some() {
                 return ERR_RESOURCE_EXHAUSTED;
             }
+            let Some(cache) = cache_arc.lock().ok().map(|g| g.clone()) else {
+                return ERR_PANIC;
+            };
             if cache.width == 0 || cache.height == 0 {
                 state.entry = Some(RecordingEntry::Pending { path });
                 false
@@ -529,5 +616,69 @@ mod tests {
         }
         assert!(!cache.gop_complete);
         assert!(cache.gop_packets.is_empty());
+    }
+
+    #[test]
+    fn interleaved_gop_cache_and_recording_activation_never_drops_or_duplicates_deltas() {
+        let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let idr = [0, 0, 0, 1, 0x65, 0xA1, 0x00];
+        let p1 = [0, 0, 0, 1, 0x41, 0xA1, 0x01];
+        let p2 = [0, 0, 0, 1, 0x41, 0xA1, 0x02];
+        let p3 = [0, 0, 0, 1, 0x41, 0xA1, 0x03];
+
+        let sid = 999_999_997u64;
+        let rec_slot = new_recording_slot();
+        let cache_arc = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 30)));
+        crate::media::tests::insert_dummy_session_for_test(
+            sid,
+            Arc::clone(&rec_slot),
+            Arc::clone(&cache_arc),
+        );
+
+        let mk_meta = |pts_us: u64, flags: u8| VideoFrameMeta {
+            session_id: sid,
+            pts_us,
+            frame_seq: 0,
+            width: 1280,
+            height: 720,
+            crop_left: 0,
+            crop_top: 0,
+            crop_right: 0,
+            crop_bottom: 0,
+            codec: StreamCodec::H264,
+            flags,
+            color_space: amirror_proto::vui::ColorSpaceTag::default(),
+        };
+        let _ = update_cache_and_recording_locked(&rec_slot, &cache_arc, &mk_meta(0, VIDEO_FLAG_CONFIG), &sps_pps);
+        let _ = update_cache_and_recording_locked(&rec_slot, &cache_arc, &mk_meta(100_000, VIDEO_FLAG_KEYFRAME), &idr);
+        let _ = update_cache_and_recording_locked(&rec_slot, &cache_arc, &mk_meta(133_333, 0), &p1);
+
+        let dest = std::env::temp_dir().join(format!("amirror-rec-atomic-gop-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&dest);
+        let dest_bytes = dest.to_string_lossy().into_owned().into_bytes();
+        let rc_start = unsafe {
+            amirror_session_start_recording(sid, dest_bytes.as_ptr(), dest_bytes.len())
+        };
+        assert_eq!(rc_start, OK);
+
+        // Deliver P2 and P3 immediately after locked activation: zero drops, zero duplicates.
+        let o2 = update_cache_and_recording_locked(&rec_slot, &cache_arc, &mk_meta(166_667, 0), &p2);
+        let o3 = update_cache_and_recording_locked(&rec_slot, &cache_arc, &mk_meta(200_000, 0), &p3);
+        assert!(!o2.write_failed && !o3.write_failed);
+
+        if let Some(RecordingEntry::Active { sink, .. }) = rec_slot.lock().unwrap().entry.as_ref() {
+            assert_eq!(sink.live_sample_count(), 2);
+        } else {
+            panic!("expected active recording entry");
+        }
+        assert_eq!(amirror_session_stop_recording(sid), OK);
+        let bytes = std::fs::read(&dest).expect("saved mp4");
+        for marker in [[0xA1u8, 0x00], [0xA1, 0x01], [0xA1, 0x02], [0xA1, 0x03]] {
+            let count = bytes.windows(2).filter(|w| *w == marker).count();
+            assert_eq!(count, 1, "marker {marker:?} must appear exactly once");
+        }
+
+        crate::media::tests::remove_dummy_session_for_test(sid);
+        let _ = std::fs::remove_file(&dest);
     }
 }
