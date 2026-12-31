@@ -146,6 +146,7 @@ public:
     QString waylandShortcutsNotice() const;
     QString clipboardPrivacyNote() const;
     QString updatesManagedNotice() const;
+    Q_INVOKABLE QString trKey(const QString& key) const;
     int i18nKeyCount() const;
     QString lastWifiAdbEndpoint() const { return lastWifiAdbEndpoint_; }
     QString wifiAdbStatus() const { return wifiAdbStatus_; }

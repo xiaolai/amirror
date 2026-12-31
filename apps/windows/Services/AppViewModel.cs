@@ -50,11 +50,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _coreStatus = "Initializing...";
     [ObservableProperty] private bool _coreAvailable;
     [ObservableProperty] private string _codecStatus = "Probing Media Foundation...";
-    [ObservableProperty] private string _statusMessage = "No Android device connected";
+    [ObservableProperty] private string _statusMessage = SpinaStrings.Get("status_no_device");
     [ObservableProperty] private string _deviceBannerMessage = "Connect an Android device via USB or Wi-Fi ADB to begin mirroring.";
     [ObservableProperty] private bool _isPreviewFixtureMode;
     [ObservableProperty] private bool _hasScanError;
-    [ObservableProperty] private string _bannerTitle = "Waiting for Device";
+    [ObservableProperty] private string _bannerTitle = SpinaStrings.Get("banner_waiting_for_device");
     [ObservableProperty] private Microsoft.UI.Xaml.Controls.InfoBarSeverity _bannerSeverity =
         Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
     [ObservableProperty] private AndroidDeviceRow? _selectedDevice;
@@ -104,7 +104,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public bool CanPushFiles => HasSelectedOnlineDevice && HasAdbExecutable && CoreAvailable;
     public bool ShowClipboardAgentWarning => !ClipboardBridge.IsAgentActive && ClipboardSyncMode != "off";
     public string AudioBridgeSummary => AudioBridge.StatusSummary;
-    public string MirrorActionLabel => IsMirrorSessionActive ? "Stop Mirror" : "Start Mirror";
+    public string DevicesTitle => SpinaStrings.Get("nav_devices");
+    public string RefreshLabel => SpinaStrings.Get("action_refresh");
+    public string WifiAdbLabel => SpinaStrings.Get("action_wifi_adb");
+    public string PairHelperLabel => SpinaStrings.Get("action_pair_helper");
+    public string MirrorActionLabel => IsMirrorSessionActive ? SpinaStrings.Get("action_stop_mirror") : SpinaStrings.Get("action_start_mirror");
     public Microsoft.UI.Xaml.Visibility EmptyFilesVisibility =>
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
@@ -397,12 +401,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         else if (HasSelectedOnlineDevice)
         {
-            BannerTitle = "Device Ready";
+            BannerTitle = SpinaStrings.Get("banner_device_ready");
             BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
         }
         else
         {
-            BannerTitle = "Waiting for Device";
+            BannerTitle = SpinaStrings.Get("banner_waiting_for_device");
             BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
         }
     }
@@ -1034,11 +1038,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 ? $"{online} {(online == 1 ? "device" : "devices")} ready"
                 : hasUnauthorized
                     ? "Device detected (unauthorized)"
-                    : "No Android device connected";
+                    : SpinaStrings.Get("status_no_device");
             DeviceBannerMessage = online > 0
                 ? "Select a device and click Start Mirror to stream over Media Foundation + D3D11."
                 : hasUnauthorized
-                    ? WirelessAdbValidator.UnauthorizedBannerMessage
+                    ? SpinaStrings.Get("status_unauthorized_hint")
                     : "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB.";
             UpdateBannerState();
         }

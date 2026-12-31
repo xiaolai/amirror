@@ -19,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QPointer>
@@ -82,6 +83,10 @@ QImage copyDecodedBgraFrame(const amirror_ff_frame_t& ff) {
         std::memcpy(img.scanLine(static_cast<int>(y)), ff.bgra_data + static_cast<size_t>(y) * ff.bgra_stride, rowBytes);
     }
     return img;
+}
+
+bool isZhLocale() {
+    return QLocale::system().name().startsWith(QLatin1String("zh"), Qt::CaseInsensitive);
 }
 
 bool isWaylandSession() {
@@ -802,16 +807,21 @@ bool AmirrorBackend::shouldHideToTrayOnClose(bool keepRunningInTray, bool trayAv
     return keepRunningInTray && trayAvailable && !quitRequested;
 }
 
+QString AmirrorBackend::trKey(const QString& key) const {
+    const QByteArray utf8 = key.toUtf8();
+    return QString::fromUtf8(amirror::i18n::lookup(utf8.constData(), isZhLocale()));
+}
+
 QString AmirrorBackend::waylandClipboardNotice() const {
-    return QStringLiteral("Wayland only allows clipboard sync while aMirror is focused.");
+    return QString::fromUtf8(amirror::i18n::lookup("wayland_clipboard_notice", isZhLocale()));
 }
 
 QString AmirrorBackend::waylandShortcutsNotice() const {
-    return QStringLiteral("Global shortcuts require desktop portal support on Wayland.");
+    return QString::fromUtf8(amirror::i18n::lookup("wayland_shortcuts_notice", isZhLocale()));
 }
 
 QString AmirrorBackend::clipboardPrivacyNote() const {
-    return QStringLiteral("Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.");
+    return QString::fromUtf8(amirror::i18n::lookup("clipboard_privacy_note", isZhLocale()));
 }
 
 QString AmirrorBackend::updatesManagedNotice() const {
@@ -1224,7 +1234,7 @@ void AmirrorBackend::refreshDevices() {
                 self->selectedIndex_ = nextIdx;
                 self->loadSelectedProfile();
                 self->statusText_ = (onlineCount == 0 && hasUnauthorized)
-                    ? unauthorizedBannerMessage()
+                    ? self->trKey(QStringLiteral("status_unauthorized_hint"))
                     : QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
                 emit self->selectedIndexChanged();
                 emit self->selectedDeviceChanged();

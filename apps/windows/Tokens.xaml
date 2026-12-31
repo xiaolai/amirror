@@ -4,18 +4,10 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="DSTitleBarButtonForegroundBrush" Color="#FF1C1C1E" />
-            <SolidColorBrush x:Key="DSTitleBarButtonInactiveForegroundBrush" Color="#FF787878" />
-            <SolidColorBrush x:Key="DSTitleBarButtonHoverForegroundBrush" Color="#FF000000" />
-            <SolidColorBrush x:Key="DSTitleBarButtonHoverBackgroundBrush" Color="#18000000" />
             <SolidColorBrush x:Key="DSTitleBarButtonBackgroundBrush" Color="#00000000" />
             <SolidColorBrush x:Key="DSTitleBarButtonInactiveBackgroundBrush" Color="#00000000" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
-            <SolidColorBrush x:Key="DSTitleBarButtonForegroundBrush" Color="#FFF5F5F5" />
-            <SolidColorBrush x:Key="DSTitleBarButtonInactiveForegroundBrush" Color="#FFA5A5A5" />
-            <SolidColorBrush x:Key="DSTitleBarButtonHoverForegroundBrush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="DSTitleBarButtonHoverBackgroundBrush" Color="#20FFFFFF" />
             <SolidColorBrush x:Key="DSTitleBarButtonBackgroundBrush" Color="#00000000" />
             <SolidColorBrush x:Key="DSTitleBarButtonInactiveBackgroundBrush" Color="#00000000" />
         </ResourceDictionary>

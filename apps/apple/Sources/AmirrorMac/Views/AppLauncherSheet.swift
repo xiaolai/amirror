@@ -68,7 +68,7 @@ struct AppLauncherSheet: View {
                 }
             }
             HStack {
-                Button("Refresh") {
+                Button(SpinaStrings.tr("action_refresh")) {
                     state.refreshLaunchableApps()
                 }
                 Spacer()

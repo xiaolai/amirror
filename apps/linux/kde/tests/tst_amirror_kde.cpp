@@ -229,7 +229,7 @@ private slots:
     }
 
     void consumesSpinaTokensAndDefaults() {
-        QCOMPARE(amirror::tokens::kI18nKeyCount, 26);
+        QCOMPARE(amirror::tokens::kI18nKeyCount, 36);
         QCOMPARE(QString::fromLatin1(amirror::tokens::kLightAccent), QStringLiteral("#0066CC"));
         QCOMPARE(QString::fromLatin1(amirror::tokens::kDarkAccent), QStringLiteral("#4DA3FF"));
 
@@ -515,6 +515,22 @@ private slots:
         QVERIFY(ok);
         QCOMPARE(status, 0);
         QCOMPARE(stdoutText, QStringLiteral("connected to 127.0.0.1:5555"));
+    }
+
+    void spinaI18nLookupMatchesGeneratedCatalog() {
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_wifi_adb", false)), QStringLiteral("Wi-Fi ADB"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_refresh", false)), QStringLiteral("Refresh"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_start_mirror", false)), QStringLiteral("Start Mirroring"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_refresh", true)), QStringLiteral("刷新"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_pair_helper", true)), QStringLiteral("配对助手"));
+        QCOMPARE(
+            QString::fromUtf8(amirror::i18n::lookup("wayland_clipboard_notice", false)),
+            QStringLiteral("Wayland only allows clipboard sync while aMirror is focused.")
+        );
+        QCOMPARE(
+            QString::fromUtf8(amirror::i18n::lookup("status_unauthorized_hint", false)),
+            QStringLiteral("Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.")
+        );
     }
 };
 

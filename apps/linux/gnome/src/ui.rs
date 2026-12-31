@@ -20,8 +20,9 @@ use crate::model::{
 };
 use crate::portal::{
     detect_display_server, evaluate_clipboard_policy, open_file_transfer_dialog,
-    ClipboardAccessDecision, DisplayServer, WAYLAND_CLIPBOARD_NOTICE,
+    ClipboardAccessDecision, DisplayServer,
 };
+use crate::spina_i18n;
 use crate::session::{describe_status_kind, LiveMirrorSession, SessionUiEvent};
 use crate::settings_dialog::present_preferences_dialog;
 use crate::video_surface::{StageInputEvent, VideoStage};
@@ -198,7 +199,7 @@ pub fn build_main_window(
     // Sidebar pane
     let sidebar_toolbar = adw::ToolbarView::new();
     let sidebar_header = adw::HeaderBar::new();
-    sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("Devices", "aMirror")));
+    sidebar_header.set_title_widget(Some(&adw::WindowTitle::new(spina_i18n::gettext("nav_devices"), spina_i18n::gettext("app_name"))));
     let sidebar_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
@@ -231,9 +232,9 @@ pub fn build_main_window(
     lock_icon.add_css_class("dim-label");
     let wayland_note = gtk::Label::builder()
         .label(match detect_display_server() {
-            DisplayServer::Wayland => WAYLAND_CLIPBOARD_NOTICE,
+            DisplayServer::Wayland => spina_i18n::gettext("wayland_clipboard_notice"),
             DisplayServer::X11 => "X11 session: clipboard privacy rules active.",
-            DisplayServer::Unknown => WAYLAND_CLIPBOARD_NOTICE,
+            DisplayServer::Unknown => spina_i18n::gettext("wayland_clipboard_notice"),
         })
         .wrap(true)
         .xalign(0.0)
@@ -270,9 +271,9 @@ pub fn build_main_window(
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Refresh Android devices (Ctrl+R)")
+        .tooltip_text(&format!("{} Android devices (Ctrl+R)", spina_i18n::gettext("action_refresh")))
         .build();
-    refresh_btn.update_property(&[gtk::accessible::Property::Label("Refresh Android devices")]);
+    refresh_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_refresh"))]);
 
     let wifi_adb_btn_content = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -283,12 +284,12 @@ pub fn build_main_window(
             .icon_name("network-wireless-symbolic")
             .build(),
     );
-    wifi_adb_btn_content.append(&gtk::Label::new(Some("Wi-Fi ADB")));
+    wifi_adb_btn_content.append(&gtk::Label::new(Some(spina_i18n::gettext("action_wifi_adb"))));
     let wifi_adb_btn = gtk::Button::builder()
         .child(&wifi_adb_btn_content)
-        .tooltip_text("Connect via Wi-Fi ADB")
+        .tooltip_text(&format!("Connect via {}", spina_i18n::gettext("action_wifi_adb")))
         .build();
-    wifi_adb_btn.update_property(&[gtk::accessible::Property::Label("Connect via Wi-Fi ADB")]);
+    wifi_adb_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_wifi_adb"))]);
 
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
@@ -451,14 +452,14 @@ pub fn build_main_window(
         .build();
     breakpoint.add_setter(&actions_box, "max-children-per-line", Some(&2u32.to_value()));
 
-    let start_btn = gtk::Button::builder().label("Start Mirroring").build();
+    let start_btn = gtk::Button::builder().label(spina_i18n::gettext("action_start_mirror")).build();
     start_btn.add_css_class("pill");
     start_btn.add_css_class("suggested-action");
 
-    let files_btn = gtk::Button::builder().label("Transfer Files").build();
+    let files_btn = gtk::Button::builder().label(spina_i18n::gettext("action_transfer_files")).build();
     files_btn.add_css_class("pill");
 
-    let clip_btn = gtk::Button::builder().label("Send Text").build();
+    let clip_btn = gtk::Button::builder().label(spina_i18n::gettext("action_send_text")).build();
     clip_btn.add_css_class("pill");
 
     let send_img_btn = gtk::Button::builder().label("Send Image").build();
@@ -698,11 +699,11 @@ pub fn build_main_window(
 
                 start_btn.set_sensitive(device.online || st.mirror_active);
                 if st.mirror_active {
-                    start_btn.set_label("Stop Mirroring");
+                    start_btn.set_label(spina_i18n::gettext("action_stop_mirror"));
                     start_btn.remove_css_class("suggested-action");
                     start_btn.add_css_class("destructive-action");
                 } else {
-                    start_btn.set_label("Start Mirroring");
+                    start_btn.set_label(spina_i18n::gettext("action_start_mirror"));
                     start_btn.remove_css_class("destructive-action");
                     start_btn.add_css_class("suggested-action");
                 }
@@ -728,8 +729,10 @@ pub fn build_main_window(
                 }
 
                 status_label.set_label(&if device.is_unauthorized() {
-                    UNAUTHORIZED_BANNER_MESSAGE.to_string()
-                } else if st.status_line == UNAUTHORIZED_BANNER_MESSAGE {
+                    spina_i18n::gettext("status_unauthorized_hint").to_string()
+                } else if st.status_line == spina_i18n::gettext("status_unauthorized_hint")
+                    || st.status_line == UNAUTHORIZED_BANNER_MESSAGE
+                {
                     format!("{} • Serial {}", device.transport_label, device.serial)
                 } else {
                     format!("{} • Serial {}", st.status_line, device.serial)
@@ -1900,7 +1903,7 @@ pub fn build_main_window(
                         preferred.filter(|&i| i < count).or(Some(0))
                     };
                     st.status_line = if online_count == 0 && has_unauthorized {
-                        UNAUTHORIZED_BANNER_MESSAGE.to_string()
+                        spina_i18n::gettext("status_unauthorized_hint").to_string()
                     } else {
                         format!("{count} device(s) detected via libamirror_core")
                     };

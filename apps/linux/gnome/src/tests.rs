@@ -613,3 +613,25 @@ fn wifi_adb_validation_and_output_classification() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].is_unauthorized());
 }
+
+#[test]
+fn spina_i18n_and_tokens_load_from_generated_artifacts() {
+    use crate::spina_i18n;
+    use crate::spina_tokens;
+
+    assert_eq!(spina_tokens::space_px::SM, 8.0);
+    assert_eq!(spina_tokens::radius_px::LG, 16.0);
+    assert_eq!(spina_i18n::tr_locale("action_wifi_adb", false), "Wi-Fi ADB");
+    assert_eq!(spina_i18n::tr_locale("action_refresh", false), "Refresh");
+    assert_eq!(spina_i18n::tr_locale("action_start_mirror", false), "Start Mirroring");
+    assert_eq!(spina_i18n::tr_locale("action_refresh", true), "刷新");
+    assert_eq!(spina_i18n::tr_locale("action_pair_helper", true), "配对助手");
+    assert_eq!(
+        spina_i18n::tr_locale("wayland_clipboard_notice", false),
+        "Wayland only allows clipboard sync while aMirror is focused."
+    );
+    assert_eq!(
+        spina_i18n::tr_locale("status_unauthorized_hint", false),
+        "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh."
+    );
+}

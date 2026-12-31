@@ -47,7 +47,7 @@ struct MenuBarPanelView: View {
                     }
                     .adaptiveGlassButton()
 
-                    Button("Pair Helper…") {
+                    Button("\(SpinaStrings.tr("action_pair_helper"))…") {
                         state.activeSheet = .cast
                         state.openHubWindow()
                     }
@@ -82,7 +82,7 @@ struct MenuBarPanelView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Refresh devices")
-                    .accessibilityLabel("Refresh")
+                    .accessibilityLabel(SpinaStrings.tr("action_refresh"))
                 }
 
                 HStack(spacing: AppleDesignTokens.space12) {
@@ -187,8 +187,8 @@ struct MenuBarPanelView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help("Open Phone Camera (⇧⌘V)")
-                .accessibilityLabel("Open Phone Camera for \(device.displayName)")
+                .help("\(SpinaStrings.tr("action_open_camera")) (⇧⌘V)")
+                .accessibilityLabel("\(SpinaStrings.tr("action_open_camera")) for \(device.displayName)")
             }
 
             if isActive {

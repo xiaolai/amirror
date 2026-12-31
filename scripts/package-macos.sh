@@ -101,6 +101,9 @@ assert_macos_build_version() {
 swift build -c release --arch arm64 --arch x86_64 "${platform_linker_flags[@]}" --package-path apps/apple
 bin_dir="$(swift build -c release --arch arm64 --arch x86_64 "${platform_linker_flags[@]}" --show-bin-path --package-path apps/apple)"
 cp "$bin_dir/AmirrorMac" "$bundle/Contents/MacOS/amirror"
+if [[ -d "$bin_dir/AmirrorMac_AmirrorMac.bundle" ]]; then
+  cp -R "$bin_dir/AmirrorMac_AmirrorMac.bundle" "$bundle/Contents/Resources/AmirrorMac_AmirrorMac.bundle"
+fi
 install_name_tool -add_rpath @executable_path/../Frameworks "$bundle/Contents/MacOS/amirror" 2>/dev/null || true
 assert_macos_build_version "$bundle/Contents/MacOS/amirror" arm64
 assert_macos_build_version "$bundle/Contents/MacOS/amirror" x86_64

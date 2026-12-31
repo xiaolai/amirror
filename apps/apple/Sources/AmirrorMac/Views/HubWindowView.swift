@@ -64,20 +64,20 @@ struct HubWindowView: View {
                 .help("Connect via Wi-Fi (⇧⌘W)")
                 .accessibilityLabel("Connect Wi-Fi")
 
-                Button("Pair Helper…", systemImage: "plus") {
+                Button("\(SpinaStrings.tr("action_pair_helper"))…", systemImage: "plus") {
                     state.activeSheet = .cast
                 }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut("k", modifiers: .command)
                 .help("Pair Android Helper (⌘K)")
-                .accessibilityLabel("Pair Helper")
+                .accessibilityLabel(SpinaStrings.tr("action_pair_helper"))
 
-                Button("Refresh", systemImage: "arrow.clockwise") {
+                Button(SpinaStrings.tr("action_refresh"), systemImage: "arrow.clockwise") {
                     state.refreshDevices()
                 }
                 .labelStyle(.iconOnly)
                 .help("Refresh devices")
-                .accessibilityLabel("Refresh")
+                .accessibilityLabel(SpinaStrings.tr("action_refresh"))
 
                 Menu("Commands", systemImage: "ellipsis") {
                     Button("Connect Wi-Fi…", systemImage: "wifi") {
@@ -173,7 +173,7 @@ struct HubWindowView: View {
         } actions: {
             AdaptiveGlassContainer {
                 HStack(spacing: AppleDesignTokens.space10) {
-                    Button("Pair Helper…") {
+                    Button("\(SpinaStrings.tr("action_pair_helper"))…") {
                         state.activeSheet = .cast
                     }
                     .adaptiveGlassButton(prominent: true)
@@ -183,7 +183,7 @@ struct HubWindowView: View {
                     }
                     .adaptiveGlassButton()
 
-                    Button("Refresh") {
+                    Button(SpinaStrings.tr("action_refresh")) {
                         state.refreshDevices()
                     }
                     .adaptiveGlassButton()
@@ -440,14 +440,14 @@ struct HubWindowView: View {
         }
         .disabled(!device.online)
 
-        Button("Open Phone Camera", systemImage: "video") {
+        Button(SpinaStrings.tr("action_open_camera"), systemImage: "video") {
             state.selectedDeviceId = device.id
             state.showOrStartCameraMirroring(device)
         }
         .disabled(!device.online)
 
         Section {
-            Button("Send Text…", systemImage: "text.cursor") {
+            Button("\(SpinaStrings.tr("action_send_text"))…", systemImage: "text.cursor") {
                 state.selectedDeviceId = device.id
                 state.promptSendText()
             }
@@ -473,7 +473,7 @@ struct HubWindowView: View {
         }
 
         Section {
-            Button("Reconnect", systemImage: "arrow.clockwise") {
+            Button(SpinaStrings.tr("action_reconnect"), systemImage: "arrow.clockwise") {
                 state.selectedDeviceId = device.id
                 if device.online {
                     state.startMirroring(device)
@@ -482,7 +482,7 @@ struct HubWindowView: View {
                 }
             }
 
-            Button("Disconnect", systemImage: "xmark.circle") {
+            Button(SpinaStrings.tr("action_disconnect"), systemImage: "xmark.circle") {
                 state.closeExistingMirrors(forSerial: device.serial)
             }
             .disabled(!state.hasMirrorWindow(device))

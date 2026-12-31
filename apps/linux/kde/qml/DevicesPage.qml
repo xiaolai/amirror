@@ -246,7 +246,7 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                     Controls.Label {
-                        text: "Wi-Fi ADB"
+                        text: amirrorBackend.trKey("action_wifi_adb")
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                 }
@@ -266,7 +266,7 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                     Controls.Label {
-                        text: "Refresh"
+                        text: amirrorBackend.trKey("action_refresh")
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                 }
@@ -286,7 +286,7 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                     Controls.Label {
-                        text: "Settings"
+                        text: amirrorBackend.trKey("nav_settings")
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                 }
@@ -309,10 +309,10 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: true
-            type: (!amirrorBackend.selectedOnline && amirrorBackend.statusText.indexOf("unauthorized") >= 0)
+            type: (!amirrorBackend.selectedOnline && (amirrorBackend.statusText === amirrorBackend.trKey("status_unauthorized_hint") || amirrorBackend.statusText.indexOf("unauthorized") >= 0))
                 ? Kirigami.MessageType.Warning
                 : Kirigami.MessageType.Information
-            text: (!amirrorBackend.selectedOnline && amirrorBackend.statusText.indexOf("unauthorized") >= 0)
+            text: (!amirrorBackend.selectedOnline && (amirrorBackend.statusText === amirrorBackend.trKey("status_unauthorized_hint") || amirrorBackend.statusText.indexOf("unauthorized") >= 0))
                 ? amirrorBackend.statusText
                 : amirrorBackend.waylandClipboardNotice
         }
@@ -572,7 +572,7 @@ Kirigami.ScrollablePage {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: {
                                     if (amirrorBackend.selectedSerial.length === 0) {
-                                        return "No Android device connected";
+                                        return amirrorBackend.trKey("status_no_device");
                                     }
                                     if (amirrorBackend.mirrorActive) {
                                         return "Connecting video stream...";
@@ -635,7 +635,7 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             id: startMirrorBtn
                             Layout.alignment: Qt.AlignHCenter
-                            text: amirrorBackend.mirrorActive ? "Stop Mirroring" : "Start Mirroring"
+                            text: amirrorBackend.mirrorActive ? amirrorBackend.trKey("action_stop_mirror") : amirrorBackend.trKey("action_start_mirror")
                             icon.name: amirrorBackend.mirrorActive ? "media-playback-stop" : "media-playback-start"
                             enabled: amirrorBackend.selectedOnline || amirrorBackend.mirrorActive
                             leftPadding: Kirigami.Units.largeSpacing
@@ -643,7 +643,7 @@ Kirigami.ScrollablePage {
                             topPadding: Kirigami.Units.smallSpacing
                             bottomPadding: Kirigami.Units.smallSpacing
                             onClicked: amirrorBackend.startMirrorRequested()
-                            Accessible.name: amirrorBackend.mirrorActive ? "Stop Mirroring" : "Start Mirroring"
+                            Accessible.name: amirrorBackend.mirrorActive ? amirrorBackend.trKey("action_stop_mirror") : amirrorBackend.trKey("action_start_mirror")
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 opacity: startMirrorBtn.enabled ? 1.0 : 0.45
@@ -670,7 +670,7 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             id: transferFilesBtn
                             Layout.alignment: Qt.AlignHCenter
-                            text: "Transfer Files"
+                            text: amirrorBackend.trKey("action_transfer_files")
                             icon.name: "document-send"
                             enabled: amirrorBackend.selectedOnline
                             leftPadding: Kirigami.Units.largeSpacing
@@ -678,7 +678,7 @@ Kirigami.ScrollablePage {
                             topPadding: Kirigami.Units.smallSpacing
                             bottomPadding: Kirigami.Units.smallSpacing
                             onClicked: fileTransferDialog.open()
-                            Accessible.name: "Transfer Files"
+                            Accessible.name: amirrorBackend.trKey("action_transfer_files")
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 opacity: transferFilesBtn.enabled ? 1.0 : 0.45
@@ -704,7 +704,7 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             id: sendTextBtn
                             Layout.alignment: Qt.AlignHCenter
-                            text: "Send Text"
+                            text: amirrorBackend.trKey("action_send_text")
                             icon.name: "edit-paste"
                             enabled: amirrorBackend.selectedOnline
                             leftPadding: Kirigami.Units.largeSpacing
@@ -712,7 +712,7 @@ Kirigami.ScrollablePage {
                             topPadding: Kirigami.Units.smallSpacing
                             bottomPadding: Kirigami.Units.smallSpacing
                             onClicked: sendTextDialog.open()
-                            Accessible.name: "Send Text"
+                            Accessible.name: amirrorBackend.trKey("action_send_text")
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 opacity: sendTextBtn.enabled ? 1.0 : 0.45

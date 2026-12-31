@@ -9,6 +9,10 @@ mod model;
 mod portal;
 mod session;
 mod settings_dialog;
+mod spina_i18n;
+#[path = "../../generated/spina_tokens.rs"]
+#[allow(dead_code)]
+mod spina_tokens;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -23,6 +27,32 @@ use std::sync::Arc;
 
 const SPINA_TOKENS_CSS: &str = include_str!("../../generated/spina-tokens.generated.css");
 const APP_STYLE_CSS: &str = include_str!("../data/style.css");
+
+fn build_spina_layout_css() -> String {
+    format!(
+        "\
+.amirror-stage-frame {{
+  border-radius: {radius_lg}px;
+}}
+.amirror-device-viewport {{
+  border-radius: {radius_lg}px;
+}}
+.amirror-chip-pill {{
+  border-radius: 999px;
+  padding: {space_xs}px {space_sm}px;
+}}
+.amirror-notice-banner {{
+  border-radius: {radius_md}px;
+  padding: {space_sm}px {space_md}px;
+}}
+",
+        radius_lg = spina_tokens::radius_px::LG,
+        radius_md = spina_tokens::radius_px::MD,
+        space_xs = spina_tokens::space_px::XS,
+        space_sm = spina_tokens::space_px::SM,
+        space_md = spina_tokens::space_px::MD,
+    )
+}
 
 fn load_stylesheets() {
     let Some(display) = gtk::gdk::Display::default() else {
@@ -43,6 +73,14 @@ fn load_stylesheets() {
         &display,
         &app_provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
+
+    let layout_provider = gtk::CssProvider::new();
+    layout_provider.load_from_string(&build_spina_layout_css());
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &layout_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
     );
 }
 

@@ -15,7 +15,7 @@
 
         <StackPanel Grid.Row="0" Spacing="{StaticResource DSSpace2Xs}">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                <TextBlock Text="Devices" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+                <TextBlock Text="{x:Bind ViewModel.DevicesTitle, Mode=OneWay}" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                     <Button
                         Click="OnMirrorActionClick"
@@ -49,7 +49,7 @@
                         AutomationProperties.Name="Refresh Devices">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                            <TextBlock Text="Refresh" />
+                            <TextBlock Text="{x:Bind ViewModel.RefreshLabel, Mode=OneWay}" />
                         </StackPanel>
                     </Button>
                     <Button
@@ -58,7 +58,7 @@
                         AutomationProperties.Name="Connect via Wi-Fi ADB">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE839;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                            <TextBlock Text="Wi-Fi ADB" />
+                            <TextBlock Text="{x:Bind ViewModel.WifiAdbLabel, Mode=OneWay}" />
                         </StackPanel>
                     </Button>
                     <Button
@@ -68,7 +68,7 @@
                         AutomationProperties.Name="Pair Helper via Wi-Fi Cast">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE701;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                            <TextBlock Text="Pair Helper" />
+                            <TextBlock Text="{x:Bind ViewModel.PairHelperLabel, Mode=OneWay}" />
                         </StackPanel>
                     </Button>
                 </StackPanel>

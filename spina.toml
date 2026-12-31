@@ -26,6 +26,7 @@ compact_height_max = 480
 
 [renderers.macos]
 consumption_check = "warn"
+i18n_helpers = ["SpinaStrings.tr"]
 test_cmd = "bash scripts/verify-apple.sh"
 
 [renderers.android]
@@ -34,6 +35,7 @@ test_cmd = "bash android/build-helpers.sh --verify"
 
 [renderers.windows]
 consumption_check = "warn"
+i18n_helpers = ["SpinaStrings.Get"]
 test_cmd = "pwsh -File scripts/verify-windows.ps1"
 
 [renderers.linux]

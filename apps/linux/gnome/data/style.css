@@ -17,27 +17,21 @@
 .amirror-stage-frame {
   background-color: @card_bg_color;
   border: 1px solid @borders;
-  border-radius: 16px;
 }
 
 .amirror-device-viewport {
   background-color: @view_bg_color;
   border: 1px solid @borders;
-  border-radius: 20px;
 }
 
 .amirror-chip-pill {
   background-color: @card_bg_color;
   border: 1px solid @borders;
-  border-radius: 999px;
-  padding: 4px 10px;
 }
 
 .amirror-notice-banner {
   background-color: @card_bg_color;
   border: 1px solid @warning_color;
-  border-radius: 12px;
-  padding: 10px 12px;
 }
 
 .amirror-mono {

@@ -10,7 +10,7 @@ struct FilesTransferSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack(spacing: AppleDesignTokens.space8) {
-                Text("Transfer Files")
+                Text(SpinaStrings.tr("action_transfer_files"))
                     .font(.title3)
                 Text("/sdcard/\(state.currentRemoteFolderString)")
                     .font(.caption)

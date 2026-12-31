@@ -53,7 +53,7 @@ public enum MenuCommandCatalog {
     public static func title(_ id: MenuCommandID) -> String {
         switch id {
         case .reconnectDevice: "Reconnect Device"
-        case .disconnectDevice: "Disconnect"
+        case .disconnectDevice: SpinaStrings.tr("action_disconnect")
         case .connectWireless: "Connect Wi-Fi…"
         case .zoomIn: "Zoom In"
         case .zoomOut: "Zoom Out"
@@ -73,11 +73,11 @@ public enum MenuCommandCatalog {
         case .screenOff: "Turn Screen Off"
         case .screenOn: "Turn Screen On"
         case .rotate: "Rotate Device"
-        case .screenshot: "Take Screenshot"
+        case .screenshot: SpinaStrings.tr("action_screenshot")
         case .copyScreenshot: "Copy Screenshot"
         case .toggleRecording: "Record Screen"
-        case .openPhoneCamera: "Open Phone Camera"
-        case .sendText: "Send Text…"
+        case .openPhoneCamera: SpinaStrings.tr("action_open_camera")
+        case .sendText: "\(SpinaStrings.tr("action_send_text"))…"
         case .openUrlOnPhone: "Open URL on Phone…"
         case .getClipboard: "Get Clipboard Content"
         }

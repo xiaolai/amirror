@@ -158,10 +158,23 @@ public sealed partial class MainWindow : Window
         AppTitleBar.Background = surfaceColor is { } titleBg ? new SolidColorBrush(titleBg) : null;
         tb.BackgroundColor = surfaceColor;
         tb.InactiveBackgroundColor = surfaceColor;
-        tb.ButtonForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonForegroundBrush");
-        tb.ButtonInactiveForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveForegroundBrush");
-        tb.ButtonHoverForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverForegroundBrush");
-        tb.ButtonHoverBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverBackgroundBrush");
+        if (isHighContrast)
+        {
+            tb.ButtonForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonForegroundBrush");
+            tb.ButtonInactiveForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveForegroundBrush");
+            tb.ButtonHoverForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverForegroundBrush");
+            tb.ButtonHoverBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverBackgroundBrush");
+        }
+        else
+        {
+            tb.ButtonForegroundColor = ResolveThemeBrushColor(themeKey, "AmirrorColorTitleBarButtonForeground");
+            tb.ButtonInactiveForegroundColor = ResolveThemeBrushColor(themeKey, "AmirrorColorTitleBarButtonInactiveForeground");
+            tb.ButtonHoverForegroundColor = ResolveThemeBrushColor(themeKey, "AmirrorColorTitleBarButtonHoverForeground");
+            var hoverBgBase = ResolveThemeBrushColor(themeKey, "AmirrorColorTitleBarButtonHoverBackground");
+            tb.ButtonHoverBackgroundColor = hoverBgBase is { } c
+                ? global::Windows.UI.Color.FromArgb(isDark ? (byte)0x20 : (byte)0x18, c.R, c.G, c.B)
+                : null;
+        }
         tb.ButtonBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonBackgroundBrush");
         tb.ButtonInactiveBackgroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveBackgroundBrush");
     }

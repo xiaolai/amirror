@@ -89,12 +89,15 @@
     <Compile Include="Services\TrayIconBridge.cs" />
     <Compile Include="Services\HwndMessageHook.cs" />
     <Compile Include="Services\AppViewModel.cs" />
+    <Compile Include="Services\SpinaStrings.cs" />
     <Compile Include="Services\WindowCaptureHelper.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <PRIResource Include="Generated\Strings\en-US\Resources.resw" Link="Strings\en-US\Resources.resw" />
     <PRIResource Include="Generated\Strings\zh-Hans\Resources.resw" Link="Strings\zh-Hans\Resources.resw" />
+    <EmbeddedResource Include="Generated\Strings\en-US\Resources.resw" LogicalName="Amirror.Generated.Strings.en-US.Resources.resw" />
+    <EmbeddedResource Include="Generated\Strings\zh-Hans\Resources.resw" LogicalName="Amirror.Generated.Strings.zh-Hans.Resources.resw" />
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
