@@ -114,34 +114,53 @@ struct MenuBarPanelView: View {
             device.transportLabel
         }
 
-        return Button {
-            state.handleMenuBarMirrorTap(device)
-        } label: {
-            HStack(spacing: AppleDesignTokens.space8) {
-                Image(systemName: symbol)
-                    .foregroundStyle(device.online || isActive ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-                Text(device.displayName)
-                    .lineLimit(1)
-                Spacer(minLength: AppleDesignTokens.space8)
-                HStack(spacing: AppleDesignTokens.space4) {
-                    if isRecording || isActive {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(
-                                width: AppleDesignTokens.statusDotSize,
-                                height: AppleDesignTokens.statusDotSize
-                            )
-                            .accessibilityHidden(true)
+        return HStack(spacing: AppleDesignTokens.space4) {
+            Button {
+                state.handleMenuBarMirrorTap(device)
+            } label: {
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(device.online || isActive ? Color.accentColor : Color.secondary)
+                        .accessibilityHidden(true)
+                    Text(device.displayName)
+                        .lineLimit(1)
+                    Spacer(minLength: AppleDesignTokens.space8)
+                    HStack(spacing: AppleDesignTokens.space4) {
+                        if isRecording || isActive {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(
+                                    width: AppleDesignTokens.statusDotSize,
+                                    height: AppleDesignTokens.statusDotSize
+                                )
+                                .accessibilityHidden(true)
+                        }
+                        Text(statusText)
+                            .font(.caption)
+                            .foregroundStyle(isRecording ? .red : (isActive ? .green : .secondary))
                     }
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(isRecording ? .red : (isActive ? .green : .secondary))
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.borderless)
+            .disabled(!device.online && !isActive)
+
+            if isActive {
+                Button {
+                    state.toggleRecording(for: device)
+                } label: {
+                    Image(systemName: isRecording ? "stop.circle.fill" : "record.circle")
+                        .foregroundStyle(isRecording ? Color.red : Color.secondary)
+                        .frame(
+                            width: AppleDesignTokens.iconButtonTarget,
+                            height: AppleDesignTokens.iconButtonTarget
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(isRecording ? "Stop Recording" : "Record Screen")
+                .accessibilityLabel(isRecording ? "Stop Recording \(device.displayName)" : "Record \(device.displayName)")
+            }
         }
-        .buttonStyle(.borderless)
-        .disabled(!device.online && !isActive)
     }
 }

@@ -212,6 +212,20 @@ struct AmirrorApp: App {
                 Button(MenuCommandCatalog.title(.appSwitcher)) { state.handleMenuCommand(.appSwitcher) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
+                Button(MenuCommandCatalog.title(.expandNotifications)) { state.handleMenuCommand(.expandNotifications) }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button(MenuCommandCatalog.title(.collapsePanels)) { state.handleMenuCommand(.collapsePanels) }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Divider()
+                Button(MenuCommandCatalog.title(.volumeUp)) { state.handleMenuCommand(.volumeUp) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button(MenuCommandCatalog.title(.volumeDown)) { state.handleMenuCommand(.volumeDown) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Button(MenuCommandCatalog.title(.volumeMute)) { state.handleMenuCommand(.volumeMute) }
+                    .keyboardShortcut("m", modifiers: [.command, .control])
+                Button(MenuCommandCatalog.title(.powerLock)) { state.handleMenuCommand(.powerLock) }
+                    .keyboardShortcut("p", modifiers: [.command, .control])
+                Divider()
                 Button(MenuCommandCatalog.title(.screenOff)) { state.handleMenuCommand(.screenOff) }
                 Button(MenuCommandCatalog.title(.screenOn)) { state.handleMenuCommand(.screenOn) }
                 Divider()
@@ -219,6 +233,11 @@ struct AmirrorApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button(MenuCommandCatalog.title(.screenshot)) { state.handleMenuCommand(.screenshot) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button(MenuCommandCatalog.title(.copyScreenshot)) { state.handleMenuCommand(.copyScreenshot) }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                Button(MenuCommandCatalog.title(.toggleRecording)) { state.handleMenuCommand(.toggleRecording) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                Divider()
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
                 Button("Send Image Clipboard") {

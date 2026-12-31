@@ -106,6 +106,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     private var currentKeyEvent: NSEvent?
     private var locallyForwardedDownKeys = Set<UInt16>()
     private let jpegImageView = NSImageView()
+    private let dropHighlightView = NSView()
     private let markedBadgeContainer = NSView()
     private let markedBadgeLabel = NSTextField(labelWithString: "")
 
@@ -115,11 +116,17 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public var directHidKeyMode: Bool = true
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
+    public var onNavAction: ((UInt32) -> Void)?
+    public var onFilesDropped: (([URL]) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
     public var onFlagsChangedEvent: ((NSEvent) -> Void)?
     public var onTextCommit: ((String) -> Void)?
     public var onMarkedTextChanged: ((String?) -> Void)?
     public var onFocusLost: (() -> Void)?
+
+    public func isDropHighlightVisibleForTesting() -> Bool {
+        !dropHighlightView.isHidden
+    }
 
     public func forwardedDownKeyCountForTesting() -> Int {
         locallyForwardedDownKeys.count
@@ -165,6 +172,16 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         jpegImageView.isHidden = true
         addSubview(jpegImageView)
 
+        dropHighlightView.translatesAutoresizingMaskIntoConstraints = false
+        dropHighlightView.wantsLayer = true
+        dropHighlightView.layer?.cornerRadius = AppleDesignTokens.radiusSmall
+        dropHighlightView.layer?.borderWidth = AppleDesignTokens.dropBorderWidth
+        dropHighlightView.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        dropHighlightView.layer?.backgroundColor = NSColor.controlAccentColor
+            .withAlphaComponent(AppleDesignTokens.dropOverlayOpacity).cgColor
+        dropHighlightView.isHidden = true
+        addSubview(dropHighlightView)
+
         markedBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
         markedBadgeContainer.wantsLayer = true
         markedBadgeContainer.layer?.backgroundColor = NSColor.windowBackgroundColor
@@ -186,6 +203,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
             jpegImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
             jpegImageView.topAnchor.constraint(equalTo: topAnchor),
             jpegImageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            dropHighlightView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            dropHighlightView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            dropHighlightView.topAnchor.constraint(equalTo: topAnchor),
+            dropHighlightView.bottomAnchor.constraint(equalTo: bottomAnchor),
             markedBadgeLabel.leadingAnchor.constraint(equalTo: markedBadgeContainer.leadingAnchor, constant: AppleDesignTokens.badgeHorizontalPadding),
             markedBadgeLabel.trailingAnchor.constraint(equalTo: markedBadgeContainer.trailingAnchor, constant: -AppleDesignTokens.badgeHorizontalPadding),
             markedBadgeLabel.topAnchor.constraint(equalTo: markedBadgeContainer.topAnchor, constant: AppleDesignTokens.badgeVerticalPadding),
@@ -194,6 +215,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
             markedBadgeContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -AppleDesignTokens.badgeBottomInset),
             markedBadgeContainer.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -AppleDesignTokens.space24),
         ])
+        registerForDraggedTypes([.fileURL, .URL])
     }
 
     public required init(coder: NSCoder) {
@@ -306,6 +328,74 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
     public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
     public override func scrollWheel(with event: NSEvent) { onPointerEvent?(event) }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
+        onNavAction?(0)
+    }
+
+    public override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2 else {
+            super.otherMouseDown(with: event)
+            return
+        }
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
+        onNavAction?(1)
+    }
+
+    // MARK: - NSDraggingDestination
+
+    private func setDropHighlightVisible(_ visible: Bool) {
+        if visible {
+            dropHighlightView.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            dropHighlightView.layer?.backgroundColor = NSColor.controlAccentColor
+                .withAlphaComponent(AppleDesignTokens.dropOverlayOpacity).cgColor
+        }
+        dropHighlightView.isHidden = !visible
+    }
+
+    private func hasDropURLs(_ pasteboard: NSPasteboard) -> Bool {
+        guard let types = pasteboard.types else { return false }
+        return types.contains(.fileURL) || types.contains(.URL)
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard hasDropURLs(sender.draggingPasteboard) else {
+            setDropHighlightVisible(false)
+            return []
+        }
+        setDropHighlightVisible(true)
+        return .copy
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard hasDropURLs(sender.draggingPasteboard) else {
+            setDropHighlightVisible(false)
+            return []
+        }
+        setDropHighlightVisible(true)
+        return .copy
+    }
+
+    public override func draggingExited(_ sender: NSDraggingInfo?) {
+        setDropHighlightVisible(false)
+    }
+
+    public override func draggingEnded(_ sender: NSDraggingInfo) {
+        setDropHighlightVisible(false)
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        setDropHighlightVisible(false)
+        let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
+        guard !urls.isEmpty else { return false }
+        onFilesDropped?(urls)
+        return true
+    }
 
     @objc public func paste(_ sender: Any?) {
         if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {

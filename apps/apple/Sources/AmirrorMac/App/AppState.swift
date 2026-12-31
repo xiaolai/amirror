@@ -21,10 +21,13 @@ public final class AppState {
 
     enum Keys {
         static let videoQuality = "mirrorVideoQuality"
+        static let videoCodec = "mirrorVideoCodec"
         static let targetFps = "mirrorTargetFps"
         static let audioEnabled = "mirrorAudioEnabled"
         static let autoReconnect = "mirrorAutoReconnect"
         static let keepScreenAwake = "mirrorKeepPhoneScreenAwake"
+        static let autoTurnScreenOff = "mirrorAutoTurnScreenOff"
+        static let powerOffOnClose = "mirrorPowerOffOnClose"
         static let clipboardSyncMode = "mirrorClipboardSyncMode"
         static let directHidKeyMode = "mirrorDirectHidKeyMode"
         static let notificationsEnabled = "notificationsEnabled"
@@ -123,6 +126,16 @@ public final class AppState {
     public var videoQuality: String {
         didSet { defaults.set(videoQuality, forKey: Keys.videoQuality) }
     }
+    public var videoCodec: String {
+        didSet {
+            let normalized = Self.normalizeVideoCodec(videoCodec)
+            if videoCodec != normalized {
+                videoCodec = normalized
+                return
+            }
+            defaults.set(normalized, forKey: Keys.videoCodec)
+        }
+    }
     public var targetFps: Int {
         didSet { defaults.set(targetFps, forKey: Keys.targetFps) }
     }
@@ -134,6 +147,12 @@ public final class AppState {
     }
     public var keepScreenAwake: Bool {
         didSet { defaults.set(keepScreenAwake, forKey: Keys.keepScreenAwake) }
+    }
+    public var autoTurnScreenOff: Bool {
+        didSet { defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff) }
+    }
+    public var powerOffOnClose: Bool {
+        didSet { defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose) }
     }
     public var directHidKeyMode: Bool {
         didSet {
@@ -185,6 +204,13 @@ public final class AppState {
     public let coreClient: AmirrorCoreClient?
     var mirrorWindows: [UInt64: MirrorWindowController] = [:]
     var sessionRouter = MirrorSessionRouter()
+
+    public static func normalizeVideoCodec(_ raw: String?) -> String {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "h265", "hevc": "h265"
+        default: "h264"
+        }
+    }
 
     public static func normalizeClipboardMode(_ raw: String) -> String {
         switch raw {
@@ -271,6 +297,7 @@ public final class AppState {
             : .unavailable("Bundled amirror-clipboard-agent.jar missing")
         self.clipboardAgentAvailable = false
         self.videoQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
+        self.videoCodec = Self.normalizeVideoCodec(defaults.string(forKey: Keys.videoCodec))
         self.targetFps = defaults.object(forKey: Keys.targetFps) != nil
             ? defaults.integer(forKey: Keys.targetFps)
             : SpinaDefaults.mirrorFps
@@ -283,6 +310,8 @@ public final class AppState {
         self.keepScreenAwake = defaults.object(forKey: Keys.keepScreenAwake) != nil
             ? defaults.bool(forKey: Keys.keepScreenAwake)
             : SpinaDefaults.mirrorKeepPhoneScreenAwake
+        self.autoTurnScreenOff = defaults.bool(forKey: Keys.autoTurnScreenOff)
+        self.powerOffOnClose = defaults.bool(forKey: Keys.powerOffOnClose)
         self.directHidKeyMode = defaults.object(forKey: Keys.directHidKeyMode) != nil
             ? defaults.bool(forKey: Keys.directHidKeyMode)
             : true
@@ -652,7 +681,18 @@ public final class AppState {
     }
 
     public func isDeviceRecording(_ device: AndroidDeviceRow) -> Bool {
-        mirrorWindows.values.contains { $0.deviceSerial == device.serial && $0.isRecording }
+        _ = mirrorStateVersion
+        return mirrorWindows.values.contains { $0.deviceSerial == device.serial && $0.isRecording }
+    }
+
+    public func toggleRecording(for device: AndroidDeviceRow) {
+        guard let win = mirrorWindows.values.first(where: {
+            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+        }) else {
+            statusMessage = "Open a mirror window for \(device.displayName) to record."
+            return
+        }
+        _ = win.toggleRecording()
     }
 
     public func requestClipboardGet(for device: AndroidDeviceRow) {
@@ -891,7 +931,7 @@ public final class AppState {
             "port": 5037,
             "serial": serial,
             "server_jar_path": serverJarPath,
-            "video_codec": "h264",
+            "video_codec": Self.normalizeVideoCodec(videoCodec),
             "max_size": preset.maxSize,
             "max_fps": max(1, targetFps),
             "video_bit_rate": preset.bitRate,
@@ -899,7 +939,7 @@ public final class AppState {
             "clipboard_autosync": safeAutosync,
             "display_id": max(0, displayId),
             "stay_awake": keepScreenAwake,
-            "power_off_on_close": false,
+            "power_off_on_close": powerOffOnClose,
             "auto_reconnect": autoReconnect,
         ]
         if let startApp, !startApp.isEmpty {
@@ -1178,10 +1218,15 @@ public final class AppState {
         }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
         controller.onSessionStateChanged = { [weak self] in
-            self?.mirrorStateVersion &+= 1
+            guard let self else { return }
+            self.mirrorStateVersion &+= 1
+            self.syncMenuBar()
         }
         controller.onBeforeUnicodePaste = { [weak self] text in
             self?.clipboardAgentBridge.suppressIncomingText(text)
+        }
+        controller.onFilesDropped = { [weak self] urls in
+            self?.handleDroppedFiles(urls, onDeviceSerial: device.serial, displayName: device.displayName)
         }
         controller.onSessionConnected = { [weak self] connectedSid in
             guard let self else { return }
@@ -1189,8 +1234,11 @@ public final class AppState {
             self.startClipboardAgentIfNeeded(for: device.serial, sessionId: connectedSid)
         }
         let mirrorHardwareId = hardwareId
-        controller.onFirstDecodedFrame = { [weak self] _ in
+        controller.onFirstDecodedFrame = { [weak self] frameSid in
             guard let self else { return }
+            if self.autoTurnScreenOff, let win = self.mirrorWindows[frameSid], !win.isCastMode {
+                _ = win.setScreenPower(on: false)
+            }
             if self.matchesActiveCastDevice(serial: device.serial, hardwareId: mirrorHardwareId) {
                 self.stepCastHandoff(event: "adb_first_frame", adbReady: true, helperLive: self.castMirrorWindow != nil, targetSerial: device.serial, hardwareId: mirrorHardwareId)
             }

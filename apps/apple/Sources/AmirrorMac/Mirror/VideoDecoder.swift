@@ -99,32 +99,54 @@ public final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    private func handlePacket(meta: VideoPacketMeta, data: Data) {
-        let nalus = Self.splitAnnexB(data)
-        if meta.isConfig {
-            currentIsHevc = meta.isHevc
-            currentFullRange = meta.colorSpace.fullRange
-            for nalu in nalus where !nalu.isEmpty {
-                if meta.isHevc {
-                    let type = (nalu[nalu.startIndex] >> 1) & 0x3F
-                    switch type {
-                    case 32: vps = Data(nalu)
-                    case 33: sps = Data(nalu)
-                    case 34: pps = Data(nalu)
-                    default: break
-                    }
-                } else {
-                    let type = nalu[nalu.startIndex] & 0x1F
-                    switch type {
-                    case 7: sps = Data(nalu)
-                    case 8: pps = Data(nalu)
-                    default: break
-                    }
+    static func extractConfigParameterSets(
+        from data: Data,
+        isHevc: Bool
+    ) -> (vps: Data?, sps: Data?, pps: Data?) {
+        var foundVps: Data?
+        var foundSps: Data?
+        var foundPps: Data?
+        for nalu in splitAnnexB(data) where !nalu.isEmpty {
+            if isHevc {
+                guard nalu.count >= 2 else { continue }
+                let type = (nalu[nalu.startIndex] >> 1) & 0x3F
+                switch type {
+                case 32: foundVps = Data(nalu)
+                case 33: foundSps = Data(nalu)
+                case 34: foundPps = Data(nalu)
+                default: break
+                }
+            } else {
+                let type = nalu[nalu.startIndex] & 0x1F
+                switch type {
+                case 7: foundSps = Data(nalu)
+                case 8: foundPps = Data(nalu)
+                default: break
                 }
             }
+        }
+        return (foundVps, foundSps, foundPps)
+    }
+
+    private func handlePacket(meta: VideoPacketMeta, data: Data) {
+        if meta.isConfig {
+            if currentIsHevc != meta.isHevc {
+                invalidateSession()
+                vps = nil
+                sps = nil
+                pps = nil
+                formatDesc = nil
+                currentIsHevc = meta.isHevc
+            }
+            currentFullRange = meta.colorSpace.fullRange
+            let extracted = Self.extractConfigParameterSets(from: data, isHevc: meta.isHevc)
+            if let v = extracted.vps { vps = v }
+            if let s = extracted.sps { sps = s }
+            if let p = extracted.pps { pps = p }
             rebuildSessionIfReady(isHevc: meta.isHevc, fullRange: currentFullRange)
             return
         }
+        let nalus = Self.splitAnnexB(data)
         if meta.colorSpace.fullRange != currentFullRange {
             currentFullRange = meta.colorSpace.fullRange
             rebuildSessionIfReady(isHevc: currentIsHevc, fullRange: currentFullRange)

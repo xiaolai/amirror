@@ -27,6 +27,8 @@ enum AppleDesignTokens {
     static let glassSpacing: CGFloat = AmirrorTokens.Space.sm
     static let hairlineStroke: CGFloat = 0.5
     static let cardBorderWidth: CGFloat = 1
+    static let dropBorderWidth: CGFloat = 3
+    static let dropOverlayOpacity: Double = 0.08
     static let heroIconSize: CGFloat = 44
     static let qrCodeSize: CGFloat = 148
     static let qrCodePadding: CGFloat = 10

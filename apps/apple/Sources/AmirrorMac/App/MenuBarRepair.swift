@@ -20,17 +20,24 @@ public enum MenuBarRepair {
     ]
     public static let deviceCommands: [[MenuCommandID]] = [
         [.back, .home, .appSwitcher],
+        [.expandNotifications, .collapsePanels],
+        [.volumeUp, .volumeDown, .volumeMute, .powerLock],
         [.screenOff, .screenOn],
-        [.rotate, .screenshot],
+        [.rotate, .screenshot, .copyScreenshot, .toggleRecording],
         [.sendText, .getClipboard],
     ]
 
-    public static func apply(to main: NSMenu, hasActiveMirror: Bool, hasOnlineSelection: Bool = false) {
+    public static func apply(
+        to main: NSMenu,
+        hasActiveMirror: Bool,
+        hasOnlineSelection: Bool = false,
+        isRecording: Bool = false
+    ) {
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
-        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
-        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection)
-        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false)
+        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false)
+        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording)
+        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false)
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
     }
@@ -67,11 +74,19 @@ public enum MenuBarRepair {
         return menu
     }
 
-    private static func ensure(_ ids: [MenuCommandID], in menu: NSMenu, enabled: Bool, hasOnlineSelection: Bool) {
+    private static func ensure(
+        _ ids: [MenuCommandID],
+        in menu: NSMenu,
+        enabled: Bool,
+        hasOnlineSelection: Bool,
+        isRecording: Bool
+    ) {
         var keepers: [NSMenuItem] = []
         for id in ids {
             let title = MenuCommandCatalog.title(id)
-            let matches = menu.items.filter { $0.title == title }
+            let matches = menu.items.filter {
+                ($0.representedObject as? String) == id.rawValue || $0.title == title
+            }
             let keeper: NSMenuItem
             if let first = matches.first {
                 keeper = first
@@ -82,10 +97,14 @@ public enum MenuBarRepair {
                 keeper = makeItem(id)
                 menu.addItem(keeper)
             }
+            keeper.title = title
             keeper.representedObject = id.rawValue
             keeper.isHidden = false
-            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot)
+            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot || id == .copyScreenshot)
             keeper.isEnabled = enabled || id == .reconnectDevice || standaloneOk
+            if id == .toggleRecording {
+                keeper.state = isRecording ? .on : .off
+            }
             applyShortcut(id, to: keeper)
             keepers.append(keeper)
         }
@@ -97,7 +116,12 @@ public enum MenuBarRepair {
         menu.update()
     }
 
-    private static func ensureDeviceMenu(in menu: NSMenu, enabled: Bool, hasOnlineSelection: Bool) {
+    private static func ensureDeviceMenu(
+        in menu: NSMenu,
+        enabled: Bool,
+        hasOnlineSelection: Bool,
+        isRecording: Bool
+    ) {
         let flat = deviceCommands.flatMap { $0 }
         let missing = flat.contains { id in
             !menu.items.contains { $0.title == MenuCommandCatalog.title(id) }
@@ -107,15 +131,18 @@ public enum MenuBarRepair {
                 if groupIndex > 0 { menu.addItem(.separator()) }
                 for id in group {
                     let item = makeItem(id)
-                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot)
+                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot || id == .copyScreenshot)
                     item.isEnabled = enabled || standaloneOk
+                    if id == .toggleRecording {
+                        item.state = isRecording ? .on : .off
+                    }
                     menu.addItem(item)
                 }
             }
             menu.autoenablesItems = false
             menu.update()
         } else {
-            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection)
+            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording)
         }
     }
 

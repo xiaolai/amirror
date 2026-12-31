@@ -31,11 +31,77 @@ extension AppState {
         MenuBarRepair.apply(
             to: menu,
             hasActiveMirror: !mirrorWindows.isEmpty,
-            hasOnlineSelection: selectedDevice?.online == true
+            hasOnlineSelection: selectedDevice?.online == true,
+            isRecording: focusedMirrorWindow?.isRecording == true
         )
     }
 
+    nonisolated static func fetchValidatedScreenshotPNG(
+        client: AmirrorCoreClient,
+        adbPath: String,
+        serial: String,
+        openDisplay: Int?
+    ) throws -> Data {
+        let logicalDisplay = openDisplay ?? Self.resolveActiveDisplayId(
+            client: client, adbPath: adbPath, serial: serial
+        ) ?? 0
+        let dispRes = try client.adbExec(
+            adbPath: adbPath,
+            args: ["-s", serial, "shell", "dumpsys", "display"],
+            timeoutMs: 3_000,
+            maxBytes: 1024 * 1024
+        )
+        guard dispRes.ok, dispRes.status == 0, !dispRes.stdoutTruncated else {
+            throw AmirrorMessageError("Screenshot failed: display query error")
+        }
+        let dispText = String(decoding: dispRes.stdout, as: UTF8.self)
+        let targets = DisplayCaptureHelper.parsePhysicalDisplays(from: dispText)
+        let cmdArgs = try DisplayCaptureHelper.screenshotCommand(
+            logicalDisplayId: logicalDisplay,
+            available: targets
+        )
+        let res = try client.adbExec(
+            adbPath: adbPath,
+            args: ["-s", serial] + cmdArgs,
+            timeoutMs: 10_000,
+            maxBytes: 24 * 1024 * 1024
+        )
+        guard res.ok, res.status == 0, !res.stdoutTruncated,
+              DisplayCaptureHelper.validatePNG(res.stdout) else {
+            throw AmirrorMessageError(
+                res.stdoutTruncated
+                    ? "Screenshot failed: output truncated"
+                    : "Screenshot failed: invalid or incomplete PNG"
+            )
+        }
+        return res.stdout
+    }
+
+    @discardableResult
+    public static func writeScreenshotToPasteboard(
+        _ pngData: Data,
+        pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        guard DisplayCaptureHelper.validatePNG(pngData) else { return false }
+        let item = NSPasteboardItem()
+        item.setData(pngData, forType: .png)
+        if let image = NSImage(data: pngData), let tiff = image.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+        item.setData(Data("screenshot".utf8), forType: ClipboardAgentBridge.originPasteboardType)
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([item])
+    }
+
     func captureScreenshot() {
+        performScreenshotCapture(saveToDesktop: true)
+    }
+
+    func copyScreenshotToClipboard() {
+        performScreenshotCapture(saveToDesktop: false)
+    }
+
+    private func performScreenshotCapture(saveToDesktop: Bool) {
         let targetSerial = isHubKey
             ? (selectedDevice?.serial ?? activeMirrorSerial)
             : (focusedMirrorWindow?.deviceSerial ?? activeMirrorSerial ?? selectedDevice?.serial)
@@ -48,50 +114,37 @@ extension AppState {
         let openDisplay: Int? = (focusedMirrorWindow?.deviceSerial == serial && !isHubKey)
             ? focusedMirrorWindow?.currentDisplayId
             : nil
-        let filename = Self.nextScreenshotFilename()
+        let filename = saveToDesktop ? Self.nextScreenshotFilename() : ""
         statusMessage = "Capturing screenshot…"
         Task.detached { [weak self] in
             do {
-                let logicalDisplay = openDisplay ?? Self.resolveActiveDisplayId(
-                    client: client, adbPath: adbPath, serial: serial
-                ) ?? 0
-                let dispRes = try client.adbExec(
+                let pngData = try Self.fetchValidatedScreenshotPNG(
+                    client: client,
                     adbPath: adbPath,
-                    args: ["-s", serial, "shell", "dumpsys", "display"],
-                    timeoutMs: 3_000,
-                    maxBytes: 1024 * 1024
+                    serial: serial,
+                    openDisplay: openDisplay
                 )
-                guard dispRes.ok, dispRes.status == 0, !dispRes.stdoutTruncated else {
-                    await MainActor.run { self?.statusMessage = "Screenshot failed: display query error" }
-                    return
-                }
-                let dispText = String(decoding: dispRes.stdout, as: UTF8.self)
-                let targets = DisplayCaptureHelper.parsePhysicalDisplays(from: dispText)
-                let cmdArgs = try DisplayCaptureHelper.screenshotCommand(
-                    logicalDisplayId: logicalDisplay,
-                    available: targets
-                )
-                let res = try client.adbExec(
-                    adbPath: adbPath,
-                    args: ["-s", serial] + cmdArgs,
-                    timeoutMs: 10_000,
-                    maxBytes: 24 * 1024 * 1024
-                )
-                guard res.ok, res.status == 0, !res.stdoutTruncated,
-                      DisplayCaptureHelper.validatePNG(res.stdout) else {
+                if saveToDesktop {
+                    let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+                        ?? FileManager.default.temporaryDirectory
+                    let outURL = desktop.appendingPathComponent(filename)
+                    try pngData.write(to: outURL)
                     await MainActor.run {
-                        self?.statusMessage = res.stdoutTruncated
-                            ? "Screenshot failed: output truncated"
-                            : "Screenshot failed: invalid or incomplete PNG"
+                        self?.statusMessage = "Saved \(outURL.lastPathComponent)"
                     }
-                    return
+                } else {
+                    await MainActor.run {
+                        guard let self else { return }
+                        if Self.writeScreenshotToPasteboard(pngData) {
+                            self.statusMessage = "Copied screenshot to clipboard"
+                        } else {
+                            self.statusMessage = "Screenshot failed: could not write clipboard"
+                        }
+                    }
                 }
-                let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-                    ?? FileManager.default.temporaryDirectory
-                let outURL = desktop.appendingPathComponent(filename)
-                try res.stdout.write(to: outURL)
+            } catch let err as AmirrorMessageError {
                 await MainActor.run {
-                    self?.statusMessage = "Saved \(outURL.lastPathComponent)"
+                    self?.statusMessage = err.message
                 }
             } catch {
                 await MainActor.run {
@@ -234,10 +287,18 @@ extension AppState {
         case .back: targetMirror?.sendDisplayAction(0)
         case .home: targetMirror?.sendDisplayAction(1)
         case .appSwitcher: targetMirror?.sendDisplayAction(2)
+        case .expandNotifications: targetMirror?.sendDisplayAction(3)
+        case .collapsePanels: targetMirror?.sendDisplayAction(4)
+        case .volumeUp: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeUp)
+        case .volumeDown: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeDown)
+        case .volumeMute: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeMute)
+        case .powerLock: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodePower)
         case .rotate: targetMirror?.sendDisplayAction(5)
         case .screenOff: _ = targetMirror?.setScreenPower(on: false)
         case .screenOn: _ = targetMirror?.setScreenPower(on: true)
         case .screenshot: captureScreenshot()
+        case .copyScreenshot: copyScreenshotToClipboard()
+        case .toggleRecording: _ = targetMirror?.toggleRecording()
         case .sendText: promptSendText()
         case .getClipboard:
             if let win = targetMirror, !win.isCastMode { _ = win.requestClipboardGet() }

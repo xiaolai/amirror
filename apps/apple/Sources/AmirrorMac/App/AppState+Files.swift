@@ -2,7 +2,203 @@ import AmirrorCoreFFI
 import AppKit
 import Foundation
 
+public enum MirrorDropAction: Equatable, Sendable {
+    case installApk(URL)
+    case pushFile(URL, remoteName: String)
+    case reject(String)
+}
+
+/// Safe classification, filename sanitization, and POSIX shell quoting for mirror-window drops.
+public enum MirrorDropHelper {
+    private static let unreservedUriBytes: Set<UInt8> = Set(
+        Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~".utf8)
+    )
+
+    public static func shellSingleQuote(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+    }
+
+    public static func sanitizeRemoteFilename(_ raw: String) -> String {
+        let leaf = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        var cleaned = ""
+        cleaned.reserveCapacity(leaf.count)
+        for scalar in leaf.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F || scalar == "/" || scalar == "\\" {
+                cleaned.append("_")
+            } else {
+                cleaned.unicodeScalars.append(scalar)
+            }
+        }
+        cleaned = cleaned.replacingOccurrences(of: "..", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned.allSatisfy({ $0 == "." || $0 == "_" }) {
+            return "dropped-file"
+        }
+        if cleaned.utf8.count > 200 {
+            let ext = (cleaned as NSString).pathExtension
+            let suffix = ext.isEmpty || ext.utf8.count > 24 ? "" : ".\(ext)"
+            let budget = max(1, 200 - suffix.utf8.count)
+            var base = ""
+            for ch in (ext.isEmpty ? cleaned : (cleaned as NSString).deletingPathExtension) {
+                let next = String(ch)
+                if base.utf8.count + next.utf8.count > budget { break }
+                base.append(ch)
+            }
+            cleaned = base.isEmpty ? "dropped-file\(suffix)" : "\(base)\(suffix)"
+        }
+        return cleaned
+    }
+
+    public static func fileURI(forRemotePath remotePath: String) -> String {
+        var encoded = "file://"
+        for byte in remotePath.utf8 {
+            if byte == 0x2F || unreservedUriBytes.contains(byte) {
+                encoded.append(Character(UnicodeScalar(byte)))
+            } else {
+                encoded.append(String(format: "%%%02X", byte))
+            }
+        }
+        return encoded
+    }
+
+    public static func mediaScanArgs(serial: String, remotePath: String) -> [String] {
+        let uri = fileURI(forRemotePath: remotePath)
+        return [
+            "-s", serial, "shell",
+            "am", "broadcast",
+            "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d", shellSingleQuote(uri),
+        ]
+    }
+
+    public static func classify(
+        urls: [URL],
+        isDirectory: (URL) -> Bool = { url in
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+    ) -> [MirrorDropAction] {
+        urls.map { url in
+            guard url.isFileURL else {
+                return .reject("Only local files can be dropped onto aMirror")
+            }
+            if isDirectory(url) {
+                return .reject("Folders aren't supported here — drop individual files or use Files…")
+            }
+            if url.pathExtension.lowercased() == "apk" {
+                return .installApk(url)
+            }
+            return .pushFile(url, remoteName: sanitizeRemoteFilename(url.lastPathComponent))
+        }
+    }
+}
+
 extension AppState {
+    public func handleDroppedFiles(_ urls: [URL], onDeviceSerial serial: String, displayName: String) {
+        let actions = MirrorDropHelper.classify(urls: urls)
+        guard !actions.isEmpty else { return }
+        let validActions = actions.filter {
+            if case .reject = $0 { return false }
+            return true
+        }
+        let rejects = actions.compactMap { action -> String? in
+            if case let .reject(reason) = action { return reason }
+            return nil
+        }
+        guard !validActions.isEmpty else {
+            statusMessage = rejects.first ?? "Unsupported item dropped"
+            return
+        }
+        guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
+            statusMessage = "Cannot transfer files: core library or adb unavailable"
+            return
+        }
+        let skippedSuffix = rejects.isEmpty ? "" : " (\(rejects.count) skipped)"
+        Task.detached { [weak self] in
+            var successes: [String] = []
+            var failures: [String] = []
+            for action in validActions {
+                switch action {
+                case let .installApk(url):
+                    await MainActor.run {
+                        self?.statusMessage = "Installing \(url.lastPathComponent) on \(displayName)…"
+                    }
+                    do {
+                        let res = try client.adbExec(
+                            adbPath: adbPath,
+                            args: ["-s", serial, "install", "-r", url.path],
+                            timeoutMs: 120_000,
+                            maxBytes: 256 * 1024
+                        )
+                        let out = String(decoding: res.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let err = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if res.ok, res.status == 0 {
+                            successes.append("Installed \(url.lastPathComponent) on \(displayName)")
+                        } else {
+                            let detail = res.error ?? (err.isEmpty ? (out.isEmpty ? "exit \(res.status ?? -1)" : out) : err)
+                            failures.append("Install failed for \(url.lastPathComponent): \(detail)")
+                        }
+                    } catch {
+                        failures.append("Install failed for \(url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                case let .pushFile(url, remoteName):
+                    let remotePath = "/sdcard/Download/\(remoteName)"
+                    await MainActor.run {
+                        self?.statusMessage = "Sending \(remoteName) to \(displayName)…"
+                    }
+                    do {
+                        let res = try client.adbExec(
+                            adbPath: adbPath,
+                            args: ["-s", serial, "push", url.path, remotePath],
+                            timeoutMs: 120_000,
+                            maxBytes: 256 * 1024
+                        )
+                        guard res.ok, res.status == 0 else {
+                            let err = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let out = String(decoding: res.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let detail = res.error ?? (err.isEmpty ? (out.isEmpty ? "exit \(res.status ?? -1)" : out) : err)
+                            failures.append("Send failed for \(remoteName): \(detail)")
+                            continue
+                        }
+                        let scan = try? client.adbExec(
+                            adbPath: adbPath,
+                            args: MirrorDropHelper.mediaScanArgs(serial: serial, remotePath: remotePath),
+                            timeoutMs: 10_000,
+                            maxBytes: 64 * 1024
+                        )
+                        if let scan, scan.ok, scan.status == 0 {
+                            successes.append("Sent \(remoteName) to Download on \(displayName)")
+                        } else {
+                            successes.append("Sent \(remoteName) to Download (media scan pending)")
+                        }
+                    } catch {
+                        failures.append("Send failed for \(remoteName): \(error.localizedDescription)")
+                    }
+                case .reject:
+                    continue
+                }
+            }
+            let summary: String
+            if let firstFailure = failures.first {
+                summary = successes.isEmpty && failures.count == 1
+                    ? firstFailure
+                    : "\(firstFailure) (\(successes.count) succeeded, \(failures.count) failed)"
+            } else {
+                summary = successes.count == 1
+                    ? successes[0]
+                    : "Sent \(successes.count) items to \(displayName)"
+            }
+            let finalMessage = "\(summary)\(skippedSuffix)"
+            await MainActor.run {
+                self?.statusMessage = finalMessage
+            }
+        }
+    }
+
     public var currentRemoteFolderString: String {
         currentRemoteFolder.joined(separator: "/")
     }

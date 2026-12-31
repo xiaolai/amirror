@@ -11,6 +11,10 @@ struct SettingsView: View {
                     Text("Balanced").tag("Balanced")
                     Text("High Detail").tag("HighDetail")
                 }
+                Picker("Video Codec", selection: $state.videoCodec) {
+                    Text("H.264 (Compatible)").tag("h264")
+                    Text("H.265 (HEVC)").tag("h265")
+                }
                 Picker("Frame Rate", selection: $state.targetFps) {
                     Text("30 fps").tag(30)
                     Text("60 fps").tag(60)
@@ -19,6 +23,8 @@ struct SettingsView: View {
                 Toggle("Stream Android Audio", isOn: $state.audioEnabled)
                 Toggle("Auto-Reconnect", isOn: $state.autoReconnect)
                 Toggle("Keep Phone Screen Awake", isOn: $state.keepScreenAwake)
+                Toggle("Turn Phone Screen Off While Mirroring", isOn: $state.autoTurnScreenOff)
+                Toggle("Turn Phone Screen Off on Disconnect", isOn: $state.powerOffOnClose)
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
                     Picker("Keyboard Input", selection: $state.directHidKeyMode) {
                         Text("Direct Hardware Keyboard (Recommended)").tag(true)

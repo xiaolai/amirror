@@ -11,10 +11,18 @@ public enum MenuCommandID: String, CaseIterable, Sendable {
     case back
     case home
     case appSwitcher
+    case expandNotifications
+    case collapsePanels
+    case volumeUp
+    case volumeDown
+    case volumeMute
+    case powerLock
     case screenOff
     case screenOn
     case rotate
     case screenshot
+    case copyScreenshot
+    case toggleRecording
     case sendText
     case getClipboard
 }
@@ -50,10 +58,18 @@ public enum MenuCommandCatalog {
         case .back: "Back"
         case .home: "Home"
         case .appSwitcher: "Recents"
+        case .expandNotifications: "Show Notifications"
+        case .collapsePanels: "Collapse Panels"
+        case .volumeUp: "Volume Up"
+        case .volumeDown: "Volume Down"
+        case .volumeMute: "Mute Volume"
+        case .powerLock: "Power / Lock"
         case .screenOff: "Turn Screen Off"
         case .screenOn: "Turn Screen On"
         case .rotate: "Rotate Device"
         case .screenshot: "Take Screenshot"
+        case .copyScreenshot: "Copy Screenshot"
+        case .toggleRecording: "Record Screen"
         case .sendText: "Send Text…"
         case .getClipboard: "Get Clipboard Content"
         }
@@ -71,7 +87,15 @@ public enum MenuCommandCatalog {
         case .back: MenuShortcut(key: "[", modifiers: [.command])
         case .home: MenuShortcut(key: "h", modifiers: [.command, .shift])
         case .appSwitcher: MenuShortcut(key: "o", modifiers: [.command, .shift])
+        case .expandNotifications: MenuShortcut(key: "n", modifiers: [.command, .shift])
+        case .collapsePanels: MenuShortcut(key: "l", modifiers: [.command, .shift])
+        case .volumeUp: MenuShortcut(key: "\u{F700}", modifiers: [.command, .option])
+        case .volumeDown: MenuShortcut(key: "\u{F701}", modifiers: [.command, .option])
+        case .volumeMute: MenuShortcut(key: "m", modifiers: [.command, .control])
+        case .powerLock: MenuShortcut(key: "p", modifiers: [.command, .control])
         case .screenshot: MenuShortcut(key: "s", modifiers: [.command, .shift])
+        case .copyScreenshot: MenuShortcut(key: "c", modifiers: [.command, .shift])
+        case .toggleRecording: MenuShortcut(key: "e", modifiers: [.command, .shift])
         default: nil
         }
     }

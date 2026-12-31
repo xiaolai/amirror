@@ -57,13 +57,14 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
 /// native traffic lights intact). Owns a unique monotonic `mirrorSessionId` and retains its
 /// `MirrorCallbackRelay` until Rust confirms both callbacks are unregistered and drained.
 @MainActor
-public final class MirrorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+public final class MirrorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation {
     private nonisolated static let inputLogger = Logger(subsystem: "local.adbmirror.mac", category: "mirror")
     private let lastInputErrorUptime = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     private static let toolbarIdentifier = NSToolbar.Identifier("local.adbmirror.mirror.toolbar")
     private static let itemBack = NSToolbarItem.Identifier("mirror.back")
     private static let itemHome = NSToolbarItem.Identifier("mirror.home")
     private static let itemRecents = NSToolbarItem.Identifier("mirror.recents")
+    private static let itemRecord = NSToolbarItem.Identifier("mirror.record")
     private static let itemScreenOff = NSToolbarItem.Identifier("mirror.screenOff")
     private static let itemZoom = NSToolbarItem.Identifier("mirror.zoom")
     private static let itemPin = NSToolbarItem.Identifier("mirror.pin")
@@ -94,6 +95,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var manualClipboardGetPending = 0
     private var lastWatchdogOverlay: String?
     private var castDragOrigin: (UInt32, UInt32)?
+    private var recordingURL: URL?
+    private weak var recordToolbarItem: NSToolbarItem?
+    private weak var screenOffToolbarItem: NSToolbarItem?
 
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
@@ -113,8 +117,70 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onSessionConnected: ((UInt64) -> Void)?
     public var onFirstDecodedFrame: ((UInt64) -> Void)?
     public var onBeforeUnicodePaste: ((String) -> Void)?
+    public var onFilesDropped: (([URL]) -> Void)?
     public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
     var onPointerDispatchForTesting: (@Sendable (UInt32, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
+    var onKeycodeDispatchForTesting: (@Sendable (UInt32, Int32, Int32, Int32) -> Void)?
+
+    public nonisolated static func nextRecordingFilename(
+        date: Date = Date(),
+        fileExists: (String) -> Bool = { _ in false }
+    ) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let base = "aMirror-Recording-\(fmt.string(from: date))"
+        let primary = "\(base).mp4"
+        if !fileExists(primary) {
+            return primary
+        }
+        var suffix = 2
+        while fileExists("\(base)-\(suffix).mp4") {
+            suffix += 1
+        }
+        return "\(base)-\(suffix).mp4"
+    }
+
+    public nonisolated static func nextRecordingURL(
+        in directory: URL? = nil,
+        date: Date = Date(),
+        fileExists: ((String) -> Bool)? = nil
+    ) -> URL {
+        let dir = directory
+            ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let checker: (String) -> Bool = fileExists ?? { name in
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
+        }
+        return dir.appendingPathComponent(nextRecordingFilename(date: date, fileExists: checker))
+    }
+
+    public nonisolated static func displayRecordingLabel(from message: String) -> String {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "recording.mp4" }
+        let suffixMarkers = [" (stopped on config change)", " (stopped on write error)"]
+        for marker in suffixMarkers where trimmed.hasSuffix(marker) {
+            let pathPart = String(trimmed.dropLast(marker.count))
+            let name = URL(fileURLWithPath: pathPart).lastPathComponent
+            return "\(name.isEmpty ? pathPart : name)\(marker)"
+        }
+        let name = URL(fileURLWithPath: trimmed).lastPathComponent
+        return name.isEmpty ? trimmed : name
+    }
+
+    func recordToolbarItemForTesting() -> NSToolbarItem? {
+        recordToolbarItem
+    }
+
+    func triggerFirstDecodedFrameForTesting() {
+        guard !isCastMode, !hasFiredFirstFrame else { return }
+        hasFiredFirstFrame = true
+        onFirstDecodedFrame?(mirrorSessionId)
+    }
+
+    func resetFirstFrameForTesting() {
+        hasFiredFirstFrame = false
+    }
 
     func videoViewForTesting() -> MetalVideoView {
         videoView
@@ -233,6 +299,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         videoView.onPointerEvent = { [weak self] event in
             self?.forwardPointer(event)
         }
+        videoView.onNavAction = { [weak self] action in
+            self?.sendDisplayAction(action)
+        }
+        videoView.onFilesDropped = { [weak self] urls in
+            self?.handleDroppedFiles(urls)
+        }
         videoView.onKeyEvent = { [weak self] event, isDown in
             self?.forwardKey(event, isDown: isDown)
         }
@@ -307,6 +379,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func stopAndDrain(waitForTeardown: Bool = false) {
         releaseAllHeldKeys()
+        var drainedRecordingURL: URL?
+        var drainedRecordingStopRc: Int32?
+        if isRecording {
+            drainedRecordingURL = recordingURL
+            drainedRecordingStopRc = stopRecording()
+        }
         let core = client
         let sid = mirrorSessionId
         let shouldStop = sessionActive || retainedRelay != nil
@@ -322,6 +400,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         // Invalidate queued main-actor callback tasks immediately without blocking @MainActor.
         relay.clearAndInvalidate()
+        if let url = drainedRecordingURL, let rc = drainedRecordingStopRc, rc == 0 {
+            if FileManager.default.fileExists(atPath: url.path) {
+                onStatusMessage?("Saved recording: \(url.lastPathComponent)")
+            } else {
+                onStatusMessage?("Recording ended without saved video")
+            }
+        }
         audio.stop()
         videoView.flushTextureCache()
         decoder.reset()
@@ -410,6 +495,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
             setSessionConnected(false)
+            setRecording(false)
+            recordingURL = nil
             audio.stop()
             releaseAllHeldKeys()
             showOverlay(lastWatchdogOverlay ?? "Disconnected")
@@ -418,12 +505,124 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         case .audioUnsupported:
             onStatusMessage?(message.isEmpty ? "Audio unsupported" : message)
         case .recordingSaved:
-            onStatusMessage?("Saved recording: \(message)")
+            setRecording(false)
+            recordingURL = nil
+            onStatusMessage?("Saved recording: \(Self.displayRecordingLabel(from: message))")
         case .recordingPartial:
-            onStatusMessage?("Saved partial recording: \(message)")
+            setRecording(false)
+            recordingURL = nil
+            onStatusMessage?("Saved partial recording: \(Self.displayRecordingLabel(from: message))")
         case .recordingCorrupt:
+            setRecording(false)
+            recordingURL = nil
             onStatusMessage?("Recording error: \(message)")
         }
+    }
+
+    private func setRecording(_ recording: Bool) {
+        let changed = (isRecording != recording)
+        isRecording = recording
+        updateRecordToolbarItem()
+        if changed {
+            onSessionStateChanged?()
+        }
+    }
+
+    private func updateRecordToolbarItem() {
+        guard let item = recordToolbarItem else { return }
+        let title = isRecording ? "Stop Recording" : "Record Screen"
+        item.label = isRecording ? "Stop" : "Record"
+        if isRecording {
+            let symbol = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: title)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+            symbol?.isTemplate = false
+            symbol?.accessibilityDescription = title
+            item.image = symbol
+        } else {
+            let symbol = NSImage(systemSymbolName: "record.circle", accessibilityDescription: title)
+            symbol?.isTemplate = true
+            item.image = symbol
+        }
+        if isCastMode {
+            item.toolTip = "Recording is unavailable in Helper Cast mode"
+        } else if !isSessionConnected && !isRecording {
+            item.toolTip = "Connect a mirror session to record"
+        } else {
+            item.toolTip = title
+        }
+        item.isEnabled = isRecording || (isSessionConnected && !isCastMode && mirrorSessionId != 0)
+    }
+
+    private func updateScreenOffToolbarItem() {
+        guard let item = screenOffToolbarItem else { return }
+        let symbolName = screenOff ? "moon.fill" : "moon"
+        let desc = screenOff ? "Turn Phone Screen On" : "Turn Phone Screen Off"
+        item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
+        item.toolTip = desc
+    }
+
+    @discardableResult
+    public func startRecording(to destinationURL: URL? = nil) -> Bool {
+        guard !isRecording else { return false }
+        guard !isCastMode else {
+            onStatusMessage?("Screen recording is unavailable in Helper Cast mode")
+            return false
+        }
+        guard isSessionConnected, mirrorSessionId != 0 else {
+            onStatusMessage?("Connect a mirror session before recording")
+            return false
+        }
+        let targetURL = destinationURL ?? Self.nextRecordingURL()
+        let rc = client.startRecording(sessionId: mirrorSessionId, path: targetURL.path)
+        if rc == 0 {
+            recordingURL = targetURL
+            setRecording(true)
+            onStatusMessage?("Recording to \(targetURL.lastPathComponent)…")
+            return true
+        }
+        onStatusMessage?("Could not start recording (err \(rc))")
+        return false
+    }
+
+    @discardableResult
+    public func stopRecording() -> Int32 {
+        guard isRecording || recordingURL != nil else { return 0 }
+        let rc = client.stopRecording(sessionId: mirrorSessionId)
+        setRecording(false)
+        recordingURL = nil
+        if rc != 0 {
+            onStatusMessage?("Recording stop failed (err \(rc))")
+        }
+        return rc
+    }
+
+    @discardableResult
+    public func toggleRecording() -> Bool {
+        if isRecording {
+            return stopRecording() == 0
+        }
+        return startRecording()
+    }
+
+    func handleDroppedFiles(_ urls: [URL]) {
+        guard !isCastMode else {
+            onStatusMessage?("Drag-and-drop is unavailable in Helper Cast mode")
+            return
+        }
+        guard isSessionConnected, mirrorSessionId != 0 else {
+            onStatusMessage?("Connect a mirror session before dropping files")
+            return
+        }
+        onFilesDropped?(urls)
+    }
+
+    func handleSessionStatusForTesting(event: UInt32, code: Int32 = 0, message: String = "") {
+        handleSessionStatus(event: event, code: code, message: message)
+    }
+
+    func setRecordingForTesting(_ recording: Bool, url: URL? = nil) {
+        recordingURL = url
+        setRecording(recording)
     }
 
     public nonisolated static func shouldForwardClipboardEvent(
@@ -452,6 +651,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func setSessionConnected(_ connected: Bool) {
         guard isSessionConnected != connected else { return }
         isSessionConnected = connected
+        updateRecordToolbarItem()
         onSessionStateChanged?()
     }
 
@@ -462,6 +662,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public func enterCastMode(title: String) {
         isCastMode = true
         setSessionConnected(true)
+        updateRecordToolbarItem()
         window?.title = title
         showOverlay("Waiting for Helper video…")
     }
@@ -471,6 +672,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         castControlsActive = false
         castScreenLocked = false
         castDragOrigin = nil
+        updateRecordToolbarItem()
         videoView.clearPresentation()
         decoder.reset()
     }
@@ -587,8 +789,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let rc = client.setScreenPower(sessionId: mirrorSessionId, on: on)
         if rc == 0 {
             screenOff = !on
+            updateScreenOffToolbarItem()
         }
         return rc
+    }
+
+    public func sendAndroidKeycodeClick(_ keycode: Int32) {
+        if isCastMode {
+            onStatusMessage?("Hardware keys are unavailable in Helper Cast mode")
+            return
+        }
+        sendKeycode(action: 2, keycode: keycode, metaState: 0)
     }
 
     public func toggleScreenOff() {
@@ -935,6 +1146,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {
         let core = client
         let sid = mirrorSessionId
+        let testHook = onKeycodeDispatchForTesting
         inputQueue.async {
             var ev = amirror_input_event_t(
                 session_id: sid,
@@ -948,6 +1160,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 len: 0
             )
             let rc = core.sendInput(sessionId: sid, &ev)
+            testHook?(action, keycode, metaState, rc)
             if rc != 0 {
                 Self.inputLogger.error("sendInput keycode(\(keycode), action=\(action)) failed (sid=\(sid), rc=\(rc))")
             }
@@ -957,12 +1170,20 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     @objc private func toolbarBack() { sendDisplayAction(0) }
     @objc private func toolbarHome() { sendDisplayAction(1) }
     @objc private func toolbarRecents() { sendDisplayAction(2) }
+    @objc private func toolbarRecord() { toggleRecording() }
     @objc private func toolbarScreenOff() { toggleScreenOff() }
     @objc private func toolbarZoomFit() { applyZoom(.fit) }
     @objc private func toolbarPin() { togglePin() }
 
+    public func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if item.itemIdentifier == Self.itemRecord {
+            return isRecording || (isSessionConnected && !isCastMode && mirrorSessionId != 0)
+        }
+        return true
+    }
+
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
+        [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemRecord, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
     }
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -988,10 +1209,18 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             item.label = "Recents"
             item.image = NSImage(systemSymbolName: "square", accessibilityDescription: "Recents")
             item.action = #selector(toolbarRecents)
+        case Self.itemRecord:
+            item.action = #selector(toolbarRecord)
+            item.target = self
+            item.isBordered = true
+            recordToolbarItem = item
+            updateRecordToolbarItem()
+            return item
         case Self.itemScreenOff:
             item.label = "Screen Off"
             item.image = NSImage(systemSymbolName: "moon", accessibilityDescription: "Toggle Phone Screen")
             item.action = #selector(toolbarScreenOff)
+            screenOffToolbarItem = item
         case Self.itemZoom:
             item.label = "Fit"
             item.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Fit Window")
