@@ -81,6 +81,15 @@ ZY22K98MNP\toffline transport_id:9
             charging: false
         })
     );
+    // Charge-limited plugged-in phone (status=4 NOT_CHARGING, USB powered=true) must NOT report Charging.
+    let bat_not_charging = parse_dumpsys_battery("  USB powered: true\n  status: 4\n  level: 80\n");
+    assert_eq!(
+        bat_not_charging,
+        Some(BatteryInfo {
+            level: 80,
+            charging: false
+        })
+    );
     assert_eq!(parse_dumpsys_battery("level: 140\n"), None);
 
     assert!(parse_adb_exec_response(&serde_json::json!({
@@ -128,6 +137,15 @@ fn real_ffmpeg_h264_annexb_decode_and_codec_reset() {
 
     assert_eq!(frame.width, 64);
     assert_eq!(frame.height, 64);
+    assert_eq!(frame.hw_accel_active, dec.hw_accel_active());
+    assert_eq!(
+        frame.backend_name.starts_with("vaapi:"),
+        frame.hw_accel_active,
+        "backend_name ({}) must match actual hw_accel_active ({})",
+        frame.backend_name,
+        frame.hw_accel_active
+    );
+    assert!(frame.dmabuf.is_none(), "unretained raw DMABuf export must remain disabled");
     assert!(frame.bgra_stride >= 64 * 4);
     assert!(frame.bgra.len() >= (frame.bgra_stride as usize) * (frame.height as usize));
     let nonzero_bytes = frame.bgra.iter().filter(|&&b| b != 0).count();
@@ -144,6 +162,8 @@ fn real_ffmpeg_h264_annexb_decode_and_codec_reset() {
         .expect("expected decoded HEVC frame");
     assert_eq!(hevc_frame.width, 64);
     assert_eq!(hevc_frame.height, 64);
+    assert_eq!(hevc_frame.hw_accel_active, dec.hw_accel_active());
+    assert_eq!(hevc_frame.backend_name.starts_with("vaapi:"), hevc_frame.hw_accel_active);
     assert!(hevc_frame.bgra.iter().filter(|&&b| b != 0).count() > 1000);
 
     // Switch back HEVC -> H.264 via explicit reset().
@@ -268,6 +288,7 @@ fn wayland_clipboard_policy_fails_closed() {
 fn per_device_profile_persistence_and_pipewire_lifecycle() {
     assert!(is_valid_hardware_serial("4B190DLHN00214"));
     assert!(!is_valid_hardware_serial("203.0.113.10:5555"));
+    assert!(!is_valid_hardware_serial("emulator-5554"));
     assert!(!is_valid_hardware_serial("0000000000000000"));
 
     let tmp_dir = std::env::temp_dir().join(format!("amirror_gtk_c1_{}", std::process::id()));

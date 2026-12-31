@@ -45,7 +45,7 @@ signals:
     void rhiAvailableChanged();
     void hasFrameChanged();
     void pointerInput(int action, int frameW, int frameH, double nx, double ny);
-    void scrollInput(int frameW, int frameH, double dx, double dy);
+    void scrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
     void displayActionInput(int action);
     void keyInput(int action, int androidKeycode, int metaState);
 
@@ -94,7 +94,7 @@ signals:
     void backdropColorChanged();
     void hasFrameChanged();
     void pointerInput(int action, int frameW, int frameH, double nx, double ny);
-    void scrollInput(int frameW, int frameH, double dx, double dy);
+    void scrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
     void displayActionInput(int action);
     void keyInput(int action, int androidKeycode, int metaState);
 

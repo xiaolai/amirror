@@ -2,8 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "==> [KDE] Checking dynamic opus, PipeWire, FFmpeg 9, Qt6 & CMake"
+echo "==> [KDE] Checking dynamic opus, PipeWire, FFmpeg 9 (libavcodec 63), Qt6 & CMake"
 pkg-config --modversion opus libpipewire-0.3 libavcodec libavutil libswscale
+avcodec_ver="$(pkg-config --modversion libavcodec)"
+[[ "${avcodec_ver%%.*}" -ge 63 ]] || {
+  echo "FAIL: expected FFmpeg 9 libavcodec >= 63, got $avcodec_ver" >&2
+  exit 1
+}
 cmake --version | head -n 1
 
 echo "==> [KDE] Building libamirror_core.so (release, dynamic -lopus enabled)"
@@ -48,8 +53,8 @@ ldd "$qt_bin" | grep -q "libpipewire" || {
   ldd "$qt_bin" >&2
   exit 1
 }
-ldd "$qt_bin" | grep -q "libavcodec" || {
-  echo "FAIL: amirror-qt missing FFmpeg libavcodec link" >&2
+ldd "$qt_bin" | grep -qE "libavcodec\.so\.6[3-9]" || {
+  echo "FAIL: amirror-qt missing FFmpeg 9 libavcodec.so.63+ link" >&2
   ldd "$qt_bin" >&2
   exit 1
 }
@@ -59,7 +64,9 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --output-on-failure
 
 shot_dir="${AMIRROR_SCREENSHOT_DIR:-$build_dir/screenshots}"
 mkdir -p "$shot_dir"
+rm -f "$shot_dir"/kde_*.png
 fixture_h264="$PWD/apps/linux/shared/testdata/demo_mirror_360x780.h264"
+[[ -f "$fixture_h264" ]] || { echo "FAIL: missing H.264 fixture $fixture_h264" >&2; exit 1; }
 
 echo "==> [KDE] Capturing retained multi-state offscreen QML PNGs into $shot_dir"
 capture_kde() {
@@ -76,9 +83,7 @@ capture_kde "kde_light.png" --demo --color-scheme=light --width=1160 --height=74
 capture_kde "kde_dark.png" --demo --color-scheme=dark --width=1160 --height=740 --select-device=0
 capture_kde "kde_narrow.png" --demo --color-scheme=dark --width=560 --height=760 --select-device=0
 capture_kde "kde_settings_on.png" --demo --page=settings --all-toggles-on --color-scheme=light --width=1160 --height=740
-if [[ -f "$fixture_h264" ]]; then
-  capture_kde "kde_mirror_h264.png" --demo --demo-h264="$fixture_h264" --color-scheme=dark --width=1160 --height=760 --select-device=0
-fi
+capture_kde "kde_mirror_h264.png" --demo --demo-h264="$fixture_h264" --color-scheme=dark --width=1160 --height=760 --select-device=0
 
 echo "==> [KDE] Static audit (if available)"
 if [[ -n "${LEGION13_ROOT:-}" && -f "$LEGION13_ROOT/skills/linux-kde-ui-ux/scripts/audit_linux_kde.py" ]]; then

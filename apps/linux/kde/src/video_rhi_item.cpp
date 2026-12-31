@@ -160,24 +160,36 @@ public:
                     ? pendingUpload_.convertToFormat(QImage::Format_ARGB32)
                     : pendingUpload_.convertToFormat(QImage::Format_RGBA8888);
                 if (converted.size() != texSize_) {
-                    texSize_ = converted.size();
-                    tex_->setPixelSize(texSize_);
-                    tex_->create();
-                    // Rebind SRB after texture recreation.
-                    srb_->setBindings({
-                        QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, ubuf_.get()),
-                        QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, tex_.get(), sampler_.get()),
-                    });
-                    srb_->create();
+                    const QSize nextTexSize = converted.size();
+                    tex_->setPixelSize(nextTexSize);
+                    if (!tex_->create()) {
+                        texValid_ = false;
+                        srbValid_ = false;
+                        qWarning("VideoRhiRenderer: failed to recreate texture");
+                    } else {
+                        texSize_ = nextTexSize;
+                        texValid_ = true;
+                        // Rebind SRB after texture recreation.
+                        srb_->setBindings({
+                            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, ubuf_.get()),
+                            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, tex_.get(), sampler_.get()),
+                        });
+                        srbValid_ = srb_->create();
+                        if (!srbValid_) {
+                            qWarning("VideoRhiRenderer: failed to recreate SRB");
+                        }
+                    }
                 }
-                const int expectedBytes = converted.width() * converted.height() * 4;
-                if (converted.bytesPerLine() != converted.width() * 4) {
-                    converted = converted.copy(0, 0, converted.width(), converted.height());
+                if (texValid_ && srbValid_) {
+                    const int expectedBytes = converted.width() * converted.height() * 4;
+                    if (converted.bytesPerLine() != converted.width() * 4) {
+                        converted = converted.copy(0, 0, converted.width(), converted.height());
+                    }
+                    QRhiTextureSubresourceUploadDescription sub(converted.constBits(), static_cast<quint32>(expectedBytes));
+                    sub.setDataStride(static_cast<quint32>(converted.bytesPerLine()));
+                    QRhiTextureUploadDescription desc(QRhiTextureUploadEntry(0, 0, sub));
+                    updates->uploadTexture(tex_.get(), desc);
                 }
-                QRhiTextureSubresourceUploadDescription sub(converted.constBits(), static_cast<quint32>(expectedBytes));
-                sub.setDataStride(static_cast<quint32>(converted.bytesPerLine()));
-                QRhiTextureUploadDescription desc(QRhiTextureUploadEntry(0, 0, sub));
-                updates->uploadTexture(tex_.get(), desc);
             }
             pendingUpload_ = {};
         }
@@ -194,7 +206,7 @@ public:
 
         const QSize outSize = renderTarget()->pixelSize();
         cb->beginPass(renderTarget(), clearColor_, {1.0f, 0}, updates);
-        if (initialized_ && hasFrame_ && frameWidth_ > 0 && frameHeight_ > 0) {
+        if (initialized_ && texValid_ && srbValid_ && hasFrame_ && frameWidth_ > 0 && frameHeight_ > 0) {
             cb->setGraphicsPipeline(pipeline_.get());
             cb->setViewport(QRhiViewport(0, 0, outSize.width(), outSize.height()));
             cb->setShaderResources(srb_.get());
@@ -207,6 +219,8 @@ public:
 
 private:
     bool initialized_ = false;
+    bool texValid_ = true;
+    bool srbValid_ = true;
     bool useBgra_ = false;
     QRhiTexture::Format texFormat_ = QRhiTexture::RGBA8;
     QColor clearColor_{QColor::fromRgb(20, 20, 22)};
@@ -405,10 +419,23 @@ void VideoRhiItem::wheelEvent(QWheelEvent* event) {
         event->ignore();
         return;
     }
+    double nx = 0.5, ny = 0.5;
+    (void)mapPointerToNormalized(
+        event->position().x(),
+        event->position().y(),
+        width(),
+        height(),
+        frameSize_.width(),
+        frameSize_.height(),
+        &nx,
+        &ny
+    );
+    const int px = qBound(0, static_cast<int>(std::lround(nx * frameSize_.width())), frameSize_.width() - 1);
+    const int py = qBound(0, static_cast<int>(std::lround(ny * frameSize_.height())), frameSize_.height() - 1);
     double sx = 0.0, sy = 0.0;
     const QPoint deg = event->angleDelta();
     mapScrollDelta(deg.x(), deg.y(), &sx, &sy);
-    emit scrollInput(frameSize_.width(), frameSize_.height(), sx, sy);
+    emit scrollInput(frameSize_.width(), frameSize_.height(), px, py, sx, sy);
     event->accept();
 }
 
@@ -550,9 +577,22 @@ void VideoSwItem::wheelEvent(QWheelEvent* event) {
         event->ignore();
         return;
     }
+    double nx = 0.5, ny = 0.5;
+    (void)mapPointerToNormalized(
+        event->position().x(),
+        event->position().y(),
+        width(),
+        height(),
+        frame_.width(),
+        frame_.height(),
+        &nx,
+        &ny
+    );
+    const int px = qBound(0, static_cast<int>(std::lround(nx * frame_.width())), frame_.width() - 1);
+    const int py = qBound(0, static_cast<int>(std::lround(ny * frame_.height())), frame_.height() - 1);
     double sx = 0.0, sy = 0.0;
     mapScrollDelta(event->angleDelta().x(), event->angleDelta().y(), &sx, &sy);
-    emit scrollInput(frame_.width(), frame_.height(), sx, sy);
+    emit scrollInput(frame_.width(), frame_.height(), px, py, sx, sy);
     event->accept();
 }
 

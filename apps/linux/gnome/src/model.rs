@@ -50,7 +50,13 @@ pub fn parse_dumpsys_battery(output: &str) -> Option<BatteryInfo> {
     }
     level.map(|lvl| BatteryInfo {
         level: lvl,
-        charging: powered || status == 2 || status == 5,
+        // Android BatteryManager.BATTERY_STATUS_NOT_CHARGING == 4 overrides powered=true
+        // on charge-limited plugged-in phones.
+        charging: if status == 4 {
+            false
+        } else {
+            powered || status == 2 || status == 5
+        },
     })
 }
 
@@ -88,6 +94,9 @@ pub fn is_valid_hardware_serial(serial: &str) -> bool {
     }
     let lower = trimmed.to_ascii_lowercase();
     if matches!(lower.as_str(), "null" | "unknown" | "0000000000000000") {
+        return false;
+    }
+    if lower.starts_with("emulator-") {
         return false;
     }
     if trimmed.contains(':') || trimmed.contains("._adb") || trimmed.contains('\0') {

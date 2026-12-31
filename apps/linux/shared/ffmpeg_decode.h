@@ -27,8 +27,8 @@ typedef struct amirror_ff_frame {
     uint32_t bgra_stride;
     const uint8_t *bgra_data;
     size_t bgra_len;
-    int hw_accel_active;
-    int has_dmabuf;
+    int hw_accel_active;        /* 1 iff actual decoded AVFrame->format == AV_PIX_FMT_VAAPI */
+    int has_dmabuf;             /* 0 until retained NV12/DRM-PRIME import is enabled */
     uint32_t drm_fourcc;
     uint64_t drm_modifier;
     int num_planes;
@@ -50,9 +50,7 @@ int32_t amirror_ff_decoder_reset(amirror_ff_decoder_t *dec, amirror_ff_codec_t c
 /* Decodes an Annex-B video packet.
  * Returns: 1 = frame decoded into *out_frame, 0 = packet accepted/config/empty (no frame yet),
  *          <0 = decode error (check amirror_ff_decoder_last_error).
- * When want_bgra != 0, CPU BGRA pixels are always populated. When want_bgra == 0 and a VA-API
- * DRM-PRIME DMABuf is exported, callers may import dmabuf planes directly or fall back via
- * amirror_ff_decoder_ensure_bgra(). */
+ * hw_accel_active and backend_name reflect the actual received AVFrame format. */
 int32_t amirror_ff_decoder_decode(
     amirror_ff_decoder_t *dec,
     amirror_ff_codec_t codec,
@@ -80,10 +78,10 @@ int32_t amirror_ff_decoder_ensure_bgra(
 /* Closes any duplicated DMABuf file descriptors carried in frame->planes[]. */
 void amirror_ff_frame_release_dmabuf(amirror_ff_frame_t *frame);
 
-/* Returns 1 if VA-API hardware decoding is active, 0 for CPU software fallback. */
+/* Returns 1 if the most recently decoded frame used VA-API hardware decoding, else 0. */
 int32_t amirror_ff_decoder_hw_accel(const amirror_ff_decoder_t *dec);
 
-/* Returns human-readable backend description (e.g. "vaapi:/dev/dri/renderD128" or "sw-cpu"). */
+/* Returns backend description reflecting actual decoded frames ("vaapi:/dev/dri/..." or "sw-cpu"). */
 const char *amirror_ff_decoder_backend_name(const amirror_ff_decoder_t *dec);
 
 /* Returns the last error string (empty string when healthy). */

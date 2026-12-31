@@ -170,8 +170,11 @@ int main(int argc, char* argv[]) {
 
     const QString demoH264Path = parser.value(demoH264Opt);
     if (!demoH264Path.isEmpty()) {
-        QTimer::singleShot(250, &app, [&backend, demoH264Path]() {
-            backend.loadDemoH264(demoH264Path);
+        QTimer::singleShot(250, &app, [&backend, &app, demoH264Path]() {
+            if (!backend.loadDemoH264(demoH264Path)) {
+                qCritical("Failed to decode --demo-h264 fixture: %s", qPrintable(demoH264Path));
+                app.exit(1);
+            }
         });
     }
 

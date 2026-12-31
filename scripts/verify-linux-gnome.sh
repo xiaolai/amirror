@@ -2,8 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "==> [GNOME] Checking dynamic opus, FFmpeg 9, PipeWire & GTK4/Libadwaita"
+echo "==> [GNOME] Checking dynamic opus, FFmpeg 9 (libavcodec 63), PipeWire & GTK4/Libadwaita"
 pkg-config --modversion opus gtk4 libadwaita-1 libpipewire-0.3 libavcodec libavutil libswscale
+avcodec_ver="$(pkg-config --modversion libavcodec)"
+[[ "${avcodec_ver%%.*}" -ge 63 ]] || {
+  echo "FAIL: expected FFmpeg 9 libavcodec >= 63, got $avcodec_ver" >&2
+  exit 1
+}
 
 echo "==> [GNOME] Building libamirror_core.so (release, dynamic -lopus enabled)"
 cargo build --release -p amirror-ffi
@@ -43,15 +48,17 @@ ldd "$gtk_bin" | grep -q "libpipewire" || {
   ldd "$gtk_bin" >&2
   exit 1
 }
-ldd "$gtk_bin" | grep -q "libavcodec" || {
-  echo "FAIL: amirror-gtk missing FFmpeg libavcodec link" >&2
+ldd "$gtk_bin" | grep -qE "libavcodec\.so\.6[3-9]" || {
+  echo "FAIL: amirror-gtk missing FFmpeg 9 libavcodec.so.63+ link" >&2
   ldd "$gtk_bin" >&2
   exit 1
 }
 
 shot_dir="${AMIRROR_SCREENSHOT_DIR:-$PWD/apps/linux/gnome/target/screenshots}"
 mkdir -p "$shot_dir"
+rm -f "$shot_dir"/gnome_*.png
 fixture_h264="$PWD/apps/linux/shared/testdata/demo_mirror_360x780.h264"
+[[ -f "$fixture_h264" ]] || { echo "FAIL: missing H.264 fixture $fixture_h264" >&2; exit 1; }
 
 if command -v gtk4-broadwayd >/dev/null 2>&1 && command -v chromium >/dev/null 2>&1; then
   echo "==> [GNOME] Capturing multi-state gtk4-broadwayd PNGs into $shot_dir"
@@ -68,16 +75,17 @@ if command -v gtk4-broadwayd >/dev/null 2>&1 && command -v chromium >/dev/null 2
     GDK_BACKEND=broadway BROADWAY_DISPLAY="$disp" "$gtk_bin" "$@" >/tmp/amirror-gtk-"$port".log 2>&1 &
     local app_pid=$!
     sleep 1.6
+    local chr_rc=0
     chromium --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
       --window-size="$((vw + 80)),$((vh + 80))" --virtual-time-budget=2500 \
-      --screenshot="$shot_dir/$out_file" "http://127.0.0.1:${port}/" >/tmp/amirror-chr-"$port".log 2>&1 || true
+      --screenshot="$shot_dir/$out_file" "http://127.0.0.1:${port}/" >/tmp/amirror-chr-"$port".log 2>&1 || chr_rc=$?
     kill "$app_pid" "$bw_pid" 2>/dev/null || true
     wait "$app_pid" "$bw_pid" 2>/dev/null || true
-    if [[ -s "$shot_dir/$out_file" ]]; then
-      echo "  OK $out_file ($(wc -c < "$shot_dir/$out_file") bytes)"
-    else
-      echo "  WARN $out_file empty/not captured" >&2
+    if [[ "$chr_rc" -ne 0 ]] || [[ ! -s "$shot_dir/$out_file" ]]; then
+      echo "FAIL: screenshot capture failed for $out_file (chromium exit=$chr_rc)" >&2
+      exit 1
     fi
+    echo "  OK $out_file ($(wc -c < "$shot_dir/$out_file") bytes)"
   }
 
   capture_gnome "gnome_empty.png" 8081 1120 720 --color-scheme=light --width=1120 --height=720
@@ -85,9 +93,7 @@ if command -v gtk4-broadwayd >/dev/null 2>&1 && command -v chromium >/dev/null 2
   capture_gnome "gnome_dark.png" 8083 1120 720 --demo --color-scheme=dark --width=1120 --height=720 --select-device=0
   capture_gnome "gnome_collapsed.png" 8084 560 760 --demo --color-scheme=dark --width=560 --height=760 --select-device=0
   capture_gnome "gnome_settings_on.png" 8085 1120 740 --demo --settings --all-toggles-on --color-scheme=light --width=1120 --height=740
-  if [[ -f "$fixture_h264" ]]; then
-    capture_gnome "gnome_mirror_h264.png" 8086 1120 740 --demo --demo-h264="$fixture_h264" --color-scheme=dark --width=1120 --height=740 --select-device=0
-  fi
+  capture_gnome "gnome_mirror_h264.png" 8086 1120 740 --demo --demo-h264="$fixture_h264" --color-scheme=dark --width=1120 --height=740 --select-device=0
 else
   echo "==> [GNOME] Skipping broadway PNG capture (gtk4-broadwayd or chromium missing)"
 fi

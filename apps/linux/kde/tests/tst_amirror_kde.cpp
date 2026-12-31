@@ -52,6 +52,14 @@ private slots:
         const auto batBad = amirror::kde::parseDumpsysBattery(QStringLiteral("  level: 199\n"));
         QVERIFY(!batBad.valid);
 
+        // Charge-limited plugged-in phone (status=4 NOT_CHARGING, USB powered=true) must NOT report Charging.
+        const auto batNotCharging = amirror::kde::parseDumpsysBattery(
+            QStringLiteral("  USB powered: true\n  status: 4\n  level: 80\n")
+        );
+        QVERIFY(batNotCharging.valid);
+        QCOMPARE(batNotCharging.level, 80);
+        QVERIFY(!batNotCharging.charging);
+
         QString outText;
         QString errText;
         QVERIFY(!amirror::kde::AmirrorBackend::parseAdbExecResponse(
@@ -115,6 +123,10 @@ private slots:
         QCOMPARE(rc, 1);
         QCOMPARE(frame.width, 64u);
         QCOMPARE(frame.height, 64u);
+        QCOMPARE(frame.hw_accel_active, amirror_ff_decoder_hw_accel(dec));
+        const QString h264Backend = QString::fromUtf8(amirror_ff_decoder_backend_name(dec));
+        QCOMPARE(h264Backend.startsWith(QStringLiteral("vaapi:")), frame.hw_accel_active != 0);
+        QCOMPARE(frame.has_dmabuf, 0);
         QVERIFY(frame.bgra_data != nullptr);
         QVERIFY(frame.bgra_stride >= 64u * 4u);
         size_t nonzero = 0;
@@ -145,6 +157,9 @@ private slots:
         QCOMPARE(rc, 1);
         QCOMPARE(frame.width, 64u);
         QCOMPARE(frame.height, 64u);
+        QCOMPARE(frame.hw_accel_active, amirror_ff_decoder_hw_accel(dec));
+        const QString hevcBackend = QString::fromUtf8(amirror_ff_decoder_backend_name(dec));
+        QCOMPARE(hevcBackend.startsWith(QStringLiteral("vaapi:")), frame.hw_accel_active != 0);
         amirror_ff_frame_release_dmabuf(&frame);
 
         // Explicit reset back to H.264
@@ -200,6 +215,11 @@ private slots:
         QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_Escape), 111);
         QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_A), 29);
         QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_5), 12);
+        QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_Exclam), 8);
+        QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_Question), 76);
+        QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_Underscore), 69);
+        QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_AsciiTilde), 68);
+        QCOMPARE(amirror::kde::mapQtKeyToAndroidKeycode(Qt::Key_ParenRight), 7);
     }
 
     void consumesSpinaTokensAndDefaults() {
@@ -227,6 +247,7 @@ private slots:
     void persistenceRoundTripAndPipewireLifecycle() {
         QVERIFY(amirror::kde::isValidHardwareSerial(QStringLiteral("4B190DLHN00214")));
         QVERIFY(!amirror::kde::isValidHardwareSerial(QStringLiteral("203.0.113.10:5555")));
+        QVERIFY(!amirror::kde::isValidHardwareSerial(QStringLiteral("emulator-5554")));
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -237,9 +258,11 @@ private slots:
             b.setVideoQuality(QStringLiteral("High quality"));
             b.setTargetFps(120);
             b.setAudioEnabled(false);
+            b.setDirectHidMode(true);
             b.setClipboardSyncMode(QStringLiteral("textOnly"));
             QVERIFY(b.saveProfileForSerial(QStringLiteral("4B190DLHN00214")));
             QVERIFY(!b.saveProfileForSerial(QStringLiteral("203.0.113.10:5555")));
+            QVERIFY(!b.saveProfileForSerial(QStringLiteral("emulator-5554")));
 
             // PipeWire lifecycle start/stop must be safe whether daemon is active or absent.
             (void)b.startAudioHookForTest();
@@ -253,6 +276,7 @@ private slots:
             QCOMPARE(reopened.videoQuality(), QStringLiteral("High quality"));
             QCOMPARE(reopened.targetFps(), 120);
             QCOMPARE(reopened.audioEnabled(), false);
+            QCOMPARE(reopened.directHidMode(), true);
             QCOMPARE(reopened.clipboardSyncMode(), QStringLiteral("textOnly"));
         }
     }
@@ -264,6 +288,16 @@ private slots:
         QVERIFY(backend.evaluateClipboardPolicy(true, false, true, false, false));
         QVERIFY(!backend.evaluateClipboardPolicy(false, true, false, true, false));
         QVERIFY(!backend.evaluateClipboardPolicy(false, true, false, false, true));
+
+        QVERIFY(amirror::kde::AmirrorBackend::isMimeListSensitive(
+            QStringList{QStringLiteral("text/plain"), QStringLiteral("x-kde-passwordManagerHint")}
+        ));
+        QVERIFY(amirror::kde::AmirrorBackend::isMimeListSensitive(
+            QStringList{QStringLiteral("application/x-nspasteboard-concealed")}
+        ));
+        QVERIFY(!amirror::kde::AmirrorBackend::isMimeListSensitive(
+            QStringList{QStringLiteral("text/plain")}
+        ));
 
         QVERIFY(!backend.checkKernelClipboardPrivacy(QStringLiteral("textAndImages"), true, false));
         QVERIFY(backend.checkKernelClipboardPrivacy(QStringLiteral("textAndImages"), false, false));

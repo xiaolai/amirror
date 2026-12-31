@@ -6,12 +6,14 @@
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -22,16 +24,24 @@ struct amirror_video_packet_t;
 namespace amirror::kde {
 
 struct KernelOwner {
-    std::mutex opLock;
+    // Shared lock allows concurrent adb_exec (e.g. 60s push) without blocking profile/privacy calls;
+    // exclusive lock is taken only when closing the handle in the destructor.
+    std::shared_mutex opLock;
     SpinaKernelHandle* handle = nullptr;
     ~KernelOwner();
 };
 
 struct EncodedVideoPacket {
+    uint64_t generation = 0;
     int codec = 0;  // 0 = H264, 1 = HEVC
     int64_t ptsUs = 0;
     bool isConfig = false;
     std::vector<uint8_t> bytes;
+};
+
+struct CallbackTag {
+    class AmirrorBackend* self = nullptr;
+    uint64_t generation = 0;
 };
 
 class AmirrorBackend final : public QObject {
@@ -137,7 +147,7 @@ public:
     Q_INVOKABLE void sendText(const QString& text);
     Q_INVOKABLE void transferFile(const QString& localPathOrUrl);
     Q_INVOKABLE void sendPointerInput(int action, int frameW, int frameH, double nx, double ny);
-    Q_INVOKABLE void sendScrollInput(int frameW, int frameH, double dx, double dy);
+    Q_INVOKABLE void sendScrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
     Q_INVOKABLE void sendDisplayAction(int action);
     Q_INVOKABLE void sendKeyInput(int action, int androidKeycode, int metaState);
     Q_INVOKABLE bool loadDemoH264(const QString& path);
@@ -158,6 +168,14 @@ public:
         bool screenLocked,
         bool isSensitive
     ) const;
+    bool checkKernelClipboardPrivacyWithMeta(
+        const QString& mode,
+        const QStringList& mimeTypes,
+        bool screenLocked,
+        bool isSensitive,
+        bool isImage
+    ) const;
+    static bool isMimeListSensitive(const QStringList& mimeTypes);
     Q_INVOKABLE uint32_t readAudioSilenceFrames(uint32_t frames) const;
     Q_INVOKABLE int32_t startAudioHookForTest();
     Q_INVOKABLE void stopAudioHookForTest();
@@ -192,15 +210,20 @@ private:
 
     bool openKernel(const QString& profilePath);
     void closeKernel();
+    void spawnTrackedThread(std::thread worker);
+    void joinAllBgThreads();
+    QString linuxExtPrefsPath() const;
+    bool saveDirectHidPref(const QString& hardwareSerial, bool directHid);
+    bool loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const;
     void probeDeviceMetaAsync(const QString& serial, bool needHwSerial);
     void persistCurrentProfile();
     void loadSelectedProfile();
-    void stopMirrorThreads();
+    void stopMirrorThreads(bool asyncTeardown);
     QByteArray dispatchJson(const QByteArray& json) const;
     void qualityPresetParams(int* outMaxSize, int* outBitRate) const;
-    void handleStatusOnMainThread(uint32_t eventKind, int32_t code, const QString& message);
+    void handleStatusOnMainThread(uint64_t generation, uint32_t eventKind, int32_t code, const QString& message);
     void enqueueVideoPacket(EncodedVideoPacket pkt);
-    void decodeLoop();
+    void decodeLoop(uint64_t generation);
 
     DeviceModel deviceModel_;
     PipeWireAudioHook audioHook_;
@@ -209,6 +232,9 @@ private:
     bool darkScheme_ = false;
     bool windowFocused_ = true;
     bool mirrorActive_ = false;
+    bool sessionConnected_ = false;
+    bool sessionStartedWithAudio_ = false;
+    bool activeSessionAutoReconnect_ = false;
     bool refreshInFlight_ = false;
     bool suppressPersist_ = false;
     int selectedIndex_ = -1;
@@ -217,11 +243,16 @@ private:
     QString statusText_;
     QString decoderStatus_{QStringLiteral("Decoder: FFmpeg 9 ready (VA-API / CPU fallback)")};
     QString demoH264Path_;
+    QString activeSessionSerial_;
+    QString activeSessionClipboardSyncMode_{QStringLiteral("off")};
     QString lastLocalClip_;
     std::atomic<uint64_t> clipSeq_{1};
 
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     QThread* activeWorker_ = nullptr;
+
+    std::mutex bgMutex_;
+    std::vector<std::thread> bgThreads_;
 
     std::shared_ptr<KernelOwner> kernel_;
     uint64_t sessionId_ = 0;
@@ -229,7 +260,9 @@ private:
     uint32_t mediaAbi_ = 0;
 
     // Off-UI-thread media pipeline
+    std::atomic<uint64_t> sessionGeneration_{0};
     std::atomic<bool> sessionStopRequested_{false};
+    std::unique_ptr<CallbackTag> activeCbTag_;
     std::mutex pktMutex_;
     std::condition_variable pktCv_;
     std::deque<EncodedVideoPacket> pktQueue_;

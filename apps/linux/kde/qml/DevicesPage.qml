@@ -347,7 +347,7 @@ Kirigami.ScrollablePage {
                             Accessible.name: "Android mirrored screen"
 
                             onPointerInput: (action, frameW, frameH, nx, ny) => amirrorBackend.sendPointerInput(action, frameW, frameH, nx, ny)
-                            onScrollInput: (frameW, frameH, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, dx, dy)
+                            onScrollInput: (frameW, frameH, px, py, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, px, py, dx, dy)
                             onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
                             onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
                         }
@@ -361,7 +361,7 @@ Kirigami.ScrollablePage {
                             Accessible.name: "Android mirrored screen"
 
                             onPointerInput: (action, frameW, frameH, nx, ny) => amirrorBackend.sendPointerInput(action, frameW, frameH, nx, ny)
-                            onScrollInput: (frameW, frameH, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, dx, dy)
+                            onScrollInput: (frameW, frameH, px, py, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, px, py, dx, dy)
                             onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
                             onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
                         }

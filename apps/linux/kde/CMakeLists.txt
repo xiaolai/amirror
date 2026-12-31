@@ -28,7 +28,7 @@ find_package(KF6I18n REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE IMPORTED_TARGET libpipewire-0.3)
-pkg_check_modules(FFMPEG IMPORTED_TARGET libavcodec libavutil libswscale)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec>=63 libavutil libswscale)
 
 get_filename_component(AMIRROR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 get_filename_component(AMIRROR_LINUX_SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../shared" ABSOLUTE)

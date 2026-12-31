@@ -79,6 +79,11 @@ struct AppUiState {
     status_line: String,
     decoder_status: String,
     mirror_active: bool,
+    session_connected: bool,
+    active_session_serial: Option<String>,
+    active_session_clip_mode: String,
+    active_session_auto_reconnect: bool,
+    session_started_with_audio: bool,
     session: Option<LiveMirrorSession>,
     last_local_clip: String,
     window_focused: bool,
@@ -131,6 +136,11 @@ pub fn build_main_window(
         status_line: initial_status,
         decoder_status: "Decoder: FFmpeg 9 ready (VA-API / CPU fallback)".to_string(),
         mirror_active: false,
+        session_connected: false,
+        active_session_serial: None,
+        active_session_clip_mode: "off".to_string(),
+        active_session_auto_reconnect: false,
+        session_started_with_audio: false,
         session: None,
         last_local_clip: String::new(),
         window_focused: true,
@@ -439,24 +449,20 @@ pub fn build_main_window(
             let Some(ref k) = kernel else {
                 return;
             };
-            let (key, prof_json, mirror_active, sync_mode) = {
+            let (key, prof_json, session_matches_selected, sync_mode) = {
                 let st = state.borrow();
-                let key = st
-                    .selected_index
-                    .and_then(|i| st.devices.get(i))
-                    .and_then(|d| d.profile_key().map(ToString::to_string));
+                let selected_dev = st.selected_index.and_then(|i| st.devices.get(i));
+                let key = selected_dev.and_then(|d| d.profile_key().map(ToString::to_string));
+                let matches = st.session_connected
+                    && selected_dev.map(|d| d.serial.as_str()) == st.active_session_serial.as_deref();
                 let prefs = st.prefs.borrow();
-                (
-                    key,
-                    prefs.to_profile_json(),
-                    st.mirror_active,
-                    prefs.clipboard_sync_mode.clone(),
-                )
+                (key, prefs.to_profile_json(), matches, prefs.clipboard_sync_mode.clone())
             };
             if let Some(hw) = key {
                 let _ = k.profile_set(&hw, &prof_json);
             }
-            if mirror_active {
+            if session_matches_selected {
+                state.borrow_mut().active_session_clip_mode = sync_mode.clone();
                 let _ = k.set_clipboard_privacy(&sync_mode, false);
             }
         })
@@ -783,6 +789,8 @@ pub fn build_main_window(
             let audio_on = prefs.audio_enabled;
             let sync_mode = prefs.clipboard_sync_mode.clone();
 
+            let active_serial = device.serial.clone();
+            let auto_recon = prefs.auto_reconnect;
             match LiveMirrorSession::start(Arc::clone(k), cfg, audio_on, move |ev| match ev {
                 SessionUiEvent::FrameReady => {
                     let frame_opt = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame());
@@ -802,16 +810,30 @@ pub fn build_main_window(
                     let desc = describe_status_kind(kind, &message);
                     match kind {
                         AMIRROR_STATUS_CONNECTED => {
-                            if audio_on {
+                            let (started_audio, clip_mode) = {
+                                let mut st = st_cb.borrow_mut();
+                                st.session_connected = true;
+                                st.status_line = desc;
+                                (st.session_started_with_audio, st.active_session_clip_mode.clone())
+                            };
+                            if started_audio {
                                 let _ = pipewire_audio_start(k_cb.session_id);
                             }
-                            let _ = k_cb.set_clipboard_privacy(&sync_mode, false);
-                            st_cb.borrow_mut().status_line = desc;
+                            let _ = k_cb.set_clipboard_privacy(&clip_mode, false);
                             render_cb();
                         }
                         AMIRROR_STATUS_CLIPBOARD => {
-                            let focused = st_cb.borrow().window_focused;
-                            let mode = st_cb.borrow().prefs.borrow().clipboard_sync_mode.clone();
+                            let (focused, mode, connected) = {
+                                let st = st_cb.borrow();
+                                (
+                                    st.window_focused,
+                                    st.active_session_clip_mode.clone(),
+                                    st.session_connected,
+                                )
+                            };
+                            if !connected {
+                                return;
+                            }
                             let decision = evaluate_clipboard_policy(
                                 detect_display_server(),
                                 &mode,
@@ -831,10 +853,24 @@ pub fn build_main_window(
                                 }
                             }
                         }
-                        AMIRROR_STATUS_DISCONNECTED
-                        | AMIRROR_STATUS_NO_DATA
-                        | AMIRROR_STATUS_UNDECODABLE
-                        | AMIRROR_STATUS_TEARDOWN_ERROR => {
+                        AMIRROR_STATUS_DISCONNECTED | AMIRROR_STATUS_NO_DATA => {
+                            pipewire_audio_stop();
+                            let keep_for_reconnect = st_cb.borrow().active_session_auto_reconnect;
+                            if keep_for_reconnect {
+                                // Leave st.session alive so libamirror_core's reconnect loop is NOT cancelled;
+                                // Send Text checks session_connected and routes via standalone ADB meanwhile.
+                                let mut st = st_cb.borrow_mut();
+                                st.session_connected = false;
+                                st.status_line = format!("{desc} — waiting for auto-reconnect");
+                            } else {
+                                stop_active_session(&st_cb);
+                                st_cb.borrow_mut().status_line = desc.clone();
+                            }
+                            stage_cb.clear_frame();
+                            render_cb();
+                            overlay_cb.add_toast(adw::Toast::new(&desc));
+                        }
+                        AMIRROR_STATUS_UNDECODABLE | AMIRROR_STATUS_TEARDOWN_ERROR => {
                             let was_active = st_cb.borrow().mirror_active || st_cb.borrow().session.is_some();
                             stop_active_session(&st_cb);
                             st_cb.borrow_mut().status_line = desc.clone();
@@ -855,6 +891,12 @@ pub fn build_main_window(
                     let mut st = state.borrow_mut();
                     st.session = Some(sess);
                     st.mirror_active = true;
+                    st.session_connected = false;
+                    st.active_session_serial = Some(active_serial);
+                    st.active_session_clip_mode = sync_mode;
+                    st.active_session_auto_reconnect = auto_recon;
+                    st.session_started_with_audio = audio_on;
+                    st.last_local_clip.clear();
                     st.status_line = "Starting live mirroring session...".to_string();
                     drop(st);
                     render();
@@ -876,21 +918,41 @@ pub fn build_main_window(
             if !focused {
                 return;
             }
-            let (mirror_active, mode, last_clip) = {
+            let (connected, mode, last_clip) = {
                 let st = state.borrow();
-                let mode = st.prefs.borrow().clipboard_sync_mode.clone();
-                (st.mirror_active, mode, st.last_local_clip.clone())
+                (
+                    st.session_connected,
+                    st.active_session_clip_mode.clone(),
+                    st.last_local_clip.clone(),
+                )
             };
-            if !mirror_active {
+            if !connected {
                 return;
             }
+            let Some(display) = gtk::gdk::Display::default() else {
+                return;
+            };
+            let mime_types: Vec<String> = display
+                .clipboard()
+                .formats()
+                .mime_types()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let is_sensitive = mime_types.iter().any(|t| {
+                let low = t.to_ascii_lowercase();
+                low.contains("passwordmanager")
+                    || low.contains("concealed")
+                    || low.contains("sensitive")
+                    || low.contains("password")
+            });
             let decision = evaluate_clipboard_policy(
                 detect_display_server(),
                 &mode,
                 focused,
                 false,
                 false,
-                false,
+                is_sensitive,
             );
             if !matches!(decision, ClipboardAccessDecision::AllowFocused) {
                 return;
@@ -898,26 +960,31 @@ pub fn build_main_window(
             let Some(ref k) = kernel else {
                 return;
             };
+            let type_refs: Vec<&str> = mime_types.iter().map(String::as_str).collect();
+            let effective_types: &[&str] = if type_refs.is_empty() {
+                &["text/plain"]
+            } else {
+                &type_refs
+            };
             if !k
-                .check_clipboard_privacy(&mode, &["text/plain"], false, false)
+                .check_clipboard_privacy(&mode, effective_types, false, is_sensitive)
                 .unwrap_or(false)
             {
                 return;
             }
-            if let Some(display) = gtk::gdk::Display::default() {
-                let st_read = Rc::clone(&state);
-                let k_read = Arc::clone(k);
-                display.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |res| {
-                    if let Ok(Some(gstr)) = res {
-                        let text = gstr.to_string();
-                        if !text.is_empty() && text != last_clip {
-                            st_read.borrow_mut().last_local_clip = text.clone();
-                            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
-                            let _ = k_read.set_clipboard(seq, false, &text);
+            let st_read = Rc::clone(&state);
+            let k_read = Arc::clone(k);
+            display.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |res| {
+                if let Ok(Some(gstr)) = res {
+                    let text = gstr.to_string();
+                    if !text.is_empty() && text != last_clip {
+                        let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+                        if k_read.set_clipboard(seq, false, &text).is_ok() {
+                            st_read.borrow_mut().last_local_clip = text;
                         }
                     }
-                });
-            }
+                }
+            });
         });
     }
 
@@ -972,7 +1039,12 @@ pub fn build_main_window(
                     overlay_c.add_toast(adw::Toast::new("Core kernel unavailable."));
                     return;
                 };
-                if state_c.borrow().session.is_some() {
+                let inject_into_active = {
+                    let st = state_c.borrow();
+                    st.session_connected
+                        && st.active_session_serial.as_deref() == Some(serial.as_str())
+                };
+                if inject_into_active {
                     match k.inject_text(&text) {
                         Ok(()) => overlay_c.add_toast(adw::Toast::new("Sent text to Android.")),
                         Err(rc) => overlay_c.add_toast(adw::Toast::new(&format!("Send Text failed (rc={rc})."))),
@@ -1295,6 +1367,10 @@ fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
     let taken = {
         let mut st = state.borrow_mut();
         st.mirror_active = false;
+        st.session_connected = false;
+        st.active_session_serial = None;
+        st.session_started_with_audio = false;
+        st.last_local_clip.clear();
         st.session.take()
     };
     if let Some(mut sess) = taken {

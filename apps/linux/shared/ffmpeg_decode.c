@@ -1,8 +1,14 @@
 /*
  * Shared FFmpeg 9 H.264 / H.265 Annex-B decode shim for amirror Linux GNOME & KDE shells.
- * Prefers VA-API hardware decoding via /dev/dri/renderD* with DRM-PRIME DMABuf export and
- * automatically falls back to CPU software decoding + libswscale BGRA conversion on any error
- * or headless environment without usable VA-API support.
+ * Prefers VA-API hardware decoding via /dev/dri/renderD* and automatically falls back to CPU
+ * software decoding + libswscale BGRA conversion on any error or unsupported codec profile.
+ *
+ * `hw_accel_active` and `backend_name` strictly reflect the actual received AVFrame->format
+ * (never merely whether a VA-API device opened), and `got_frame_on_hw` is latched only AFTER
+ * full frame conversion succeeds so av_hwframe_transfer_data failures fall back cleanly to CPU.
+ *
+ * Raw unretained DRM-PRIME DMABuf FD export is intentionally disabled here until a compositor-
+ * tested AVFrame-retained NV12/DMABuf texture path lands in Phase 2 (zero FD/closure/surface bugs).
  */
 
 #include "ffmpeg_decode.h"
@@ -21,7 +27,6 @@
 #include <libavutil/avutil.h>
 #include <libavutil/error.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/hwcontext_drm.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixfmt.h>
 #include <libswscale/swscale.h>
@@ -34,7 +39,8 @@
 struct amirror_ff_decoder {
     amirror_ff_codec_t codec;
     int prefer_vaapi;
-    int hw_accel_active;
+    int vaapi_ctx_attached;     /* 1 if hw_device_ctx is attached to ctx (not yet proof of HW decode) */
+    int hw_accel_active;        /* 1 iff most recent successfully decoded frame was AV_PIX_FMT_VAAPI */
     int hw_failed_once;
     int got_frame_on_hw;
     enum AVPixelFormat hw_pix_fmt;
@@ -43,7 +49,6 @@ struct amirror_ff_decoder {
     AVPacket *pkt;
     AVFrame *last_frame;
     AVFrame *sw_frame;
-    AVFrame *drm_frame;
     struct SwsContext *sws_ctx;
     int sws_w;
     int sws_h;
@@ -64,6 +69,7 @@ struct amirror_ff_decoder {
     uint32_t bgra_stride;
 
     int has_valid_last_frame;
+    char vaapi_node[32];
     char backend_name[MAX_BACKEND_LEN];
     char last_error[MAX_ERROR_LEN];
 };
@@ -163,12 +169,11 @@ static void close_codec_state(amirror_ff_decoder_t *dec) {
     if (dec->sw_frame) {
         av_frame_unref(dec->sw_frame);
     }
-    if (dec->drm_frame) {
-        av_frame_unref(dec->drm_frame);
-    }
+    dec->vaapi_ctx_attached = 0;
     dec->hw_accel_active = 0;
     dec->hw_pix_fmt = AV_PIX_FMT_NONE;
     dec->got_frame_on_hw = 0;
+    dec->vaapi_node[0] = '\0';
     snprintf(dec->backend_name, sizeof(dec->backend_name), "sw-cpu");
 }
 
@@ -212,12 +217,12 @@ static int open_codec_state(amirror_ff_decoder_t *dec, amirror_ff_codec_t codec,
         dec->hw_pix_fmt = hw_fmt;
         dec->ctx->hw_device_ctx = av_buffer_ref(dec->hw_device_ctx);
         dec->ctx->get_format = select_vaapi_format;
-        dec->hw_accel_active = 1;
-        snprintf(dec->backend_name, sizeof(dec->backend_name), "vaapi:%s", node_path);
-    } else {
-        dec->hw_accel_active = 0;
-        snprintf(dec->backend_name, sizeof(dec->backend_name), "sw-cpu");
+        dec->vaapi_ctx_attached = 1;
+        snprintf(dec->vaapi_node, sizeof(dec->vaapi_node), "%s", node_path);
     }
+    /* backend_name starts as "sw-cpu" until a frame actually decodes with AV_PIX_FMT_VAAPI. */
+    dec->hw_accel_active = 0;
+    snprintf(dec->backend_name, sizeof(dec->backend_name), "sw-cpu");
 
     int rc = avcodec_open2(dec->ctx, avcodec, NULL);
     if (rc < 0) {
@@ -325,18 +330,15 @@ static int convert_frame_to_bgra(amirror_ff_decoder_t *dec, const AVFrame *src_i
         cs = SWS_CS_BT2020;
     }
     const int *coeffs = sws_getCoefficients(cs);
-    int brightness = 0;
-    int contrast = 1 << 16;
-    int saturation = 1 << 16;
     (void)sws_setColorspaceDetails(
         dec->sws_ctx,
         coeffs,
         is_full ? 1 : 0,
         coeffs,
         1,
-        brightness,
-        contrast,
-        saturation
+        0,
+        1 << 16,
+        1 << 16
     );
 
     uint8_t *dst_data[4] = { dec->bgra_buf, NULL, NULL, NULL };
@@ -362,84 +364,37 @@ static int convert_frame_to_bgra(amirror_ff_decoder_t *dec, const AVFrame *src_i
     return 0;
 }
 
-static void export_dmabuf_if_possible(amirror_ff_decoder_t *dec, const AVFrame *hw_frame, amirror_ff_frame_t *out) {
-    out->has_dmabuf = 0;
-    out->drm_fourcc = 0;
-    out->drm_modifier = 0;
-    out->num_planes = 0;
-    for (int i = 0; i < 4; ++i) {
-        out->planes[i].fd = -1;
-        out->planes[i].offset = 0;
-        out->planes[i].stride = 0;
-    }
-    if (!hw_frame || hw_frame->format != AV_PIX_FMT_VAAPI) {
-        return;
-    }
-
-    av_frame_unref(dec->drm_frame);
-    dec->drm_frame->format = AV_PIX_FMT_DRM_PRIME;
-    if (av_hwframe_map(dec->drm_frame, hw_frame, AV_HWFRAME_MAP_READ) < 0) {
-        return;
-    }
-    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)dec->drm_frame->data[0];
-    if (!desc || desc->nb_objects <= 0 || desc->nb_layers <= 0) {
-        return;
-    }
-
-    int plane_idx = 0;
-    uint32_t fourcc = desc->layers[0].format;
-    uint64_t mod = desc->objects[0].format_modifier;
-    for (int li = 0; li < desc->nb_layers && plane_idx < 4; ++li) {
-        const AVDRMLayerDescriptor *layer = &desc->layers[li];
-        for (int pi = 0; pi < layer->nb_planes && plane_idx < 4; ++pi) {
-            int obj_idx = layer->planes[pi].object_index;
-            if (obj_idx < 0 || obj_idx >= desc->nb_objects) {
-                continue;
-            }
-            int dup_fd = dup(desc->objects[obj_idx].fd);
-            if (dup_fd < 0) {
-                amirror_ff_frame_release_dmabuf(out);
-                return;
-            }
-            out->planes[plane_idx].fd = dup_fd;
-            out->planes[plane_idx].offset = (uint32_t)layer->planes[pi].offset;
-            out->planes[plane_idx].stride = (uint32_t)layer->planes[pi].pitch;
-            if (plane_idx == 0) {
-                mod = desc->objects[obj_idx].format_modifier;
-            }
-            plane_idx++;
-        }
-    }
-    if (plane_idx > 0) {
-        out->has_dmabuf = 1;
-        out->drm_fourcc = fourcc;
-        out->drm_modifier = mod;
-        out->num_planes = plane_idx;
-    }
-}
-
-static int populate_output_frame(amirror_ff_decoder_t *dec, int want_bgra, amirror_ff_frame_t *out) {
+static void init_empty_frame(amirror_ff_frame_t *out) {
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < 4; ++i) {
         out->planes[i].fd = -1;
     }
+}
+
+static int populate_output_frame(amirror_ff_decoder_t *dec, int want_bgra, amirror_ff_frame_t *out) {
+    (void)want_bgra;
+    init_empty_frame(out);
+    const int actual_hw = (dec->last_frame->format == AV_PIX_FMT_VAAPI) ? 1 : 0;
+
+    if (convert_frame_to_bgra(dec, dec->last_frame) < 0) {
+        return -1;
+    }
+
     out->width = (uint32_t)dec->last_frame->width;
     out->height = (uint32_t)dec->last_frame->height;
     out->pts_us = dec->last_frame->pts;
-    out->hw_accel_active = dec->hw_accel_active && (dec->last_frame->format == AV_PIX_FMT_VAAPI);
+    out->hw_accel_active = actual_hw;
+    out->has_dmabuf = 0;
+    out->bgra_data = dec->bgra_buf;
+    out->bgra_stride = dec->bgra_stride;
+    out->bgra_len = dec->bgra_len;
 
-    if (out->hw_accel_active) {
-        export_dmabuf_if_possible(dec, dec->last_frame, out);
-    }
-
-    if (want_bgra || !out->has_dmabuf) {
-        if (convert_frame_to_bgra(dec, dec->last_frame) < 0) {
-            amirror_ff_frame_release_dmabuf(out);
-            return -1;
-        }
-        out->bgra_data = dec->bgra_buf;
-        out->bgra_stride = dec->bgra_stride;
-        out->bgra_len = dec->bgra_len;
+    dec->hw_accel_active = actual_hw;
+    if (actual_hw && dec->vaapi_node[0] != '\0') {
+        snprintf(dec->backend_name, sizeof(dec->backend_name), "vaapi:%s", dec->vaapi_node);
+        dec->got_frame_on_hw = 1;
+    } else {
+        snprintf(dec->backend_name, sizeof(dec->backend_name), "sw-cpu");
     }
     return 1;
 }
@@ -458,8 +413,7 @@ amirror_ff_decoder_t *amirror_ff_decoder_create(amirror_ff_codec_t codec, int pr
     dec->pkt = av_packet_alloc();
     dec->last_frame = av_frame_alloc();
     dec->sw_frame = av_frame_alloc();
-    dec->drm_frame = av_frame_alloc();
-    if (!dec->pkt || !dec->last_frame || !dec->sw_frame || !dec->drm_frame) {
+    if (!dec->pkt || !dec->last_frame || !dec->sw_frame) {
         amirror_ff_decoder_destroy(dec);
         return NULL;
     }
@@ -486,9 +440,6 @@ void amirror_ff_decoder_destroy(amirror_ff_decoder_t *dec) {
     }
     if (dec->sw_frame) {
         av_frame_free(&dec->sw_frame);
-    }
-    if (dec->drm_frame) {
-        av_frame_free(&dec->drm_frame);
     }
     free(dec->config_buf);
     free(dec->scratch_pkt);
@@ -545,11 +496,9 @@ static int send_and_receive(
         return -4;
     }
 
-    if (dec->hw_accel_active) {
-        dec->got_frame_on_hw = 1;
-    }
-    dec->has_valid_last_frame = 1;
-    return populate_output_frame(dec, want_bgra, out_frame);
+    int32_t pop_rc = populate_output_frame(dec, want_bgra, out_frame);
+    dec->has_valid_last_frame = (pop_rc > 0) ? 1 : 0;
+    return pop_rc;
 }
 
 int32_t amirror_ff_decoder_decode(
@@ -565,10 +514,7 @@ int32_t amirror_ff_decoder_decode(
     if (!dec || !out_frame) {
         return -1;
     }
-    memset(out_frame, 0, sizeof(*out_frame));
-    for (int i = 0; i < 4; ++i) {
-        out_frame->planes[i].fd = -1;
-    }
+    init_empty_frame(out_frame);
     if (!data || len == 0) {
         return 0;
     }
@@ -625,8 +571,9 @@ int32_t amirror_ff_decoder_decode(
     }
 
     int32_t res = send_and_receive(dec, payload, payload_len, pts_us, want_bgra, out_frame);
-    if (res < 0 && dec->hw_accel_active && !dec->got_frame_on_hw) {
-        /* VA-API opened a render node that cannot decode this profile/surface; fall back cleanly. */
+    if (res < 0 && dec->vaapi_ctx_attached && !dec->got_frame_on_hw) {
+        /* VA-API decode or av_hwframe_transfer_data failed before any healthy HW frame;
+         * fall back permanently to CPU software decoding and replay once. */
         dec->hw_failed_once = 1;
         if (open_codec_state(dec, codec, 0) == 0) {
             if (dec->config_buf && dec->config_len > 0 && payload == data) {
@@ -662,10 +609,7 @@ int32_t amirror_ff_decoder_flush(
     if (!dec || !dec->ctx || !out_frame) {
         return -1;
     }
-    memset(out_frame, 0, sizeof(*out_frame));
-    for (int i = 0; i < 4; ++i) {
-        out_frame->planes[i].fd = -1;
-    }
+    init_empty_frame(out_frame);
     int rc = avcodec_send_packet(dec->ctx, NULL);
     if (rc < 0 && rc != AVERROR_EOF) {
         set_av_error(dec, "flush send_packet failed", rc);
@@ -682,8 +626,9 @@ int32_t amirror_ff_decoder_flush(
         set_av_error(dec, "flush receive_frame failed", rc);
         return -2;
     }
-    dec->has_valid_last_frame = 1;
-    return populate_output_frame(dec, want_bgra, out_frame);
+    int32_t pop_rc = populate_output_frame(dec, want_bgra, out_frame);
+    dec->has_valid_last_frame = (pop_rc > 0) ? 1 : 0;
+    return pop_rc;
 }
 
 int32_t amirror_ff_decoder_ensure_bgra(

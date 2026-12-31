@@ -107,27 +107,58 @@ inline int mapQtKeyToAndroidKeycode(int qtKey) {
         case Qt::Key_PageDown:
             return 93;
         case Qt::Key_Minus:
+        case Qt::Key_Underscore:
             return 69;
         case Qt::Key_Equal:
+        case Qt::Key_Plus:
             return 70;
         case Qt::Key_BracketLeft:
+        case Qt::Key_BraceLeft:
             return 71;
         case Qt::Key_BracketRight:
+        case Qt::Key_BraceRight:
             return 72;
         case Qt::Key_Backslash:
+        case Qt::Key_Bar:
             return 73;
         case Qt::Key_Semicolon:
+        case Qt::Key_Colon:
             return 74;
         case Qt::Key_Apostrophe:
+        case Qt::Key_QuoteDbl:
             return 75;
         case Qt::Key_Slash:
+        case Qt::Key_Question:
             return 76;
         case Qt::Key_Comma:
+        case Qt::Key_Less:
             return 55;
         case Qt::Key_Period:
+        case Qt::Key_Greater:
             return 56;
         case Qt::Key_QuoteLeft:
+        case Qt::Key_AsciiTilde:
             return 68;
+        case Qt::Key_Exclam:
+            return 8;
+        case Qt::Key_At:
+            return 9;
+        case Qt::Key_NumberSign:
+            return 10;
+        case Qt::Key_Dollar:
+            return 11;
+        case Qt::Key_Percent:
+            return 12;
+        case Qt::Key_AsciiCircum:
+            return 13;
+        case Qt::Key_Ampersand:
+            return 14;
+        case Qt::Key_Asterisk:
+            return 15;
+        case Qt::Key_ParenLeft:
+            return 16;
+        case Qt::Key_ParenRight:
+            return 7;
         default:
             return -1;
     }
@@ -151,6 +182,9 @@ inline bool isValidHardwareSerial(const QString& serial) {
     if (lower == QStringLiteral("null") ||
         lower == QStringLiteral("unknown") ||
         lower == QStringLiteral("0000000000000000")) {
+        return false;
+    }
+    if (lower.startsWith(QStringLiteral("emulator-"))) {
         return false;
     }
     if (trimmed.contains(QLatin1Char(':')) ||
@@ -208,7 +242,10 @@ inline BatteryStatus parseDumpsysBattery(const QString& output) {
     if (level < 0) {
         return {};
     }
-    return BatteryStatus{true, level, powered || status == 2 || status == 5};
+    // Android BatteryManager.BATTERY_STATUS_NOT_CHARGING == 4 overrides powered=true
+    // on charge-limited plugged-in phones.
+    const bool charging = (status == 4) ? false : (powered || status == 2 || status == 5);
+    return BatteryStatus{true, level, charging};
 }
 
 }  // namespace amirror::kde

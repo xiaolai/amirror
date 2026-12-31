@@ -237,7 +237,7 @@ impl LiveMirrorSession {
                                 &pkt.data,
                                 pkt.pts_us,
                                 pkt.is_config,
-                                false,
+                                true,
                             ) {
                                 Ok(Some(frame)) => {
                                     let backend = decoder.backend_name();

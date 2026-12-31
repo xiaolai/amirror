@@ -17,7 +17,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPointer>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
@@ -42,7 +44,7 @@ QByteArray dispatchWithOwner(const std::shared_ptr<KernelOwner>& owner, const QB
     if (!owner) {
         return {};
     }
-    std::lock_guard<std::mutex> guard(owner->opLock);
+    std::shared_lock<std::shared_mutex> guard(owner->opLock);
     if (!owner->handle) {
         return {};
     }
@@ -88,7 +90,7 @@ bool isWaylandSession() {
 }  // namespace
 
 KernelOwner::~KernelOwner() {
-    std::lock_guard<std::mutex> guard(opLock);
+    std::unique_lock<std::shared_mutex> guard(opLock);
     if (handle) {
         spina_kernel_close(handle);
         handle = nullptr;
@@ -101,6 +103,59 @@ QString AmirrorBackend::defaultProfilePath() {
         return QDir(cfgDir).filePath(QStringLiteral("profiles.json"));
     }
     return QDir::home().filePath(QStringLiteral(".config/amirror/profiles.json"));
+}
+
+QString AmirrorBackend::linuxExtPrefsPath() const {
+    if (profilePath_.isEmpty()) {
+        return {};
+    }
+    return QFileInfo(profilePath_).dir().filePath(QStringLiteral("linux-prefs.json"));
+}
+
+bool AmirrorBackend::saveDirectHidPref(const QString& hardwareSerial, bool directHid) {
+    const QString path = linuxExtPrefsPath();
+    if (path.isEmpty() || !isValidHardwareSerial(hardwareSerial)) {
+        return false;
+    }
+    QJsonObject root;
+    QFile rf(path);
+    if (rf.open(QIODevice::ReadOnly)) {
+        const auto doc = QJsonDocument::fromJson(rf.readAll());
+        if (doc.isObject()) {
+            root = doc.object();
+        }
+    }
+    root.insert(hardwareSerial, QJsonObject{{QStringLiteral("direct_hid_mode"), directHid}});
+    QDir().mkpath(QFileInfo(path).dir().absolutePath());
+    QSaveFile wf(path);
+    if (!wf.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return wf.commit();
+}
+
+bool AmirrorBackend::loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const {
+    const QString path = linuxExtPrefsPath();
+    if (path.isEmpty() || !isValidHardwareSerial(hardwareSerial)) {
+        return false;
+    }
+    QFile rf(path);
+    if (!rf.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const auto doc = QJsonDocument::fromJson(rf.readAll());
+    if (!doc.isObject()) {
+        return false;
+    }
+    const auto obj = doc.object().value(hardwareSerial).toObject();
+    if (!obj.contains(QStringLiteral("direct_hid_mode"))) {
+        return false;
+    }
+    if (outDirectHid) {
+        *outDirectHid = obj.value(QStringLiteral("direct_hid_mode")).toBool(false);
+    }
+    return true;
 }
 
 QString AmirrorBackend::findScrcpyServerJar() {
@@ -136,18 +191,51 @@ AmirrorBackend::AmirrorBackend(bool demoMode, const QString& profilePathOverride
 
 AmirrorBackend::~AmirrorBackend() {
     alive_->store(false, std::memory_order_release);
-    stopMirrorThreads();
+    stopMirrorThreads(/*asyncTeardown=*/false);
     if (activeWorker_) {
         activeWorker_->wait();
         delete activeWorker_;
         activeWorker_ = nullptr;
     }
+    joinAllBgThreads();
     audioHook_.stop();
     if (sessionId_ > 0) {
         amirror_set_video_callback(sessionId_, nullptr, nullptr);
         amirror_set_status_callback(sessionId_, nullptr, nullptr);
     }
+    activeCbTag_.reset();
     closeKernel();
+}
+
+void AmirrorBackend::spawnTrackedThread(std::thread worker) {
+    std::vector<std::thread> toJoin;
+    {
+        std::lock_guard<std::mutex> guard(bgMutex_);
+        if (bgThreads_.size() >= 16) {
+            toJoin = std::move(bgThreads_);
+            bgThreads_.clear();
+        }
+        bgThreads_.push_back(std::move(worker));
+    }
+    for (auto& t : toJoin) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+}
+
+void AmirrorBackend::joinAllBgThreads() {
+    std::vector<std::thread> pending;
+    {
+        std::lock_guard<std::mutex> guard(bgMutex_);
+        pending = std::move(bgThreads_);
+        bgThreads_.clear();
+    }
+    for (auto& t : pending) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
 }
 
 bool AmirrorBackend::openKernel(const QString& profilePath) {
@@ -353,8 +441,13 @@ void AmirrorBackend::setAudioEnabled(bool on) {
     if (!on) {
         audioHook_.stop();
         emit pipeWireRunningChanged();
-    } else if (mirrorActive_ && sessionId_ > 0) {
-        audioHook_.start(sessionId_);
+    } else if (mirrorActive_ && !sessionStartedWithAudio_) {
+        const QString msg = QStringLiteral("Audio takes effect on next mirror session.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+    } else if (sessionConnected_ && sessionId_ > 0) {
+        (void)audioHook_.start(sessionId_);
         emit pipeWireRunningChanged();
     }
     persistCurrentProfile();
@@ -393,7 +486,9 @@ void AmirrorBackend::setClipboardSyncMode(const QString& mode) {
         return;
     }
     clipboardSyncMode_ = mode;
-    if (mirrorActive_ && sessionId_ > 0) {
+    const auto* e = deviceModel_.entryAt(selectedIndex_);
+    if (sessionConnected_ && e && e->serial == activeSessionSerial_ && sessionId_ > 0) {
+        activeSessionClipboardSyncMode_ = mode;
         amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(mode), 0);
     }
     persistCurrentProfile();
@@ -470,7 +565,10 @@ bool AmirrorBackend::saveProfileForSerial(const QString& hardwareSerial) {
         {QStringLiteral("profile"), profile},
     };
     const auto resp = QJsonDocument::fromJson(dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).object();
-    return resp.value(QStringLiteral("ok")).toBool(false);
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        return false;
+    }
+    return saveDirectHidPref(hardwareSerial, directHidMode_);
 }
 
 bool AmirrorBackend::loadProfileForSerial(const QString& hardwareSerial) {
@@ -493,6 +591,10 @@ bool AmirrorBackend::loadProfileForSerial(const QString& hardwareSerial) {
     autoReconnect_ = prof.value(QStringLiteral("mirror_auto_reconnect")).toBool(autoReconnect_);
     keepPhoneScreenAwake_ = prof.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(keepPhoneScreenAwake_);
     clipboardSyncMode_ = prof.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(clipboardSyncMode_);
+    bool hid = false;
+    if (loadDirectHidPref(hardwareSerial, &hid)) {
+        directHidMode_ = hid;
+    }
     suppressPersist_ = false;
     emit prefsChanged();
     return true;
@@ -526,6 +628,21 @@ void AmirrorBackend::loadSelectedProfile() {
     }
 }
 
+bool AmirrorBackend::isMimeListSensitive(const QStringList& mimeTypes) {
+    for (const auto& raw : mimeTypes) {
+        const QString low = raw.toLower();
+        if (low.contains(QStringLiteral("x-kde-passwordmanagerhint")) ||
+            low.contains(QStringLiteral("nspasteboard-concealed")) ||
+            low.contains(QStringLiteral("x-sensitive")) ||
+            low.contains(QStringLiteral("password")) ||
+            low.contains(QStringLiteral("concealed")) ||
+            low.contains(QStringLiteral("clipboard/sensitive"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void AmirrorBackend::setWindowFocused(bool focused) {
     windowFocused_ = focused;
     if (focused) {
@@ -534,33 +651,53 @@ void AmirrorBackend::setWindowFocused(bool focused) {
 }
 
 void AmirrorBackend::onHostClipboardChanged() {
-    if (!mirrorActive_ || sessionId_ == 0 || !windowFocused_) {
+    if (!sessionConnected_ || sessionId_ == 0 || !windowFocused_) {
         return;
     }
-    if (!evaluateClipboardPolicy(isWaylandSession(), windowFocused_, false, false, false)) {
+    // Enforce the ACTIVE SESSION's privacy policy, never the currently selected list row!
+    const QString sessionMode = activeSessionClipboardSyncMode_;
+    if (sessionMode == QStringLiteral("off")) {
         return;
     }
-    if (!checkKernelClipboardPrivacy(clipboardSyncMode_, false, false)) {
+    if (isWaylandSession() && !windowFocused_) {
         return;
     }
     auto* cb = QApplication::clipboard();
     if (!cb) {
         return;
     }
+    const QMimeData* mime = cb->mimeData();
+    const QStringList formats = mime ? mime->formats() : QStringList{};
+    bool isSensitive = isMimeListSensitive(formats);
+    if (mime && mime->hasFormat(QStringLiteral("x-kde-passwordManagerHint"))) {
+        const QByteArray hint = mime->data(QStringLiteral("x-kde-passwordManagerHint")).toLower();
+        if (hint.isEmpty() || hint == "secret" || hint == "true" || hint == "1") {
+            isSensitive = true;
+        }
+    }
+    const bool isImage = mime && mime->hasImage();
+    if (isSensitive) {
+        return;
+    }
+    if (!checkKernelClipboardPrivacyWithMeta(sessionMode, formats, false, isSensitive, isImage)) {
+        return;
+    }
     const QString text = cb->text();
     if (text.isEmpty() || text == lastLocalClip_) {
         return;
     }
-    lastLocalClip_ = text;
     const QByteArray utf8 = text.toUtf8();
     const uint64_t seq = clipSeq_.fetch_add(1, std::memory_order_relaxed);
-    amirror_session_set_clipboard(
+    const int32_t rc = amirror_session_set_clipboard(
         sessionId_,
         seq,
         0,
         reinterpret_cast<const uint8_t*>(utf8.constData()),
         static_cast<size_t>(utf8.size())
     );
+    if (rc == 0) {
+        lastLocalClip_ = text;
+    }
 }
 
 void AmirrorBackend::qualityPresetParams(int* outMaxSize, int* outBitRate) const {
@@ -585,7 +722,8 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
     }
     auto owner = kernel_;
     auto alive = alive_;
-    std::thread([this, owner, alive, serial, needHwSerial]() {
+    QPointer<AmirrorBackend> self(this);
+    spawnTrackedThread(std::thread([self, owner, alive, serial, needHwSerial]() {
         QString hwSerial;
         if (needHwSerial) {
             const QJsonObject hwCmd{
@@ -619,22 +757,28 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
                 nullptr)) {
             bat = parseDumpsysBattery(batOut);
         }
-        if (!alive->load(std::memory_order_acquire)) {
+        if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }
         QMetaObject::invokeMethod(
-            this,
-            [this, alive, serial, hwSerial, bat]() {
-                if (!alive->load(std::memory_order_acquire)) {
+            self.data(),
+            [self, alive, serial, hwSerial, bat]() {
+                if (!alive->load(std::memory_order_acquire) || !self) {
                     return;
                 }
-                if (deviceModel_.updateDeviceMeta(serial, hwSerial, bat.valid ? bat.level : -1, bat.charging)) {
-                    emit selectedDeviceChanged();
+                if (self->deviceModel_.updateDeviceMeta(serial, hwSerial, bat.valid ? bat.level : -1, bat.charging)) {
+                    if (!hwSerial.isEmpty()) {
+                        const auto* sel = self->deviceModel_.entryAt(self->selectedIndex_);
+                        if (sel && sel->serial == serial) {
+                            self->loadSelectedProfile();
+                        }
+                    }
+                    emit self->selectedDeviceChanged();
                 }
             },
             Qt::QueuedConnection
         );
-    }).detach();
+    }));
 }
 
 void AmirrorBackend::refreshDevices() {
@@ -680,38 +824,39 @@ void AmirrorBackend::refreshDevices() {
     const QByteArray payload = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
     auto owner = kernel_;
     auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
 
-    activeWorker_ = QThread::create([this, owner, alive, payload]() {
+    activeWorker_ = QThread::create([self, owner, alive, payload]() {
         const QByteArray raw = dispatchWithOwner(owner, payload);
         QString stdoutText;
         QString errText;
         const bool ok = AmirrorBackend::parseAdbExecResponse(raw, &stdoutText, &errText);
-        if (!alive->load(std::memory_order_acquire)) {
+        if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }
         QMetaObject::invokeMethod(
-            this,
-            [this, alive, ok, stdoutText, errText]() {
-                if (!alive->load(std::memory_order_acquire)) {
+            self.data(),
+            [self, alive, ok, stdoutText, errText]() {
+                if (!alive->load(std::memory_order_acquire) || !self) {
                     return;
                 }
-                refreshInFlight_ = false;
+                self->refreshInFlight_ = false;
                 if (!ok) {
-                    deviceModel_.setDevices({});
-                    selectedIndex_ = -1;
-                    statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
-                    emit selectedIndexChanged();
-                    emit selectedDeviceChanged();
-                    emit statusTextChanged();
-                    emit notificationRequested(QStringLiteral("ADB refresh failed."));
+                    self->deviceModel_.setDevices({});
+                    self->selectedIndex_ = -1;
+                    self->statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
+                    emit self->selectedIndexChanged();
+                    emit self->selectedDeviceChanged();
+                    emit self->statusTextChanged();
+                    emit self->notificationRequested(QStringLiteral("ADB refresh failed."));
                     return;
                 }
                 auto rows = DeviceModel::parseAdbDevices(stdoutText);
                 const int count = static_cast<int>(rows.size());
                 int nextIdx = -1;
                 if (count > 0) {
-                    const int preferred = (pendingInitialSelect_ >= 0) ? pendingInitialSelect_ : selectedIndex_;
-                    pendingInitialSelect_ = -1;
+                    const int preferred = (self->pendingInitialSelect_ >= 0) ? self->pendingInitialSelect_ : self->selectedIndex_;
+                    self->pendingInitialSelect_ = -1;
                     nextIdx = (preferred >= 0 && preferred < count) ? preferred : 0;
                 }
                 QVector<std::pair<QString, bool>> probes;
@@ -720,16 +865,16 @@ void AmirrorBackend::refreshDevices() {
                         probes.push_back({r.serial, r.hardwareSerial.isEmpty()});
                     }
                 }
-                deviceModel_.setDevices(std::move(rows));
-                selectedIndex_ = nextIdx;
-                loadSelectedProfile();
-                statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
-                emit selectedIndexChanged();
-                emit selectedDeviceChanged();
-                emit statusTextChanged();
-                emit notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
+                self->deviceModel_.setDevices(std::move(rows));
+                self->selectedIndex_ = nextIdx;
+                self->loadSelectedProfile();
+                self->statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+                emit self->selectedIndexChanged();
+                emit self->selectedDeviceChanged();
+                emit self->statusTextChanged();
+                emit self->notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
                 for (const auto& p : probes) {
-                    probeDeviceMetaAsync(p.first, p.second);
+                    self->probeDeviceMetaAsync(p.first, p.second);
                 }
             },
             Qt::QueuedConnection
@@ -753,8 +898,13 @@ void AmirrorBackend::onVideoPacketCallback(const amirror_video_packet_t* pkt, vo
     if (!pkt || !userData || !pkt->data || pkt->len == 0) {
         return;
     }
-    auto* self = static_cast<AmirrorBackend*>(userData);
+    auto* tag = static_cast<CallbackTag*>(userData);
+    auto* self = tag->self;
+    if (!self || tag->generation != self->sessionGeneration_.load(std::memory_order_acquire)) {
+        return;
+    }
     EncodedVideoPacket copy;
+    copy.generation = tag->generation;
     copy.codec = (pkt->codec == AMIRROR_CODEC_HEVC) ? AMIRROR_FF_CODEC_HEVC : AMIRROR_FF_CODEC_H264;
     copy.ptsUs = static_cast<int64_t>(pkt->pts_us);
     copy.isConfig = (pkt->flags & AMIRROR_VIDEO_FLAG_CONFIG) != 0;
@@ -773,21 +923,27 @@ void AmirrorBackend::onStatusCallback(
     if (!userData) {
         return;
     }
-    auto* self = static_cast<AmirrorBackend*>(userData);
-    if (!self->alive_->load(std::memory_order_acquire)) {
+    auto* tag = static_cast<CallbackTag*>(userData);
+    auto* self = tag->self;
+    if (!self || !self->alive_->load(std::memory_order_acquire)) {
+        return;
+    }
+    const uint64_t gen = tag->generation;
+    if (gen != self->sessionGeneration_.load(std::memory_order_acquire)) {
         return;
     }
     const QString msg = (msgUtf8 && msgLen > 0)
         ? QString::fromUtf8(reinterpret_cast<const char*>(msgUtf8), static_cast<qsizetype>(msgLen))
         : QString();
     auto alive = self->alive_;
+    QPointer<AmirrorBackend> qself(self);
     QMetaObject::invokeMethod(
         self,
-        [self, alive, eventKind, code, msg]() {
-            if (!alive->load(std::memory_order_acquire)) {
+        [qself, alive, gen, eventKind, code, msg]() {
+            if (!alive->load(std::memory_order_acquire) || !qself) {
                 return;
             }
-            self->handleStatusOnMainThread(eventKind, code, msg);
+            qself->handleStatusOnMainThread(gen, eventKind, code, msg);
         },
         Qt::QueuedConnection
     );
@@ -804,44 +960,39 @@ void AmirrorBackend::enqueueVideoPacket(EncodedVideoPacket pkt) {
     pktCv_.notify_one();
 }
 
-void AmirrorBackend::decodeLoop() {
+void AmirrorBackend::decodeLoop(uint64_t generation) {
     amirror_ff_decoder_t* dec = amirror_ff_decoder_create(AMIRROR_FF_CODEC_H264, 1);
+    auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
     if (!dec) {
-        auto alive = alive_;
-        QMetaObject::invokeMethod(
-            this,
-            [this, alive]() {
-                if (!alive->load(std::memory_order_acquire)) return;
-                decoderStatus_ = QStringLiteral("Decoder error: FFmpeg initialization failed");
-                emit decoderStatusChanged();
-            },
-            Qt::QueuedConnection
-        );
+        if (alive->load(std::memory_order_acquire) && self) {
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, alive, generation]() {
+                    if (!alive->load(std::memory_order_acquire) || !self) return;
+                    if (generation != self->sessionGeneration_.load(std::memory_order_acquire)) return;
+                    self->decoderStatus_ = QStringLiteral("Decoder error: FFmpeg initialization failed");
+                    emit self->decoderStatusChanged();
+                },
+                Qt::QueuedConnection
+            );
+        }
         return;
     }
-    QString lastBackend = QString::fromUtf8(amirror_ff_decoder_backend_name(dec));
-    auto postBackend = [this, lastBackend]() mutable {
-        auto alive = alive_;
-        QMetaObject::invokeMethod(
-            this,
-            [this, alive, lastBackend]() {
-                if (!alive->load(std::memory_order_acquire)) return;
-                decoderStatus_ = QStringLiteral("Decoder: %1").arg(lastBackend);
-                emit decoderStatusChanged();
-            },
-            Qt::QueuedConnection
-        );
-    };
-    postBackend();
 
-    while (!sessionStopRequested_.load(std::memory_order_acquire)) {
+    QString lastBackend = QString::fromUtf8(amirror_ff_decoder_backend_name(dec));
+    while (!sessionStopRequested_.load(std::memory_order_acquire) &&
+           generation == sessionGeneration_.load(std::memory_order_acquire)) {
         EncodedVideoPacket pkt;
         {
             std::unique_lock<std::mutex> lock(pktMutex_);
-            pktCv_.wait_for(lock, std::chrono::milliseconds(100), [this]() {
-                return sessionStopRequested_.load(std::memory_order_acquire) || !pktQueue_.empty();
+            pktCv_.wait_for(lock, std::chrono::milliseconds(100), [this, generation]() {
+                return sessionStopRequested_.load(std::memory_order_acquire) ||
+                       generation != sessionGeneration_.load(std::memory_order_acquire) ||
+                       !pktQueue_.empty();
             });
-            if (sessionStopRequested_.load(std::memory_order_acquire)) {
+            if (sessionStopRequested_.load(std::memory_order_acquire) ||
+                generation != sessionGeneration_.load(std::memory_order_acquire)) {
                 break;
             }
             if (pktQueue_.empty()) {
@@ -849,6 +1000,9 @@ void AmirrorBackend::decodeLoop() {
             }
             pkt = std::move(pktQueue_.front());
             pktQueue_.pop_front();
+        }
+        if (pkt.generation != generation) {
+            continue;
         }
 
         amirror_ff_frame_t frame{};
@@ -865,15 +1019,15 @@ void AmirrorBackend::decodeLoop() {
         if (rc > 0) {
             amirror_ff_frame_release_dmabuf(&frame);
             const QString currentBackend = QString::fromUtf8(amirror_ff_decoder_backend_name(dec));
-            if (currentBackend != lastBackend) {
+            if (currentBackend != lastBackend && alive->load(std::memory_order_acquire) && self) {
                 lastBackend = currentBackend;
-                auto alive = alive_;
                 QMetaObject::invokeMethod(
-                    this,
-                    [this, alive, currentBackend]() {
-                        if (!alive->load(std::memory_order_acquire)) return;
-                        decoderStatus_ = QStringLiteral("Decoder: %1").arg(currentBackend);
-                        emit decoderStatusChanged();
+                    self.data(),
+                    [self, alive, generation, currentBackend]() {
+                        if (!alive->load(std::memory_order_acquire) || !self) return;
+                        if (generation != self->sessionGeneration_.load(std::memory_order_acquire)) return;
+                        self->decoderStatus_ = QStringLiteral("Decoder: %1").arg(currentBackend);
+                        emit self->decoderStatusChanged();
                     },
                     Qt::QueuedConnection
                 );
@@ -885,14 +1039,18 @@ void AmirrorBackend::decodeLoop() {
                     std::lock_guard<std::mutex> guard(latestFrameMutex_);
                     latestFrame_ = std::move(img);
                 }
-                if (!frameEmitPending_.exchange(true, std::memory_order_acq_rel)) {
-                    auto alive = alive_;
+                if (!frameEmitPending_.exchange(true, std::memory_order_acq_rel) &&
+                    alive->load(std::memory_order_acquire) && self) {
                     QMetaObject::invokeMethod(
-                        this,
-                        [this, alive]() {
-                            if (!alive->load(std::memory_order_acquire)) return;
-                            frameEmitPending_.store(false, std::memory_order_release);
-                            emit frameDecoded(latestDecodedFrame());
+                        self.data(),
+                        [self, alive, generation]() {
+                            if (!alive->load(std::memory_order_acquire) || !self) return;
+                            self->frameEmitPending_.store(false, std::memory_order_release);
+                            if (generation != self->sessionGeneration_.load(std::memory_order_acquire) ||
+                                !self->mirrorActive_) {
+                                return;
+                            }
+                            emit self->frameDecoded(self->latestDecodedFrame());
                         },
                         Qt::QueuedConnection
                     );
@@ -901,16 +1059,18 @@ void AmirrorBackend::decodeLoop() {
         } else if (rc < 0) {
             amirror_ff_frame_release_dmabuf(&frame);
             const QString err = QString::fromUtf8(amirror_ff_decoder_last_error(dec));
-            auto alive = alive_;
-            QMetaObject::invokeMethod(
-                this,
-                [this, alive, err]() {
-                    if (!alive->load(std::memory_order_acquire)) return;
-                    decoderStatus_ = QStringLiteral("Decoder error: %1").arg(err);
-                    emit decoderStatusChanged();
-                },
-                Qt::QueuedConnection
-            );
+            if (alive->load(std::memory_order_acquire) && self) {
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, alive, generation, err]() {
+                        if (!alive->load(std::memory_order_acquire) || !self) return;
+                        if (generation != self->sessionGeneration_.load(std::memory_order_acquire)) return;
+                        self->decoderStatus_ = QStringLiteral("Decoder error: %1").arg(err);
+                        emit self->decoderStatusChanged();
+                    },
+                    Qt::QueuedConnection
+                );
+            }
         } else {
             amirror_ff_frame_release_dmabuf(&frame);
         }
@@ -918,23 +1078,30 @@ void AmirrorBackend::decodeLoop() {
     amirror_ff_decoder_destroy(dec);
 }
 
-void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const QString& message) {
+void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t eventKind, int32_t, const QString& message) {
+    if (generation != sessionGeneration_.load(std::memory_order_acquire) ||
+        sessionStopRequested_.load(std::memory_order_acquire)) {
+        return;
+    }
     switch (eventKind) {
         case AMIRROR_STATUS_CONNECTING:
             statusText_ = QStringLiteral("Connecting to Android device...");
             emit statusTextChanged();
             break;
         case AMIRROR_STATUS_CONNECTED:
-            if (audioEnabled_ && sessionId_ > 0) {
+            sessionConnected_ = true;
+            if (sessionStartedWithAudio_ && sessionId_ > 0) {
                 (void)audioHook_.start(sessionId_);
                 emit pipeWireRunningChanged();
             }
-            amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(clipboardSyncMode_), 0);
+            amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(activeSessionClipboardSyncMode_), 0);
             statusText_ = QStringLiteral("Live mirroring active");
             emit statusTextChanged();
             break;
         case AMIRROR_STATUS_CLIPBOARD:
-            if (evaluateClipboardPolicy(isWaylandSession(), windowFocused_, false, false, false)) {
+            if (sessionConnected_ &&
+                activeSessionClipboardSyncMode_ != QStringLiteral("off") &&
+                (!isWaylandSession() || windowFocused_)) {
                 if (auto* cb = QApplication::clipboard()) {
                     lastLocalClip_ = message;
                     cb->setText(message);
@@ -942,20 +1109,46 @@ void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const
             }
             break;
         case AMIRROR_STATUS_DISCONNECTED:
-        case AMIRROR_STATUS_NO_DATA:
+        case AMIRROR_STATUS_NO_DATA: {
+            audioHook_.stop();
+            emit pipeWireRunningChanged();
+            sessionConnected_ = false;
+            emit frameCleared();
+            if (activeSessionAutoReconnect_) {
+                // Keep core session & reconnect loop alive; Send Text routes via standalone ADB meanwhile.
+                statusText_ = message.isEmpty()
+                    ? QStringLiteral("Disconnected — auto-reconnect pending")
+                    : QStringLiteral("%1 — auto-reconnect pending").arg(message);
+                emit statusTextChanged();
+                emit notificationRequested(statusText_);
+            } else {
+                const bool wasActive = mirrorActive_;
+                stopMirrorThreads(/*asyncTeardown=*/true);
+                mirrorActive_ = false;
+                activeSessionSerial_.clear();
+                emit mirrorActiveChanged();
+                statusText_ = message.isEmpty()
+                    ? QStringLiteral("Disconnected")
+                    : QStringLiteral("Session ended: %1").arg(message);
+                emit statusTextChanged();
+                if (wasActive) {
+                    emit notificationRequested(statusText_);
+                }
+            }
+            break;
+        }
         case AMIRROR_STATUS_UNDECODABLE:
         case AMIRROR_STATUS_TEARDOWN_ERROR: {
-            if (sessionStopRequested_.load(std::memory_order_acquire)) {
-                break;
-            }
             const bool wasActive = mirrorActive_;
-            stopMirrorThreads();
-            emit pipeWireRunningChanged();
+            stopMirrorThreads(/*asyncTeardown=*/true);
             mirrorActive_ = false;
+            sessionConnected_ = false;
+            activeSessionSerial_.clear();
             emit mirrorActiveChanged();
+            emit pipeWireRunningChanged();
             emit frameCleared();
             statusText_ = message.isEmpty()
-                ? QStringLiteral("Disconnected")
+                ? QStringLiteral("Session failed")
                 : QStringLiteral("Session ended: %1").arg(message);
             emit statusTextChanged();
             if (wasActive) {
@@ -964,6 +1157,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const
             break;
         }
         case AMIRROR_STATUS_RECONNECTING:
+            sessionConnected_ = false;
             statusText_ = QStringLiteral("Reconnecting (%1)...").arg(message);
             emit statusTextChanged();
             break;
@@ -976,21 +1170,43 @@ void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const
     }
 }
 
-void AmirrorBackend::stopMirrorThreads() {
+void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
+    sessionGeneration_.fetch_add(1, std::memory_order_acq_rel);
     sessionStopRequested_.store(true, std::memory_order_release);
+    sessionConnected_ = false;
+    sessionStartedWithAudio_ = false;
+    activeSessionAutoReconnect_ = false;
+    lastLocalClip_.clear();
     pktCv_.notify_all();
     audioHook_.stop();
-    if (sessionId_ > 0) {
-        amirror_session_stop(sessionId_);
-        amirror_set_video_callback(sessionId_, nullptr, nullptr);
-        amirror_set_status_callback(sessionId_, nullptr, nullptr);
+
+    std::thread oldStart = std::move(startThread_);
+    std::thread oldDecode = std::move(decodeThread_);
+    std::unique_ptr<CallbackTag> oldTag = std::move(activeCbTag_);
+    const uint64_t sid = sessionId_;
+    auto owner = kernel_;
+
+    auto teardown = [owner, sid, s = std::move(oldStart), d = std::move(oldDecode), t = std::move(oldTag)]() mutable {
+        if (sid > 0 && owner) {
+            amirror_session_stop(sid);
+            amirror_set_video_callback(sid, nullptr, nullptr);
+            amirror_set_status_callback(sid, nullptr, nullptr);
+        }
+        if (s.joinable()) {
+            s.join();
+        }
+        if (d.joinable()) {
+            d.join();
+        }
+        t.reset();
+    };
+
+    if (asyncTeardown) {
+        spawnTrackedThread(std::thread(std::move(teardown)));
+    } else {
+        teardown();
     }
-    if (startThread_.joinable()) {
-        startThread_.join();
-    }
-    if (decodeThread_.joinable()) {
-        decodeThread_.join();
-    }
+
     {
         std::lock_guard<std::mutex> guard(pktMutex_);
         pktQueue_.clear();
@@ -1028,8 +1244,17 @@ QString AmirrorBackend::startMirrorRequested() {
         return msg;
     }
 
-    stopMirrorThreads();
+    // Ensure previous session teardown completed before reusing sessionId_ callbacks.
+    stopMirrorThreads(/*asyncTeardown=*/false);
+    const uint64_t gen = sessionGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
     sessionStopRequested_.store(false, std::memory_order_release);
+
+    activeSessionSerial_ = e->serial;
+    activeSessionClipboardSyncMode_ = clipboardSyncMode_;
+    activeSessionAutoReconnect_ = autoReconnect_;
+    sessionStartedWithAudio_ = audioEnabled_;
+    sessionConnected_ = false;
+    lastLocalClip_.clear();
 
     int maxSize = 1920;
     int bitRate = 8000000;
@@ -1053,35 +1278,49 @@ QString AmirrorBackend::startMirrorRequested() {
     };
     const QByteArray cfgBytes = QJsonDocument(cfg).toJson(QJsonDocument::Compact);
 
-    amirror_set_video_callback(sessionId_, &AmirrorBackend::onVideoPacketCallback, this);
-    amirror_set_status_callback(sessionId_, &AmirrorBackend::onStatusCallback, this);
+    activeCbTag_ = std::make_unique<CallbackTag>(CallbackTag{this, gen});
+    amirror_set_video_callback(sessionId_, &AmirrorBackend::onVideoPacketCallback, activeCbTag_.get());
+    amirror_set_status_callback(sessionId_, &AmirrorBackend::onStatusCallback, activeCbTag_.get());
 
-    decodeThread_ = std::thread([this]() { decodeLoop(); });
+    decodeThread_ = std::thread([this, gen]() { decodeLoop(gen); });
 
     const uint64_t sid = sessionId_;
     const bool audioOn = audioEnabled_;
     auto alive = alive_;
-    startThread_ = std::thread([this, alive, sid, cfgBytes, audioOn]() {
+    QPointer<AmirrorBackend> self(this);
+    startThread_ = std::thread([this, self, alive, gen, sid, cfgBytes, audioOn]() {
+        if (sessionStopRequested_.load(std::memory_order_acquire) ||
+            gen != sessionGeneration_.load(std::memory_order_acquire)) {
+            return;
+        }
         if (audioOn) {
             (void)audioHook_.start(sid);
+        }
+        if (sessionStopRequested_.load(std::memory_order_acquire) ||
+            gen != sessionGeneration_.load(std::memory_order_acquire)) {
+            audioHook_.stop();
+            return;
         }
         const int32_t rc = amirror_session_start(
             sid,
             reinterpret_cast<const uint8_t*>(cfgBytes.constData()),
             static_cast<size_t>(cfgBytes.size())
         );
-        if (rc != 0 && alive->load(std::memory_order_acquire)) {
+        if (rc != 0 && alive->load(std::memory_order_acquire) && self) {
             audioHook_.stop();
             QMetaObject::invokeMethod(
-                this,
-                [this, alive, rc]() {
-                    if (!alive->load(std::memory_order_acquire)) return;
-                    mirrorActive_ = false;
-                    emit mirrorActiveChanged();
-                    emit pipeWireRunningChanged();
-                    statusText_ = QStringLiteral("Session start failed (rc=%1)").arg(rc);
-                    emit statusTextChanged();
-                    emit notificationRequested(statusText_);
+                self.data(),
+                [self, alive, gen, rc]() {
+                    if (!alive->load(std::memory_order_acquire) || !self) return;
+                    if (gen != self->sessionGeneration_.load(std::memory_order_acquire)) return;
+                    self->mirrorActive_ = false;
+                    self->sessionConnected_ = false;
+                    self->activeSessionSerial_.clear();
+                    emit self->mirrorActiveChanged();
+                    emit self->pipeWireRunningChanged();
+                    self->statusText_ = QStringLiteral("Session start failed (rc=%1)").arg(rc);
+                    emit self->statusTextChanged();
+                    emit self->notificationRequested(self->statusText_);
                 },
                 Qt::QueuedConnection
             );
@@ -1096,12 +1335,13 @@ QString AmirrorBackend::startMirrorRequested() {
 }
 
 void AmirrorBackend::stopMirroring() {
-    stopMirrorThreads();
+    stopMirrorThreads(/*asyncTeardown=*/true);
     mirrorActive_ = false;
-    statusText_ = QStringLiteral("Mirroring stopped");
+    activeSessionSerial_.clear();
     emit mirrorActiveChanged();
     emit pipeWireRunningChanged();
     emit frameCleared();
+    statusText_ = QStringLiteral("Mirroring stopped");
     emit statusTextChanged();
     emit notificationRequested(QStringLiteral("Mirroring stopped."));
 }
@@ -1116,7 +1356,11 @@ void AmirrorBackend::sendText(const QString& text) {
         return;
     }
     const QByteArray utf8 = text.toUtf8();
-    if (mirrorActive_ && demoH264Path_.isEmpty() && sessionId_ > 0) {
+    // Only inject into the live session when connected AND selected device matches the active session!
+    if (sessionConnected_ &&
+        demoH264Path_.isEmpty() &&
+        sessionId_ > 0 &&
+        e->serial == activeSessionSerial_) {
         const int32_t rc = amirror_session_inject_text(
             sessionId_,
             reinterpret_cast<const uint8_t*>(utf8.constData()),
@@ -1134,8 +1378,9 @@ void AmirrorBackend::sendText(const QString& text) {
     }
     auto owner = kernel_;
     auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
     const QString serial = e->serial;
-    std::thread([this, owner, alive, serial, jarPath, text]() {
+    spawnTrackedThread(std::thread([self, owner, alive, serial, jarPath, text]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("send_clipboard_text")},
             {QStringLiteral("adb_path"), QStringLiteral("adb")},
@@ -1150,18 +1395,18 @@ void AmirrorBackend::sendText(const QString& text) {
         ).object();
         const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
         const QString err = resp.value(QStringLiteral("error")).toString(QStringLiteral("Send Text failed"));
-        if (!alive->load(std::memory_order_acquire)) return;
+        if (!alive->load(std::memory_order_acquire) || !self) return;
         QMetaObject::invokeMethod(
-            this,
-            [this, alive, ok, err]() {
-                if (!alive->load(std::memory_order_acquire)) return;
-                emit notificationRequested(ok
+            self.data(),
+            [self, alive, ok, err]() {
+                if (!alive->load(std::memory_order_acquire) || !self) return;
+                emit self->notificationRequested(ok
                     ? QStringLiteral("Sent text to Android.")
                     : QStringLiteral("Send Text failed: %1").arg(err));
             },
             Qt::QueuedConnection
         );
-    }).detach();
+    }));
 }
 
 void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
@@ -1183,8 +1428,9 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
     const QString serial = e->serial;
     auto owner = kernel_;
     auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
     emit notificationRequested(QStringLiteral("Transferring file via ADB..."));
-    std::thread([this, owner, alive, serial, localPath, remote]() {
+    spawnTrackedThread(std::thread([self, owner, alive, serial, localPath, remote]() {
         const QJsonObject cmd{
             {QStringLiteral("op"), QStringLiteral("adb_exec")},
             {QStringLiteral("adb_path"), QStringLiteral("adb")},
@@ -1197,18 +1443,18 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
             nullptr,
             &err
         );
-        if (!alive->load(std::memory_order_acquire)) return;
+        if (!alive->load(std::memory_order_acquire) || !self) return;
         QMetaObject::invokeMethod(
-            this,
-            [this, alive, ok, remote, err]() {
-                if (!alive->load(std::memory_order_acquire)) return;
-                emit notificationRequested(ok
+            self.data(),
+            [self, alive, ok, remote, err]() {
+                if (!alive->load(std::memory_order_acquire) || !self) return;
+                emit self->notificationRequested(ok
                     ? QStringLiteral("Transferred to %1").arg(remote)
                     : QStringLiteral("Transfer failed: %1").arg(err));
             },
             Qt::QueuedConnection
         );
-    }).detach();
+    }));
 }
 
 void AmirrorBackend::sendPointerInput(int action, int frameW, int frameH, double nx, double ny) {
@@ -1226,10 +1472,16 @@ void AmirrorBackend::sendPointerInput(int action, int frameW, int frameH, double
     (void)amirror_send_input(&evt);
 }
 
-void AmirrorBackend::sendScrollInput(int frameW, int frameH, double dx, double dy) {
+void AmirrorBackend::sendScrollInput(int frameW, int frameH, int px, int py, double dx, double dy) {
     if (sessionId_ == 0 || frameW <= 0 || frameH <= 0) {
         return;
     }
+    uint8_t posBytes[8];
+    const int32_t rx = qBound(0, px, frameW);
+    const int32_t ry = qBound(0, py, frameH);
+    std::memcpy(posBytes, &rx, 4);
+    std::memcpy(posBytes + 4, &ry, 4);
+
     amirror_input_event_t evt{};
     evt.session_id = sessionId_;
     evt.kind = AMIRROR_INPUT_SCROLL;
@@ -1238,6 +1490,8 @@ void AmirrorBackend::sendScrollInput(int frameW, int frameH, double dx, double d
     evt.arg1 = frameH;
     evt.x = dx;
     evt.y = dy;
+    evt.data = posBytes;
+    evt.len = sizeof(posBytes);
     (void)amirror_send_input(&evt);
 }
 
@@ -1354,16 +1608,39 @@ bool AmirrorBackend::checkKernelClipboardPrivacy(
     bool screenLocked,
     bool isSensitive
 ) const {
+    return checkKernelClipboardPrivacyWithMeta(
+        mode,
+        QStringList{QStringLiteral("text/plain")},
+        screenLocked,
+        isSensitive,
+        false
+    );
+}
+
+bool AmirrorBackend::checkKernelClipboardPrivacyWithMeta(
+    const QString& mode,
+    const QStringList& mimeTypes,
+    bool screenLocked,
+    bool isSensitive,
+    bool isImage
+) const {
     if (!kernel_) {
         return false;
+    }
+    QJsonArray typesArr;
+    for (const auto& t : mimeTypes) {
+        typesArr.append(t);
+    }
+    if (typesArr.isEmpty()) {
+        typesArr.append(QStringLiteral("text/plain"));
     }
     const QJsonObject cmd{
         {QStringLiteral("op"), QStringLiteral("clip_privacy_check")},
         {QStringLiteral("mode"), mode},
-        {QStringLiteral("types"), QJsonArray{QStringLiteral("text/plain")}},
+        {QStringLiteral("types"), typesArr},
         {QStringLiteral("is_screen_locked"), screenLocked},
         {QStringLiteral("is_sensitive"), isSensitive},
-        {QStringLiteral("is_image"), false},
+        {QStringLiteral("is_image"), isImage},
     };
     const auto resp = QJsonDocument::fromJson(dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).object();
     return resp.value(QStringLiteral("allowed")).toBool(false);
