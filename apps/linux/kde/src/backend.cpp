@@ -1449,28 +1449,24 @@ void AmirrorBackend::persistCurrentProfile() {
 }
 
 void AmirrorBackend::loadSelectedProfile() {
-    if (demoMode_) {
-        return;
-    }
+    if (demoMode_) return;
     const auto* e = deviceModel_.entryAt(selectedIndex_);
     const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
     const QString key = e ? e->hardwareSerial : QString();
     if (key.isEmpty() || !loadProfileForSerial(key)) {
-        // Fail closed when switching to an unresolved Wi-Fi ip:port/emulator device
-        // or when profile load fails so UI and active session never diverge.
         suppressPersist_ = true;
+        videoQuality_ = defaultVideoQuality_;
+        targetFps_ = defaultTargetFps_;
+        audioEnabled_ = defaultAudioEnabled_;
+        autoReconnect_ = defaultAutoReconnect_;
+        keepPhoneScreenAwake_ = defaultKeepPhoneScreenAwake_;
         clipboardSyncMode_ = QStringLiteral("off");
         directHidMode_ = false;
         suppressPersist_ = false;
         if (matchesActive) {
             activeSessionClipboardSyncMode_ = QStringLiteral("off");
-            if (sessionConnected_ && sessionId_ > 0) {
-                amirror_session_set_clipboard_privacy(
-                    sessionId_,
-                    clipboardModeToU32(activeSessionClipboardSyncMode_),
-                    0
-                );
-            }
+            if (sessionConnected_ && sessionId_ > 0)
+                amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(activeSessionClipboardSyncMode_), 0);
         }
         emit prefsChanged();
     }

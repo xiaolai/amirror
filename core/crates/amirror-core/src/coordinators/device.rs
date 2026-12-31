@@ -24,7 +24,7 @@ use amirror_proto::track::{
     track_allow_auto_mirror, track_frame_status, track_next_epoch, track_next_suppress,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,8 @@ struct DeviceInner {
     tracking_adb_path: Option<PathBuf>,
     tracking_port: u16,
     has_scanned: bool,
+    scan_waiting_for_hw: bool,
+    pending_hw_serials: HashSet<String>,
     enriched_cache: HashMap<String, CachedMeta>,
     effects: VecDeque<HubEffect>,
 }
@@ -92,6 +94,8 @@ impl Default for DeviceInner {
             tracking_adb_path: None,
             tracking_port: 5037,
             has_scanned: false,
+            scan_waiting_for_hw: false,
+            pending_hw_serials: HashSet::new(),
             enriched_cache: HashMap::new(),
             effects: VecDeque::new(),
         }
@@ -157,6 +161,8 @@ impl DeviceCoordinator {
             let was_active = st.tracking_active;
             st.tracking_active = false;
             st.tracking_adb_path = None;
+            st.pending_hw_serials.clear();
+            st.scan_waiting_for_hw = false;
             if notify && was_active {
                 Some((self.wakeup.mark_dirty)(DIRTY_DEVICES))
             } else {
@@ -446,9 +452,11 @@ impl DeviceCoordinator {
                     st.devices.clear();
                     st.enriched_cache.clear();
                     st.selected_serial = None;
+                    st.pending_hw_serials.clear();
+                    st.scan_waiting_for_hw = false;
+                    st.has_scanned = true;
                 }
                 st.scan_error = Some(friendly);
-                st.has_scanned = true;
                 let wm = (self.wakeup.mark_dirty)(DIRTY_DEVICES);
                 (build_slice(&st), wm)
             };
@@ -487,7 +495,13 @@ impl DeviceCoordinator {
             }
             let bg = apply_parsed_rows(&mut st, &parsed, Some(&sync_enriched));
             st.scan_error = None;
-            st.has_scanned = true;
+            if enrich_serial {
+                st.pending_hw_serials.clear();
+                st.scan_waiting_for_hw = false;
+                st.has_scanned = true;
+            } else {
+                update_pending_hw_state(&mut st, Some(&bg));
+            }
             let wm = (self.wakeup.mark_dirty)(DIRTY_DEVICES);
             (build_slice(&st), wm, bg, st.generation)
         };
@@ -739,6 +753,9 @@ impl DeviceCoordinator {
         let list = override_devices.unwrap_or(&st.devices);
         let suppress = suppress_override.unwrap_or(st.suppress_auto_mirror || !st.last_allow_auto_mirror);
         let distinct = distinct_connectable_devices(list, &[], &[]);
+        if override_devices.is_none() && !st.pending_hw_serials.is_empty() {
+            return (pending_launch_route(), distinct.len());
+        }
         let route = evaluate_launch_route(list, initial_view, is_reopen, suppress);
         (route, distinct.len())
     }
@@ -803,18 +820,58 @@ fn empty_slice() -> DevicesSlice {
     }
 }
 
+fn pending_launch_route() -> LaunchRoute {
+    LaunchRoute {
+        kind: LaunchRoute::STAY_IN_TRAY.to_string(),
+        serial: None,
+        suppressed: false,
+    }
+}
+
+fn needs_hw_resolution_before_scan(row: &DeviceSnapshotRow) -> bool {
+    row.online && !row.is_emulator && row.hardware_serial.is_none()
+}
+
+fn update_pending_hw_state(st: &mut DeviceInner, queued_targets: Option<&[(String, bool, bool)]>) {
+    let unresolved: HashSet<String> = st
+        .devices
+        .iter()
+        .filter(|d| needs_hw_resolution_before_scan(d))
+        .filter(|d| {
+            queued_targets.is_none_or(|targets| {
+                targets.iter().any(|(s, need_hw, _)| *need_hw && s == &d.serial)
+            })
+        })
+        .map(|d| d.serial.clone())
+        .collect();
+    if unresolved.is_empty() {
+        st.pending_hw_serials.clear();
+        st.scan_waiting_for_hw = false;
+        st.has_scanned = true;
+    } else {
+        st.pending_hw_serials = unresolved;
+        st.scan_waiting_for_hw = true;
+        st.has_scanned = false;
+    }
+}
+
 fn build_slice(st: &DeviceInner) -> DevicesSlice {
+    let launch_route = if !st.pending_hw_serials.is_empty() {
+        pending_launch_route()
+    } else {
+        evaluate_launch_route(
+            &st.devices,
+            None,
+            false,
+            st.suppress_auto_mirror || !st.last_allow_auto_mirror,
+        )
+    };
     DevicesSlice {
         devices: st.devices.clone(),
         selected_serial: st.selected_serial.clone(),
         adb_server_epoch: st.adb_server_epoch,
         suppress_auto_mirror: st.suppress_auto_mirror,
-        launch_route: evaluate_launch_route(
-            &st.devices,
-            None,
-            false,
-            st.suppress_auto_mirror || !st.last_allow_auto_mirror,
-        ),
+        launch_route,
         scan_error: st.scan_error.clone(),
         tracking_active: st.tracking_active,
         has_scanned: st.has_scanned,
@@ -906,12 +963,15 @@ fn apply_track_notification(
         st.devices.clear();
         st.enriched_cache.clear();
         st.selected_serial = None;
+        st.pending_hw_serials.clear();
+        st.scan_waiting_for_hw = false;
         Vec::new()
     } else {
         let parsed = parse_adb_devices(&note.snapshot);
         st.scan_error = None;
-        st.has_scanned = true;
-        apply_parsed_rows(st, &parsed, pre_hw)
+        let bg = apply_parsed_rows(st, &parsed, pre_hw);
+        update_pending_hw_state(st, None);
+        bg
     };
     push_effect(
         st,
@@ -1047,6 +1107,9 @@ fn spawn_enrichment_task(
             let mut changed = false;
             let st_inner = &mut *st;
             for (serial, hw_queried, hw, bat) in updates {
+                if hw_queried {
+                    st_inner.pending_hw_serials.remove(&serial);
+                }
                 let Some(row) = st_inner.devices.iter_mut().find(|d| d.serial == serial && d.online) else {
                     continue;
                 };
@@ -1070,6 +1133,17 @@ fn spawn_enrichment_task(
                         changed = true;
                     }
                 }
+            }
+            st_inner.pending_hw_serials.retain(|s| {
+                st_inner
+                    .devices
+                    .iter()
+                    .any(|d| d.serial == *s && needs_hw_resolution_before_scan(d))
+            });
+            if st_inner.scan_waiting_for_hw && st_inner.pending_hw_serials.is_empty() {
+                st_inner.scan_waiting_for_hw = false;
+                st_inner.has_scanned = true;
+                changed = true;
             }
             if changed {
                 Some(mark_dirty(DIRTY_DEVICES))
@@ -1452,9 +1526,16 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let attempt = Arc::new(AtomicU64::new(0));
         let a_c = Arc::clone(&attempt);
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let s_c = Arc::clone(&sleeps);
         let (ok, status, msg, count) = rt.block_on(connect_with_retry(
-            &[0, 0, 0],
-            |_| async {},
+            &[400, 800, 1_200],
+            move |d| {
+                let s = Arc::clone(&s_c);
+                async move {
+                    s.lock().unwrap().push(d);
+                }
+            },
             move || {
                 let n = a_c.fetch_add(1, Ordering::AcqRel) + 1;
                 async move {
@@ -1470,12 +1551,22 @@ mod tests {
         assert_eq!(status, "connected");
         assert!(msg.contains("connected"));
         assert_eq!(count, 3);
-        // 1st-attempt success returns immediately without extra attempts.
+        assert_eq!(attempt.load(Ordering::Acquire), 3);
+        assert_eq!(*sleeps.lock().unwrap(), vec![400, 800, 1_200]);
+
+        // 1st-attempt success returns immediately after the initial backoff without extra attempts.
         let a1 = Arc::new(AtomicU64::new(0));
         let a1_c = Arc::clone(&a1);
+        let sleeps1 = Arc::new(Mutex::new(Vec::new()));
+        let s1_c = Arc::clone(&sleeps1);
         let (ok1, st1, _, n1) = rt.block_on(connect_with_retry(
             &[10, 20, 30],
-            |_| async {},
+            move |d| {
+                let s = Arc::clone(&s1_c);
+                async move {
+                    s.lock().unwrap().push(d);
+                }
+            },
             move || {
                 a1_c.fetch_add(1, Ordering::AcqRel);
                 async { Ok("connected to 192.0.2.5:5555".to_string()) }
@@ -1484,13 +1575,22 @@ mod tests {
         assert!(ok1);
         assert_eq!(st1, "connected");
         assert_eq!(n1, 1);
+        assert_eq!(a1.load(Ordering::Acquire), 1);
+        assert_eq!(*sleeps1.lock().unwrap(), vec![10]);
 
         // Persistent refusal stops at bounded 3 attempts and returns final error.
         let a_fail = Arc::new(AtomicU64::new(0));
         let af_c = Arc::clone(&a_fail);
+        let sleeps_f = Arc::new(Mutex::new(Vec::new()));
+        let sf_c = Arc::clone(&sleeps_f);
         let (ok_f, st_f, msg_f, n_f) = rt.block_on(connect_with_retry(
-            &[0, 0, 0],
-            |_| async {},
+            &[50, 100, 150],
+            move |d| {
+                let s = Arc::clone(&sf_c);
+                async move {
+                    s.lock().unwrap().push(d);
+                }
+            },
             move || {
                 let n = af_c.fetch_add(1, Ordering::AcqRel) + 1;
                 async move { Err(("failed".to_string(), format!("fail {n}"))) }
@@ -1500,6 +1600,8 @@ mod tests {
         assert_eq!(st_f, "failed");
         assert_eq!(msg_f, "fail 3");
         assert_eq!(n_f, 3);
+        assert_eq!(a_fail.load(Ordering::Acquire), 3);
+        assert_eq!(*sleeps_f.lock().unwrap(), vec![50, 100, 150]);
     }
 
     #[test]
@@ -1532,6 +1634,78 @@ mod tests {
         let slice = build_slice(&st);
         assert_eq!(slice.launch_route.kind, "show_hub");
         assert!(slice.launch_route.suppressed);
+    }
+
+    #[test]
+    fn unresolved_wifi_holds_has_scanned_and_launch_route_until_settled() {
+        let (coord, _, _) = test_coord();
+        let note = TrackNotification {
+            snapshot: "R3CR123\tdevice model:Pixel\n192.0.2.10:5555\tdevice model:Pixel\n".to_string(),
+            device_count: 2,
+            epoch: 0,
+            suppress_auto_mirror: false,
+            allow_auto_mirror: true,
+            restarted: false,
+        };
+        {
+            let mut st = coord.inner.lock().unwrap();
+            let _ = apply_track_notification(&mut st, &note, None);
+            assert!(!st.has_scanned);
+            assert!(st.scan_waiting_for_hw);
+            assert!(st.pending_hw_serials.contains("192.0.2.10:5555"));
+            let slice = build_slice(&st);
+            assert!(!slice.has_scanned);
+            assert_eq!(slice.launch_route.kind, LaunchRoute::STAY_IN_TRAY);
+        }
+        let (cur_route, _) = coord.evaluate_launch_route_current(None, false, None, None);
+        assert_eq!(cur_route.kind, LaunchRoute::STAY_IN_TRAY);
+
+        // Once ro.serialno resolves to match USB, dedup collapses to 1 USB device and publishes.
+        let mut pre_hw: FreshMetaMap = HashMap::new();
+        pre_hw.insert(
+            "192.0.2.10:5555".to_string(),
+            (Some("R3CR123".to_string()), None, true),
+        );
+        {
+            let mut st = coord.inner.lock().unwrap();
+            let _ = apply_track_notification(&mut st, &note, Some(&pre_hw));
+            assert!(st.has_scanned);
+            assert!(!st.scan_waiting_for_hw);
+            assert!(st.pending_hw_serials.is_empty());
+            let slice = build_slice(&st);
+            assert!(slice.has_scanned);
+            assert_eq!(slice.launch_route.kind, LaunchRoute::MIRROR_DEVICE);
+            assert_eq!(slice.launch_route.serial.as_deref(), Some("R3CR123"));
+        }
+
+        // Clean settlement with None (e.g. broken device after retry) clears pending and sets has_scanned=true.
+        {
+            let mut st = coord.inner.lock().unwrap();
+            let note_wifi_only = TrackNotification {
+                snapshot: "192.0.2.99:5555\tdevice model:Pixel\n".to_string(),
+                device_count: 1,
+                epoch: 0,
+                suppress_auto_mirror: false,
+                allow_auto_mirror: true,
+                restarted: false,
+            };
+            let _ = apply_track_notification(&mut st, &note_wifi_only, None);
+            assert!(!st.has_scanned);
+            st.pending_hw_serials.remove("192.0.2.99:5555");
+            let st_inner = &mut *st;
+            st_inner.pending_hw_serials.retain(|s| {
+                st_inner
+                    .devices
+                    .iter()
+                    .any(|d| d.serial == *s && needs_hw_resolution_before_scan(d))
+            });
+            if st_inner.scan_waiting_for_hw && st_inner.pending_hw_serials.is_empty() {
+                st_inner.scan_waiting_for_hw = false;
+                st_inner.has_scanned = true;
+            }
+            assert!(st.has_scanned);
+            assert!(!st.scan_waiting_for_hw);
+        }
     }
 
     #[test]

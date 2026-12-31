@@ -706,6 +706,70 @@ private slots:
         }
     }
 
+    void unresolvedWifiResetsAllProfileFieldsToDefaults() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString profileFile = dir.filePath(QStringLiteral("profiles.json"));
+
+        amirror::kde::AmirrorBackend b(/*demoMode=*/true, profileFile);
+        b.demoMode_ = false;
+        b.setVideoQuality(QStringLiteral("High quality"));
+        b.setTargetFps(120);
+        b.setAudioEnabled(false);
+        b.setAutoReconnect(false);
+        b.setKeepPhoneScreenAwake(true);
+        b.setDirectHidMode(true);
+        b.setClipboardSyncMode(QStringLiteral("textOnly"));
+        QVERIFY(b.saveProfileForSerial(QStringLiteral("4B190DLHN00214")));
+
+        const QJsonArray devs{
+            QJsonObject{
+                {QStringLiteral("serial"), QStringLiteral("4B190DLHN00214")},
+                {QStringLiteral("state"), QStringLiteral("device")},
+                {QStringLiteral("online"), true},
+                {QStringLiteral("is_wifi"), false},
+                {QStringLiteral("transport_label"), QStringLiteral("USB")},
+                {QStringLiteral("resolution"), QStringLiteral("Auto")},
+                {QStringLiteral("display_name"), QStringLiteral("Pixel USB")},
+                {QStringLiteral("hardware_serial"), QStringLiteral("4B190DLHN00214")},
+            },
+            QJsonObject{
+                {QStringLiteral("serial"), QStringLiteral("192.0.2.99:5555")},
+                {QStringLiteral("state"), QStringLiteral("device")},
+                {QStringLiteral("online"), true},
+                {QStringLiteral("is_wifi"), true},
+                {QStringLiteral("transport_label"), QStringLiteral("Wi-Fi")},
+                {QStringLiteral("resolution"), QStringLiteral("Auto")},
+                {QStringLiteral("display_name"), QStringLiteral("Pixel Wi-Fi")},
+                {QStringLiteral("hardware_serial"), QJsonValue::Null},
+            },
+        };
+        b.applyDevicesSlice(QJsonObject{{QStringLiteral("devices"), devs}}, true);
+        QCOMPARE(b.videoQuality(), QStringLiteral("High quality"));
+        QCOMPARE(b.targetFps(), 120);
+        QCOMPARE(b.audioEnabled(), false);
+        QCOMPARE(b.autoReconnect(), false);
+        QCOMPARE(b.keepPhoneScreenAwake(), true);
+        QCOMPARE(b.directHidMode(), true);
+        QCOMPARE(b.clipboardSyncMode(), QStringLiteral("textOnly"));
+
+        b.setSelectedIndex(1);
+        QCOMPARE(b.videoQuality(), b.defaultVideoQuality_);
+        QCOMPARE(b.targetFps(), b.defaultTargetFps_);
+        QCOMPARE(b.audioEnabled(), b.defaultAudioEnabled_);
+        QCOMPARE(b.autoReconnect(), b.defaultAutoReconnect_);
+        QCOMPARE(b.keepPhoneScreenAwake(), b.defaultKeepPhoneScreenAwake_);
+        QCOMPARE(b.directHidMode(), false);
+        QCOMPARE(b.clipboardSyncMode(), QStringLiteral("off"));
+
+        b.setSelectedIndex(0);
+        QCOMPARE(b.videoQuality(), QStringLiteral("High quality"));
+        QCOMPARE(b.targetFps(), 120);
+        QCOMPARE(b.audioEnabled(), false);
+        QCOMPARE(b.keepPhoneScreenAwake(), true);
+        QCOMPARE(b.clipboardSyncMode(), QStringLiteral("textOnly"));
+    }
+
     void spinaI18nLookupMatchesGeneratedCatalog() {
         QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_wifi_adb", false)), QStringLiteral("Wi-Fi ADB"));
         QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("action_refresh", false)), QStringLiteral("Refresh"));

@@ -997,7 +997,7 @@ public final class AppState {
                 let res = try client.deviceRefresh(
                     adbPath: adbPath,
                     timeoutMs: 5_000,
-                    enrichSerial: false,
+                    enrichSerial: true,
                     enrichBattery: false
                 )
                 outcome = .success((res.ok, res.slice))
@@ -1087,7 +1087,7 @@ public final class AppState {
         if let adbPath {
             followFoldablePostureChanges(adbPath: adbPath, rows: rows)
         }
-        if slice.hasScanned || scanSucceeded {
+        if slice.hasScanned {
             completeLaunchRoutingIfNeeded(scanSucceeded: scanSucceeded)
         }
     }

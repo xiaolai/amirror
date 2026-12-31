@@ -54,7 +54,7 @@ const SHELL_SPECS = [
     name: 'kde',
     dir: 'apps/linux/kde',
     exts: new Set(['.cpp', '.hpp', '.qml']),
-    baselineCap: 6540,
+    baselineCap: 6538,
     targetCeiling: 4300,
   },
 ];

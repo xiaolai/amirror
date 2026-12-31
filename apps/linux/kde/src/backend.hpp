@@ -21,6 +21,7 @@
 #include <vector>
 
 class QThread;
+class TestAmirrorKde;
 struct SpinaKernelHandle;
 struct amirror_video_packet_t;
 
@@ -272,6 +273,7 @@ signals:
     void notificationRequested(const QString& message);
 
 private:
+    friend class ::TestAmirrorKde;
     static void onVideoPacketCallback(const amirror_video_packet_t* pkt, void* userData);
     static void onStatusCallback(
         uint64_t sessionId,
