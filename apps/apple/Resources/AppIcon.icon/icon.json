@@ -1,8 +1,133 @@
 {
-  "fill-specializations": [
-    {"value":{"linear-gradient":["srgb:0.320,0.466,0.950,1","srgb:0.211,0.152,0.602,1"],"orientation":{"start":{"x":0.25,"y":0},"stop":{"x":0.75,"y":1}}}},
-    {"appearance":"dark","value":{"linear-gradient":["srgb:0.160,0.250,0.620,1","srgb:0.090,0.060,0.250,1"],"orientation":{"start":{"x":0.25,"y":0},"stop":{"x":0.75,"y":1}}}}
+  "fill" : {
+    "solid" : "srgb:0.98000,0.97300,0.94900,1.00000"
+  },
+  "fill-specializations" : [
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.13000,0.14000,0.18000,1.00000",
+          "srgb:0.06000,0.07000,0.10000,1.00000"
+        ]
+      }
+    }
   ],
-  "groups":[{"name":"Screens","layers":[{"name":"Mac and phone","image-name":"screens.svg","position":{"scale":1.12,"translation-in-points":[0,0]}}],"specular":true,"shadow":{"kind":"neutral","opacity":0.35},"translucency":{"enabled":false,"value":0.5}}],
-  "supported-platforms":{"squares":["macOS","iOS"]}
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "layer3-cable-flat.svg",
+          "name" : "USB Cable (Flat)",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "name" : "USB Cable (Flat)",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "layer2-droid.svg",
+          "name" : "Android Bugdroid",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "name" : "Android Bugdroid",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "hidden-specializations" : [
+        {
+          "value" : true
+        },
+        {
+          "appearance" : "dark",
+          "value" : false
+        }
+      ],
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "__faber_bg_dark.png",
+          "name" : "Dark Background"
+        }
+      ],
+      "name" : "Background (Dark)",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "hidden-specializations" : [
+        {
+          "appearance" : "dark",
+          "value" : true
+        },
+        {
+          "appearance" : "tinted",
+          "value" : true
+        }
+      ],
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "bg_gradient.png",
+          "name" : "Gradient Background"
+        }
+      ],
+      "name" : "Background",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
 }

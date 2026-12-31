@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22">
+  <title>aMirror Tray — Upright Full Bugdroid (Template)</title>
+  <g fill="#000000">
+    <line x1="8.050" y1="5.600" x2="6.700" y2="3.500"
+          stroke="#000000" stroke-width="1.350" stroke-linecap="round"/>
+    <line x1="13.950" y1="5.600" x2="15.300" y2="3.500"
+          stroke="#000000" stroke-width="1.350" stroke-linecap="round"/>
+    <path fill-rule="evenodd" d="M 4.600,10.250 A 6.400,5.400 0 0,1 17.400,10.250 Z M 7.270,7.450 A 0.980,0.980 0 1,0 9.230,7.450 A 0.980,0.980 0 1,0 7.270,7.450 Z M 12.770,7.450 A 0.980,0.980 0 1,0 14.730,7.450 A 0.980,0.980 0 1,0 12.770,7.450 Z"/>
+    <path d="M 4.600,11.700 L 17.400,11.700 L 17.400,13.050 A 6.400,5.650 0 0,1 4.600,13.050 Z"/>
+  </g>
+</svg>

@@ -82,13 +82,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Updates & General") {
-                Toggle("Check for Updates Daily", isOn: $state.automaticUpdateChecks)
-                    .disabled(!state.updateManager.supportsAutomaticChecks)
-                if !state.updateManager.supportsAutomaticChecks {
-                    Text("Automatic daily checks require embedded Sparkle updater.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Toggle(isOn: $state.automaticUpdateChecks) {
+                    Text("Check for Updates Daily")
+                    if !state.updateManager.supportsAutomaticChecks {
+                        Text("Automatic daily checks require embedded Sparkle updater.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .disabled(!state.updateManager.supportsAutomaticChecks)
                 HStack(spacing: AppleDesignTokens.space8) {
                     Text(state.updateStatusSummary)
                         .font(.caption)
@@ -100,6 +102,12 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("Keep Running in Menu Bar", isOn: $state.keepRunningInTray)
+                Toggle(isOn: $state.dynamicDockIconEnabled) {
+                    Text("Mirror Desktop Wallpaper in Dock Icon")
+                    Text("Updates while running with a Dock icon; falls back on protected Aerial wallpapers.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 LabeledContent("Engine", value: state.coreStatus)
             }
         }

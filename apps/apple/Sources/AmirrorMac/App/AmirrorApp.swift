@@ -113,6 +113,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.activationPolicy() != targetPolicy {
             NSApp.setActivationPolicy(targetPolicy)
         }
+        AppDelegateState.shared.state?.dynamicDockIconController.handleActivationPolicyChange(to: targetPolicy)
     }
 
     private static func isAppContentWindow(_ window: NSWindow, hubWindow: NSWindow?) -> Bool {
@@ -222,9 +223,30 @@ struct AmirrorApp: App {
             }
         }
 
-        MenuBarExtra("aMirror", systemImage: "rectangle.on.rectangle") {
+        MenuBarExtra {
             MenuBarPanelView(state: state)
+        } label: {
+            if let menuBarImage = Self.loadMenuBarTemplateImage() {
+                Image(nsImage: menuBarImage)
+                    .accessibilityLabel("aMirror")
+            } else {
+                Image(systemName: "rectangle.on.rectangle")
+                    .accessibilityLabel("aMirror")
+            }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private static func loadMenuBarTemplateImage() -> NSImage? {
+        guard let image = Bundle.main.image(forResource: "MenuBarIconTemplate") else {
+            return nil
+        }
+        let copy = (image.copy() as? NSImage) ?? image
+        copy.size = NSSize(
+            width: AppleDesignTokens.menuBarIconSize,
+            height: AppleDesignTokens.menuBarIconSize
+        )
+        copy.isTemplate = true
+        return copy
     }
 }

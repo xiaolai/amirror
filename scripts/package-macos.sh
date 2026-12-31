@@ -149,6 +149,10 @@ xcrun actool "$PWD/$resources/AppIcon.icon" --compile "$bundle/Contents/Resource
   --platform macosx --minimum-deployment-target 14.0 --target-device mac \
   --app-icon AppIcon --output-partial-info-plist "$stage/icon.plist" --output-format human-readable-text
 
+# Bundle monochrome menu bar template icon (@1x/@2x/@3x) and dynamic Dock icon overlays
+cp "$resources"/MenuBarIconTemplate*.png "$bundle/Contents/Resources/"
+cp -R "$resources/DynamicIcon" "$bundle/Contents/Resources/DynamicIcon"
+
 sign_args=(--force --sign -)
 if [[ -n "${ADB_MIRROR_SIGN_IDENTITY:-}" ]]; then
   sign_args=(--force --sign "$ADB_MIRROR_SIGN_IDENTITY" --options runtime --timestamp)

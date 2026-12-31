@@ -23,6 +23,7 @@ public final class AppState {
         static let notificationsEnabled = "notificationsEnabled"
         static let notificationRepliesEnabled = "notificationRepliesEnabled"
         static let automaticUpdateChecks = "amirror.automaticallyChecksForUpdates"
+        static let dynamicDockIconEnabled = "amirror.dynamicDockIconEnabled"
         static let keepRunningInTray = "appKeepRunningInTray"
     }
 
@@ -105,6 +106,7 @@ public final class AppState {
     var screenLockObservers: [NSObjectProtocol] = []
     var notificationClient: NotificationBridgeClient?
     let updateManager: UpdateManager
+    let dynamicDockIconController: DynamicDockIconController
 
     // Persisted settings seeded from SpinaDefaults (with legacy v1.8.2 migration)
     public var videoQuality: String {
@@ -152,6 +154,11 @@ public final class AppState {
         didSet {
             defaults.set(automaticUpdateChecks, forKey: Keys.automaticUpdateChecks)
             updateManager.setSparkleAutomaticChecks(automaticUpdateChecks)
+        }
+    }
+    public var dynamicDockIconEnabled: Bool {
+        didSet {
+            dynamicDockIconController.setEnabled(dynamicDockIconEnabled)
         }
     }
     public var keepRunningInTray: Bool {
@@ -246,6 +253,8 @@ public final class AppState {
     ) {
         self.defaults = defaults
         self.updateManager = updateManager ?? UpdateManager()
+        let iconController = DynamicDockIconController(defaults: defaults)
+        self.dynamicDockIconController = iconController
         self.clipboardAgentAvailable = Self.detectBundledClipboardAgent()
         self.videoQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
         self.targetFps = defaults.object(forKey: Keys.targetFps) != nil
@@ -265,6 +274,7 @@ public final class AppState {
         self.notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
         self.notificationRepliesEnabled = defaults.bool(forKey: Keys.notificationRepliesEnabled)
         self.automaticUpdateChecks = defaults.bool(forKey: Keys.automaticUpdateChecks)
+        self.dynamicDockIconEnabled = iconController.isEnabled
         let tray = defaults.object(forKey: Keys.keepRunningInTray) != nil
             ? defaults.bool(forKey: Keys.keepRunningInTray)
             : true
@@ -299,6 +309,7 @@ public final class AppState {
         self.notificationClient = bridge
         self.notificationClient?.syncPollingState()
         self.updateManager.activateSparkleIfEmbedded(automaticChecks: self.automaticUpdateChecks)
+        self.dynamicDockIconController.startObserving()
     }
 
     public var hasOpenMirrorWindow: Bool {
@@ -1075,6 +1086,7 @@ public final class AppState {
         stopFilePolling()
         stopCastListener()
         notificationClient?.stopPolling(sendPause: true)
+        dynamicDockIconController.stopObserving()
         removeScreenLockObservers()
         pendingStartTokens.removeAll()
         let active = Array(mirrorWindows.values)
