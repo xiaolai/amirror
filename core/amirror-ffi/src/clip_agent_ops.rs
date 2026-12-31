@@ -140,6 +140,7 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .get("suppression_ms")
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_ECHO_SUPPRESSION_MS);
+    let client_seq = opt_u64_strict(raw, "client_seq")?;
 
     let cfg = ClipboardAgentConfig {
         serial,
@@ -150,7 +151,12 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         allow_images,
         suppression_ms,
     };
-    match h.controller.clipboard().start_agent(cfg).map_err(|_| ERR_PANIC)? {
+    match h
+        .controller
+        .clipboard()
+        .start_agent_with_seq(cfg, client_seq)
+        .map_err(|_| ERR_PANIC)?
+    {
         Ok((gen, epoch, status)) => {
             Ok(json!({ "ok": true, "gen": gen, "epoch": epoch, "status": status }))
         }
@@ -170,6 +176,7 @@ fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i
     let serial_opt = raw.get("serial").and_then(Value::as_str).map(str::trim);
     let expected_gen = opt_u64_strict(raw, "expected_gen")?;
     let expected_epoch = opt_u64_strict(raw, "expected_epoch")?;
+    let client_seq = opt_u64_strict(raw, "client_seq")?;
     #[cfg(test)]
     let hook = STOP_UNDER_LOCK_HOOK.with(|slot| slot.borrow_mut().take());
     #[cfg(not(test))]
@@ -177,7 +184,7 @@ fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i
     let (count, stale) = h
         .controller
         .clipboard()
-        .stop_agent_with_hook(serial_opt, expected_gen, expected_epoch, hook)
+        .stop_agent_with_seq_and_hook(serial_opt, expected_gen, expected_epoch, client_seq, hook)
         .map_err(|_| ERR_PANIC)?;
     Ok(json!({ "ok": true, "stopped_count": count, "stale": stale }))
 }

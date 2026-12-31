@@ -431,11 +431,14 @@ final class Phase3BTests: XCTestCase {
         let clipObj = try XCTUnwrap(JSONSerialization.jsonObject(with: clipData) as? [String: Any])
         XCTAssertEqual(clipObj["allowed"] as? Bool, false)
 
-        // Item 6 live check: timed-out Finder pull clears quit-lock guard cleanly.
+        // Item 6 live check: timed-out Finder pull clears quit-lock guard once worker teardown finishes.
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("amirror-to-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tmp) }
+        defer {
+            ActiveTransferGuard.shared.setWorkerQuitLocked(false)
+            try? fm.removeItem(at: tmp)
+        }
         let slowAdb = tmp.appendingPathComponent("slow-adb.sh")
         try Data("#!/bin/sh\nsleep 3\n".utf8).write(to: slowAdb)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowAdb.path)
@@ -445,7 +448,38 @@ final class Phase3BTests: XCTestCase {
             destinationURL: tmp.appendingPathComponent("big.bin"),
             timeoutSeconds: 0.25
         ))
+        // Bounded 5s poll until Rust releases in_flight_jobs (mirrors worker.rs teardown).
+        let unlockDeadline = Date().addingTimeInterval(5)
+        var unlocked = false
+        while Date() < unlockDeadline {
+            let stRaw = try client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus])
+            let stObj = try JSONSerialization.jsonObject(with: stRaw) as? [String: Any]
+            if stObj?["quit_locked"] as? Bool == false {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(false)
+                unlocked = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(unlocked, "Expected Rust worker quit_locked to clear after cancellation teardown")
         XCTAssertFalse(ActiveTransferGuard.shared.hasActiveTransfers)
+
+        // RC-5: notification guidance stays preserved for an invalid/empty parsed allowlist (e.g. "com").
+        XCTAssertTrue(NotificationBridgeClient.parseAllowedPackages("com").isEmpty)
+        XCTAssertTrue(AppState.shouldPreserveNotifyGuidance(
+            incomingStatusKey: "notify.status.off",
+            notificationsEnabled: true,
+            deviceOnline: true,
+            allowlistEmpty: true,
+            companionBundled: true
+        ))
+        XCTAssertFalse(AppState.shouldPreserveNotifyGuidance(
+            incomingStatusKey: "notify.status.off",
+            notificationsEnabled: true,
+            deviceOnline: true,
+            allowlistEmpty: false,
+            companionBundled: true
+        ))
     }
 
     func testLiveCastListenerWhenPrivateLANIPv4Available() throws {

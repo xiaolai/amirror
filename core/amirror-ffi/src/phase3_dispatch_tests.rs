@@ -324,3 +324,114 @@ fn files_drop_sanitizer_and_display_capture_helpers_match_contract() {
     assert!(FilesCoordinator::validate_png_iend(valid_png));
     assert!(!FilesCoordinator::validate_png_iend(&valid_png[..12]));
 }
+
+#[test]
+fn rc4_rc6_rc7_lock_order_client_seq_and_effect_drain() {
+    let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut buf = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    unsafe {
+        assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+        spina_buf_free(buf);
+        // RC-4: hub -> files.inner lock order preserves favorite toggle atomically.
+        let apps = vec![
+            amirror_core::protocol::LaunchableAppSnapshotRow {
+                id: "com.alpha".into(),
+                name: "Alpha".into(),
+                favorite: false,
+            },
+            amirror_core::protocol::LaunchableAppSnapshotRow {
+                id: "com.zeta".into(),
+                name: "Zeta".into(),
+                favorite: false,
+            },
+        ];
+        {
+            let _hub = (*handle).controller.hub().lock().unwrap();
+            let s1 = (*handle)
+                .controller
+                .files()
+                .commit_apps_no_emit("DEV_X", apps, &[]);
+            assert_eq!(s1.apps[0].id, "com.alpha");
+            let s2 = (*handle)
+                .controller
+                .files()
+                .apply_favorites_update_no_emit("DEV_X", vec!["com.zeta".into()])
+                .unwrap();
+            assert_eq!(s2.apps[0].id, "com.zeta");
+            assert!(s2.apps[0].favorite);
+        }
+
+        // RC-6: atomic client_seq rejects stale start without mutating key_gen/epoch,
+        // and stop/stopAll advance watermarks so queued starts cannot resurrect.
+        let clip = (*handle).controller.clipboard();
+        let t1 = clip.begin_agent_start_with_seq("S1", Some(10)).unwrap().unwrap();
+        let stale_start = clip.begin_agent_start_with_seq("S1", Some(9)).unwrap();
+        assert!(stale_start.is_none());
+        let eq_start = clip.begin_agent_start_with_seq("S1", Some(10)).unwrap();
+        assert!(eq_start.is_none());
+        // Stop S1 with expected_gen == t1.gen succeeds and advances client_seq to 20.
+        let (_, stale) = clip
+            .stop_agent_with_seq_and_hook(Some("S1"), Some(t1.gen), None, Some(20), None)
+            .unwrap();
+        assert!(!stale);
+        assert!(clip.begin_agent_start_with_seq("S1", Some(15)).unwrap().is_none());
+        // stopAll with client_seq=30 blocks unseen serial S2 with seq=25.
+        let (_, stale_all) = clip
+            .stop_agent_with_seq_and_hook(None, None, None, Some(30), None)
+            .unwrap();
+        assert!(!stale_all);
+        assert!(clip.begin_agent_start_with_seq("S2", Some(25)).unwrap().is_none());
+        assert!(clip.begin_agent_start_with_seq("S2", Some(31)).unwrap().is_some());
+
+        // Stale JSON clip_agent_start returns aborted:true and gen:null.
+        let stale_json = call_dispatch(
+            handle,
+            &json!({
+                "op": "clip_agent_start",
+                "serial": "S2",
+                "jar_path": "/nonexistent.jar",
+                "client_seq": 30
+            }),
+        );
+        assert_eq!(stale_json["ok"], false);
+        assert_eq!(stale_json["aborted"], true);
+        assert!(stale_json["gen"].is_null());
+
+        // RC-7: 35 queued effects drain cleanly in FIFO batches of 32 + 3 via poll_effects_json.
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let events: Vec<BridgePollEvent> = (0..35)
+            .map(|i| BridgePollEvent {
+                app: "com.chat".into(),
+                token: format!("tok-{i}"),
+                reply: false,
+                audible: false,
+            })
+            .collect();
+        let effs = (*handle).controller.notify().ingest_poll_response(
+            "DEV_X",
+            None,
+            &"a".repeat(64),
+            BridgeCatalog {
+                instance: "11111111-1111-4111-8111-111111111111".into(),
+                access: true,
+                ready: true,
+                apps: vec![BridgeApp { id: "com.chat".into(), name: "Chat".into() }],
+            },
+            "22222222-2222-4222-8222-222222222222",
+            BridgePollResponse { access: true, ready: true, events },
+            false,
+            now_s,
+        );
+        assert_eq!(effs.len(), 35);
+        let b1 = (*handle).controller.poll_effects_json(32);
+        let b2 = (*handle).controller.poll_effects_json(32);
+        assert_eq!(b1.len(), 32);
+        assert_eq!(b2.len(), 3);
+        assert_eq!(b2[2]["token"], "tok-34");
+
+        spina_kernel_close(handle);
+    }
+}

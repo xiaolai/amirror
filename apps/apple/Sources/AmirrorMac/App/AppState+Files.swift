@@ -36,34 +36,22 @@ extension AppState {
             let firstErr = ((obj?["results"] as? [[String: Any]]) ?? []).compactMap { $0["error"] as? String }.first
                 ?? (obj?["error"] as? String)
             let msg = Self.formatDropOutcome(ok: ok, succeeded: succeeded, failed: failed, skipped: skipped, displayName: displayName, error: firstErr)
-            await MainActor.run {
-                self?.statusMessage = msg
-            }
+            await MainActor.run { self?.statusMessage = msg }
         }
     }
 
     public nonisolated static func displayToastText(forKey key: String, params: [String: String] = [:]) -> String {
-        switch key {
-        case "files.drop.success": return "Sent \(params["succeeded"] ?? "0") item(s)"
-        case "files.drop.partial": return "Sent \(params["succeeded"] ?? "0"), skipped \(params["skipped"] ?? "0"), failed \(params["failed"] ?? "0")"
-        case "files.drop.failed": return "Transfer failed (\(params["failed"] ?? "0") item(s))"
-        case "files.drop.unsupported": return "Skipped \(params["skipped"] ?? "0") unsupported item(s)"
-        case "clipboard.image.sent": return "Sent clipboard image"
-        case "clipboard.image.failed": return "Clipboard image send failed"
-        case "clipboard.error.privacy_blocked": return "Blocked by clipboard privacy policy"
-        case "clipboard.error.invalid_png": return "Invalid PNG clipboard image"
-        default: return key
-        }
+        let s = params["succeeded"] ?? "0"; let f = params["failed"] ?? "0"; let k = params["skipped"] ?? "0"
+        return ["files.drop.success": "Sent \(s) item(s)", "files.drop.partial": "Sent \(s), skipped \(k), failed \(f)",
+                "files.drop.failed": "Transfer failed (\(f) item(s))", "files.drop.unsupported": "Skipped \(k) unsupported item(s)",
+                "clipboard.image.sent": "Sent clipboard image", "clipboard.image.failed": "Clipboard image send failed",
+                "clipboard.error.privacy_blocked": "Blocked by clipboard privacy policy", "clipboard.error.invalid_png": "Invalid PNG clipboard image"][key] ?? key
     }
 
     public nonisolated static func formatDropOutcome(ok: Bool, succeeded: Int, failed: Int, skipped: Int, displayName: String, error: String?) -> String {
-        var parts: [String] = []
-        if succeeded > 0 { parts.append("sent \(succeeded)") }
-        if skipped > 0 { parts.append("skipped \(skipped)") }
-        if failed > 0 { parts.append("failed \(failed)") }
+        let parts = [(succeeded, "sent"), (skipped, "skipped"), (failed, "failed")].filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }
         let summary = parts.isEmpty ? (ok ? "completed" : "no files transferred") : parts.joined(separator: ", ")
-        if let error, !error.isEmpty, failed > 0 { return "Drop to \(displayName): \(summary) — \(error)" }
-        return "Drop to \(displayName): \(summary)"
+        return (failed > 0 ? error.flatMap { $0.isEmpty ? nil : " — \($0)" } : nil).map { "Drop to \(displayName): \(summary)\($0)" } ?? "Drop to \(displayName): \(summary)"
     }
 
     /// Reads `/sdcard/<folder>` enriched with remote byte sizes directly from Rust `FilesCoordinator`.
@@ -276,44 +264,29 @@ extension AppState {
             throw NSError(domain: "local.adbmirror.files", code: -1, userInfo: [NSLocalizedDescriptionKey: err ?? "Could not enqueue pull for \(remoteName)"])
         }
         ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true)
-        var cancelledTimedOutJob = false
         defer {
             let agg = (try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let stillLocked: Bool
-            if cancelledTimedOutJob, let items = agg?["items"] as? [[String: Any]] {
-                stillLocked = items.compactMap { decodeTransferRow($0) }.contains { $0.id != jobId && $0.isActive }
-            } else {
-                stillLocked = agg?["quit_locked"] as? Bool ?? false
-            }
-            ActiveTransferGuard.shared.setWorkerQuitLocked(stillLocked)
+            // Fail closed: trust Rust aggregate quit_locked (includes in_flight_jobs cleanup).
+            ActiveTransferGuard.shared.setWorkerQuitLocked(agg?["quit_locked"] as? Bool ?? true)
         }
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            let sData = try client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus, "id": jobId])
-            if let sObj = (try? JSONSerialization.jsonObject(with: sData)) as? [String: Any],
-               let item = sObj["item"] as? [String: Any],
-               let row = decodeTransferRow(item) {
-                switch row.state {
-                case "completed": return
-                case "failed": throw NSError(domain: "local.adbmirror.files", code: -2, userInfo: [NSLocalizedDescriptionKey: row.failureReason ?? "Pull failed"])
-                case "cancelled": throw NSError(domain: "local.adbmirror.files", code: -3, userInfo: [NSLocalizedDescriptionKey: "Pull cancelled"])
-                default: break
+        func waitForTerminal(until end: Date) throws -> Bool {
+            while Date() < end {
+                let sObj = (try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus, "id": jobId]))
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                if let item = sObj?["item"] as? [String: Any], let row = decodeTransferRow(item) {
+                    if row.state == "completed" { return true }
+                    if row.state == "failed" { throw NSError(domain: "local.adbmirror.files", code: -2, userInfo: [NSLocalizedDescriptionKey: row.failureReason ?? "Pull failed"]) }
+                    if row.state == "cancelled" { throw NSError(domain: "local.adbmirror.files", code: -3, userInfo: [NSLocalizedDescriptionKey: "Pull cancelled"]) }
                 }
+                Thread.sleep(forTimeInterval: 0.1)
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            return false
         }
+        if try waitForTerminal(until: Date().addingTimeInterval(timeoutSeconds)) { return }
         let cData = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueCancel, "id": jobId])
         let cancelled = (cData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["cancelled"] as? Bool) ?? false
-        cancelledTimedOutJob = cancelled
-        if !cancelled {
-            let fData = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus, "id": jobId])
-            if let fItem = (fData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["item"] as? [String: Any]),
-               decodeTransferRow(fItem)?.state == "completed" {
-                return
-            }
-            if FileManager.default.fileExists(atPath: destinationURL.path) { return }
-        }
+        if !cancelled, try waitForTerminal(until: Date().addingTimeInterval(30)) { return }
         throw NSError(domain: "local.adbmirror.files", code: -4, userInfo: [NSLocalizedDescriptionKey: "Pull timed out for \(remoteName)"])
     }
 }

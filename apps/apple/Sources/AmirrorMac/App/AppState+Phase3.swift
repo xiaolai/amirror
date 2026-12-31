@@ -57,6 +57,7 @@ extension AppState {
 
     public func toggleAppFavorite(_ app: LaunchableApp, deviceId: String) {
         guard let client = coreClient else { return }
+        appsMutationSeq &+= 1
         if let data = try? client.dispatchJSON([
             "op": AmirrorDispatchOp.appsToggleFavorite,
             "device_key": deviceId,
@@ -86,6 +87,8 @@ extension AppState {
             return
         }
         let deviceKey = dev.id
+        appsMutationSeq &+= 1
+        let seq = appsMutationSeq
         Task.detached { [weak self] in
             guard let data = try? client.dispatchJSON([
                 "op": AmirrorDispatchOp.appsRefresh,
@@ -96,7 +99,10 @@ extension AppState {
             ]),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   obj["ok"] as? Bool == true else { return }
-            await MainActor.run { self?.applyAppsSlice(obj) }
+            await MainActor.run {
+                guard let self, self.selectedDeviceId == deviceKey, self.appsMutationSeq == seq else { return }
+                self.applyAppsSlice(obj)
+            }
         }
     }
 
@@ -171,6 +177,11 @@ extension AppState {
     }
 
     public func applyClipboardPrivacyToAllMirrors() {
+        if let client = coreClient {
+            var globalCap: [String: Any] = ["op": AmirrorDispatchOp.clipboardSetCapability, "capability": AmirrorClipboardSlice.capReadAlways, "is_screen_locked": Self.isMacScreenLocked()]
+            if mirrorWindows.isEmpty { globalCap["sync_mode"] = clipboardSyncMode }
+            _ = try? client.dispatchJSON(globalCap)
+        }
         var reconnectTargets: [(serial: String, displayId: Int)] = []
         var closeOnlySerials: [String] = []
         for (sid, win) in mirrorWindows {
@@ -305,6 +316,10 @@ extension AppState {
         let lockedAtDispatch = Self.isMacScreenLocked()
         clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
         Task.detached { [weak self] in
+            if lockedAtDispatch || Self.isMacScreenLocked() {
+                await MainActor.run { self?.clipboardStatusMessage = "Blocked by clipboard privacy policy."; self?.statusMessage = "Blocked by clipboard privacy policy." }
+                return
+            }
             var req: [String: Any] = [
                 "op": AmirrorDispatchOp.clipboardHostChanged,
                 "adb_path": adbPath, "port": 5037, "serial": serial,

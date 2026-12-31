@@ -759,18 +759,19 @@ impl FilesCoordinator {
         device_key: &str,
         favorite_ids: &[String],
     ) -> Result<AppsSlice, String> {
-        let favs = favorite_ids.to_vec();
-        self.commit_refreshed_apps(adb_path, port, serial, device_key, move || favs)
+        let apps = self.discover_launchable_apps(adb_path, port, serial)?;
+        let slice = self.commit_apps_no_emit(device_key, apps, favorite_ids);
+        self.emit_apps_dirty();
+        Ok(slice)
     }
 
-    pub fn commit_refreshed_apps(
+    /// Lock-free ADB app discovery so callers can acquire `hub -> files.inner` strictly after I/O.
+    pub fn discover_launchable_apps(
         &self,
         adb_path: &Path,
         port: u16,
         serial: &str,
-        device_key: &str,
-        latest_favorites: impl FnOnce() -> Vec<String>,
-    ) -> Result<AppsSlice, String> {
+    ) -> Result<Vec<LaunchableAppSnapshotRow>, String> {
         let serial = validate_adb_serial_arg(serial)?;
         let q_resp = self.adb.exec_blocking(&AdbRequest {
             adb_path: adb_path.to_path_buf(),
@@ -835,44 +836,63 @@ impl FilesCoordinator {
             };
             apps = Self::parse_launchable_packages(&q_text, Some(&pm_text));
         }
-        let favorite_ids = latest_favorites();
-        Self::sort_apps_with_favorites(&mut apps, &favorite_ids);
+        Ok(apps)
+    }
+
+    /// Commits discovered apps under `files.inner` without emitting wakeup hooks (safe while holding `hub`).
+    pub fn commit_apps_no_emit(
+        &self,
+        device_key: &str,
+        mut apps: Vec<LaunchableAppSnapshotRow>,
+        favorite_ids: &[String],
+    ) -> AppsSlice {
+        Self::sort_apps_with_favorites(&mut apps, favorite_ids);
         let slice = AppsSlice {
             device_key: Some(device_key.to_string()),
             apps: apps.clone(),
-            favorite_ids: favorite_ids.clone(),
+            favorite_ids: favorite_ids.to_vec(),
         };
         if let Ok(mut st) = self.inner.lock() {
             st.apps_device_key = Some(device_key.to_string());
             st.apps = apps;
-            st.favorite_ids = favorite_ids;
+            st.favorite_ids = favorite_ids.to_vec();
         }
+        slice
+    }
+
+    /// Updates cached favorites under `files.inner` without emitting wakeup hooks (safe while holding `hub`).
+    pub fn apply_favorites_update_no_emit(
+        &self,
+        device_key: &str,
+        favorite_ids: Vec<String>,
+    ) -> Option<AppsSlice> {
+        let Ok(mut st) = self.inner.lock() else {
+            return None;
+        };
+        if st.apps_device_key.as_deref() == Some(device_key)
+            || st.apps_device_key.is_none()
+        {
+            st.apps_device_key = Some(device_key.to_string());
+            st.favorite_ids = favorite_ids.clone();
+            Self::sort_apps_with_favorites(&mut st.apps, &favorite_ids);
+            Some(AppsSlice {
+                device_key: st.apps_device_key.clone(),
+                apps: st.apps.clone(),
+                favorite_ids: st.favorite_ids.clone(),
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn emit_apps_dirty(&self) {
         let _ = self.hooks.emit_dirty(DIRTY_APPS);
-        Ok(slice)
     }
 
     pub fn apply_favorites_update(&self, device_key: &str, favorite_ids: Vec<String>) -> Option<AppsSlice> {
-        let slice = {
-            let Ok(mut st) = self.inner.lock() else {
-                return None;
-            };
-            if st.apps_device_key.as_deref() == Some(device_key)
-                || st.apps_device_key.is_none()
-            {
-                st.apps_device_key = Some(device_key.to_string());
-                st.favorite_ids = favorite_ids.clone();
-                Self::sort_apps_with_favorites(&mut st.apps, &favorite_ids);
-                Some(AppsSlice {
-                    device_key: st.apps_device_key.clone(),
-                    apps: st.apps.clone(),
-                    favorite_ids: st.favorite_ids.clone(),
-                })
-            } else {
-                None
-            }
-        };
+        let slice = self.apply_favorites_update_no_emit(device_key, favorite_ids);
         if slice.is_some() {
-            let _ = self.hooks.emit_dirty(DIRTY_APPS);
+            self.emit_apps_dirty();
         }
         slice
     }

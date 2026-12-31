@@ -572,22 +572,13 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(serial);
-    let hub = h.controller.hub();
-    match h
+    // Canonical lock order: hub -> files.inner (emit hooks only after dropping hub).
+    let discovered = match h
         .controller
         .files()
-        .commit_refreshed_apps(Path::new(adb_path), port, serial, device_key, || {
-            hub.lock()
-                .ok()
-                .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
-                .unwrap_or_default()
-        }) {
-        Ok(slice) => Ok(json!({
-            "ok": true,
-            "device_key": device_key,
-            "apps": slice.apps,
-            "favorite_ids": slice.favorite_ids,
-        })),
+        .discover_launchable_apps(Path::new(adb_path), port, serial)
+    {
+        Ok(apps) => apps,
         Err(e) => {
             let favs = h
                 .controller
@@ -596,9 +587,29 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
                 .ok()
                 .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
                 .unwrap_or_default();
-            Ok(json!({ "ok": false, "device_key": device_key, "apps": [], "favorite_ids": favs, "error": e }))
+            return Ok(json!({ "ok": false, "device_key": device_key, "apps": [], "favorite_ids": favs, "error": e }));
         }
-    }
+    };
+    let slice = {
+        let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
+        let favs = hub
+            .profiles
+            .get_global_prefs()
+            .app_favorites
+            .get(device_key)
+            .cloned()
+            .unwrap_or_default();
+        h.controller
+            .files()
+            .commit_apps_no_emit(device_key, discovered, &favs)
+    };
+    h.controller.files().emit_apps_dirty();
+    Ok(json!({
+        "ok": true,
+        "device_key": device_key,
+        "apps": slice.apps,
+        "favorite_ids": slice.favorite_ids,
+    }))
 }
 
 fn handle_apps_toggle_favorite(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
@@ -614,7 +625,7 @@ fn handle_apps_toggle_favorite(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or(ERR_INVALID_ARG)?;
-    let (now_fav, fav_ids) = {
+    let (now_fav, fav_ids, slice) = {
         let mut hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
         let mut global = hub.profiles.get_global_prefs();
         let entry = global
@@ -642,12 +653,16 @@ fn handle_apps_toggle_favorite(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
                 "error": err,
             }));
         }
-        (now_fav, fav_ids)
+        // Canonical lock order: hold hub while updating files.inner, emit strictly outside.
+        let slice = h
+            .controller
+            .files()
+            .apply_favorites_update_no_emit(device_key, fav_ids.clone());
+        (now_fav, fav_ids, slice)
     };
-    let slice = h
-        .controller
-        .files()
-        .apply_favorites_update(device_key, fav_ids.clone());
+    if slice.is_some() {
+        h.controller.files().emit_apps_dirty();
+    }
     h.bump_state(amirror_core::protocol::DIRTY_PREFS);
     Ok(json!({
         "ok": true,

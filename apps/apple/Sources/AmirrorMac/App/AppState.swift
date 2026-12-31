@@ -56,6 +56,7 @@ public final class AppState {
     public var selectedDeviceId: String? {
         didSet {
             syncMenuBar()
+            if oldValue != selectedDeviceId { appsMutationSeq &+= 1 }
             if !isApplyingCoreSlice, oldValue != selectedDeviceId, let client = coreClient {
                 try? client.deviceSelect(serial: selectedDeviceId)
             }
@@ -92,6 +93,7 @@ public final class AppState {
     public var coreStatus = "Initializing"
 
     // Phase 3B state (AppLauncher, Files, Cast, Clipboard, Notifications, Updates)
+    @ObservationIgnored var appsMutationSeq: UInt64 = 0
     public var launchableApps: [LaunchableApp] = []
     public var appFavorites: [AppFavoriteEntry] = []
     public var currentRemoteFolder: [String] = ["Download"]
@@ -1013,28 +1015,31 @@ public final class AppState {
             if (cleared & AmirrorDirtyMask.apps.rawValue) != 0,
                let appsDict = slices["apps"] as? [String: Any] { applyAppsSlice(appsDict) }
             if (cleared & AmirrorDirtyMask.notify.rawValue) != 0,
-               let notifyDict = slices["notify"] as? [String: Any],
-               let key = notifyDict["status_i18n_key"] as? String,
-               !(key == "notify.status.off" && notificationsEnabled && (selectedDevice?.online != true || notificationAllowedAppsText.isEmpty || NotificationBridgeClient.bundledCompanionAPKURL() == nil)) {
+               let key = (slices["notify"] as? [String: Any])?["status_i18n_key"] as? String,
+               !Self.shouldPreserveNotifyGuidance(incomingStatusKey: key, notificationsEnabled: notificationsEnabled, deviceOnline: selectedDevice?.online == true, allowlistEmpty: selectedDevice.map { allowedNotificationApps(forDeviceKey: $0.serial).isEmpty } ?? true, companionBundled: NotificationBridgeClient.bundledCompanionAPKURL() != nil) {
                 notificationStatusSummary = NotificationBridgeClient.displayStatus(forKey: key)
             }
         }
-        for eff in client.pollEffects(maxItems: 32) {
-            switch eff["kind"] as? String {
-            case "show_toast":
-                if let key = eff["i18n_key"] as? String {
-                    let params = (eff["params"] as? [String: String]) ?? [:]
-                    statusMessage = Self.displayToastText(forKey: key, params: params)
+        // Drain full FIFO batches of 32 (bounded to 32 batches / 1024 effects) so bursts never strand.
+        for drained in 1...32 {
+            let batch = client.pollEffects(maxItems: 32)
+            for eff in batch {
+                switch eff["kind"] as? String {
+                case "show_toast":
+                    if let key = eff["i18n_key"] as? String { statusMessage = Self.displayToastText(forKey: key, params: (eff["params"] as? [String: String]) ?? [:]) }
+                case "show_os_notification": notificationClient?.handleShowOsNotificationEffect(eff)
+                case "dismiss_os_notification": notificationClient?.handleDismissOsNotificationEffect(eff)
+                case "write_host_clipboard": clipboardAgentBridge.handleWriteHostClipboardEffect(eff)
+                default: break
                 }
-            case "show_os_notification":
-                notificationClient?.handleShowOsNotificationEffect(eff)
-            case "dismiss_os_notification":
-                notificationClient?.handleDismissOsNotificationEffect(eff)
-            case "write_host_clipboard":
-                clipboardAgentBridge.handleWriteHostClipboardEffect(eff)
-            default: break
             }
+            if batch.count < 32 { break }
+            if drained == 32 { scheduleDoorbellDrain() }
         }
+    }
+
+    public nonisolated static func shouldPreserveNotifyGuidance(incomingStatusKey: String, notificationsEnabled: Bool, deviceOnline: Bool, allowlistEmpty: Bool, companionBundled: Bool) -> Bool {
+        incomingStatusKey == "notify.status.off" && notificationsEnabled && (!deviceOnline || allowlistEmpty || !companionBundled)
     }
 
     private func applyDevicesSlice(_ slice: AmirrorDevicesSlice, adbPath: String?, scanSucceeded: Bool) {

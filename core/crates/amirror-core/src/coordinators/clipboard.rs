@@ -103,6 +103,8 @@ struct ClipboardState {
     next_gen: u64,
     epoch: u64,
     stop_epoch: u64,
+    stop_client_seq: u64,
+    client_seq: BTreeMap<String, u64>,
     last_gen: Option<u64>,
     key_gen: BTreeMap<String, u64>,
     allow_images: BTreeMap<String, bool>,
@@ -121,6 +123,8 @@ impl Default for ClipboardState {
             next_gen: 0,
             epoch: 0,
             stop_epoch: 0,
+            stop_client_seq: 0,
+            client_seq: BTreeMap::new(),
             last_gen: None,
             key_gen: BTreeMap::new(),
             allow_images: BTreeMap::new(),
@@ -262,10 +266,26 @@ impl ClipboardCoordinator {
     // -----------------------------------------------------------------------
 
     pub fn begin_agent_start(&self, serial: &str) -> Result<AgentStartTicket, String> {
+        self.begin_agent_start_with_seq(serial, None)?
+            .ok_or_else(|| "ClipboardAgent start unexpectedly rejected".to_string())
+    }
+
+    pub fn begin_agent_start_with_seq(
+        &self,
+        serial: &str,
+        client_seq: Option<u64>,
+    ) -> Result<Option<AgentStartTicket>, String> {
         let mut st = self
             .state
             .lock()
             .map_err(|_| "clipboard state poisoned".to_string())?;
+        if let Some(seq) = client_seq {
+            let cur = st.client_seq.get(serial).copied().unwrap_or(0).max(st.stop_client_seq);
+            if seq <= cur {
+                return Ok(None);
+            }
+            st.client_seq.insert(serial.to_string(), seq);
+        }
         let stop_epoch = st.stop_epoch;
         st.epoch = st.epoch.wrapping_add(1);
         let epoch = st.epoch;
@@ -274,12 +294,12 @@ impl ClipboardCoordinator {
         st.key_gen.insert(serial.to_string(), gen);
         st.last_gen = Some(gen);
         let prev = st.sessions.remove(serial);
-        Ok(AgentStartTicket {
+        Ok(Some(AgentStartTicket {
             stop_epoch,
             epoch,
             gen,
             prev,
-        })
+        }))
     }
 
     pub fn finish_agent_start(
@@ -318,9 +338,22 @@ impl ClipboardCoordinator {
     }
 
     pub fn start_agent(&self, cfg: ClipboardAgentConfig) -> Result<AgentStartOutcome, String> {
+        self.start_agent_with_seq(cfg, None)
+    }
+
+    pub fn start_agent_with_seq(
+        &self,
+        cfg: ClipboardAgentConfig,
+        client_seq: Option<u64>,
+    ) -> Result<AgentStartOutcome, String> {
         let serial = cfg.serial.clone();
         let allow_images = cfg.allow_images;
-        let ticket = self.begin_agent_start(&serial)?;
+        let Some(ticket) = self.begin_agent_start_with_seq(&serial, client_seq)? else {
+            return Ok(Err((
+                true,
+                "ClipboardAgent start superseded by newer client_seq".to_string(),
+            )));
+        };
         let had_prev = ticket.prev.is_some();
         if let Some(old) = ticket.prev {
             old.stop();
@@ -367,6 +400,17 @@ impl ClipboardCoordinator {
         expected_epoch: Option<u64>,
         under_lock_hook: Option<Box<dyn FnOnce()>>,
     ) -> Result<(usize, bool), String> {
+        self.stop_agent_with_seq_and_hook(serial, expected_gen, expected_epoch, None, under_lock_hook)
+    }
+
+    pub fn stop_agent_with_seq_and_hook(
+        &self,
+        serial: Option<&str>,
+        expected_gen: Option<u64>,
+        expected_epoch: Option<u64>,
+        client_seq: Option<u64>,
+        under_lock_hook: Option<Box<dyn FnOnce()>>,
+    ) -> Result<(usize, bool), String> {
         let (removed, stale) = {
             let mut st = self
                 .state
@@ -383,6 +427,10 @@ impl ClipboardCoordinator {
                     if let Some(hook) = under_lock_hook {
                         hook();
                     }
+                    if let Some(seq) = client_seq {
+                        let next_seq = st.client_seq.get(ser).copied().unwrap_or(0).max(seq);
+                        st.client_seq.insert(ser.to_string(), next_seq);
+                    }
                     st.next_gen = st.next_gen.wrapping_add(1);
                     let gen = st.next_gen;
                     st.key_gen.insert(ser.to_string(), gen);
@@ -395,6 +443,9 @@ impl ClipboardCoordinator {
             } else {
                 if let Some(hook) = under_lock_hook {
                     hook();
+                }
+                if let Some(seq) = client_seq {
+                    st.stop_client_seq = st.stop_client_seq.max(seq);
                 }
                 st.stop_epoch = st.stop_epoch.wrapping_add(1);
                 st.epoch = cur_epoch.wrapping_add(1);

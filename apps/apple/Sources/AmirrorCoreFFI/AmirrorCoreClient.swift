@@ -1344,17 +1344,19 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         try decode(ClipWireDecodeResult.self, from: ["op": "clip_wire_decode", "frame_b64": bytes.base64EncodedString()])
     }
 
-    public func clipAgentStart(serial: String, jarPath: String, adbPath: String, port: UInt16 = 5037, expectedJarSha256: String? = nil, allowImages: Bool = false, suppressionMs: UInt64 = 2_500) throws -> ClipAgentStartResult {
+    public func clipAgentStart(serial: String, jarPath: String, adbPath: String, port: UInt16 = 5037, expectedJarSha256: String? = nil, allowImages: Bool = false, suppressionMs: UInt64 = 2_500, clientSeq: UInt64? = nil) throws -> ClipAgentStartResult {
         var req: [String: Any] = ["op": "clip_agent_start", "serial": serial, "jar_path": jarPath, "adb_path": adbPath, "port": Int(port), "allow_images": allowImages, "suppression_ms": suppressionMs]
         if let expectedJarSha256 { req["expected_jar_sha256"] = expectedJarSha256 }
+        if let clientSeq { req["client_seq"] = clientSeq }
         return try decode(ClipAgentStartResult.self, from: req)
     }
 
-    public func clipAgentStop(serial: String? = nil, expectedGen: UInt64? = nil, expectedEpoch: UInt64? = nil) throws -> ClipAgentStopResult {
+    public func clipAgentStop(serial: String? = nil, expectedGen: UInt64? = nil, expectedEpoch: UInt64? = nil, clientSeq: UInt64? = nil) throws -> ClipAgentStopResult {
         var req: [String: Any] = ["op": "clip_agent_stop"]
         if let serial { req["serial"] = serial }
         if let expectedGen { req["expected_gen"] = expectedGen }
         if let expectedEpoch { req["expected_epoch"] = expectedEpoch }
+        if let clientSeq { req["client_seq"] = clientSeq }
         return try decode(ClipAgentStopResult.self, from: req)
     }
 
