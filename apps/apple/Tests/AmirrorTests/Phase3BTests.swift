@@ -721,6 +721,9 @@ final class Phase3BTests: XCTestCase {
 
         // P1 #1: startCastListener preserves the shared doorbell wakeup (non-Cast DIRTY_CLIPBOARD still drains)
         // and stopCastListener does not tear down the shared wakeup.
+        guard AppState.detectPrivateLANIPv4() != nil else {
+            throw XCTSkip("No private LAN IPv4 interface available")
+        }
         state.startCastListener()
         let sidA = try XCTUnwrap(state.castListenerSessionId, "expected active LAN listener")
         func readClipboardDirtyAndRev() -> (dirty: UInt64, rev: UInt64)? {
@@ -806,7 +809,8 @@ final class Phase3BTests: XCTestCase {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
         XCTAssertFalse(stillRegistered, "stopped event must dispatch cast_stop_listener to remove session from Rust registry")
 
-        // Verify shared wakeup remains alive after stopCastListener.
+        // Drain any wakeup scheduled by stopCastListener before testing post-stop DIRTY_CLIPBOARD.
+        try? await Task.sleep(for: .milliseconds(100))
         let rev1 = readClipboardDirtyAndRev()?.rev ?? 0
         _ = try client.dispatchJSON([
             "op": "clipboard_set_capability",

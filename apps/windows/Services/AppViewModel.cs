@@ -1325,7 +1325,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var clearedMask = doc.RootElement.TryGetProperty("cleared_mask", out var cmEl) ? cmEl.GetUInt64() : 0UL;
             if (doc.RootElement.TryGetProperty("slices", out var slices))
             {
-                if (!IsPreviewFixtureMode && slices.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object)
+                if ((clearedMask & (ulong)AmirrorDirtyMask.Devices) != 0 && !IsPreviewFixtureMode && slices.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object)
                 {
                     var slice = JsonSerializer.Deserialize<AmirrorDevicesSlice>(devEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (slice is not null) ApplyDevicesSlice(slice, slice.ScanError is null);

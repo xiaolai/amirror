@@ -570,7 +570,7 @@ fn wave_t5_regression_guards_filename_clip_seq_apps_gen_and_notify_disable() {
             }),
         );
         assert_eq!(matched["forwarded"], true);
-        let _ = srv.join();
+        srv.join().expect("clipboard loopback server assertions failed");
 
         // (f) apps_refresh_gen blocks stale device catalog overwrite.
         let files = (*handle).controller.files();

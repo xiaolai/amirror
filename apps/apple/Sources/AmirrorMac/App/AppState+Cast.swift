@@ -123,7 +123,7 @@ extension AppState {
         if let sid = castListenerSessionId, let client = coreClient {
             _ = try? client.dispatchJSON(["op": "cast_stop_listener", "session_id": sid])
         }
-        castDrainInFlight = false; castDrainDirty = false; castAttachedSessionId = nil
+        castDrainInFlight = false; castDrainDirty = false; castAttachedSessionId = nil; castMirrorWindow?.exitCastMode()
         castListenerSessionId = nil; castConnectedDeviceId = nil; castBoundSerial = nil
         castPendingBindSerial = nil; castHandoffTargetSerial = nil
         castPairingURL = ""; castFingerprintHex = ""; castAdvertiseIP = ""; castListenerPort = 0

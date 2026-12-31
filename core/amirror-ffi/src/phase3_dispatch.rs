@@ -612,12 +612,13 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
         Ok(apps) => apps,
         Err(e) => {
             let (favs, cleared) = {
-                let favs = h
-                    .controller
-                    .hub()
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
+                let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
+                let favs = hub
+                    .profiles
+                    .get_global_prefs()
+                    .app_favorites
+                    .get(device_key)
+                    .cloned()
                     .unwrap_or_default();
                 let cleared = h
                     .controller

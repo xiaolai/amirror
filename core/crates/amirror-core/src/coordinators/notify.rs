@@ -67,6 +67,7 @@ struct NotifyInner {
     active_cfg: Option<NotifyPollingConfig>,
     cached_catalog: BTreeMap<String, BridgeCatalog>,
     last_known_instance: BTreeMap<String, String>,
+    stale_pause_allowed: BTreeMap<u64, bool>,
     delivered_tokens: BTreeMap<String, PendingTokenInfo>,
 }
 
@@ -85,6 +86,7 @@ impl Default for NotifyInner {
             active_cfg: None,
             cached_catalog: BTreeMap::new(),
             last_known_instance: BTreeMap::new(),
+            stale_pause_allowed: BTreeMap::new(),
             delivered_tokens: BTreeMap::new(),
         }
     }
@@ -300,6 +302,9 @@ impl NotifyCoordinator {
                 || prev_mirror_open != next_mirror_open
                 || prev_enabled != next_enabled;
             if changed {
+                let old_gen = st.generation;
+                st.stale_pause_allowed.insert(old_gen, send_pause);
+                st.stale_pause_allowed.retain(|&g, _| old_gen.saturating_sub(g) < 64);
                 st.generation = st.generation.wrapping_add(1);
             }
             st.polling_active = false;
@@ -732,7 +737,8 @@ fn poll_once_blocking(
             || !st.enabled
             || st.mirror_window_open
         {
-            (poll_res.is_ok(), false, false)
+            let allow_pause = st.stale_pause_allowed.get(&expected_gen).copied().unwrap_or(true);
+            (poll_res.is_ok() && allow_pause, false, false)
         } else {
             let prev_status = st.status_i18n_key.clone();
             let prev_tokens = st.delivered_tokens.len();

@@ -1199,8 +1199,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         decoder.reset()
     }
 
-    /// Registers the zero-copy `amirror_media.h` video callback for Helper Cast JPEG/H.264 frames.
-    /// Control gating is enforced directly from `AMIRROR_VIDEO_FLAG_CAST_CONTROL` on each packet.
+    /// Registers the binary `amirror_media.h` video callback (copies borrowed C bytes into `Data` per frame).
+    /// Control gating never upgrades `false -> true` from a replayed JPEG; `updateCastStatus` is authoritative.
     public func attachCastVideoRelay() {
         guard !sessionReleased, mirrorSessionId != 0 else { return }
         relay.configure(
@@ -1209,7 +1209,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 Task { @MainActor in
                     guard self.relay.isValid(generation: gen), self.isCastMode else { return }
                     if meta.isJpeg {
-                        self.castControlsActive = meta.castControlAllowed
+                        if !meta.castControlAllowed { self.castControlsActive = false }
                         self.presentCastJpeg(data)
                     } else {
                         self.castControlsActive = false

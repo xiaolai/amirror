@@ -146,7 +146,8 @@ struct SessionShared {
     stream_frames_out_of_band: bool,
     media_sink: Option<CastMediaSink>,
     pending_h264_config: Option<CastMediaPacket>,
-    pending_h264_keyframe: Option<CastMediaPacket>,
+    pending_h264_gop: VecDeque<CastMediaPacket>,
+    pending_h264_gop_bytes: usize,
     pending_latest_jpeg: Option<CastMediaPacket>,
     on_event: Option<CastEventWakeup>,
 }
@@ -335,7 +336,8 @@ impl CastSessionRegistry {
             stream_frames_out_of_band,
             media_sink,
             pending_h264_config: None,
-            pending_h264_keyframe: None,
+            pending_h264_gop: VecDeque::new(),
+            pending_h264_gop_bytes: 0,
             pending_latest_jpeg: None,
             on_event,
         }));
@@ -395,18 +397,22 @@ impl CastSessionRegistry {
             let mut out = Vec::with_capacity(2);
             if sink.is_some() {
                 if g.is_jpeg_mode {
-                    if let Some(jpeg) = g.pending_latest_jpeg.take() {
+                    if let Some(mut jpeg) = g.pending_latest_jpeg.take() {
+                        if let CastMediaPacket::Jpeg { controls_active, screen_locked, .. } = &mut jpeg {
+                            *controls_active = g.controls_active;
+                            *screen_locked = g.screen_locked;
+                        }
                         out.push(jpeg);
                     }
                     g.pending_h264_config = None;
-                    g.pending_h264_keyframe = None;
+                    g.pending_h264_gop.clear();
+                    g.pending_h264_gop_bytes = 0;
                 } else {
                     if let Some(cfg) = g.pending_h264_config.take() {
                         out.push(cfg);
                     }
-                    if let Some(kf) = g.pending_h264_keyframe.take() {
-                        out.push(kf);
-                    }
+                    out.extend(g.pending_h264_gop.drain(..));
+                    g.pending_h264_gop_bytes = 0;
                     g.pending_latest_jpeg = None;
                 }
             }
@@ -493,7 +499,8 @@ impl CastSessionRegistry {
             g.outbound_tx = None;
             g.media_sink = None;
             g.pending_h264_config = None;
-            g.pending_h264_keyframe = None;
+            g.pending_h264_gop.clear();
+            g.pending_h264_gop_bytes = 0;
             g.pending_latest_jpeg = None;
             if g.stop_reason.is_none() {
                 g.stop_reason = Some("stopped_by_host".to_string());
@@ -593,7 +600,8 @@ fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
         g.outbound_tx = None;
         g.media_sink = None;
         g.pending_h264_config = None;
-        g.pending_h264_keyframe = None;
+        g.pending_h264_gop.clear();
+        g.pending_h264_gop_bytes = 0;
         g.pending_latest_jpeg = None;
         if g.stop_reason.is_none() {
             g.stop_reason = Some(reason.to_string());
@@ -630,22 +638,41 @@ fn dispatch_media_packet(
             } else if let Some(cb) = g.media_sink.clone() {
                 Action::Forward(cb)
             } else {
+                const MAX_PENDING_H264_GOP_FRAMES: usize = 120;
+                const MAX_PENDING_H264_GOP_BYTES: usize = 8 * 1024 * 1024;
                 match &pkt {
-                    CastMediaPacket::H264 { flags, .. } if (*flags & crate::AMV_FLAG_CONFIG) != 0 => {
+                    CastMediaPacket::H264 { flags, payload, .. } if (*flags & crate::AMV_FLAG_CONFIG) != 0 => {
                         g.pending_h264_config = Some(pkt.clone());
+                        g.pending_h264_gop.clear();
+                        g.pending_h264_gop_bytes = 0;
                         if (*flags & crate::AMV_FLAG_KEYFRAME) != 0 {
-                            g.pending_h264_keyframe = Some(pkt.clone());
+                            g.pending_h264_gop_bytes = payload.len();
+                            g.pending_h264_gop.push_back(pkt.clone());
                         }
                     }
-                    CastMediaPacket::H264 { flags, .. } if (*flags & crate::AMV_FLAG_KEYFRAME) != 0 => {
-                        g.pending_h264_keyframe = Some(pkt.clone());
+                    CastMediaPacket::H264 { flags, payload, .. } if (*flags & crate::AMV_FLAG_KEYFRAME) != 0 => {
+                        g.pending_h264_gop.clear();
+                        g.pending_h264_gop_bytes = payload.len();
+                        g.pending_h264_gop.push_back(pkt.clone());
                     }
-                    CastMediaPacket::H264 { .. } => {
-                        // Never overwrite buffered IDR keyframe with a non-IDR delta frame.
+                    CastMediaPacket::H264 { payload, .. } => {
+                        if !g.pending_h264_gop.is_empty() {
+                            let next_bytes = g.pending_h264_gop_bytes.saturating_add(payload.len());
+                            if g.pending_h264_gop.len() < MAX_PENDING_H264_GOP_FRAMES
+                                && next_bytes <= MAX_PENDING_H264_GOP_BYTES
+                            {
+                                g.pending_h264_gop_bytes = next_bytes;
+                                g.pending_h264_gop.push_back(pkt.clone());
+                            } else {
+                                g.pending_h264_gop.clear();
+                                g.pending_h264_gop_bytes = 0;
+                            }
+                        }
                     }
                     CastMediaPacket::Jpeg { .. } => {
                         g.pending_h264_config = None;
-                        g.pending_h264_keyframe = None;
+                        g.pending_h264_gop.clear();
+                        g.pending_h264_gop_bytes = 0;
                         g.pending_latest_jpeg = Some(pkt.clone());
                     }
                 }
@@ -1209,7 +1236,8 @@ mod tests {
             stream_frames_out_of_band: false,
             media_sink: None,
             pending_h264_config: None,
-            pending_h264_keyframe: None,
+            pending_h264_gop: VecDeque::new(),
+            pending_h264_gop_bytes: 0,
             pending_latest_jpeg: None,
             on_event: None,
         }));
@@ -1398,14 +1426,62 @@ mod tests {
             reg_attach.attach_media_sink(sid, Some(sink)).unwrap();
         });
         in_cb_rx.recv().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
         let live_thread = std::thread::spawn(move || {
             dispatch_media_packet(&order_mu, &shared, live);
+            let _ = done_tx.send(());
         });
-        std::thread::sleep(Duration::from_millis(25));
+        assert!(done_rx.recv_timeout(Duration::from_millis(40)).is_err(), "live packet must block behind replay lock");
         let _ = release_tx.send(());
         attach_thread.join().unwrap();
         live_thread.join().unwrap();
-        assert_eq!(*delivered.lock().unwrap(), vec![1, 2, 4]);
+        assert_eq!(*delivered.lock().unwrap(), vec![1, 2, 3, 4]);
         assert!(reg.stop_listener(snap.session_id).unwrap());
+
+        // Replacement config-only packet must clear obsolete keyframe/deltas from prior encoder instance.
+        let (snap2, _, _) = reg
+            .start_listener_for_loopback_test_with_hooks(Ipv4Addr::new(192, 168, 1, 42), Some(30), None, None)
+            .expect("bind2");
+        let (o2, s2) = {
+            let m = reg.sessions.lock().unwrap();
+            let s = m.get(&snap2.session_id).unwrap();
+            (Arc::clone(&s.media_order_mu), Arc::clone(&s.shared))
+        };
+        s2.lock().unwrap().stream_frames_out_of_band = true;
+        assert!(dispatch_media_packet(&o2, &s2, CastMediaPacket::H264 { flags: crate::AMV_FLAG_CONFIG, width: 1080, height: 2400, frame_seq: 10, payload: vec![1] }));
+        assert!(dispatch_media_packet(&o2, &s2, CastMediaPacket::H264 { flags: crate::AMV_FLAG_KEYFRAME, width: 1080, height: 2400, frame_seq: 11, payload: vec![2] }));
+        assert!(dispatch_media_packet(&o2, &s2, CastMediaPacket::H264 { flags: crate::AMV_FLAG_CONFIG, width: 2400, height: 1080, frame_seq: 12, payload: vec![3] }));
+        let got2 = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let g2 = Arc::clone(&got2);
+        reg.attach_media_sink(snap2.session_id, Some(Arc::new(move |pkt| {
+            if let CastMediaPacket::H264 { frame_seq, .. } = pkt { g2.lock().unwrap().push(frame_seq); }
+        }))).unwrap();
+        assert_eq!(*got2.lock().unwrap(), vec![12]);
+        assert!(reg.stop_listener(snap2.session_id).unwrap());
+
+        // Buffered JPEG replay must stamp live controls_active/screen_locked rather than stale capture-time flags.
+        let (snap3, _, _) = reg
+            .start_listener_for_loopback_test_with_hooks(Ipv4Addr::new(192, 168, 1, 42), Some(30), None, None)
+            .expect("bind3");
+        let (o3, s3) = {
+            let m = reg.sessions.lock().unwrap();
+            let s = m.get(&snap3.session_id).unwrap();
+            (Arc::clone(&s.media_order_mu), Arc::clone(&s.shared))
+        };
+        {
+            let mut g = s3.lock().unwrap();
+            g.stream_frames_out_of_band = true;
+            g.is_jpeg_mode = true;
+            g.controls_active = true;
+        }
+        assert!(dispatch_media_packet(&o3, &s3, CastMediaPacket::Jpeg { frame_seq: 20, controls_active: true, screen_locked: false, payload: vec![0xFF, 0xD8, 0xFF, 0xD9] }));
+        s3.lock().unwrap().controls_active = false;
+        let got3 = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let g3 = Arc::clone(&got3);
+        reg.attach_media_sink(snap3.session_id, Some(Arc::new(move |pkt| {
+            if let CastMediaPacket::Jpeg { controls_active, .. } = pkt { g3.lock().unwrap().push(controls_active); }
+        }))).unwrap();
+        assert_eq!(*got3.lock().unwrap(), vec![false]);
+        assert!(reg.stop_listener(snap3.session_id).unwrap());
     }
 }
