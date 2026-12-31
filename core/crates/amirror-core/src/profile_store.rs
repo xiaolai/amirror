@@ -52,6 +52,31 @@ impl Default for DeviceProfile {
     }
 }
 
+impl DeviceProfile {
+    /// Merges base v1 fields from `incoming` while preserving stored extended `Option<T>`
+    /// fields whenever `incoming` omits them (`None`), preventing legacy `profile_set`
+    /// callers from wiping Wave R1 fields.
+    pub fn merge_preserving_extended(self, incoming: DeviceProfile) -> DeviceProfile {
+        DeviceProfile {
+            mirror_video_codec: incoming.mirror_video_codec.or(self.mirror_video_codec),
+            mirror_audio_source: incoming.mirror_audio_source.or(self.mirror_audio_source),
+            mirror_audio_dup: incoming.mirror_audio_dup.or(self.mirror_audio_dup),
+            mirror_direct_hid_mode: incoming
+                .mirror_direct_hid_mode
+                .or(self.mirror_direct_hid_mode),
+            mirror_auto_screen_off: incoming
+                .mirror_auto_screen_off
+                .or(self.mirror_auto_screen_off),
+            mirror_power_off_on_close: incoming
+                .mirror_power_off_on_close
+                .or(self.mirror_power_off_on_close),
+            mirror_window_muted: incoming.mirror_window_muted.or(self.mirror_window_muted),
+            mirror_window_volume: incoming.mirror_window_volume.or(self.mirror_window_volume),
+            ..incoming
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWifiEndpoint {
     pub alias: String,
@@ -140,6 +165,30 @@ impl ProfileStore {
         }
         let mut next = self.profiles.clone();
         next.insert(serial.trim().to_string(), profile);
+        self.persist_state(&self.global, &next)?;
+        self.profiles = next;
+        Ok(())
+    }
+
+    /// Updates a device profile while keeping previously stored extended `Option<T>` fields
+    /// that `profile` leaves as `None` (used by legacy `profile_set`).
+    pub fn set_preserving_extended(
+        &mut self,
+        serial: &str,
+        profile: DeviceProfile,
+    ) -> Result<(), String> {
+        if !is_valid_hardware_serial(serial) {
+            return Err("profile key must be a valid hardware ro.serialno".to_string());
+        }
+        let key = serial.trim().to_string();
+        let merged = self
+            .profiles
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+            .merge_preserving_extended(profile);
+        let mut next = self.profiles.clone();
+        next.insert(key, merged);
         self.persist_state(&self.global, &next)?;
         self.profiles = next;
         Ok(())

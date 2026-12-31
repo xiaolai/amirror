@@ -807,9 +807,32 @@ mod tests {
             assert_eq!(code_ok["code"], "456789");
 
             // Invalid endpoint/serial/url must fail closed before spawning adb.
+            #[cfg(unix)]
+            let (guard_dir, guard_adb, spawned_marker) = {
+                use std::fs;
+                use std::os::unix::fs::PermissionsExt;
+                let dir = std::env::temp_dir()
+                    .join(format!("amirror_core_ops_guard_{}", std::process::id()));
+                let _ = fs::remove_dir_all(&dir);
+                fs::create_dir_all(&dir).expect("mkdir guard");
+                let bin = dir.join("fail-if-spawned");
+                let marker = dir.join("SPAWNED");
+                fs::write(
+                    &bin,
+                    format!("#!/bin/sh\ntouch \"{}\"\nexit 99\n", marker.display()),
+                )
+                .expect("write guard");
+                let mut perms = fs::metadata(&bin).expect("stat").permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&bin, perms).expect("chmod");
+                (dir, bin.to_string_lossy().to_string(), marker)
+            };
+            #[cfg(not(unix))]
+            let guard_adb = "/nonexistent/adb".to_string();
+
             let bad_conn = call_dispatch(
                 handle,
-                &json!({ "op": "adb_wifi_connect", "adb_path": "/nonexistent/adb", "endpoint": "192.0.2.1;id" }),
+                &json!({ "op": "adb_wifi_connect", "adb_path": guard_adb, "endpoint": "192.0.2.1;id" }),
             );
             assert_eq!(bad_conn["ok"], false);
             assert_eq!(bad_conn["status"], "failed");
@@ -817,24 +840,33 @@ mod tests {
 
             let bad_pair = call_dispatch(
                 handle,
-                &json!({ "op": "adb_wifi_pair", "adb_path": "/nonexistent/adb", "endpoint": "192.0.2.1", "code": "123456" }),
+                &json!({ "op": "adb_wifi_pair", "adb_path": guard_adb, "endpoint": "192.0.2.1", "code": "123456" }),
             );
             assert_eq!(bad_pair["ok"], false);
             assert_eq!(bad_pair["exit_code"], -1);
 
             let bad_tcpip = call_dispatch(
                 handle,
-                &json!({ "op": "adb_wifi_tcpip", "adb_path": "/nonexistent/adb", "serial": "-s" }),
+                &json!({ "op": "adb_wifi_tcpip", "adb_path": guard_adb, "serial": "-s" }),
             );
             assert_eq!(bad_tcpip["ok"], false);
             assert_eq!(bad_tcpip["exit_code"], -1);
 
             let bad_url = call_dispatch(
                 handle,
-                &json!({ "op": "adb_open_url", "adb_path": "/nonexistent/adb", "serial": "R3CR123", "url": "javascript:alert(1)" }),
+                &json!({ "op": "adb_open_url", "adb_path": guard_adb, "serial": "R3CR123", "url": "javascript:alert(1)" }),
             );
             assert_eq!(bad_url["ok"], false);
             assert_eq!(bad_url["exit_code"], -1);
+
+            #[cfg(unix)]
+            {
+                assert!(
+                    !spawned_marker.exists(),
+                    "negative validation spawned adb unexpectedly"
+                );
+                let _ = std::fs::remove_dir_all(&guard_dir);
+            }
 
             let fit = call_dispatch(
                 handle,
@@ -925,6 +957,35 @@ mod tests {
             assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_video_codec"], "h265");
             assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_direct_hid_mode"], true);
             assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_window_volume"], 0.6);
+
+            // Legacy profile_set omitting extended Option fields MUST preserve stored values.
+            let legacy_set = call_dispatch(
+                handle,
+                &json!({
+                    "op": "profile_set",
+                    "serial": "R3CR7777TEST",
+                    "profile": {
+                        "mirror_video_quality": "High",
+                        "mirror_fps": 120,
+                        "mirror_audio_enabled": true,
+                        "mirror_display_id": 0,
+                        "mirror_auto_reconnect": true,
+                        "mirror_clipboard_sync_mode": "manual",
+                        "mirror_keep_phone_screen_awake": true,
+                        "mirror_window_zoom": 1.25
+                    }
+                }),
+            );
+            assert_eq!(legacy_set["ok"], true);
+            let after_legacy = call_dispatch(handle, &json!({ "op": "prefs_get" }));
+            let prof = &after_legacy["profiles"]["R3CR7777TEST"];
+            assert_eq!(prof["mirror_fps"], 120);
+            assert_eq!(prof["mirror_video_quality"], "High");
+            assert_eq!(prof["mirror_video_codec"], "h265");
+            assert_eq!(prof["mirror_audio_dup"], true);
+            assert_eq!(prof["mirror_direct_hid_mode"], true);
+            assert_eq!(prof["mirror_window_muted"], false);
+            assert_eq!(prof["mirror_window_volume"], 0.6);
 
             spina_kernel_close(handle);
         }
@@ -1062,14 +1123,18 @@ exit 1
                     "op": "adb_open_url",
                     "adb_path": adb_str,
                     "serial": "R3CRTEST01",
-                    "url": "https://example.test/hello?a=1"
+                    "url": "https://example.com/a?b=1&c='x'"
                 }),
             );
             assert_eq!(open["ok"], true, "open url result: {open}");
 
             let log_text = fs::read_to_string(&argv_log).expect("read argv log");
             assert!(!log_text.contains("654321"), "pairing code leaked in argv: {log_text}");
-            assert!(log_text.contains("'https://example.test/hello?a=1'"), "missing single quotes: {log_text}");
+            assert!(!log_text.contains("654-321"), "raw pairing code leaked in argv: {log_text}");
+            assert!(
+                log_text.contains("'https://example.com/a?b=1&c='\\''x'\\'''"),
+                "missing POSIX single-quote escaping: {log_text}"
+            );
 
             spina_kernel_close(handle);
         }

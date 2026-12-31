@@ -59,9 +59,18 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDeviceRow> {
         {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let (Some(serial), Some(state)) = (parts.next(), parts.next()) else {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
             continue;
+        }
+        let serial = parts[0];
+        let (state, meta_start) = if parts.len() >= 3
+            && parts[1].eq_ignore_ascii_case("no")
+            && parts[2].eq_ignore_ascii_case("permissions")
+        {
+            ("no permissions", 3)
+        } else {
+            (parts[1], 2)
         };
         let online = state.eq_ignore_ascii_case("device");
         let unauthorized = state.eq_ignore_ascii_case("unauthorized");
@@ -69,7 +78,7 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDeviceRow> {
         let mut product: Option<String> = None;
         let mut transport_id: Option<String> = None;
 
-        for token in parts {
+        for token in &parts[meta_start..] {
             if let Some(val) = token.strip_prefix("model:") {
                 if !val.is_empty() {
                     model = Some(val.to_string());
@@ -351,8 +360,10 @@ pub fn is_adb_pair_output_success(stdout: &str, stderr: &str, exit_code: i32) ->
 
 /// Validates a URL for phone handoff via `am start -a android.intent.action.VIEW -d <url>`.
 ///
-/// Enforces an `http://` or `https://` scheme allowlist with a non-empty host, rejects
-/// whitespace/control characters, and rejects POSIX shell metacharacters.
+/// Enforces an `http://` or `https://` scheme allowlist with a non-empty host (not starting
+/// with `-`) and rejects whitespace/control characters while preserving RFC 3986 query/path
+/// characters (including `&` and `'`). Callers passing the URL through `adb shell` must
+/// quote it with `amirror_scrcpy::shell_single_quote`.
 pub fn validate_handoff_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -361,15 +372,8 @@ pub fn validate_handoff_url(url: &str) -> Result<String, String> {
     if trimmed.len() > MAX_HANDOFF_URL_LEN {
         return Err("URL exceeds maximum allowed length.".to_string());
     }
-    if trimmed.chars().any(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(
-                c,
-                ';' | '&' | '|' | '`' | '$' | '(' | ')' | '<' | '>' | '\\' | '\'' | '"'
-            )
-    }) {
-        return Err("URL must not contain whitespace, control, or shell characters.".to_string());
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL must not contain whitespace or control characters.".to_string());
     }
     let rest = if trimmed
         .as_bytes()
@@ -469,10 +473,11 @@ R3CR1234ABC\tdevice usb:1-1 product:dm3q model:Pixel_10a device:dm3q transport_i
 adb-XYZ._adb-tls-connect._tcp\tdevice model:Galaxy_S24 transport_id:3
 198.51.100.7:5555\toffline transport_id:4
 SERIALREC01\trecovery
+NOPE12345\tno permissions (missing udev rules?) usb:1-2 transport_id:10
 malformed_only_one_token
 ";
         let rows = parse_adb_devices(raw);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
 
         assert_eq!(rows[0].serial, "R3CR1234ABC");
         assert_eq!(rows[0].state, "device");
@@ -505,6 +510,13 @@ malformed_only_one_token
         assert!(!rows[4].online);
         assert!(!rows[4].is_wifi);
         assert_eq!(rows[4].model, None);
+
+        assert_eq!(rows[5].serial, "NOPE12345");
+        assert_eq!(rows[5].state, "no permissions");
+        assert!(!rows[5].online);
+        assert!(!rows[5].unauthorized);
+        assert!(!rows[5].is_wifi);
+        assert_eq!(rows[5].transport_id.as_deref(), Some("10"));
     }
 
     #[test]
@@ -539,6 +551,17 @@ malformed_only_one_token
                 level: Some(55),
                 charging: true,
                 status: Some(2),
+                wireless_powered: true,
+            }
+        );
+
+        let wireless_no_status = "  Wireless powered: true\n  level: 62\n";
+        assert_eq!(
+            parse_battery_dumpsys(wireless_no_status),
+            BatteryInfo {
+                level: Some(62),
+                charging: true,
+                status: None,
                 wireless_powered: true,
             }
         );
@@ -643,10 +666,14 @@ malformed_only_one_token
     }
 
     #[test]
-    fn validate_handoff_url_enforces_scheme_and_rejects_shell_chars() {
+    fn validate_handoff_url_enforces_scheme_and_allows_rfc3986_query() {
         assert_eq!(
             validate_handoff_url("  https://example.test/docs/page?q=1  ").unwrap(),
             "https://example.test/docs/page?q=1"
+        );
+        assert_eq!(
+            validate_handoff_url(" https://example.com/a?b=1&c='x' ").unwrap(),
+            "https://example.com/a?b=1&c='x'"
         );
         assert_eq!(
             validate_handoff_url("HTTP://192.0.2.20:8080/status").unwrap(),
@@ -660,18 +687,14 @@ malformed_only_one_token
         for bad in [
             "",
             "ftp://example.test/file",
+            "file:///etc/passwd",
             "javascript:alert(1)",
             "intent://scan/#Intent;end",
             "https://",
             "https:///no-host",
             "https://example.test/a b",
             "https://example.test/a\nb",
-            "https://example.test/a;id",
-            "https://example.test/?a=1&b=2",
-            "https://example.test/$(id)",
-            "https://example.test/`id`",
-            "https://example.test/'quote'",
-            "https://example.test/\"quote\"",
+            "https://example.test/\x07bell",
             "https://-badhost.example.test/",
             "https://[::::]/bad",
             "https://example.test:99999/",

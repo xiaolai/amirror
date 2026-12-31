@@ -384,10 +384,12 @@ impl DeviceHubState {
                 Ok(profile) => serde_json::json!({ "ok": true, "profile": profile }),
                 Err(err) => serde_json::json!({ "ok": false, "error": err }),
             },
-            HubCommand::ProfileSet { serial, profile } => match self.profiles.set(&serial, profile) {
-                Ok(()) => serde_json::json!({ "ok": true }),
-                Err(err) => serde_json::json!({ "ok": false, "error": err }),
-            },
+            HubCommand::ProfileSet { serial, profile } => {
+                match self.profiles.set_preserving_extended(&serial, profile) {
+                    Ok(()) => serde_json::json!({ "ok": true }),
+                    Err(err) => serde_json::json!({ "ok": false, "error": err }),
+                }
+            }
         }
     }
 }

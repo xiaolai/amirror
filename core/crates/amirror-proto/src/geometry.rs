@@ -337,6 +337,8 @@ mod tests {
         assert!((p2.0 - 810.0).abs() < 1e-9 && (p2.1 - 1200.0).abs() < 1e-9);
 
         let (r1, r2) = compute_pinch_points(0.5, 0.5, 0.25, FRAC_PI_2, 1080, 2400).unwrap();
+        assert!((r1.0 - 540.0).abs() < 1e-9 && (r1.1 - 930.0).abs() < 1e-9);
+        assert!((r2.0 - 540.0).abs() < 1e-9 && (r2.1 - 1470.0).abs() < 1e-9);
         let d_horiz = ((p2.0 - p1.0).powi(2) + (p2.1 - p1.1).powi(2)).sqrt();
         let d_vert = ((r2.0 - r1.0).powi(2) + (r2.1 - r1.1).powi(2)).sqrt();
         assert!((d_horiz - d_vert).abs() < 1e-6);
