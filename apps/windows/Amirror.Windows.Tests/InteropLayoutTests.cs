@@ -119,14 +119,24 @@ public sealed class InteropLayoutTests
             Assert.NotNull(session);
             Assert.Equal(1u, session!.KernelAbiVersion);
             Assert.Equal(1u, session.MediaAbiVersion);
-            Assert.True(session.OpusSupported, $"Expected live amirror_core.dll built with audio-opus (status={status}, codec={session.AudioCodec}).");
-            Assert.Equal("opus", session.AudioCodec);
+            var expectOpusEnv = Environment.GetEnvironmentVariable("AMIRROR_EXPECT_OPUS");
+            var expectOpus = !string.Equals(expectOpusEnv, "0", StringComparison.OrdinalIgnoreCase);
+            if (expectOpus)
+            {
+                Assert.True(session.OpusSupported, $"Expected live amirror_core.dll built with audio-opus (AMIRROR_EXPECT_OPUS={expectOpusEnv ?? "<unset>"}, status={status}, codec={session.AudioCodec}).");
+                Assert.Equal("opus", session.AudioCodec);
+            }
+            else
+            {
+                Assert.False(session.OpusSupported, $"Expected live amirror_core.dll built without audio-opus (AMIRROR_EXPECT_OPUS=0, status={status}, codec={session.AudioCodec}).");
+                Assert.Equal("raw", session.AudioCodec);
+            }
             var ping = session.DispatchJson(new { op = "ping" });
             Assert.Contains("\"ok\":true", ping);
             var snap = session.SnapshotJson();
             Assert.Contains("\"media_abi_version\":1", snap);
-            Assert.Contains("\"opus_supported\":true", snap);
-            Assert.Contains("\"audio_codec\":\"opus\"", snap);
+            Assert.Contains($"\"opus_supported\":{(expectOpus ? "true" : "false")}", snap);
+            Assert.Contains($"\"audio_codec\":\"{(expectOpus ? "opus" : "raw")}\"", snap);
         }
     }
 }

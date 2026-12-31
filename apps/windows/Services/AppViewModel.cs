@@ -27,6 +27,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _firstDecodedNotified;
     private bool _previewStreamActive;
     private bool _sessionStartedWithAudio;
+    private bool _sessionAudioUnsupported;
     private bool _startingMirror;
 
     public bool IsMirrorSurfaceFocused { get; set; }
@@ -253,11 +254,18 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (!value)
         {
             AudioBridge.Stop();
-            AudioStatus = AudioBridge.StatusSummary;
+            AudioStatus = _sessionAudioUnsupported
+                ? "Device audio unsupported — video only"
+                : AudioBridge.StatusSummary;
         }
         else if (IsMirrorSessionActive)
         {
-            if (_sessionStartedWithAudio)
+            if (_sessionAudioUnsupported)
+            {
+                AudioBridge.Stop();
+                AudioStatus = "Device audio unsupported — video only";
+            }
+            else if (_sessionStartedWithAudio)
             {
                 AudioBridge.Start(_core);
                 AudioStatus = AudioBridge.StatusSummary;
@@ -582,6 +590,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanStartMirror));
         OnPropertyChanged(nameof(CanToggleMirror));
         var sessionAudio = AudioEnabled;
+        _sessionAudioUnsupported = false;
         _previewStreamActive = false;
         _firstDecodedNotified = false;
         LatestDecodedFrame = null;
@@ -628,7 +637,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
-            if (sessionAudio && AudioEnabled)
+            if (sessionAudio && !_sessionAudioUnsupported && AudioEnabled)
             {
                 AudioBridge.Start(core);
                 AudioStatus = AudioBridge.StatusSummary;
@@ -647,6 +656,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public async Task StopMirrorAsync()
     {
         _sessionStartedWithAudio = false;
+        _sessionAudioUnsupported = false;
         AudioBridge.Stop();
         AudioStatus = AudioBridge.StatusSummary;
         StopDecodeWorker();
@@ -778,6 +788,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                         return;
                     }
                     _sessionStartedWithAudio = false;
+                    _sessionAudioUnsupported = false;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
@@ -837,7 +848,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     {
                         EnsureDecodeWorkerStarted();
                     }
-                    if (_sessionStartedWithAudio && AudioEnabled)
+                    if (_sessionStartedWithAudio && !_sessionAudioUnsupported && AudioEnabled)
                     {
                         AudioBridge.Start(_core);
                         AudioStatus = AudioBridge.StatusSummary;
@@ -850,6 +861,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     UpdateBannerState();
                     break;
                 case StatusEvent.AudioUnsupported:
+                    _sessionAudioUnsupported = true;
                     AudioBridge.Stop();
                     AudioStatus = "Device audio unsupported — video only";
                     break;
@@ -861,6 +873,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     // Flush stale pre-disconnect packets while keeping a fresh worker channel ready
                     // so auto-reconnect config+IDR packets arriving before UI Connected are not dropped.
                     EnsureDecodeWorkerStarted();
+                    _sessionAudioUnsupported = false;
                     AudioBridge.Stop();
                     AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;

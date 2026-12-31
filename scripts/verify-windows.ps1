@@ -57,9 +57,11 @@ if (-not $SkipCoreBuild) {
     $env:RUSTFLAGS = "-C target-feature=+crt-static"
     if ($env:AMIRROR_OPUS_LIB_DIR -and (Test-Path (Join-Path $env:AMIRROR_OPUS_LIB_DIR "opus.lib"))) {
         Write-Host "[verify-windows] Static opus.lib found in AMIRROR_OPUS_LIB_DIR; building with --features audio-opus"
+        $env:AMIRROR_EXPECT_OPUS = "1"
         cargo build --release --target $Target -p amirror-ffi --features audio-opus
     } else {
         Write-Warning "[verify-windows] AMIRROR_OPUS_LIB_DIR not set (or opus.lib missing); building with --no-default-features (raw PCM fallback)"
+        $env:AMIRROR_EXPECT_OPUS = "0"
         cargo build --release --target $Target -p amirror-ffi --no-default-features
     }
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
