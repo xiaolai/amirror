@@ -403,15 +403,15 @@ public final class DynamicDockIconController {
             return
         }
 
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+
         let mtime = (try? FileManager.default.attributesOfItem(atPath: wallpaperURL.path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? 0
         let wallpaperKey = "\(wallpaperURL.path)#\(mtime)"
         if !force && wallpaperKey == lastRenderedWallpaperKey {
             return
         }
-
-        refreshGeneration &+= 1
-        let generation = refreshGeneration
 
         Task.detached(priority: .utility) { [weak self] in
             let composed: CGImage?
