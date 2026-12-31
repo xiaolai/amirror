@@ -201,6 +201,8 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override var acceptsFirstResponder: Bool { true }
 
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     public func present(frame: DecodedVideoFrame) {
         jpegImageView.isHidden = true
         jpegImageView.image = nil
@@ -293,6 +295,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
         lastAnchor = convert(event.locationInWindow, from: nil)
         onPointerEvent?(event)
     }

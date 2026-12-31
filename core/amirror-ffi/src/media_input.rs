@@ -307,21 +307,38 @@ pub extern "C" fn amirror_session_keyboard_mode(session_id: u64) -> i32 {
     .unwrap_or(ERR_PANIC)
 }
 
-/// Returns `(prior_text, gen, batch_id, prev_orig_snapshot)` for Unicode paste.
-/// Under `clipboard_autosync == true`, returns `None` when `last_known_clipboard` is unknown
-/// (refusing to silently overwrite phone clipboard) since scrcpy 5.0.1 ignores `GET_CLIPBOARD(NONE)`.
+/// Returns a `BatchSnapshot` for Unicode paste.
+/// Under `clipboard_autosync == true`, returns `EmptyOrUnavailable` when `last_known_clipboard`
+/// is unknown since scrcpy 5.0.1 ignores `GET_CLIPBOARD(NONE)`.
 type PrevPasteSnap = (Option<(String, u64, Instant)>, u64);
+
+#[derive(Debug)]
+enum BatchSnapshot {
+    Captured {
+        prior: String,
+        gen: u64,
+        batch_id: u64,
+        prev_snap: PrevPasteSnap,
+    },
+    EmptyOrUnavailable,
+    PrivacyBlocked,
+}
 
 fn fetch_or_reuse_batch_snapshot(
     writer: &ControlWriterHandle,
     clip_sync: &ClipboardSync,
     timeout: Duration,
-) -> Option<(String, u64, u64, PrevPasteSnap)> {
+) -> BatchSnapshot {
     let (mu, cv) = &**clip_sync;
     let now = Instant::now();
     let prev_snap: PrevPasteSnap;
     {
-        let mut g = mu.lock().ok()?;
+        let Ok(mut g) = mu.lock() else {
+            return BatchSnapshot::PrivacyBlocked;
+        };
+        if g.is_screen_locked {
+            return BatchSnapshot::PrivacyBlocked;
+        }
         prev_snap = (g.active_paste_original.clone(), g.active_paste_batch_id);
         if let Some((ref orig, orig_gen, expires_at)) = g.active_paste_original {
             if g.generation == orig_gen && now < expires_at {
@@ -329,16 +346,28 @@ fn fetch_or_reuse_batch_snapshot(
                 // Extend TTL on chained rapid Unicode bursts (0/100/200ms).
                 g.active_paste_original = Some((orig_copy.clone(), orig_gen, now + CLIPBOARD_RESTORE_DELAY));
                 g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-                return Some((orig_copy, orig_gen, g.active_paste_batch_id, prev_snap));
+                return BatchSnapshot::Captured {
+                    prior: orig_copy,
+                    gen: orig_gen,
+                    batch_id: g.active_paste_batch_id,
+                    prev_snap,
+                };
             }
             g.active_paste_original = None;
         }
         if g.clipboard_autosync {
-            let known = g.last_known_clipboard.clone()?;
+            let Some(known) = g.last_known_clipboard.clone() else {
+                return BatchSnapshot::EmptyOrUnavailable;
+            };
             let gen = g.generation;
             g.active_paste_original = Some((known.clone(), gen, now + CLIPBOARD_RESTORE_DELAY));
             g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-            return Some((known, gen, g.active_paste_batch_id, prev_snap));
+            return BatchSnapshot::Captured {
+                prior: known,
+                gen,
+                batch_id: g.active_paste_batch_id,
+                prev_snap,
+            };
         }
         g.pending_internal_reply = None;
         g.internal_reply_blocked = false;
@@ -353,59 +382,92 @@ fn fetch_or_reuse_batch_snapshot(
             g.active_paste_original = prev_snap.0;
             g.active_paste_batch_id = prev_snap.1;
         }
-        return None;
+        return BatchSnapshot::EmptyOrUnavailable;
     }
     let deadline = Instant::now() + timeout;
-    let mut g = mu.lock().ok()?;
+    let Ok(mut g) = mu.lock() else {
+        return BatchSnapshot::PrivacyBlocked;
+    };
     while g.pending_internal_reply.is_none() {
+        if g.is_screen_locked {
+            g.internal_reply_blocked = false;
+            g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
+            g.timed_out_internal_snapshots = g.timed_out_internal_snapshots.saturating_add(1);
+            return BatchSnapshot::PrivacyBlocked;
+        }
         if g.internal_reply_blocked {
             g.internal_reply_blocked = false;
-            return None;
+            return BatchSnapshot::PrivacyBlocked;
         }
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
             g.timed_out_internal_snapshots = g.timed_out_internal_snapshots.saturating_add(1);
-            return None;
+            return BatchSnapshot::EmptyOrUnavailable;
         }
-        let (next_g, timed_out) = cv.wait_timeout(g, rem).ok()?;
+        let Ok((next_g, timed_out)) = cv.wait_timeout(g, rem) else {
+            return BatchSnapshot::PrivacyBlocked;
+        };
         g = next_g;
+        if g.is_screen_locked {
+            g.internal_reply_blocked = false;
+            g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
+            g.timed_out_internal_snapshots = g.timed_out_internal_snapshots.saturating_add(1);
+            return BatchSnapshot::PrivacyBlocked;
+        }
         if g.internal_reply_blocked {
             g.internal_reply_blocked = false;
-            return None;
+            return BatchSnapshot::PrivacyBlocked;
         }
         if timed_out.timed_out() && g.pending_internal_reply.is_none() {
             g.awaiting_internal_snapshot = g.awaiting_internal_snapshot.saturating_sub(1);
             g.timed_out_internal_snapshots = g.timed_out_internal_snapshots.saturating_add(1);
-            return None;
+            return BatchSnapshot::EmptyOrUnavailable;
         }
     }
-    let text = g.pending_internal_reply.take()?;
+    if g.is_screen_locked {
+        g.pending_internal_reply = None;
+        return BatchSnapshot::PrivacyBlocked;
+    }
+    let Some(text) = g.pending_internal_reply.take() else {
+        return BatchSnapshot::EmptyOrUnavailable;
+    };
     let gen = g.generation;
     g.active_paste_original = Some((text.clone(), gen, Instant::now() + CLIPBOARD_RESTORE_DELAY));
     g.active_paste_batch_id = g.active_paste_batch_id.wrapping_add(1);
-    Some((text, gen, g.active_paste_batch_id, prev_snap))
+    BatchSnapshot::Captured {
+        prior: text,
+        gen,
+        batch_id: g.active_paste_batch_id,
+        prev_snap,
+    }
 }
 
-fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
-    let entry = active_sessions().lock().ok().and_then(|m| {
-        m.get(&session_id)
-            .map(|s| (s.writer.clone(), Arc::clone(&s.clip_sync), Arc::clone(&s.adb)))
-    });
-    let Some((writer, clip_sync, adb)) = entry else {
-        return ERR_NOT_FOUND;
-    };
+fn dispatch_text_commit_with(
+    session_id: u64,
+    text: &str,
+    writer: &ControlWriterHandle,
+    clip_sync: &ClipboardSync,
+    adb: &Arc<AdbClient>,
+    fetch_timeout: Duration,
+) -> i32 {
     let (prior, gen_before_paste, batch_id, prev_snap) = if is_direct_inject_text_safe(text) {
         (None, None, 0, (None, 0))
     } else {
-        match fetch_or_reuse_batch_snapshot(&writer, &clip_sync, CLIPBOARD_FETCH_TIMEOUT) {
-            Some((p, gen, bid, prev)) => (Some(p), Some(gen), bid, prev),
-            None => {
+        match fetch_or_reuse_batch_snapshot(writer, clip_sync, fetch_timeout) {
+            BatchSnapshot::Captured {
+                prior,
+                gen,
+                batch_id,
+                prev_snap,
+            } => (Some(prior), Some(gen), batch_id, prev_snap),
+            BatchSnapshot::EmptyOrUnavailable => (None, None, 0, (None, 0)),
+            BatchSnapshot::PrivacyBlocked => {
                 emit_status(
                     session_id,
                     AMIRROR_STATUS_TEARDOWN_ERROR,
                     ERR_IO,
-                    "Cannot safely paste Unicode text: existing device clipboard is unknown",
+                    "Cannot paste Unicode text while screen is locked or clipboard is marked sensitive",
                 );
                 return ERR_IO;
             }
@@ -446,16 +508,28 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
                 g.pending_restore = Some((gen, batch_id, restore_frame.clone()));
             }
         }
-        let clip_c = Arc::clone(&clip_sync);
+        let clip_c = Arc::clone(clip_sync);
+        let writer_c = writer.clone();
         let _rt_guard = adb.runtime().enter();
         adb.runtime().spawn(async move {
             tokio::time::sleep(CLIPBOARD_RESTORE_DELAY).await;
             if should_execute_batch_restore(&clip_c, gen, batch_id) {
-                let _ = writer.send(restore_frame).await;
+                let _ = writer_c.send(restore_frame).await;
             }
         });
     }
     OK
+}
+
+fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
+    let entry = active_sessions().lock().ok().and_then(|m| {
+        m.get(&session_id)
+            .map(|s| (s.writer.clone(), Arc::clone(&s.clip_sync), Arc::clone(&s.adb)))
+    });
+    let Some((writer, clip_sync, adb)) = entry else {
+        return ERR_NOT_FOUND;
+    };
+    dispatch_text_commit_with(session_id, text, &writer, &clip_sync, &adb, CLIPBOARD_FETCH_TIMEOUT)
 }
 
 /// Sends clipboard text (and optional paste) over a transient control-only `scrcpy-server` 5.0.1

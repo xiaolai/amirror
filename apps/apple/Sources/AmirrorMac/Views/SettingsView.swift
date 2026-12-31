@@ -27,9 +27,25 @@ struct SettingsView: View {
                     Text("Text Only").tag("textOnly")
                     Text("Text & Images").tag("textAndImages")
                 }
-                if !state.clipboardAgentAvailable {
+                switch state.clipboardAgentStatus {
+                case .active:
                     Label(
-                        "ClipboardAgent not installed — stock scrcpy carries no IS_SENSITIVE metadata, so auto-sync stays paused for privacy.",
+                        "ClipboardAgent active — IS_SENSITIVE filtering enabled.",
+                        systemImage: "checkmark.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                case .starting:
+                    Text("Starting ClipboardAgent on device…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .bundledIdle:
+                    Text("ClipboardAgent bundled — starts automatically when mirroring a device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case let .unavailable(reason):
+                    Label(
+                        "ClipboardAgent unavailable — \(reason)",
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.caption)

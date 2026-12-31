@@ -40,11 +40,75 @@ fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
     let (writer, _reader) = split_control_stream(client);
     let clip_sync: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
-    assert!(fetch_or_reuse_batch_snapshot(&writer, &clip_sync, Duration::from_millis(60)).is_none());
+    assert!(matches!(
+        fetch_or_reuse_batch_snapshot(&writer, &clip_sync, Duration::from_millis(60)),
+        BatchSnapshot::EmptyOrUnavailable
+    ));
     assert!(
         !handle_incoming_clipboard(&clip_sync, "late-internal-reply"),
         "late reply after timeout MUST NOT emit to Mac pasteboard"
     );
+
+    // Full dispatch_text_commit_with path: empty/unreplied Android clipboard MUST still send
+    // SET_CLIPBOARD(paste=true, "你好世界") and return OK (never abort with ERR_IO),
+    // while still swallowing a late straggler reply and blocking PrivacyBlocked.
+    let cjk_listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("cjk bind");
+    let cjk_addr = cjk_listener.local_addr().expect("cjk addr");
+    let cjk_server = rt.spawn(async move {
+        let (mut sock, _) = cjk_listener.accept().await.expect("cjk accept");
+        use tokio::io::AsyncReadExt;
+        let mut get_clip = [0u8; 2];
+        sock.read_exact(&mut get_clip).await.expect("GET_CLIPBOARD");
+        assert_eq!(get_clip, [8, 0]);
+        let mut msg_type = [0u8; 1];
+        sock.read_exact(&mut msg_type).await.expect("SET_CLIPBOARD type");
+        assert_eq!(msg_type[0], 9, "expected SC_CONTROL_MSG_TYPE_SET_CLIPBOARD");
+        let mut seq_buf = [0u8; 8];
+        sock.read_exact(&mut seq_buf).await.expect("seq");
+        let mut paste_buf = [0u8; 1];
+        sock.read_exact(&mut paste_buf).await.expect("paste");
+        assert_eq!(paste_buf[0], 1, "paste flag MUST be true");
+        let mut len_buf = [0u8; 4];
+        sock.read_exact(&mut len_buf).await.expect("len");
+        let text_len = u32::from_be_bytes(len_buf) as usize;
+        let mut text_buf = vec![0u8; text_len];
+        sock.read_exact(&mut text_buf).await.expect("text");
+        String::from_utf8(text_buf).expect("utf8")
+    });
+    let cjk_client = rt.block_on(tokio::net::TcpStream::connect(cjk_addr)).expect("cjk connect");
+    let (cjk_writer, _cjk_reader) = split_control_stream(cjk_client);
+    let cjk_sync: ClipboardSync =
+        Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
+    let cjk_adb = Arc::new(AdbClient::new().expect("adb client"));
+    let rc_empty = dispatch_text_commit_with(
+        999_001,
+        "你好世界",
+        &cjk_writer,
+        &cjk_sync,
+        &cjk_adb,
+        Duration::from_millis(60),
+    );
+    assert_eq!(rc_empty, OK, "Chinese commit on empty clipboard MUST return OK");
+    let pasted = rt.block_on(cjk_server).expect("cjk server");
+    assert_eq!(pasted, "你好世界");
+    assert_eq!(cjk_sync.0.lock().unwrap().timed_out_internal_snapshots, 1);
+    assert!(cjk_sync.0.lock().unwrap().pending_restore.is_none());
+    assert!(
+        !handle_incoming_clipboard(&cjk_sync, "late-cjk-straggler"),
+        "late straggler reply after empty-clipboard commit MUST be swallowed"
+    );
+    // PrivacyBlocked (screen locked) MUST still return ERR_IO without sending SET_CLIPBOARD.
+    cjk_sync.0.lock().unwrap().is_screen_locked = true;
+    let rc_locked = dispatch_text_commit_with(
+        999_001,
+        "你好世界",
+        &cjk_writer,
+        &cjk_sync,
+        &cjk_adb,
+        Duration::from_millis(60),
+    );
+    assert_eq!(rc_locked, ERR_IO, "PrivacyBlocked commit MUST fail closed with ERR_IO");
+    rt.block_on(cjk_writer.shutdown());
 
     let sync2: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new()));
@@ -53,17 +117,23 @@ fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
         std::thread::sleep(Duration::from_millis(25));
         assert!(!handle_incoming_clipboard(&sync_reply, "orig-A"));
     });
-    let (txt_1, gen_1, bid_1, _) =
+    let BatchSnapshot::Captured { prior: txt_1, gen: gen_1, batch_id: bid_1, .. } =
         fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-            .expect("fresh A");
+    else {
+        panic!("expected fresh A");
+    };
     std::thread::sleep(Duration::from_millis(100));
-    let (txt_2, gen_2, bid_2, prev_2) =
+    let BatchSnapshot::Captured { prior: txt_2, gen: gen_2, batch_id: bid_2, prev_snap: prev_2 } =
         fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-            .expect("reused A extended TTL");
+    else {
+        panic!("expected reused A extended TTL");
+    };
     std::thread::sleep(Duration::from_millis(100));
-    let (txt_3, gen_3_chain, bid_3_chain, _) =
+    let BatchSnapshot::Captured { prior: txt_3, gen: gen_3_chain, batch_id: bid_3_chain, .. } =
         fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-            .expect("chained 0/100/200ms burst MUST preserve orig-A");
+    else {
+        panic!("expected chained 0/100/200ms burst to preserve orig-A");
+    };
     assert_eq!(txt_1, "orig-A");
     assert_eq!(txt_2, "orig-A");
     assert_eq!(txt_3, "orig-A");
@@ -77,13 +147,18 @@ fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
     let auto_sync: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::new(true)), Condvar::new()));
     assert!(
-        fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40)).is_none(),
-        "autosync with unknown clipboard MUST fail closed (ERR_IO)"
+        matches!(
+            fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40)),
+            BatchSnapshot::EmptyOrUnavailable
+        ),
+        "autosync with unknown clipboard MUST yield EmptyOrUnavailable"
     );
     assert!(handle_incoming_clipboard(&auto_sync, "live-auto"));
-    let (auto_some, _, _, _) =
+    let BatchSnapshot::Captured { prior: auto_some, .. } =
         fetch_or_reuse_batch_snapshot(&writer, &auto_sync, Duration::from_millis(40))
-            .expect("autosync reuses last_known_clipboard");
+    else {
+        panic!("expected autosync to reuse last_known_clipboard");
+    };
     assert_eq!(auto_some, "live-auto");
 
     let sync_reply2 = Arc::clone(&sync2);
@@ -91,9 +166,11 @@ fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
         std::thread::sleep(Duration::from_millis(25));
         assert!(!handle_incoming_clipboard(&sync_reply2, "orig-A2"));
     });
-    let (_t3, gen_3, bid_3, _) =
+    let BatchSnapshot::Captured { gen: gen_3, batch_id: bid_3, .. } =
         fetch_or_reuse_batch_snapshot(&writer, &sync2, Duration::from_millis(250))
-            .expect("fresh A2");
+    else {
+        panic!("expected fresh A2");
+    };
     assert!(handle_incoming_clipboard(&sync2, "external-B"));
     assert!(!should_execute_batch_restore(&sync2, gen_3, bid_3));
     rt.block_on(writer.shutdown());
@@ -162,7 +239,10 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
         ));
     });
     let t0 = Instant::now();
-    assert!(fetch_or_reuse_batch_snapshot(&w_priv, &block_sync, Duration::from_secs(2)).is_none());
+    assert!(matches!(
+        fetch_or_reuse_batch_snapshot(&w_priv, &block_sync, Duration::from_secs(2)),
+        BatchSnapshot::PrivacyBlocked
+    ));
     j1.join().unwrap();
     assert!(t0.elapsed() < Duration::from_millis(500), "privacy-blocked reply MUST wake waiter promptly");
 
@@ -170,16 +250,21 @@ fn expired_reply_swallowed_and_live_privacy_blocks_sensitive_and_locked() {
     // and any delayed straggler arriving later while idle is swallowed.
     let seq_sync: ClipboardSync =
         Arc::new((Mutex::new(ClipboardSyncState::new(false)), Condvar::new()));
-    assert!(fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(40)).is_none());
+    assert!(matches!(
+        fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(40)),
+        BatchSnapshot::EmptyOrUnavailable
+    ));
     assert_eq!(seq_sync.0.lock().unwrap().timed_out_internal_snapshots, 1);
     let seq_reply = Arc::clone(&seq_sync);
     let j2 = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
         assert!(!handle_incoming_clipboard(&seq_reply, "reply-for-B"));
     });
-    let (got_b, _, _, _) =
+    let BatchSnapshot::Captured { prior: got_b, .. } =
         fetch_or_reuse_batch_snapshot(&w_priv, &seq_sync, Duration::from_millis(250))
-            .expect("B MUST succeed even after A timed out");
+    else {
+        panic!("B MUST succeed even after A timed out");
+    };
     j2.join().unwrap();
     assert_eq!(got_b, "reply-for-B");
     assert!(!handle_incoming_clipboard(&seq_sync, "late-straggler"));

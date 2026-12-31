@@ -109,7 +109,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onStatusMessage: ((String) -> Void)?
     public var onSessionConnected: ((UInt64) -> Void)?
     public var onFirstDecodedFrame: ((UInt64) -> Void)?
+    public var onBeforeUnicodePaste: ((String) -> Void)?
     public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
+
+    func videoViewForTesting() -> MetalVideoView {
+        videoView
+    }
 
     public init(
         title: String,
@@ -586,8 +591,16 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         _ = setScreenPower(on: screenOff)
     }
 
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        window?.makeFirstResponder(videoView)
+    }
+
     public func injectText(_ text: String) {
         guard !text.isEmpty else { return }
+        if !text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) || text.utf8.count > 300 {
+            onBeforeUnicodePaste?(text)
+        }
         let core = client
         let sid = mirrorSessionId
         // Serialize text commit and key dispatch onto per-window inputQueue (strict text/Return order).
@@ -927,6 +940,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
+        if let window, window.firstResponder !== videoView {
+            window.makeFirstResponder(videoView)
+        }
         onBecomeKey?(mirrorSessionId)
     }
 
