@@ -23,8 +23,9 @@ pub use config::{
 };
 pub use session::{
     encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader, run_video_reader,
-    run_video_reader_with_watchdog, split_control_stream, ControlWriterHandle, DeviceReaderExit,
-    RecordingEvent, RecordingSink, StreamCodec, VideoFrameMeta, VideoReaderExit, CODEC_ID_H264,
-    CODEC_ID_H265, MAX_DIRECT_INJECT_TEXT_BYTES, VIDEO_FLAG_CONFIG, VIDEO_FLAG_KEYFRAME,
+    run_video_reader_with_watchdog, split_control_stream, ControlReaderHalf, ControlWriterHandle,
+    DeviceReaderExit, RecordingEvent, RecordingSink, StreamCodec, VideoFrameMeta, VideoReaderExit,
+    CODEC_ID_H264, CODEC_ID_H265, MAX_DIRECT_INJECT_TEXT_BYTES, VIDEO_FLAG_CONFIG,
+    VIDEO_FLAG_KEYFRAME,
 };
 pub use sha256::{file_sha256_hex, sha256_hex, verify_file_sha256, Sha256};

@@ -18,13 +18,12 @@ use amirror_proto::keyboard::{KeyboardModeFsm, KB_MODE_UHID};
 use amirror_proto::scrcpy_msg::ScrcpyDeviceMessage;
 use amirror_scrcpy::{
     push_raw_pcm_i16le_with, run_device_msg_reader, run_video_reader_with_watchdog, AudioCodecKind,
-    ControlWriterHandle, DeviceReaderExit, LiveScidGuard, OpusRingDecoder, VideoReaderExit,
-    CODEC_ID_OPUS, CODEC_ID_RAW,
+    ControlReaderHalf, ControlWriterHandle, DeviceReaderExit, LiveScidGuard, OpusRingDecoder,
+    VideoReaderExit, CODEC_ID_OPUS, CODEC_ID_RAW,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
@@ -60,7 +59,7 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) video_sock: TcpStream,
     pub(crate) audio_sock: Option<TcpStream>,
     pub(crate) audio_codec: AudioCodecKind,
-    pub(crate) ctrl_reader: Option<OwnedReadHalf>,
+    pub(crate) ctrl_reader: Option<ControlReaderHalf>,
     pub(crate) writer: Option<ControlWriterHandle>,
     pub(crate) rec_arc: RecordingSlot,
     pub(crate) stream_cache: Arc<Mutex<StreamCache>>,

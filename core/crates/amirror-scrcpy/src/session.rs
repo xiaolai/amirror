@@ -23,12 +23,15 @@ use amirror_proto::vui::{
     parse_h264_sps_from_annexb, parse_hevc_sps_from_annexb, split_annexb_nalus, ColorSpaceTag,
     VideoSpsInfo,
 };
+use std::future::Future;
 use std::io::Write;
 use std::net::Shutdown;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -98,27 +101,73 @@ enum ControlCmd {
     FrameAck(Vec<u8>, oneshot::Sender<bool>),
 }
 
+/// Read half paired with `ControlWriterHandle`.
+///
+/// On Windows Winsock, `shutdown(SD_BOTH)` on a duplicated socket handle does not reliably wake
+/// a pending Tokio/mio `OwnedReadHalf::read` when the peer is stalled and the send buffer is full.
+/// Polling a oneshot shutdown channel alongside `inner` guarantees prompt EOF on explicit
+/// `ControlWriterHandle::shutdown()` across macOS, Linux, and Windows, while dropping the writer
+/// handle without calling `shutdown()` lets `inner` drain subsequent peer bytes until real EOF.
+pub struct ControlReaderHalf {
+    inner: OwnedReadHalf,
+    shutdown_rx: oneshot::Receiver<()>,
+    shutdown_seen: bool,
+    shutdown_rx_closed: bool,
+}
+
+impl AsyncRead for ControlReaderHalf {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.shutdown_seen {
+            return Poll::Ready(Ok(()));
+        }
+        if !self.shutdown_rx_closed {
+            match Pin::new(&mut self.shutdown_rx).poll(cx) {
+                Poll::Ready(Ok(())) => {
+                    self.shutdown_seen = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Ready(Err(_)) => {
+                    // Writer handle was dropped without explicit shutdown(); keep reading until EOF.
+                    self.shutdown_rx_closed = true;
+                }
+                Poll::Pending => {}
+            }
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
 /// Single-writer handle owning the send side of the `scrcpy` control socket.
 #[derive(Clone)]
 pub struct ControlWriterHandle {
     tx: mpsc::Sender<ControlCmd>,
     shutdown_tx: Arc<tokio::sync::Mutex<Option<oneshot::Sender<()>>>>,
+    reader_shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     killer: Arc<Mutex<Option<std::net::TcpStream>>>,
 }
 
 impl ControlWriterHandle {
     pub fn spawn(writer: OwnedWriteHalf) -> Self {
-        Self::spawn_with_killer_and_cap(writer, None, 256)
+        Self::spawn_with_killer_and_cap(writer, None, 256, None)
     }
 
-    fn spawn_with_killer(writer: OwnedWriteHalf, killer: Option<std::net::TcpStream>) -> Self {
-        Self::spawn_with_killer_and_cap(writer, killer, 256)
+    fn spawn_with_killer(
+        writer: OwnedWriteHalf,
+        killer: Option<std::net::TcpStream>,
+        reader_shutdown_tx: Option<oneshot::Sender<()>>,
+    ) -> Self {
+        Self::spawn_with_killer_and_cap(writer, killer, 256, reader_shutdown_tx)
     }
 
     fn spawn_with_killer_and_cap(
         mut writer: OwnedWriteHalf,
         killer: Option<std::net::TcpStream>,
         cap: usize,
+        reader_shutdown_tx: Option<oneshot::Sender<()>>,
     ) -> Self {
         let (tx, mut rx) = mpsc::channel::<ControlCmd>(cap);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -126,48 +175,79 @@ impl ControlWriterHandle {
         let killer_for_task = Arc::clone(&killer_arc);
 
         tokio::spawn(async move {
+            let mut explicit_shutdown = false;
+            let mut shutdown_rx_open = true;
             loop {
-                let maybe_msg = tokio::select! {
-                    biased;
-                    _ = &mut shutdown_rx => break,
-                    m = rx.recv() => m,
+                let maybe_msg = if shutdown_rx_open {
+                    tokio::select! {
+                        biased;
+                        res = &mut shutdown_rx => {
+                            if res.is_ok() {
+                                explicit_shutdown = true;
+                                break;
+                            }
+                            // Writer handle dropped without explicit shutdown(): drain queued frames
+                            // and close only the write half cleanly (SHUT_WR).
+                            shutdown_rx_open = false;
+                            rx.recv().await
+                        }
+                        m = rx.recv() => m,
+                    }
+                } else {
+                    rx.recv().await
                 };
                 let Some(cmd) = maybe_msg else {
                     break;
                 };
-                let write_res = tokio::select! {
-                    biased;
-                    _ = &mut shutdown_rx => break,
-                    res = async {
-                        match cmd {
-                            ControlCmd::Frame(bytes) => {
-                                writer.write_all(&bytes).await?;
-                                writer.flush().await
-                            }
-                            ControlCmd::Batch(frames) => {
-                                for bytes in frames {
-                                    writer.write_all(&bytes).await?;
-                                }
-                                writer.flush().await
-                            }
-                            ControlCmd::FrameAck(bytes, ack) => {
-                                let w = match writer.write_all(&bytes).await {
-                                    Ok(()) => writer.flush().await,
-                                    Err(e) => Err(e),
-                                };
-                                let _ = ack.send(w.is_ok());
-                                w
-                            }
+                let write_fut = async {
+                    match cmd {
+                        ControlCmd::Frame(bytes) => {
+                            writer.write_all(&bytes).await?;
+                            writer.flush().await
                         }
-                    } => res,
+                        ControlCmd::Batch(frames) => {
+                            for bytes in frames {
+                                writer.write_all(&bytes).await?;
+                            }
+                            writer.flush().await
+                        }
+                        ControlCmd::FrameAck(bytes, ack) => {
+                            let w = match writer.write_all(&bytes).await {
+                                Ok(()) => writer.flush().await,
+                                Err(e) => Err(e),
+                            };
+                            let _ = ack.send(w.is_ok());
+                            w
+                        }
+                    }
+                };
+                tokio::pin!(write_fut);
+                let write_res = if shutdown_rx_open {
+                    tokio::select! {
+                        biased;
+                        res = &mut shutdown_rx => {
+                            if res.is_ok() {
+                                explicit_shutdown = true;
+                                break;
+                            }
+                            shutdown_rx_open = false;
+                            write_fut.await
+                        }
+                        res = &mut write_fut => res,
+                    }
+                } else {
+                    write_fut.await
                 };
                 if write_res.is_err() {
+                    explicit_shutdown = true;
                     break;
                 }
             }
-            if let Ok(mut k) = killer_for_task.lock() {
-                if let Some(sock) = k.take() {
-                    let _ = sock.shutdown(Shutdown::Both);
+            if explicit_shutdown {
+                if let Ok(mut k) = killer_for_task.lock() {
+                    if let Some(sock) = k.take() {
+                        let _ = sock.shutdown(Shutdown::Both);
+                    }
                 }
             }
             let _ = writer.shutdown().await;
@@ -176,6 +256,7 @@ impl ControlWriterHandle {
         Self {
             tx,
             shutdown_tx: Arc::new(tokio::sync::Mutex::new(Some(shutdown_tx))),
+            reader_shutdown_tx: Arc::new(Mutex::new(reader_shutdown_tx)),
             killer: killer_arc,
         }
     }
@@ -264,6 +345,11 @@ impl ControlWriterHandle {
         if let Some(sig) = self.shutdown_tx.lock().await.take() {
             let _ = sig.send(());
         }
+        if let Ok(mut r) = self.reader_shutdown_tx.lock() {
+            if let Some(sig) = r.take() {
+                let _ = sig.send(());
+            }
+        }
         if let Ok(mut k) = self.killer.lock() {
             if let Some(sock) = k.take() {
                 let _ = sock.shutdown(Shutdown::Both);
@@ -273,8 +359,9 @@ impl ControlWriterHandle {
 }
 
 /// Splits a connected `scrcpy` control `TcpStream` into a single-writer handle and strict reader.
-/// Clones a std handle solely for `Shutdown::Both` teardown so blocked reads/writes unblock immediately.
-pub fn split_control_stream(stream: TcpStream) -> (ControlWriterHandle, OwnedReadHalf) {
+/// Clones a std handle solely for `Shutdown::Both` teardown and wires a oneshot shutdown signal
+/// so blocked reads/writes unblock immediately on macOS, Linux, and Windows Winsock.
+pub fn split_control_stream(stream: TcpStream) -> (ControlWriterHandle, ControlReaderHalf) {
     let (stream, killer) = match stream.into_std() {
         Ok(std_stream) => {
             let cloned = std_stream.try_clone().ok();
@@ -286,7 +373,16 @@ pub fn split_control_stream(stream: TcpStream) -> (ControlWriterHandle, OwnedRea
         Err(_) => unreachable!("fresh TcpStream converts to std"),
     };
     let (r, w) = stream.into_split();
-    (ControlWriterHandle::spawn_with_killer(w, killer), r)
+    let (reader_shutdown_tx, reader_shutdown_rx) = oneshot::channel::<()>();
+    (
+        ControlWriterHandle::spawn_with_killer(w, killer, Some(reader_shutdown_tx)),
+        ControlReaderHalf {
+            inner: r,
+            shutdown_rx: reader_shutdown_rx,
+            shutdown_seen: false,
+            shutdown_rx_closed: false,
+        },
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -923,6 +1019,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn control_reader_survives_writer_drop_without_shutdown_until_real_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (peer_go_tx, peer_go_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            // Wait until the client drops ControlWriterHandle without calling shutdown().
+            let _ = peer_go_rx.await;
+            let mut eof_buf = [0u8; 1];
+            let n = sock.read(&mut eof_buf).await.expect("read client FIN");
+            assert_eq!(n, 0, "dropping writer handle should send clean write FIN");
+            sock.write_all(b"after-drop").await.expect("write after drop");
+            drop(sock);
+        });
+
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let (writer, mut reader) = split_control_stream(client);
+        drop(writer);
+        let _ = peer_go_tx.send(());
+
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_to_end(&mut received))
+            .await
+            .expect("read_to_end must complete cleanly")
+            .expect("read_to_end ok");
+        assert_eq!(received, b"after-drop");
+        server.await.expect("server join");
+    }
+
+    #[tokio::test]
     async fn video_reader_parses_v5_and_watchdog_distinguishes_no_data_vs_undecodable() {
         let mut stream = Vec::new();
         stream.extend_from_slice(&CODEC_ID_H264.to_be_bytes());
@@ -1081,7 +1207,7 @@ mod tests {
         let (_, w) = client.into_split();
         // Capacity = 1 slot: batch of [DOWN, UP] fits atomically in 1 slot, and second batch is
         // rejected completely before either frame enters the channel!
-        let handle = ControlWriterHandle::spawn_with_killer_and_cap(w, None, 1);
+        let handle = ControlWriterHandle::spawn_with_killer_and_cap(w, None, 1, None);
         let down = vec![0u8, 0, 0, 0, 3];
         let up = vec![0u8, 1, 0, 0, 3];
         assert!(handle.try_send_batch(vec![down.clone(), up.clone()]).is_ok());
