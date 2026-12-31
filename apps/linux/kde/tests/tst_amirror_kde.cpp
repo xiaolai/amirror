@@ -6,9 +6,11 @@
 
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <rhi/qshader.h>
 
 class TestAmirrorKde final : public QObject {
     Q_OBJECT
@@ -83,8 +85,12 @@ private slots:
 
     void realFfmpegH264AnnexbDecodeAndCodecReset() {
         Q_INIT_RESOURCE(amirror_video_shaders);
-        QVERIFY2(QFile::exists(QStringLiteral(":/app/amirror/shaders/shaders/video.vert.qsb")), "Missing embedded video.vert.qsb");
-        QVERIFY2(QFile::exists(QStringLiteral(":/app/amirror/shaders/shaders/video.frag.qsb")), "Missing embedded video.frag.qsb");
+        QFile vertFile(QStringLiteral(":/app/amirror/shaders/shaders/video.vert.qsb"));
+        QFile fragFile(QStringLiteral(":/app/amirror/shaders/shaders/video.frag.qsb"));
+        QVERIFY2(vertFile.open(QIODevice::ReadOnly), "Missing embedded video.vert.qsb");
+        QVERIFY2(fragFile.open(QIODevice::ReadOnly), "Missing embedded video.frag.qsb");
+        QVERIFY2(QShader::fromSerialized(vertFile.readAll()).isValid(), "video.vert.qsb failed QShader deserialization");
+        QVERIFY2(QShader::fromSerialized(fragFile.readAll()).isValid(), "video.frag.qsb failed QShader deserialization");
 #if AMIRROR_HAVE_FFMPEG
         QVERIFY(amirror_ff_available() != 0);
         const QString dataDir = QString::fromUtf8(AMIRROR_TEST_DATA_DIR);
@@ -319,13 +325,94 @@ private slots:
         QVERIFY(backend.audioEnabled());
         QVERIFY(backend.directHidMode());
         QVERIFY(backend.keepPhoneScreenAwake());
+        QVERIFY(backend.keepRunningInTray());
         QVERIFY(!backend.notificationsEnabled());
         QVERIFY(!backend.notificationRepliesEnabled());
-        QVERIFY(!backend.keepRunningInTray());
 
         backend.setAudioEnabled(false);
         QVERIFY(!backend.audioEnabled());
         QVERIFY(!backend.pipeWireRunning());
+    }
+
+    void trayPreferencePersistenceAndAvailabilityGuard() {
+        // Guard must fail closed whenever system tray is unavailable or Quit was requested.
+        QVERIFY(!amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(false, true, false));
+        QVERIFY(!amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(true, false, false));
+        QVERIFY(!amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(true, true, true));
+        QVERIFY(amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(true, true, false));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString profileFile = dir.filePath(QStringLiteral("profiles.json"));
+
+        {
+            amirror::kde::AmirrorBackend b(/*demoMode=*/true, profileFile);
+            b.setKeepRunningInTray(true);
+            b.setDirectHidMode(true);
+            QVERIFY(b.saveProfileForSerial(QStringLiteral("4B190DLHN00214")));
+        }
+
+        {
+            amirror::kde::AmirrorBackend reopened(/*demoMode=*/true, profileFile);
+            QVERIFY(reopened.keepRunningInTray());
+            QVERIFY(reopened.loadProfileForSerial(QStringLiteral("4B190DLHN00214")));
+            QVERIFY(reopened.directHidMode());
+            QVERIFY(reopened.keepRunningInTray());
+            // Saving another serial must not clobber global tray preference or the first serial.
+            reopened.setSelectedIndex(1);
+            reopened.setDirectHidMode(false);
+            QVERIFY(reopened.saveProfileForSerial(QStringLiteral("R3CX402ABCD")));
+            reopened.setKeepRunningInTray(false);
+        }
+
+        {
+            amirror::kde::AmirrorBackend reopened2(/*demoMode=*/true, profileFile);
+            QVERIFY(!reopened2.keepRunningInTray());
+            QVERIFY(reopened2.loadProfileForSerial(QStringLiteral("4B190DLHN00214")));
+            QVERIFY(reopened2.directHidMode());
+            QVERIFY(reopened2.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
+            QVERIFY(!reopened2.directHidMode());
+        }
+    }
+
+    void clipboardImagePngValidationAndSafeArgs() {
+        QString err;
+        // Empty / null QImage rejected.
+        QVERIFY(amirror::kde::AmirrorBackend::encodeImageToPng(QImage(), &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        // Real QImage encodes cleanly to valid PNG and passes live core clip_image_validate.
+        QImage img(4, 4, QImage::Format_ARGB32);
+        img.fill(QColor(220, 40, 80, 255));
+        const QByteArray png = amirror::kde::AmirrorBackend::encodeImageToPng(img, &err);
+        QVERIFY2(!png.isEmpty(), qPrintable(err));
+        QVERIFY2(amirror::kde::AmirrorBackend::validatePngPayload(png, &err), qPrintable(err));
+
+        amirror::kde::AmirrorBackend backend(/*demoMode=*/true);
+        QVERIFY2(backend.validateClipboardImageViaKernel(png, &err), qPrintable(err));
+        QVERIFY(!backend.validateClipboardImageViaKernel(QByteArrayLiteral("not-a-png"), &err));
+        QVERIFY(!backend.validateClipboardImageViaKernel(png.left(20), &err));
+
+        // Corrupt/oversized payloads rejected client-side.
+        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(), &err));
+        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(40, 'x'), &err));
+        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(8 * 1024 * 1024 + 1, '\0'), &err));
+
+        // Safe ADB serial validation blocks shell/flag injection.
+        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("4B190DLHN00214")));
+        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("203.0.113.10:5555")));
+        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("adb-4B190DLHN00214-x._adb-tls-connect._tcp")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QString()));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("-s")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("abc; rm -rf /")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("$(id)")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("`id`")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("abc\ndef")));
+        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("../evil")));
+
+        QVERIFY(amirror::kde::AmirrorBackend::isValidSha256Hex(QString(64, QLatin1Char('a'))));
+        QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QString(64, QLatin1Char('A'))));
+        QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QStringLiteral("short")));
     }
 };
 

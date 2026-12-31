@@ -133,6 +133,16 @@ qt_add_resources(amirror-qt "spina_tokens_qrc"
         generated/qmldir
 )
 
+set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../gnome/data/app.amirror.svg"
+    PROPERTIES QT_RESOURCE_ALIAS "app.amirror.svg"
+)
+qt_add_resources(amirror-qt "amirror_app_icon_qrc"
+    PREFIX "/app/amirror/icons"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/../gnome/data/app.amirror.svg"
+)
+
 install(TARGETS amirror-qt RUNTIME DESTINATION bin)
 install(FILES data/app.amirror.desktop DESTINATION share/applications)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../gnome/data/app.amirror.svg" DESTINATION share/icons/hicolor/scalable/apps)

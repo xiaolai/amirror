@@ -112,4 +112,15 @@ private:
     bool leftDown_ = false;
 };
 
+/* Runs VideoRhiItem's exact .qsb shaders, QRhiTexture/Sampler/SRB/GraphicsPipeline,
+ * and texture upload path against a real hardware GPU (Vulkan or OpenGL/EGL),
+ * rejecting software rasterizers, and reads back rendered pixels to verify non-blank
+ * color-bar output. */
+bool verifyOffscreenRhiGpu(
+    const QImage& bgraFrame,
+    const QString& readbackPngPath,
+    QString* outReceiptJson,
+    QString* outError
+);
+
 }  // namespace amirror::kde

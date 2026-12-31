@@ -16,9 +16,10 @@ cargo build --release -p amirror-ffi
 
 core_so="$PWD/target/release/libamirror_core.so"
 [[ -f "$core_so" ]] || { echo "Missing $core_so" >&2; exit 1; }
-ldd "$core_so" | grep -q "libopus" || {
+core_ldd="$(ldd "$core_so")"
+grep -q "libopus" <<<"$core_ldd" || {
   echo "FAIL: libamirror_core.so does not link dynamic libopus" >&2
-  ldd "$core_so" >&2
+  printf '%s\n' "$core_ldd" >&2
   exit 1
 }
 
@@ -33,29 +34,30 @@ cmake --build "$build_dir" -j"$(nproc)"
 
 qt_bin="$build_dir/amirror-qt"
 [[ -x "$qt_bin" ]] || { echo "Missing $qt_bin" >&2; exit 1; }
-ldd "$qt_bin" | grep -q "libamirror_core.so" || {
+qt_ldd="$(ldd "$qt_bin")"
+grep -q "libamirror_core.so" <<<"$qt_ldd" || {
   echo "FAIL: amirror-qt missing libamirror_core.so link" >&2
-  ldd "$qt_bin" >&2
+  printf '%s\n' "$qt_ldd" >&2
   exit 1
 }
-ldd "$qt_bin" | grep -q "libQt6Core.so" || {
+grep -q "libQt6Core.so" <<<"$qt_ldd" || {
   echo "FAIL: amirror-qt is not dynamically linked against LGPL libQt6Core.so" >&2
-  ldd "$qt_bin" >&2
+  printf '%s\n' "$qt_ldd" >&2
   exit 1
 }
-ldd "$qt_bin" | grep -q "libQt6Widgets.so" || {
+grep -q "libQt6Widgets.so" <<<"$qt_ldd" || {
   echo "FAIL: amirror-qt missing dynamic libQt6Widgets.so (QApplication required)" >&2
-  ldd "$qt_bin" >&2
+  printf '%s\n' "$qt_ldd" >&2
   exit 1
 }
-ldd "$qt_bin" | grep -q "libpipewire" || {
+grep -q "libpipewire" <<<"$qt_ldd" || {
   echo "FAIL: amirror-qt missing libpipewire link" >&2
-  ldd "$qt_bin" >&2
+  printf '%s\n' "$qt_ldd" >&2
   exit 1
 }
-ldd "$qt_bin" | grep -qE "libavcodec\.so\.6[3-9]" || {
+grep -qE "libavcodec\.so\.6[3-9]" <<<"$qt_ldd" || {
   echo "FAIL: amirror-qt missing FFmpeg 9 libavcodec.so.63+ link" >&2
-  ldd "$qt_bin" >&2
+  printf '%s\n' "$qt_ldd" >&2
   exit 1
 }
 
@@ -67,6 +69,33 @@ mkdir -p "$shot_dir"
 rm -f "$shot_dir"/kde_*.png
 fixture_h264="$PWD/apps/linux/shared/testdata/demo_mirror_360x780.h264"
 [[ -f "$fixture_h264" ]] || { echo "FAIL: missing H.264 fixture $fixture_h264" >&2; exit 1; }
+
+echo "==> [KDE] Running real GPU QRhi (VideoRhiItem shaders + pipeline + readback) receipt"
+rhi_qpa="${AMIRROR_RHI_QPA:-}"
+rhi_env=()
+if [[ -z "$rhi_qpa" ]]; then
+  runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  if [[ -n "${WAYLAND_DISPLAY:-}" && -S "${runtime_dir}/${WAYLAND_DISPLAY}" ]]; then
+    rhi_qpa="wayland"
+    rhi_env+=("XDG_RUNTIME_DIR=$runtime_dir" "WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+  else
+    first_wl="$(find "$runtime_dir" -maxdepth 1 -type s -name 'wayland-*' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -n "$first_wl" ]]; then
+      rhi_qpa="wayland"
+      rhi_env+=("XDG_RUNTIME_DIR=$runtime_dir" "WAYLAND_DISPLAY=$(basename "$first_wl")")
+    elif [[ -n "${DISPLAY:-}" ]]; then
+      rhi_qpa="xcb"
+    else
+      rhi_qpa="offscreen"
+    fi
+  fi
+fi
+env "${rhi_env[@]}" QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM="$rhi_qpa" QT_QPA_PLATFORMTHEME="" \
+  "$qt_bin" --verify-rhi-gpu="$fixture_h264" --rhi-readback="$shot_dir/kde_rhi_gpu_readback.png"
+[[ -s "$shot_dir/kde_rhi_gpu_readback.png" ]] || {
+  echo "FAIL: missing/empty kde_rhi_gpu_readback.png" >&2
+  exit 1
+}
 
 echo "==> [KDE] Capturing retained multi-state offscreen QML PNGs into $shot_dir"
 capture_kde() {

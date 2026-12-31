@@ -7,6 +7,10 @@
 //! - PipeWire start/stop lifecycle safety
 //! - ADB device/battery parsing, launcher rules, Spina defaults, and Wayland clipboard policy
 
+use crate::clipboard_image::{
+    base64_encode, build_clip_push_image_request, is_safe_adb_serial, is_sensitive_mime_types,
+    is_valid_sha256_hex, sha256_hex, validate_png_payload,
+};
 use crate::core_ffi::{
     parse_adb_exec_response, pipewire_audio_available, pipewire_audio_running,
     pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
@@ -415,4 +419,99 @@ fn dmabuf_fd_guard_closes_once_without_leak_or_double_close() {
     }
     assert_eq!(unsafe { fcntl(fds2[0], F_GETFD) }, -1);
     assert_eq!(unsafe { fcntl(fds2[1], F_GETFD) }, -1);
+}
+
+#[test]
+fn clipboard_image_validation_sha256_and_safe_args() {
+    // Official FIPS 180-4 SHA-256 test vectors
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+    assert!(is_valid_sha256_hex(&sha256_hex(b"abc")));
+    assert!(!is_valid_sha256_hex("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+    assert!(!is_valid_sha256_hex("short"));
+
+    assert_eq!(base64_encode(b""), "");
+    assert_eq!(base64_encode(b"f"), "Zg==");
+    assert_eq!(base64_encode(b"fo"), "Zm8=");
+    assert_eq!(base64_encode(b"foo"), "Zm9v");
+
+    // Safe ADB serial validation (rejects shell injection, flag injection, traversal, control chars)
+    assert!(is_safe_adb_serial("4B190DLHN00214"));
+    assert!(is_safe_adb_serial("203.0.113.10:5555"));
+    assert!(is_safe_adb_serial("adb-4B190DLHN00214-x._adb-tls-connect._tcp"));
+    assert!(!is_safe_adb_serial(""));
+    assert!(!is_safe_adb_serial("-s"));
+    assert!(!is_safe_adb_serial("abc; rm -rf /"));
+    assert!(!is_safe_adb_serial("$(id)"));
+    assert!(!is_safe_adb_serial("`id`"));
+    assert!(!is_safe_adb_serial("abc\ndef"));
+    assert!(!is_safe_adb_serial("../evil"));
+    assert!(!is_safe_adb_serial("serial with spaces"));
+
+    assert!(is_sensitive_mime_types(&["x-kde-passwordManagerHint".into()]));
+    assert!(is_sensitive_mime_types(&["application/x-nspasteboard-concealed".into()]));
+    assert!(!is_sensitive_mime_types(&["image/png".into()]));
+
+    // Real 1x1 PNG created via GDK Texture save_to_png_bytes is not needed when we check a known valid 1x1 PNG.
+    let valid_1x1_png: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f,
+        0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+        0xae, 0x42, 0x60, 0x82,
+    ];
+    assert_eq!(validate_png_payload(valid_1x1_png).unwrap(), (1, 1));
+    assert!(validate_png_payload(&[]).is_err());
+    assert!(validate_png_payload(b"not a png at all, definitely longer than 33 bytes!!").is_err());
+    let oversized = vec![0u8; 8 * 1024 * 1024 + 1];
+    assert!(validate_png_payload(&oversized).is_err());
+
+    let digest = sha256_hex(b"helper-apk");
+    let png_b64 = base64_encode(valid_1x1_png);
+    let req = build_clip_push_image_request(
+        std::path::Path::new("/usr/bin/adb"),
+        "4B190DLHN00214",
+        Some("4B190DLHN00214"),
+        &digest,
+        &png_b64,
+    )
+    .expect("valid push request");
+    assert_eq!(req["op"], "clip_push_image");
+    assert_eq!(req["port"], 5037);
+    assert!(build_clip_push_image_request(
+        std::path::Path::new("/usr/bin/adb"),
+        "abc;id",
+        None,
+        &digest,
+        &png_b64,
+    )
+    .is_err());
+    assert!(build_clip_push_image_request(
+        std::path::Path::new("/usr/bin/adb"),
+        "4B190DLHN00214",
+        None,
+        "bad-sha",
+        &png_b64,
+    )
+    .is_err());
+
+    // Live round-trip through libamirror_core.so clip_image_validate
+    let kernel = CoreKernel::open_with_profile_path(None).expect("open core kernel");
+    assert!(kernel.validate_clipboard_image(&png_b64).is_ok());
+    assert!(kernel.validate_clipboard_image("AAAA").is_err());
+    assert!(kernel.validate_clipboard_image(&base64_encode(&valid_1x1_png[..20])).is_err());
 }

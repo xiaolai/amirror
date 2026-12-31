@@ -14,8 +14,10 @@ use std::rc::Rc;
 pub fn present_preferences_dialog(
     parent: &impl IsA<gtk::Widget>,
     prefs: Rc<RefCell<AppPreferences>>,
+    can_send_image: bool,
     on_change: impl Fn() + 'static,
-) -> adw::PreferencesDialog {
+    on_send_image: impl Fn() + 'static,
+) -> (adw::PreferencesDialog, gtk::Button) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
         .content_width(540)
@@ -169,6 +171,26 @@ pub fn present_preferences_dialog(
     fail_closed_badge.add_css_class("dim-label");
     wayland_clip_row.add_suffix(&fail_closed_badge);
 
+    let send_image_row = adw::ActionRow::builder()
+        .title("Image clipboard")
+        .subtitle("Uses UploadProvider when adb and ImageClipboardHelper.apk are installed.")
+        .build();
+    send_image_row.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
+    let send_image_btn = gtk::Button::builder()
+        .label("Send Image")
+        .valign(gtk::Align::Center)
+        .sensitive(can_send_image)
+        .build();
+    send_image_btn.add_css_class("pill");
+    let on_send_image = Rc::new(on_send_image);
+    {
+        let on_send_image = Rc::clone(&on_send_image);
+        send_image_btn.connect_clicked(move |_| {
+            on_send_image();
+        });
+    }
+    send_image_row.add_suffix(&send_image_btn);
+
     let wayland_hotkey_row = adw::ActionRow::builder()
         .title("Global Send Text shortcut")
         .subtitle(WAYLAND_SHORTCUTS_NOTICE)
@@ -180,6 +202,7 @@ pub fn present_preferences_dialog(
     wayland_hotkey_row.add_suffix(&hotkey_badge);
 
     clip_group.add(&clip_row);
+    clip_group.add(&send_image_row);
     clip_group.add(&wayland_clip_row);
     clip_group.add(&wayland_hotkey_row);
     mirror_page.add(&clip_group);
@@ -222,5 +245,5 @@ pub fn present_preferences_dialog(
 
     dialog.add(&mirror_page);
     dialog.present(Some(parent));
-    dialog
+    (dialog, send_image_btn)
 }

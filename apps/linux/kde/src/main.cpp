@@ -6,17 +6,23 @@
 #include <KLocalizedString>
 #include <QApplication>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QColor>
+#include <QIcon>
 #include <QImage>
+#include <QMenu>
 #include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStyleHints>
+#include <QSystemTrayIcon>
+#include <QTextStream>
 #include <QTimer>
+#include <memory>
 
 namespace {
 
@@ -73,6 +79,62 @@ void applyColorSchemePalette(QApplication& app, const QString& scheme) {
 
 }  // namespace
 
+namespace {
+
+class TrayCloseFilter final : public QObject {
+public:
+    TrayCloseFilter(
+        amirror::kde::AmirrorBackend* backend,
+        QQuickWindow* window,
+        QSystemTrayIcon* tray,
+        bool* quitRequested,
+        QObject* parent = nullptr
+    ) : QObject(parent), backend_(backend), window_(window), tray_(tray), quitRequested_(quitRequested) {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == window_ && event->type() == QEvent::Close) {
+            auto* ce = static_cast<QCloseEvent*>(event);
+            const bool trayReady =
+                QSystemTrayIcon::isSystemTrayAvailable() && tray_ && tray_->isVisible();
+            if (backend_ &&
+                amirror::kde::AmirrorBackend::shouldHideToTrayOnClose(
+                    backend_->keepRunningInTray(),
+                    trayReady,
+                    quitRequested_ && *quitRequested_
+                )) {
+                ce->ignore();
+                window_->hide();
+                tray_->showMessage(
+                    QStringLiteral("amirror"),
+                    QStringLiteral("Still running in the system tray."),
+                    QSystemTrayIcon::Information,
+                    2500
+                );
+                return true;
+            }
+            if (quitRequested_) {
+                *quitRequested_ = true;
+            }
+            if (tray_) {
+                tray_->hide();
+            }
+            ce->accept();
+            QCoreApplication::quit();
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    amirror::kde::AmirrorBackend* backend_ = nullptr;
+    QQuickWindow* window_ = nullptr;
+    QSystemTrayIcon* tray_ = nullptr;
+    bool* quitRequested_ = nullptr;
+};
+
+}  // namespace
+
 int main(int argc, char* argv[]) {
     Q_INIT_RESOURCE(amirror_video_shaders);
     KIconTheme::initTheme();
@@ -81,6 +143,11 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("amirror"));
     app.setApplicationVersion(QStringLiteral("2.0.0-alpha.0"));
     app.setDesktopFileName(QStringLiteral("app.amirror.desktop"));
+    const QIcon appIcon = QIcon::fromTheme(
+        QStringLiteral("app.amirror"),
+        QIcon(QStringLiteral(":/app/amirror/icons/app.amirror.svg"))
+    );
+    app.setWindowIcon(appIcon);
 
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
         QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
@@ -98,8 +165,34 @@ int main(int argc, char* argv[]) {
     QCommandLineOption heightOpt(QStringLiteral("height"), QStringLiteral("Initial window height"), QStringLiteral("px"), QStringLiteral("720"));
     QCommandLineOption selectOpt(QStringLiteral("select-device"), QStringLiteral("Initial device index"), QStringLiteral("idx"), QStringLiteral("0"));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Capture window PNG and exit"), QStringLiteral("path"));
-    parser.addOptions({demoOpt, demoH264Opt, pageOpt, schemeOpt, togglesOpt, widthOpt, heightOpt, selectOpt, shotOpt});
+    QCommandLineOption verifyRhiOpt(QStringLiteral("verify-rhi-gpu"), QStringLiteral("Run real GPU QRhi offscreen readback check on H.264 fixture"), QStringLiteral("h264_path"));
+    QCommandLineOption rhiReadbackOpt(QStringLiteral("rhi-readback"), QStringLiteral("Optional PNG path for --verify-rhi-gpu readback"), QStringLiteral("png_path"));
+    parser.addOptions({demoOpt, demoH264Opt, pageOpt, schemeOpt, togglesOpt, widthOpt, heightOpt, selectOpt, shotOpt, verifyRhiOpt, rhiReadbackOpt});
     parser.process(app);
+
+    const QString verifyRhiPath = parser.value(verifyRhiOpt);
+    if (!verifyRhiPath.isEmpty()) {
+        amirror::kde::AmirrorBackend rhiBackend(/*demoMode=*/true);
+        if (!rhiBackend.loadDemoH264(verifyRhiPath)) {
+            qCritical("Failed to decode --verify-rhi-gpu fixture: %s", qPrintable(verifyRhiPath));
+            return 1;
+        }
+        QString receiptJson;
+        QString errMsg;
+        if (!amirror::kde::verifyOffscreenRhiGpu(
+                rhiBackend.latestDecodedFrame(),
+                parser.value(rhiReadbackOpt),
+                &receiptJson,
+                &errMsg)) {
+            qCritical("GPU QRhi verification FAILED: %s", qPrintable(errMsg));
+            if (!receiptJson.isEmpty()) {
+                QTextStream(stdout) << receiptJson << '\n';
+            }
+            return 1;
+        }
+        QTextStream(stdout) << receiptJson << '\n';
+        return 0;
+    }
 
     const QString scheme = parser.value(schemeOpt).toLower();
     bool isDark = (app.styleHints()->colorScheme() == Qt::ColorScheme::Dark);
@@ -148,20 +241,82 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("initialWindowWidth"), qMax(480, parser.value(widthOpt).toInt()));
     engine.rootContext()->setContextProperty(QStringLiteral("initialWindowHeight"), qMax(480, parser.value(heightOpt).toInt()));
 
+    const QString shotPath = parser.value(shotOpt);
+    bool quitRequested = false;
+    std::unique_ptr<QMenu> trayMenu;
+    std::unique_ptr<QSystemTrayIcon> trayIcon;
+    QQuickWindow* mainWin = nullptr;
+
+    const auto showMainWindow = [&mainWin]() {
+        if (!mainWin) {
+            return;
+        }
+        mainWin->show();
+        mainWin->raise();
+        mainWin->requestActivate();
+    };
+
+    if (shotPath.isEmpty() && QSystemTrayIcon::isSystemTrayAvailable()) {
+        trayMenu = std::make_unique<QMenu>();
+        auto* showAction = trayMenu->addAction(QStringLiteral("Show aMirror"));
+        auto* refreshAction = trayMenu->addAction(QStringLiteral("Refresh Devices"));
+        trayMenu->addSeparator();
+        auto* quitAction = trayMenu->addAction(QStringLiteral("Quit"));
+
+        trayIcon = std::make_unique<QSystemTrayIcon>(appIcon);
+        trayIcon->setToolTip(QStringLiteral("aMirror"));
+        trayIcon->setContextMenu(trayMenu.get());
+
+        QObject::connect(showAction, &QAction::triggered, &app, showMainWindow);
+        QObject::connect(refreshAction, &QAction::triggered, &backend, &amirror::kde::AmirrorBackend::refreshDevices);
+        QObject::connect(quitAction, &QAction::triggered, &app, [&quitRequested, &trayIcon, &app]() {
+            quitRequested = true;
+            if (trayIcon) {
+                trayIcon->hide();
+            }
+            app.quit();
+        });
+        QObject::connect(
+            trayIcon.get(),
+            &QSystemTrayIcon::activated,
+            &app,
+            [showMainWindow](QSystemTrayIcon::ActivationReason reason) {
+                if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+                    showMainWindow();
+                }
+            }
+        );
+
+        app.setQuitOnLastWindowClosed(false);
+        trayIcon->show();
+    }
+
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&trayIcon, &trayMenu]() {
+        if (trayIcon) {
+            trayIcon->hide();
+            trayIcon->setContextMenu(nullptr);
+        }
+        trayIcon.reset();
+        trayMenu.reset();
+    });
+
     const QUrl mainUrl(QStringLiteral("qrc:/app/amirror/ui/qml/Main.qml"));
     QObject::connect(
         &engine,
         &QQmlApplicationEngine::objectCreated,
         &app,
-        [mainUrl, &backend](QObject* obj, const QUrl& objUrl) {
+        [mainUrl, &backend, &mainWin, &trayIcon, &quitRequested, &app](QObject* obj, const QUrl& objUrl) {
             if (!obj && objUrl == mainUrl) {
                 QCoreApplication::exit(-1);
                 return;
             }
             if (auto* win = qobject_cast<QQuickWindow*>(obj)) {
+                mainWin = win;
                 QObject::connect(win, &QQuickWindow::activeChanged, &backend, [win, &backend]() {
                     backend.setWindowFocused(win->isActive());
                 });
+                auto* closeFilter = new TrayCloseFilter(&backend, win, trayIcon.get(), &quitRequested, &app);
+                win->installEventFilter(closeFilter);
             }
         },
         Qt::QueuedConnection
@@ -178,7 +333,6 @@ int main(int argc, char* argv[]) {
         });
     }
 
-    const QString shotPath = parser.value(shotOpt);
     if (!shotPath.isEmpty()) {
         QTimer::singleShot(1400, &app, [&engine, &app, shotPath]() {
             const auto roots = engine.rootObjects();
