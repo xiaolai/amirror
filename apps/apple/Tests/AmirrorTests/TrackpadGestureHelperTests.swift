@@ -4,8 +4,16 @@ import Foundation
 import XCTest
 
 final class TrackpadGestureHelperTests: XCTestCase {
-    func testCombinedPinchAndRotateSharesPointersAndAngleMath() {
-        var helper = PinchGestureHelper()
+    private func requireCoreClient() throws -> AmirrorCoreClient {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        return try AmirrorCoreClient(libraryPath: env)
+    }
+
+    func testCombinedPinchAndRotateSharesPointersAndAngleMath() throws {
+        var helper = PinchGestureHelper(client: try requireCoreClient())
         // Begin pinch at center (0.5, 0.5)
         let down = helper.begin(anchorX: 0.5, anchorY: 0.5, source: .magnify)
         XCTAssertEqual(down.map(\.pointerId), [1, 2])
@@ -43,8 +51,8 @@ final class TrackpadGestureHelperTests: XCTestCase {
         XCTAssertEqual(helper.angleRadians, 0.0, accuracy: 0.0001)
     }
 
-    func testRotateCanStartGestureWithoutPriorMagnifyAndClampsEdges() {
-        var helper = PinchGestureHelper()
+    func testRotateCanStartGestureWithoutPriorMagnifyAndClampsEdges() throws {
+        var helper = PinchGestureHelper(client: try requireCoreClient())
         let events = helper.rotate(degrees: -90.0, anchorX: 0.5, anchorY: 0.02)
         // First 2 are ACTION_DOWN at initial angle 0; next 2 are ACTION_MOVE rotated CW (+90° Y-down).
         XCTAssertEqual(events.count, 4)
@@ -62,7 +70,7 @@ final class TrackpadGestureHelperTests: XCTestCase {
         XCTAssertEqual(helper.angleRadians, 0.0, accuracy: 0.0001)
     }
 
-    func testAspectRatioPreservingPinchRotateOnPortrait1080x2400() {
+    func testAspectRatioPreservingPinchRotateOnPortrait1080x2400() throws {
         let w = 1080.0
         let h = 2400.0
         func pixelDistance(_ pts: [PinchGestureHelper.PointerPoint]) -> Double {
@@ -71,7 +79,7 @@ final class TrackpadGestureHelperTests: XCTestCase {
             return hypot(dx, dy)
         }
 
-        var helper = PinchGestureHelper()
+        var helper = PinchGestureHelper(client: try requireCoreClient())
         let start = helper.begin(anchorX: 0.5, anchorY: 0.5, source: .magnify, displayWidth: w, displayHeight: h)
         let d0 = pixelDistance(start)
         XCTAssertEqual(d0, 2.0 * MirrorMetrics.pinchInitialHalfSpan * min(w, h), accuracy: 0.01)

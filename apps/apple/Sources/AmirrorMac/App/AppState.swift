@@ -37,6 +37,7 @@ public final class AppState {
         static let automaticUpdateChecks = "amirror.automaticallyChecksForUpdates"
         static let dynamicDockIconEnabled = "amirror.dynamicDockIconEnabled"
         static let keepRunningInTray = "appKeepRunningInTray"
+        static let profileStoreMigratedKey = "amirror.profileStoreMigrated.v1"
     }
 
     public var devices: [AndroidDeviceRow] = [] {
@@ -109,6 +110,7 @@ public final class AppState {
 
     let defaults: UserDefaults
     let deviceProfileStore: DeviceProfileStore
+    var lastWifiAdbEndpoint: String?
     var isLoadingDeviceProfile = false
     private var isRefreshing = false
     private var hasCompletedLaunchRouting = false
@@ -143,7 +145,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.videoQuality = videoQuality }
+                updateDeviceProfile(forKey: key, mutate: { $0.videoQuality = videoQuality }) {
+                    $0.mirrorVideoQuality = videoQuality
+                }
             } else {
                 defaults.set(videoQuality, forKey: Keys.videoQuality)
             }
@@ -158,7 +162,9 @@ public final class AppState {
             }
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.videoCodec = normalized }
+                updateDeviceProfile(forKey: key, mutate: { $0.videoCodec = normalized }) {
+                    $0.mirrorVideoCodec = normalized
+                }
             } else {
                 defaults.set(normalized, forKey: Keys.videoCodec)
             }
@@ -168,7 +174,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.targetFps = targetFps }
+                updateDeviceProfile(forKey: key, mutate: { $0.targetFps = targetFps }) {
+                    $0.mirrorFps = targetFps
+                }
             } else {
                 defaults.set(targetFps, forKey: Keys.targetFps)
             }
@@ -178,7 +186,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.audioEnabled = audioEnabled }
+                updateDeviceProfile(forKey: key, mutate: { $0.audioEnabled = audioEnabled }) {
+                    $0.mirrorAudioEnabled = audioEnabled
+                }
             } else {
                 defaults.set(audioEnabled, forKey: Keys.audioEnabled)
             }
@@ -193,7 +203,11 @@ public final class AppState {
             }
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.audioSource = normalized }
+                let preset = AudioSourcePreset.normalize(normalized)
+                updateDeviceProfile(forKey: key, mutate: { $0.audioSource = normalized }) {
+                    $0.mirrorAudioSource = preset.rawValue
+                    $0.mirrorAudioDup = preset.audioDup
+                }
             } else {
                 defaults.set(normalized, forKey: Keys.audioSource)
             }
@@ -209,7 +223,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.autoTurnScreenOff = autoTurnScreenOff }
+                updateDeviceProfile(forKey: key, mutate: { $0.autoTurnScreenOff = autoTurnScreenOff }) {
+                    $0.mirrorAutoScreenOff = autoTurnScreenOff
+                }
             } else {
                 defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff)
             }
@@ -219,7 +235,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                deviceProfileStore.update(forKey: key) { $0.powerOffOnClose = powerOffOnClose }
+                updateDeviceProfile(forKey: key, mutate: { $0.powerOffOnClose = powerOffOnClose }) {
+                    $0.mirrorPowerOffOnClose = powerOffOnClose
+                }
             } else {
                 defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose)
             }
@@ -229,7 +247,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
-                deviceProfileStore.update(forKey: key) { $0.directHidKeyMode = directHidKeyMode }
+                updateDeviceProfile(forKey: key, mutate: { $0.directHidKeyMode = directHidKeyMode }) {
+                    $0.mirrorDirectHidMode = directHidKeyMode
+                }
                 for win in mirrorWindows.values where win.deviceSerial == serial {
                     win.directHidKeyMode = directHidKeyMode
                 }
@@ -253,7 +273,12 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
-                deviceProfileStore.update(forKey: key) { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }
+                let nextClipMode = deviceClipboardAutoSyncEnabled
+                    ? Self.resolveInitialClipboardSyncMode(defaults: defaults)
+                    : "off"
+                updateDeviceProfile(forKey: key, mutate: { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }) {
+                    $0.mirrorClipboardSyncMode = nextClipMode
+                }
                 for (sid, win) in mirrorWindows where !win.isCastMode && win.deviceSerial == serial {
                     applyClipboardPrivacy(to: sid)
                 }
@@ -296,6 +321,7 @@ public final class AppState {
         didSet {
             defaults.set(keepRunningInTray, forKey: Keys.keepRunningInTray)
             AppDelegateState.shared.keepRunningInTray = keepRunningInTray
+            mirrorGlobalPrefsToCore(keepRunningInTray: keepRunningInTray)
         }
     }
 
@@ -378,9 +404,16 @@ public final class AppState {
         return normalizeClipboardMode(SpinaDefaults.mirrorClipboardSyncMode)
     }
 
+    public static func defaultProfilePath() -> String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("aMirror/profiles.json").path
+    }
+
     public init(
         coreClient: AmirrorCoreClient? = nil,
         defaults: UserDefaults = UserDefaults(suiteName: "local.adbmirror.mac") ?? .standard,
+        profilePath: String? = nil,
         updateManager: UpdateManager? = nil,
         clipboardAgentBundled: Bool? = nil
     ) {
@@ -436,7 +469,7 @@ public final class AppState {
             self.coreStatus = "Core ABI v\(coreClient.kernelAbiVersion) / Media v\(coreClient.mediaAbiVersion)"
         } else {
             do {
-                let loaded = try AmirrorCoreClient()
+                let loaded = try AmirrorCoreClient(profilePath: profilePath)
                 self.coreClient = loaded
                 self.coreStatus = "Core ABI v\(loaded.kernelAbiVersion) / Media v\(loaded.mediaAbiVersion)"
             } catch {
@@ -444,6 +477,7 @@ public final class AppState {
                 self.coreStatus = "Core library unavailable"
             }
         }
+        self.migrateUserDefaultsToProfileStoreIfNeeded()
 
         self.updateStatusSummary = self.updateManager.statusSummary
         self.updateManager.onStatusChange = { [weak self] msg in
@@ -894,9 +928,14 @@ public final class AppState {
         Task.detached { [weak self] in
             let outcome: Result<([AndroidDeviceRow], [String: String]), Error>
             do {
-                let res = try client.adbExec(adbPath: adbPath, args: ["devices", "-l"], timeoutMs: 5_000)
-                if res.ok, res.status == 0 {
-                    let rows = AdbDeviceListParser.parse(String(decoding: res.stdout, as: UTF8.self))
+                let res = try client.listAdbDevices(
+                    adbPath: adbPath,
+                    timeoutMs: 5_000,
+                    enrichBattery: false,
+                    enrichSerial: false
+                )
+                if res.ok {
+                    let rows = res.devices.map(AdbDeviceListParser.row(from:))
                     var hwMap: [String: String] = [:]
                     let onlineRows = rows.filter(\.online)
                     if onlineRows.count >= 2 {
@@ -908,9 +947,9 @@ public final class AppState {
                     }
                     outcome = .success((rows, hwMap))
                 } else {
-                    let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let msg = res.error ?? (errText.isEmpty ? "adb devices exited \(res.status ?? -1)" : errText)
-                    outcome = .failure(NSError(domain: "local.adbmirror.adb", code: Int(res.status ?? -1), userInfo: [NSLocalizedDescriptionKey: msg]))
+                    let errText = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let msg = errText.isEmpty ? "adb devices exited \(res.exitCode)" : errText
+                    outcome = .failure(NSError(domain: "local.adbmirror.adb", code: Int(res.exitCode), userInfo: [NSLocalizedDescriptionKey: msg]))
                 }
             } catch {
                 outcome = .failure(error)

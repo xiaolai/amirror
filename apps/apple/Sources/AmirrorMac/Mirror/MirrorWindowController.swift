@@ -153,7 +153,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var lastWatchdogOverlay: String?
     private var castDragOrigin: (UInt32, UInt32)?
     private var recordingURL: URL?
-    private var pinchHelper = PinchGestureHelper()
+    private var pinchHelper: PinchGestureHelper
     private var threeFingerSwipeTracker = ThreeFingerSwipeTracker()
     private var optionScrollSwipeTracker = OptionScrollSwipeTracker()
     private var doubleTapTask: Task<Void, Never>?
@@ -338,6 +338,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         cameraConfig: CameraLaunchConfig? = nil
     ) {
         self.client = client
+        self.pinchHelper = PinchGestureHelper(client: client)
         self.deviceSerial = deviceSerial
         self.currentDisplayId = displayId
         self.isCameraMode = isCameraMode
@@ -1272,7 +1273,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard !isCameraMode, let dims = PinchGestureHelper.normalizeFlexDisplaySize(
             width: contentSize.width,
             height: contentSize.height,
-            backingScale: backingScale
+            backingScale: backingScale,
+            client: client
         ) else { return }
         // Ignore no-op resizes matching current native dimensions ONLY when no resize is in flight,
         // so reversing 800x640 -> 1000x640 -> 800x640 while 1000x640 is pending still dispatches.

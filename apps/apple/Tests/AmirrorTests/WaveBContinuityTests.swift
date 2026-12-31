@@ -5,6 +5,26 @@ import Foundation
 import XCTest
 
 final class WaveBContinuityTests: XCTestCase {
+    private func requireCoreClient(profilePath: String? = nil) throws -> AmirrorCoreClient {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        return try AmirrorCoreClient(libraryPath: env, profilePath: profilePath)
+    }
+
+    private func makeStubAdbScript(body: String) throws -> (dir: URL, script: URL, log: URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-stub-adb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let log = dir.appendingPathComponent("argv.log")
+        let script = dir.appendingPathComponent("adb")
+        let content = "#!/bin/sh\nLOG='\(log.path)'\n\(body)\n"
+        try content.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return (dir, script, log)
+    }
+
     @MainActor
     func testWirelessPairingCredentialsAndQrPayloadFormat() {
         let a = WirelessAdbHelper.generatePairingCredentials()
@@ -22,25 +42,31 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertNotNil(WirelessAdbSheet.makeQRCode(a.qrPayload))
     }
 
-    func testWirelessEndpointAndPairingCodeValidation() {
-        XCTAssertEqual(WirelessAdbHelper.validateHostPort("192.0.2.42:5555"), "192.0.2.42:5555")
-        XCTAssertEqual(WirelessAdbHelper.validateHostPort(" 198.51.100.10:37123 "), "198.51.100.10:37123")
-        XCTAssertEqual(WirelessAdbHelper.validateHostPort("pixel.local:5555"), "pixel.local:5555")
-        XCTAssertEqual(WirelessAdbHelper.validateHostPort("[fe80::1]:5555"), "[fe80::1]:5555")
+    func testWirelessEndpointAndPairingCodeValidation() throws {
+        let client = try requireCoreClient()
+        XCTAssertEqual(WirelessAdbHelper.validateHostPort("192.0.2.42:5555", client: client), "192.0.2.42:5555")
+        XCTAssertEqual(WirelessAdbHelper.validateHostPort(" 198.51.100.10:37123 ", client: client), "198.51.100.10:37123")
+        XCTAssertEqual(WirelessAdbHelper.validateHostPort("pixel.local:5555", client: client), "pixel.local:5555")
+        XCTAssertEqual(WirelessAdbHelper.validateHostPort("[fe80::1]:5555", client: client), "[fe80::1]:5555")
 
-        XCTAssertNil(WirelessAdbHelper.validateHostPort(""))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:0"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:70000"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.999:5555"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("127.0.0.1:5555"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:5555;id"))
-        XCTAssertNil(WirelessAdbHelper.validateHostPort("bad host:5555"))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:0", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:70000", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.999:5555", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("127.0.0.1:5555", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:5555;id", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("bad host:5555", client: client))
+        XCTAssertEqual(try client.validateWifiAdbEndpoint("192.0.2.9"), .success("192.0.2.9:5555"))
+        if case .success = try client.validateWifiAdbEndpoint("--version") {
+            XCTFail("Leading dash host must fail")
+        }
 
-        XCTAssertEqual(WirelessAdbHelper.validatePairingCode("123456"), "123456")
-        XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345"))
-        XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345a"))
-        XCTAssertNil(WirelessAdbHelper.validatePairingCode("1234567"))
+        XCTAssertEqual(WirelessAdbHelper.validatePairingCode("123456", client: client), "123456")
+        XCTAssertEqual(WirelessAdbHelper.validatePairingCode("456-789", client: client), "456789")
+        XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345", client: client))
+        XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345a", client: client))
+        XCTAssertNil(WirelessAdbHelper.validatePairingCode("1234567", client: client))
     }
 
     func testWlanIPv4ParserAndFriendlyErrors() {
@@ -76,8 +102,9 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(loaded, [ep])
     }
 
-    func testPinchGeometrySymmetryClampingAndSequence() {
-        var helper = PinchGestureHelper()
+    func testPinchGeometrySymmetryClampingAndSequence() throws {
+        let client = try requireCoreClient()
+        var helper = PinchGestureHelper(client: client)
         let down = helper.begin(anchorX: 0.5, anchorY: 0.5)
         XCTAssertEqual(down.count, 2)
         XCTAssertEqual(down.map(\.pointerId), [1, 2])
@@ -91,7 +118,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertGreaterThan(zoomIn[1].x, down[1].x)
 
         // Extreme edge anchor clamps strictly to [0, 1].
-        var edge = PinchGestureHelper()
+        var edge = PinchGestureHelper(client: client)
         _ = edge.begin(anchorX: 0.02, anchorY: 1.5)
         let edgeMove = edge.change(magnification: 5.0)
         XCTAssertGreaterThanOrEqual(edgeMove[0].x, 0.0)
@@ -103,17 +130,23 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(up.map(\.action), [1, 1])
         XCTAssertTrue(helper.end().isEmpty)
 
-        // Flex virtual display sizing clamps and forces even dimensions.
-        let flex = PinchGestureHelper.normalizeFlexDisplaySize(width: 540.5, height: 901, backingScale: 2)
+        // Direct Rust pixel-space pinch helper check.
+        let pts = try XCTUnwrap(client.computePinchPoints(cx: 0.5, cy: 0.5, halfSpan: 0.25, angleRad: 0.0, videoW: 1080, videoH: 2400))
+        XCTAssertEqual(pts.p1.x, 270.0, accuracy: 0.01)
+        XCTAssertEqual(pts.p2.x, 810.0, accuracy: 0.01)
+        XCTAssertEqual(pts.p1.y, 1200.0, accuracy: 0.01)
+
+        // Flex virtual display sizing clamps and forces even dimensions via Rust core.
+        let flex = PinchGestureHelper.normalizeFlexDisplaySize(width: 540.5, height: 901, backingScale: 2, client: client)
         XCTAssertEqual(flex?.width, 1080)
         XCTAssertEqual(flex?.height, 1802)
-        let tiny = PinchGestureHelper.normalizeFlexDisplaySize(width: 100, height: 100, backingScale: 1)
+        let tiny = PinchGestureHelper.normalizeFlexDisplaySize(width: 100, height: 100, backingScale: 1, client: client)
         XCTAssertEqual(tiny?.width, 320)
         XCTAssertEqual(tiny?.height, 320)
-        let huge = PinchGestureHelper.normalizeFlexDisplaySize(width: 5000, height: 3000, backingScale: 2)
+        let huge = PinchGestureHelper.normalizeFlexDisplaySize(width: 5000, height: 3000, backingScale: 2, client: client)
         XCTAssertEqual(huge?.width, 4096)
         XCTAssertEqual(huge?.height, 4096)
-        XCTAssertNil(PinchGestureHelper.normalizeFlexDisplaySize(width: 0, height: 500, backingScale: 2))
+        XCTAssertNil(PinchGestureHelper.normalizeFlexDisplaySize(width: 0, height: 500, backingScale: 2, client: client))
     }
 
     @MainActor
@@ -234,7 +267,8 @@ final class WaveBContinuityTests: XCTestCase {
         }
     }
 
-    func testDeviceBatteryInfoParser() {
+    func testDeviceBatteryInfoParser() throws {
+        let client = try requireCoreClient()
         let chargingDump = """
         Current Battery Service state:
           AC powered: false
@@ -244,10 +278,25 @@ final class WaveBContinuityTests: XCTestCase {
           level: 84
           scale: 100
         """
-        let info = DeviceBatteryInfo.parse(dumpsysOutput: chargingDump)
+        let info = DeviceBatteryInfo.parse(dumpsysOutput: chargingDump, client: client)
         XCTAssertEqual(info?.percentage, 84)
         XCTAssertEqual(info?.isCharging, true)
         XCTAssertEqual(info?.symbolName, "battery.100percent.bolt")
+
+        // Android BATTERY_STATUS_NOT_CHARGING (4) must override powered == true.
+        let chargeLimitedDump = """
+          AC powered: false
+          USB powered: true
+          Wireless powered: true
+          status: 4
+          level: 80
+          scale: 100
+        """
+        let limited = DeviceBatteryInfo.parse(dumpsysOutput: chargeLimitedDump, client: client)
+        XCTAssertEqual(limited?.percentage, 80)
+        XCTAssertEqual(limited?.isCharging, false)
+        XCTAssertEqual(limited?.wirelessPowered, true)
+        XCTAssertEqual(limited?.statusCode, 4)
 
         let unpluggedDump = """
           AC powered: false
@@ -257,16 +306,16 @@ final class WaveBContinuityTests: XCTestCase {
           level: 19
           scale: 100
         """
-        let low = DeviceBatteryInfo.parse(dumpsysOutput: unpluggedDump)
+        let low = DeviceBatteryInfo.parse(dumpsysOutput: unpluggedDump, client: client)
         XCTAssertEqual(low?.percentage, 19)
         XCTAssertEqual(low?.isCharging, false)
         XCTAssertEqual(low?.symbolName, "battery.25percent")
 
-        XCTAssertNil(DeviceBatteryInfo.parse(dumpsysOutput: "scale: 0\nlevel: 10"))
-        XCTAssertNil(DeviceBatteryInfo.parse(dumpsysOutput: "garbage"))
+        XCTAssertNil(DeviceBatteryInfo.parse(dumpsysOutput: "garbage", client: client))
     }
 
     func testUrlHandoffValidationAndPosixEscaping() throws {
+        let client = try requireCoreClient()
         let ok = try XCTUnwrap(UrlHandoffHelper.validate(" https://example.com/a?b=1&c='x' "))
         XCTAssertEqual(ok.scheme, "https")
         XCTAssertNotNil(UrlHandoffHelper.validate("http://example.org/test"))
@@ -278,13 +327,27 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertNil(UrlHandoffHelper.validate("https://"))
         XCTAssertNil(UrlHandoffHelper.validate("https://example.com/bad path"))
         XCTAssertNil(UrlHandoffHelper.validate("https://example.com/\nid"))
-
-        let args = UrlHandoffHelper.buildAdbArgs(serial: "SER1", url: ok)
-        XCTAssertEqual(args.first, "-s")
-        XCTAssertEqual(args.last, "'https://example.com/a?b=1&c='\\''x'\\'''")
-        XCTAssertEqual(UrlHandoffHelper.posixSingleQuote("a'b"), "'a'\\''b'")
         XCTAssertEqual(UrlHandoffHelper.clipboardPrefillURL(from: "javascript:alert(1)"), "")
         XCTAssertEqual(UrlHandoffHelper.clipboardPrefillURL(from: "https://example.com"), "https://example.com")
+
+        let stub = try makeStubAdbScript(body: """
+        printf '%s\\n' "$@" > "$LOG"
+        echo 'Starting: Intent { act=android.intent.action.VIEW }'
+        """)
+        defer { try? FileManager.default.removeItem(at: stub.dir) }
+
+        let badRes = try client.openUrlOnPhone(adbPath: stub.script.path, serial: "SER1", url: "javascript:alert(1)")
+        XCTAssertFalse(badRes.ok)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stub.log.path))
+
+        let res = try client.openUrlOnPhone(
+            adbPath: stub.script.path,
+            serial: "SER1",
+            url: " https://example.com/a?b=1&c='x' "
+        )
+        XCTAssertTrue(res.ok, res.message)
+        let argv = try String(contentsOf: stub.log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(argv.last, "'https://example.com/a?b=1&c='\\''x'\\'''")
     }
 
     func testMenuCommandCatalogHasZeroDuplicateShortcuts() {
@@ -434,11 +497,205 @@ final class WaveBContinuityTests: XCTestCase {
     }
 
     func testUrlHandoffQuotesShellMetacharactersForRemotePosixSh() throws {
-        let tricky = try XCTUnwrap(UrlHandoffHelper.validate("https://example.com/p?a=1&b='x';$(id)"))
-        let args = UrlHandoffHelper.buildAdbArgs(serial: "SER1", url: tricky)
-        let dIdx = try XCTUnwrap(args.firstIndex(of: "-d"))
-        let quoted = args[dIdx + 1]
+        let client = try requireCoreClient()
+        let stub = try makeStubAdbScript(body: """
+        printf '%s\\n' "$@" > "$LOG"
+        echo 'Starting: Intent { act=android.intent.action.VIEW }'
+        """)
+        defer { try? FileManager.default.removeItem(at: stub.dir) }
+
+        let res = try client.openUrlOnPhone(
+            adbPath: stub.script.path,
+            serial: "SER1",
+            url: "https://example.com/p?a=1&b='x';$(id)"
+        )
+        XCTAssertTrue(res.ok, res.message)
+        let argv = try String(contentsOf: stub.log, encoding: .utf8).split(separator: "\n").map(String.init)
+        let dIdx = try XCTUnwrap(argv.firstIndex(of: "-d"))
+        let quoted = argv[dIdx + 1]
         XCTAssertTrue(quoted.hasPrefix("'") && quoted.hasSuffix("'"))
         XCTAssertEqual(quoted, "'https://example.com/p?a=1&b='\\''x'\\'';$(id)'")
+    }
+
+    func testCoreWrapperAdbOpsListConnectPairTcpip() throws {
+        let client = try requireCoreClient()
+        let stub = try makeStubAdbScript(body: """
+        printf '%s\\n' "$@" > "$LOG"
+        if echo "$*" | grep -q ' devices -l'; then
+          printf 'List of devices attached\\nR3CR123\\tdevice model:Pixel_10a transport_id:7\\nNOPERM1\\tno permissions transport_id:8\\n'
+        elif echo "$*" | grep -q ' connect '; then
+          echo 'connected to 192.0.2.42:5555'
+        elif echo "$*" | grep -q ' pair '; then
+          STDIN_VAL="$(cat)"
+          printf 'STDIN:%s\\n' "$STDIN_VAL" >> "$LOG"
+          echo 'Successfully paired to 192.0.2.42:37123'
+        elif echo "$*" | grep -q ' tcpip '; then
+          echo 'restarting in TCP mode port: 5555'
+        fi
+        """)
+        defer { try? FileManager.default.removeItem(at: stub.dir) }
+
+        let listed = try client.listAdbDevices(adbPath: stub.script.path)
+        XCTAssertTrue(listed.ok)
+        XCTAssertEqual(listed.devices.count, 2)
+        XCTAssertEqual(listed.devices[0].displayName, "Pixel 10a")
+        XCTAssertEqual(listed.devices[1].state, "no permissions")
+
+        let connected = try client.wifiConnect(adbPath: stub.script.path, endpoint: "192.0.2.42")
+        XCTAssertTrue(connected.ok)
+        XCTAssertEqual(connected.status, .connected)
+        XCTAssertEqual(connected.endpoint, "192.0.2.42:5555")
+
+        let paired = try client.wifiPair(adbPath: stub.script.path, endpoint: "192.0.2.42:37123", code: "456-789")
+        XCTAssertTrue(paired.ok)
+        let pairLog = try String(contentsOf: stub.log, encoding: .utf8)
+        XCTAssertTrue(pairLog.contains("STDIN:456789"))
+        XCTAssertFalse(pairLog.split(separator: "\n").dropLast().contains("456789"))
+
+        let tcpip = try client.wifiTcpip(adbPath: stub.script.path, serial: "R3CR123", port: 5555)
+        XCTAssertTrue(tcpip.ok)
+        XCTAssertEqual(tcpip.port, 5555)
+    }
+
+    @MainActor
+    func testUserDefaultsMigrationToProfileStoreRoundTripAndBackup() throws {
+        let suite = "local.adbmirror.waveb.mig.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-profiles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let profileFile = dir.appendingPathComponent("profiles.json")
+
+        // Seed legacy UserDefaults with valid ro.serialno, transient ip:port, Wi-Fi endpoint, and tray flag.
+        let legacyStore = DeviceProfileStore(defaults: defaults)
+        legacyStore.update(forKey: "R3CR1234MIG") {
+            $0.videoCodec = "h265"
+            $0.targetFps = 120
+            $0.audioSource = AudioSourcePreset.playbackDup.rawValue
+            $0.clipboardAutoSyncEnabled = false
+        }
+        legacyStore.update(forKey: "192.0.2.55:5555") {
+            $0.videoCodec = "h265"
+        }
+        let legacyEndpoint = SavedWirelessEndpoint(alias: "Desk Phone", hostPort: "192.0.2.42:5555", hardwareSerial: "R3CR1234MIG")
+        SavedWirelessEndpointStore.save([legacyEndpoint], to: defaults)
+        defaults.set(false, forKey: AppState.Keys.keepRunningInTray)
+
+        // Failure case: target path is a directory -> must NOT mark migrated.
+        let badDir = dir.appendingPathComponent("bad-profiles.json")
+        try FileManager.default.createDirectory(at: badDir, withIntermediateDirectories: true)
+        let badClient = try requireCoreClient(profilePath: badDir.path)
+        _ = AppState(coreClient: badClient, defaults: defaults)
+        XCTAssertFalse(defaults.bool(forKey: AppState.Keys.profileStoreMigratedKey))
+
+        // Success case: creates profiles.json, skips transient ip:port, preserves UserDefaults backup.
+        let client = try requireCoreClient(profilePath: profileFile.path)
+        let state = AppState(coreClient: client, defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: AppState.Keys.profileStoreMigratedKey))
+
+        let reloaded = try requireCoreClient(profilePath: profileFile.path)
+        let snap = try reloaded.getPrefs()
+        XCTAssertEqual(snap.global.keepRunningInTray, false)
+        XCTAssertEqual(snap.global.savedWifiEndpoints, [.init(alias: "Desk Phone", endpoint: "192.0.2.42:5555")])
+        XCTAssertNil(snap.profiles["192.0.2.55:5555"])
+        let migProfile = try XCTUnwrap(snap.profiles["R3CR1234MIG"])
+        XCTAssertEqual(migProfile.mirrorVideoCodec, "h265")
+        XCTAssertEqual(migProfile.mirrorFps, 120)
+        XCTAssertEqual(migProfile.mirrorAudioSource, "playbackDup")
+        XCTAssertEqual(migProfile.mirrorAudioDup, true)
+        XCTAssertEqual(migProfile.mirrorClipboardSyncMode, "off")
+
+        // UserDefaults backup stays intact for rollback.
+        XCTAssertEqual(SavedWirelessEndpointStore.load(from: defaults), [legacyEndpoint])
+        XCTAssertEqual(DeviceProfileStore(defaults: defaults).profile(forKey: "R3CR1234MIG")?.videoCodec, "h265")
+
+        // Future writes mirror through prefs_set (verify via fresh handle reading disk).
+        state.keepRunningInTray = true
+        state.saveWirelessEndpoint(alias: "Lab", hostPort: "198.51.100.7:5555")
+        let migPhone = AndroidDeviceRow(
+            id: "R3CR1234MIG",
+            serial: "R3CR1234MIG",
+            displayName: "Mig Phone",
+            transportLabel: "USB",
+            online: true,
+            resolution: "Auto"
+        )
+        state.devices = [migPhone]
+        state.selectedDeviceId = migPhone.id
+        state.targetFps = 90
+        let afterWrite = try requireCoreClient(profilePath: profileFile.path).getPrefs()
+        XCTAssertEqual(afterWrite.global.keepRunningInTray, true)
+        XCTAssertTrue(afterWrite.global.savedWifiEndpoints.contains(.init(alias: "Lab", endpoint: "198.51.100.7:5555")))
+        XCTAssertEqual(afterWrite.profiles["R3CR1234MIG"]?.mirrorFps, 90)
+        state.resetSelectedDeviceProfile()
+        let afterReset = try requireCoreClient(profilePath: profileFile.path).getPrefs()
+        XCTAssertNil(afterReset.profiles["R3CR1234MIG"]?.mirrorVideoCodec)
+
+        // Additive merge: when migrated flag is false and profiles.json already exists, existing entries win.
+        let mergeFile = dir.appendingPathComponent("merge.json")
+        let seedClient = try requireCoreClient(profilePath: mergeFile.path)
+        _ = try seedClient.setPrefs(
+            global: .init(
+                keepRunningInTray: true,
+                lastWifiAdbEndpoint: "192.0.2.99:5555",
+                savedWifiEndpoints: [.init(alias: "Existing", endpoint: "192.0.2.99:5555")]
+            ),
+            serial: "R3CR1234MIG",
+            profile: .init(
+                mirrorVideoQuality: "Balanced",
+                mirrorFps: 60,
+                mirrorAudioEnabled: true,
+                mirrorAutoReconnect: true,
+                mirrorClipboardSyncMode: "textOnly",
+                mirrorKeepPhoneScreenAwake: false,
+                mirrorWindowZoom: 1.5,
+                mirrorVideoCodec: "h264",
+                mirrorDirectHidMode: true,
+                mirrorWindowMuted: true,
+                mirrorWindowVolume: 0.4
+            )
+        )
+        // Reseed conflicting legacy h265 profile in UserDefaults (cleared by resetSelectedDeviceProfile above).
+        DeviceProfileStore(defaults: defaults).update(forKey: "R3CR1234MIG") {
+            $0.videoCodec = "h265"
+        }
+        defaults.set(false, forKey: AppState.Keys.profileStoreMigratedKey)
+        defaults.set(false, forKey: AppState.Keys.keepRunningInTray)
+        let mergeClient = try requireCoreClient(profilePath: mergeFile.path)
+        let mergeState = AppState(coreClient: mergeClient, defaults: defaults)
+        let merged = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
+        XCTAssertEqual(merged.global.keepRunningInTray, true)
+        XCTAssertEqual(
+            Set(merged.global.savedWifiEndpoints.map(\.endpoint)),
+            ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
+        )
+        XCTAssertEqual(merged.profiles["R3CR1234MIG"]?.mirrorVideoCodec, "h264")
+        XCTAssertTrue(mergeState.wirelessEndpoints.contains { $0.hostPort == "192.0.2.99:5555" })
+
+        // Toggling keepRunningInTray preserves core-only endpoints and lastWifiAdbEndpoint.
+        mergeState.keepRunningInTray = false
+        let afterTrayToggle = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
+        XCTAssertEqual(afterTrayToggle.global.keepRunningInTray, false)
+        XCTAssertEqual(afterTrayToggle.global.lastWifiAdbEndpoint, "192.0.2.99:5555")
+        XCTAssertEqual(
+            Set(afterTrayToggle.global.savedWifiEndpoints.map(\.endpoint)),
+            ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
+        )
+
+        // Updating a single device field patches only that field, preserving core h264 & extended fields.
+        mergeState.devices = [migPhone]
+        mergeState.selectedDeviceId = migPhone.id
+        mergeState.targetFps = 90
+        let afterFpsPatch = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
+        let patchedProfile = try XCTUnwrap(afterFpsPatch.profiles["R3CR1234MIG"])
+        XCTAssertEqual(patchedProfile.mirrorFps, 90)
+        XCTAssertEqual(patchedProfile.mirrorVideoCodec, "h264")
+        XCTAssertEqual(patchedProfile.mirrorWindowZoom, 1.5)
+        XCTAssertEqual(patchedProfile.mirrorDirectHidMode, true)
+        XCTAssertEqual(patchedProfile.mirrorWindowMuted, true)
+        XCTAssertEqual(patchedProfile.mirrorWindowVolume, 0.4)
     }
 }

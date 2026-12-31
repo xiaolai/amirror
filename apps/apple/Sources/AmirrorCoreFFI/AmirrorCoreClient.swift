@@ -122,6 +122,282 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         }
     }
 
+    public struct CoreOpError: Error, LocalizedError, Equatable, Sendable {
+        public let message: String
+
+        public init(_ message: String) {
+            self.message = message
+        }
+
+        public var errorDescription: String? { message }
+    }
+
+    public struct AdbBatteryInfo: Equatable, Sendable, Decodable {
+        public let level: Int?
+        public let charging: Bool
+        public let status: Int?
+        public let wirelessPowered: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case level
+            case charging
+            case status
+            case wirelessPowered = "wireless_powered"
+        }
+
+        public init(level: Int?, charging: Bool, status: Int? = nil, wirelessPowered: Bool = false) {
+            self.level = level
+            self.charging = charging
+            self.status = status
+            self.wirelessPowered = wirelessPowered
+        }
+    }
+
+    public struct AdbDeviceRow: Equatable, Sendable, Decodable {
+        public let serial: String
+        public let state: String
+        public let online: Bool
+        public let unauthorized: Bool
+        public let model: String?
+        public let product: String?
+        public let transportId: String?
+        public let displayName: String
+        public let isWifi: Bool
+        public let hardwareSerial: String?
+        public let battery: AdbBatteryInfo?
+
+        private enum CodingKeys: String, CodingKey {
+            case serial
+            case state
+            case online
+            case unauthorized
+            case model
+            case product
+            case transportId = "transport_id"
+            case displayName = "display_name"
+            case isWifi = "is_wifi"
+            case hardwareSerial = "hardware_serial"
+            case battery
+        }
+    }
+
+    public struct AdbDevicesListResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let devices: [AdbDeviceRow]
+        public let exitCode: Int32
+        public let stderr: String
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case devices
+            case exitCode = "exit_code"
+            case stderr
+        }
+    }
+
+    public enum WifiConnectStatus: String, Sendable, Decodable {
+        case connected
+        case unauthorized
+        case failed
+    }
+
+    public struct WifiConnectResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let status: WifiConnectStatus
+        public let endpoint: String
+        public let message: String
+        public let stdout: String
+        public let stderr: String
+        public let exitCode: Int32
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case status
+            case endpoint
+            case message
+            case stdout
+            case stderr
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct WifiPairResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let endpoint: String
+        public let message: String
+        public let stdout: String
+        public let stderr: String
+        public let exitCode: Int32
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case endpoint
+            case message
+            case stdout
+            case stderr
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct WifiTcpipResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let serial: String
+        public let port: UInt16
+        public let message: String
+        public let stdout: String
+        public let stderr: String
+        public let exitCode: Int32
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case serial
+            case port
+            case message
+            case stdout
+            case stderr
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct OpenUrlResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let serial: String
+        public let url: String
+        public let message: String
+        public let stdout: String
+        public let stderr: String
+        public let exitCode: Int32
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case serial
+            case url
+            case message
+            case stdout
+            case stderr
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct CoreSavedWifiEndpoint: Equatable, Sendable, Codable {
+        public var alias: String
+        public var endpoint: String
+
+        public init(alias: String, endpoint: String) {
+            self.alias = alias
+            self.endpoint = endpoint
+        }
+    }
+
+    public struct CoreGlobalPrefs: Equatable, Sendable, Codable {
+        public var keepRunningInTray: Bool?
+        public var lastWifiAdbEndpoint: String?
+        public var savedWifiEndpoints: [CoreSavedWifiEndpoint]
+
+        private enum CodingKeys: String, CodingKey {
+            case keepRunningInTray = "keep_running_in_tray"
+            case lastWifiAdbEndpoint = "last_wifi_adb_endpoint"
+            case savedWifiEndpoints = "saved_wifi_endpoints"
+        }
+
+        public init(
+            keepRunningInTray: Bool? = nil,
+            lastWifiAdbEndpoint: String? = nil,
+            savedWifiEndpoints: [CoreSavedWifiEndpoint] = []
+        ) {
+            self.keepRunningInTray = keepRunningInTray
+            self.lastWifiAdbEndpoint = lastWifiAdbEndpoint
+            self.savedWifiEndpoints = savedWifiEndpoints
+        }
+    }
+
+    public struct CoreDeviceProfile: Equatable, Sendable, Codable {
+        public var mirrorVideoQuality: String
+        public var mirrorFps: Int
+        public var mirrorAudioEnabled: Bool
+        public var mirrorDisplayId: Int
+        public var mirrorAutoReconnect: Bool
+        public var mirrorClipboardSyncMode: String
+        public var mirrorKeepPhoneScreenAwake: Bool
+        public var mirrorWindowZoom: Double?
+        public var mirrorVideoCodec: String?
+        public var mirrorAudioSource: String?
+        public var mirrorAudioDup: Bool?
+        public var mirrorDirectHidMode: Bool?
+        public var mirrorAutoScreenOff: Bool?
+        public var mirrorPowerOffOnClose: Bool?
+        public var mirrorWindowMuted: Bool?
+        public var mirrorWindowVolume: Double?
+
+        private enum CodingKeys: String, CodingKey {
+            case mirrorVideoQuality = "mirror_video_quality"
+            case mirrorFps = "mirror_fps"
+            case mirrorAudioEnabled = "mirror_audio_enabled"
+            case mirrorDisplayId = "mirror_display_id"
+            case mirrorAutoReconnect = "mirror_auto_reconnect"
+            case mirrorClipboardSyncMode = "mirror_clipboard_sync_mode"
+            case mirrorKeepPhoneScreenAwake = "mirror_keep_phone_screen_awake"
+            case mirrorWindowZoom = "mirror_window_zoom"
+            case mirrorVideoCodec = "mirror_video_codec"
+            case mirrorAudioSource = "mirror_audio_source"
+            case mirrorAudioDup = "mirror_audio_dup"
+            case mirrorDirectHidMode = "mirror_direct_hid_mode"
+            case mirrorAutoScreenOff = "mirror_auto_screen_off"
+            case mirrorPowerOffOnClose = "mirror_power_off_on_close"
+            case mirrorWindowMuted = "mirror_window_muted"
+            case mirrorWindowVolume = "mirror_window_volume"
+        }
+
+        public init(
+            mirrorVideoQuality: String,
+            mirrorFps: Int,
+            mirrorAudioEnabled: Bool,
+            mirrorDisplayId: Int = 0,
+            mirrorAutoReconnect: Bool,
+            mirrorClipboardSyncMode: String,
+            mirrorKeepPhoneScreenAwake: Bool,
+            mirrorWindowZoom: Double? = nil,
+            mirrorVideoCodec: String? = nil,
+            mirrorAudioSource: String? = nil,
+            mirrorAudioDup: Bool? = nil,
+            mirrorDirectHidMode: Bool? = nil,
+            mirrorAutoScreenOff: Bool? = nil,
+            mirrorPowerOffOnClose: Bool? = nil,
+            mirrorWindowMuted: Bool? = nil,
+            mirrorWindowVolume: Double? = nil
+        ) {
+            self.mirrorVideoQuality = mirrorVideoQuality
+            self.mirrorFps = mirrorFps
+            self.mirrorAudioEnabled = mirrorAudioEnabled
+            self.mirrorDisplayId = mirrorDisplayId
+            self.mirrorAutoReconnect = mirrorAutoReconnect
+            self.mirrorClipboardSyncMode = mirrorClipboardSyncMode
+            self.mirrorKeepPhoneScreenAwake = mirrorKeepPhoneScreenAwake
+            self.mirrorWindowZoom = mirrorWindowZoom
+            self.mirrorVideoCodec = mirrorVideoCodec
+            self.mirrorAudioSource = mirrorAudioSource
+            self.mirrorAudioDup = mirrorAudioDup
+            self.mirrorDirectHidMode = mirrorDirectHidMode
+            self.mirrorAutoScreenOff = mirrorAutoScreenOff
+            self.mirrorPowerOffOnClose = mirrorPowerOffOnClose
+            self.mirrorWindowMuted = mirrorWindowMuted
+            self.mirrorWindowVolume = mirrorWindowVolume
+        }
+    }
+
+    public struct CorePrefsSnapshot: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let global: CoreGlobalPrefs
+        public let profiles: [String: CoreDeviceProfile]
+    }
+
+    public struct CorePrefsSetResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let global: CoreGlobalPrefs?
+        public let profile: CoreDeviceProfile?
+        public let error: String?
+    }
+
     private typealias AbiVersionFn = @convention(c) () -> UInt32
     private typealias OpenFn = @convention(c) (
         UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<SpinaBuf>?
@@ -180,6 +456,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
 
     public let kernelAbiVersion: UInt32
     public let mediaAbiVersion: UInt32
+    public let profilePath: String?
     public private(set) var handle: UnsafeMutableRawPointer?
     public private(set) var sessionId: UInt64 = 0
 
@@ -202,7 +479,12 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return candidates
     }
 
-    public init(libraryPath: String? = nil) throws {
+    public init(libraryPath: String? = nil, profilePath: String? = nil) throws {
+        let normalizedProfilePath = profilePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveProfilePath = (normalizedProfilePath?.isEmpty == false) ? normalizedProfilePath : nil
+        let openCfgData: Data? = try effectiveProfilePath.map { path in
+            try JSONSerialization.data(withJSONObject: ["profile_path": path])
+        }
         let paths = libraryPath.map { [$0] } ?? Self.defaultSearchPaths()
         var loaded: UnsafeMutableRawPointer?
         for path in paths where FileManager.default.fileExists(atPath: path) {
@@ -262,11 +544,19 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnSessionAlloc = try sym("amirror_session_alloc", as: SessionAllocFn.self)
         self.fnSessionRelease = try sym("amirror_session_release", as: SessionReleaseFn.self)
         self.fnParseActiveDisplay = try sym("amirror_parse_active_display", as: ParseActiveDisplayFn.self)
+        self.profilePath = effectiveProfilePath
         self.dylib = rawDylib
 
         var outHandle: UnsafeMutableRawPointer?
         var outBuf = SpinaBuf(ptr: nil, len: 0, cap: 0)
-        let rc = fnOpen(nil, 0, &outHandle, &outBuf)
+        let rc: Int32
+        if let openCfgData {
+            rc = openCfgData.withUnsafeBytes { raw in
+                fnOpen(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &outHandle, &outBuf)
+            }
+        } else {
+            rc = fnOpen(nil, 0, &outHandle, &outBuf)
+        }
         guard rc == 0, let rawHandle = outHandle else {
             // Free Rust-allocated buffer BEFORE closing dylib, and nil `self.dylib` so `deinit` never double-closes!
             fnFreeBuf(outBuf)
@@ -458,6 +748,262 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             stderrTruncated: stderrTruncated,
             error: err
         )
+    }
+
+    public func parseAdbDevices(stdout: String) throws -> [AdbDeviceRow] {
+        struct Response: Decodable {
+            let ok: Bool
+            let devices: [AdbDeviceRow]?
+            let error: String?
+        }
+        let respData = try dispatchJSON([
+            "op": "adb_parse_devices",
+            "stdout": stdout,
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        guard decoded.ok, let devices = decoded.devices else {
+            throw AmirrorCoreError.invalidResponse
+        }
+        return devices
+    }
+
+    public func listAdbDevices(
+        adbPath: String,
+        timeoutMs: UInt64 = 5_000,
+        enrichBattery: Bool = false,
+        enrichSerial: Bool = false
+    ) throws -> AdbDevicesListResult {
+        let respData = try dispatchJSON([
+            "op": "adb_devices_list",
+            "adb_path": adbPath,
+            "port": 5037,
+            "timeout_ms": timeoutMs,
+            "enrich_battery": enrichBattery,
+            "enrich_serial": enrichSerial,
+        ])
+        return try JSONDecoder().decode(AdbDevicesListResult.self, from: respData)
+    }
+
+    public func parseBatteryDumpsys(stdout: String) throws -> AdbBatteryInfo? {
+        struct Response: Decodable {
+            let ok: Bool
+            let level: Int?
+            let charging: Bool
+            let status: Int?
+            let wirelessPowered: Bool
+
+            private enum CodingKeys: String, CodingKey {
+                case ok
+                case level
+                case charging
+                case status
+                case wirelessPowered = "wireless_powered"
+            }
+        }
+        let respData = try dispatchJSON([
+            "op": "adb_parse_battery",
+            "stdout": stdout,
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        guard decoded.ok else { throw AmirrorCoreError.invalidResponse }
+        guard let level = decoded.level else { return nil }
+        return AdbBatteryInfo(
+            level: level,
+            charging: decoded.charging,
+            status: decoded.status,
+            wirelessPowered: decoded.wirelessPowered
+        )
+    }
+
+    public func validateWifiAdbEndpoint(
+        _ input: String,
+        defaultPort: UInt16 = 5555
+    ) throws -> Result<String, CoreOpError> {
+        struct Response: Decodable {
+            let ok: Bool
+            let endpoint: String?
+            let error: String?
+        }
+        let respData = try dispatchJSON([
+            "op": "adb_validate_wifi_endpoint",
+            "input": input,
+            "default_port": Int(defaultPort),
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        if decoded.ok, let endpoint = decoded.endpoint {
+            return .success(endpoint)
+        }
+        return .failure(CoreOpError(decoded.error ?? "Invalid Wi-Fi ADB endpoint."))
+    }
+
+    public func validatePairingCode(_ input: String) throws -> Result<String, CoreOpError> {
+        struct Response: Decodable {
+            let ok: Bool
+            let code: String?
+            let error: String?
+        }
+        let respData = try dispatchJSON([
+            "op": "adb_validate_pairing_code",
+            "input": input,
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        if decoded.ok, let code = decoded.code {
+            return .success(code)
+        }
+        return .failure(CoreOpError(decoded.error ?? "Invalid pairing code."))
+    }
+
+    public func wifiConnect(
+        adbPath: String,
+        endpoint: String,
+        defaultPort: UInt16 = 5555,
+        timeoutMs: UInt64 = 10_000
+    ) throws -> WifiConnectResult {
+        let respData = try dispatchJSON([
+            "op": "adb_wifi_connect",
+            "adb_path": adbPath,
+            "port": 5037,
+            "endpoint": endpoint,
+            "default_port": Int(defaultPort),
+            "timeout_ms": timeoutMs,
+        ])
+        return try JSONDecoder().decode(WifiConnectResult.self, from: respData)
+    }
+
+    public func wifiPair(
+        adbPath: String,
+        endpoint: String,
+        code: String,
+        timeoutMs: UInt64 = 15_000
+    ) throws -> WifiPairResult {
+        let respData = try dispatchJSON([
+            "op": "adb_wifi_pair",
+            "adb_path": adbPath,
+            "port": 5037,
+            "endpoint": endpoint,
+            "code": code,
+            "timeout_ms": timeoutMs,
+        ])
+        return try JSONDecoder().decode(WifiPairResult.self, from: respData)
+    }
+
+    public func wifiTcpip(
+        adbPath: String,
+        serial: String,
+        port: UInt16 = 5_555,
+        timeoutMs: UInt64 = 5_000
+    ) throws -> WifiTcpipResult {
+        let respData = try dispatchJSON([
+            "op": "adb_wifi_tcpip",
+            "adb_path": adbPath,
+            "adb_port": 5037,
+            "serial": serial,
+            "port": Int(port),
+            "timeout_ms": timeoutMs,
+        ])
+        return try JSONDecoder().decode(WifiTcpipResult.self, from: respData)
+    }
+
+    public func openUrlOnPhone(
+        adbPath: String,
+        serial: String,
+        url: String,
+        timeoutMs: UInt64 = 5_000
+    ) throws -> OpenUrlResult {
+        let respData = try dispatchJSON([
+            "op": "adb_open_url",
+            "adb_path": adbPath,
+            "port": 5037,
+            "serial": serial,
+            "url": url,
+            "timeout_ms": timeoutMs,
+        ])
+        return try JSONDecoder().decode(OpenUrlResult.self, from: respData)
+    }
+
+    public func normalizeFlexDisplaySize(
+        widthPt: Double,
+        heightPt: Double,
+        scale: Double
+    ) throws -> (width: UInt16, height: UInt16)? {
+        guard widthPt.isFinite, heightPt.isFinite, scale.isFinite else { return nil }
+        struct Response: Decodable {
+            let ok: Bool
+            let width: UInt32?
+            let height: UInt32?
+        }
+        let respData = try dispatchJSON([
+            "op": "geometry_normalize_flex",
+            "width_pt": widthPt,
+            "height_pt": heightPt,
+            "scale": scale,
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        guard decoded.ok,
+              let w = decoded.width, let h = decoded.height,
+              w <= UInt32(UInt16.max), h <= UInt32(UInt16.max) else {
+            return nil
+        }
+        return (UInt16(w), UInt16(h))
+    }
+
+    public func computePinchPoints(
+        cx: Double,
+        cy: Double,
+        halfSpan: Double,
+        angleRad: Double,
+        videoW: UInt32,
+        videoH: UInt32
+    ) throws -> (p1: (x: Double, y: Double), p2: (x: Double, y: Double))? {
+        guard cx.isFinite, cy.isFinite, halfSpan.isFinite, angleRad.isFinite else { return nil }
+        struct Point: Decodable {
+            let x: Double
+            let y: Double
+        }
+        struct Response: Decodable {
+            let ok: Bool
+            let p1: Point?
+            let p2: Point?
+        }
+        let respData = try dispatchJSON([
+            "op": "geometry_pinch_points",
+            "cx": cx,
+            "cy": cy,
+            "half_span": halfSpan,
+            "angle_rad": angleRad,
+            "video_w": Int(videoW),
+            "video_h": Int(videoH),
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        guard decoded.ok, let p1 = decoded.p1, let p2 = decoded.p2 else { return nil }
+        return ((p1.x, p1.y), (p2.x, p2.y))
+    }
+
+    public func getPrefs() throws -> CorePrefsSnapshot {
+        let respData = try dispatchJSON(["op": "prefs_get"])
+        return try JSONDecoder().decode(CorePrefsSnapshot.self, from: respData)
+    }
+
+    public func setPrefs(
+        global: CoreGlobalPrefs? = nil,
+        serial: String? = nil,
+        profile: CoreDeviceProfile? = nil
+    ) throws -> CorePrefsSetResult {
+        var payload: [String: Any] = ["op": "prefs_set"]
+        let encoder = JSONEncoder()
+        if let global {
+            let data = try encoder.encode(global)
+            payload["global"] = try JSONSerialization.jsonObject(with: data)
+        }
+        if let serial {
+            payload["serial"] = serial
+        }
+        if let profile {
+            let data = try encoder.encode(profile)
+            payload["profile"] = try JSONSerialization.jsonObject(with: data)
+        }
+        let respData = try dispatchJSON(payload)
+        return try JSONDecoder().decode(CorePrefsSetResult.self, from: respData)
     }
 
     public nonisolated static func staticAudioPull(

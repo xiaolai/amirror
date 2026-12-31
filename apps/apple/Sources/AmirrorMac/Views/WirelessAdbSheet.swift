@@ -1,3 +1,4 @@
+import AmirrorCoreFFI
 import CoreImage.CIFilterBuiltins
 import Network
 import Observation
@@ -109,8 +110,10 @@ final class WirelessPairingCoordinator {
             resolveEndpoint(result.endpoint, generation: gen) { [weak self] host, port in
                 Task { @MainActor in
                     guard let self, self.generation == gen, !self.hasPairedCurrentToken else { return }
-                    guard let hostPort = Self.formatHostPort(host: host, port: port) else {
-                        self.lastError = "Could not resolve phone pairing address. Try Manual Pairing."
+                    guard let hostPort = Self.formatHostPort(host: host, port: port, client: self.appState?.coreClient) else {
+                        self.lastError = self.appState?.coreClient == nil
+                            ? "Core library unavailable."
+                            : "Could not resolve phone pairing address. Try Manual Pairing."
                         return
                     }
                     await self.executeAutoPair(host: host, hostPort: hostPort, generation: gen)
@@ -154,8 +157,8 @@ final class WirelessPairingCoordinator {
                     ) else {
                         return
                     }
-                    guard let hostPort = Self.formatHostPort(host: host, port: port),
-                          let state = self.appState else { return }
+                    guard let state = self.appState,
+                          let hostPort = Self.formatHostPort(host: host, port: port, client: state.coreClient) else { return }
                     self.attemptedEndpoints.insert(key)
                     self.autoConnectPending = false
                     self.pairingStatus = "Connecting to \(hostPort)…"
@@ -234,10 +237,15 @@ final class WirelessPairingCoordinator {
         host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
     }
 
-    private nonisolated static func formatHostPort(host: String, port: UInt16) -> String? {
+    private nonisolated static func formatHostPort(
+        host: String,
+        port: UInt16,
+        client: AmirrorCoreClient?
+    ) -> String? {
+        guard let client else { return nil }
         let clean = stripZone(host)
         let candidate = clean.contains(":") ? "[\(clean)]:\(port)" : "\(clean):\(port)"
-        return WirelessAdbHelper.validateHostPort(candidate)
+        return WirelessAdbHelper.validateHostPort(candidate, client: client)
     }
 }
 
@@ -521,9 +529,12 @@ struct WirelessAdbSheet: View {
     }
 
     private func saveEnteredEndpoint() {
-        guard let valid = WirelessAdbHelper.validateHostPort(manualConnectHostPort) else {
+        guard let client = state.coreClient,
+              let valid = WirelessAdbHelper.validateHostPort(manualConnectHostPort, client: client) else {
             feedbackIsError = true
-            feedbackMessage = "Enter a valid host:port (for example, 192.0.2.42:5555)."
+            feedbackMessage = state.coreClient == nil
+                ? "Core library unavailable."
+                : "Enter a valid host:port (for example, 192.0.2.42:5555)."
             return
         }
         state.saveWirelessEndpoint(alias: endpointAlias, hostPort: valid)

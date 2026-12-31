@@ -89,21 +89,29 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertEqual(committed, ["你好世界"])
     }
 
-    func testAdbDeviceListParserParsesUsbWifiAndOffline() {
+    func testAdbDeviceListParserParsesUsbWifiAndOffline() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
         let raw = """
         List of devices attached
         R5CW123456A\tdevice usb:1-1 product:dm3q model:SM_S918B device:dm3q transport_id:1
         192.0.2.10:5555\tdevice product:husky model:Pixel_8_Pro device:husky transport_id:2
         OFFLINE01\tunauthorized transport_id:3
+        NOPERM01\tno permissions usb:1-2 transport_id:4
         """
-        let rows = AdbDeviceListParser.parse(raw)
-        XCTAssertEqual(rows.count, 3)
+        let rows = try AdbDeviceListParser.parse(raw, client: client)
+        XCTAssertEqual(rows.count, 4)
         XCTAssertEqual(rows[0].displayName, "SM S918B")
         XCTAssertEqual(rows[0].transportLabel, "USB")
         XCTAssertTrue(rows[0].online)
         XCTAssertEqual(rows[1].displayName, "Pixel 8 Pro")
         XCTAssertEqual(rows[1].transportLabel, "Wi-Fi")
         XCTAssertFalse(rows[2].online)
+        XCTAssertFalse(rows[3].online)
+        XCTAssertEqual(rows[3].resolution, "no permissions")
     }
 
     @MainActor

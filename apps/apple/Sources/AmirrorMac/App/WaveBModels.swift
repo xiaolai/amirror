@@ -1,3 +1,4 @@
+import AmirrorCoreFFI
 import Foundation
 import Security
 
@@ -94,58 +95,25 @@ public enum WirelessAdbHelper {
         return trimmed
     }
 
-    public static func validateHostPort(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline || $0 == "'" || $0 == "\"" || $0 == ";" || $0 == "`" || $0 == "$" }) else {
+    public static func validateHostPort(_ raw: String, client: AmirrorCoreClient) -> String? {
+        guard case let .success(endpoint) = try? client.validateWifiAdbEndpoint(raw, defaultPort: 0) else {
             return nil
         }
-        let host: String
-        let portString: String
-        if trimmed.hasPrefix("[") {
-            guard let close = trimmed.firstIndex(of: "]"),
-                  close < trimmed.endIndex,
-                  trimmed.index(after: close) < trimmed.endIndex,
-                  trimmed[trimmed.index(after: close)] == ":" else {
-                return nil
-            }
-            host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
-            portString = String(trimmed[trimmed.index(close, offsetBy: 2)...])
-            guard !host.isEmpty, host.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == ":") }) else {
-                return nil
-            }
-        } else {
-            guard let colon = trimmed.lastIndex(of: ":"),
-                  trimmed.firstIndex(of: ":") == colon else {
-                return nil
-            }
-            host = String(trimmed[..<colon])
-            portString = String(trimmed[trimmed.index(after: colon)...])
-            let validHost = !host.isEmpty
-                && !host.hasPrefix(".")
-                && !host.hasSuffix(".")
-                && host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
-            guard validHost else { return nil }
-            // Reject dotted all-numeric strings that aren't valid IPv4 octets.
+        // Rust's host validator allows arbitrary dotted ASCII; preserve strict IPv4 octet & loopback checks.
+        if !endpoint.hasPrefix("["), let colon = endpoint.lastIndex(of: ":") {
+            let host = String(endpoint[..<colon])
             if host.allSatisfy({ $0.isNumber || $0 == "." }) && validateIPv4(host) == nil {
                 return nil
             }
         }
-        guard !portString.isEmpty,
-              portString.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let port = Int(portString),
-              (1...65535).contains(port) else {
-            return nil
-        }
-        return trimmed.hasPrefix("[") ? "[\(host)]:\(port)" : "\(host):\(port)"
+        return endpoint
     }
 
-    public static func validatePairingCode(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count == 6, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+    public static func validatePairingCode(_ raw: String, client: AmirrorCoreClient) -> String? {
+        guard case let .success(code) = try? client.validatePairingCode(raw) else {
             return nil
         }
-        return trimmed
+        return code
     }
 
     /// Parses `wlan0` IPv4 from `ip -f inet addr show wlan0`, falling back to `ip route`.
@@ -304,6 +272,10 @@ public final class DeviceProfileStore {
         return trimmedHw.isEmpty ? transportSerial : trimmedHw
     }
 
+    public var allProfiles: [String: DeviceProfile] {
+        profiles
+    }
+
     public func profile(forKey key: String) -> DeviceProfile? {
         profiles[key]
     }
@@ -344,6 +316,7 @@ public struct DeviceBatteryInfo: Equatable, Sendable {
     public let usbPowered: Bool
     public let wirelessPowered: Bool
     public let statusCode: Int?
+    public let isCharging: Bool
 
     public init(
         level: Int,
@@ -351,7 +324,8 @@ public struct DeviceBatteryInfo: Equatable, Sendable {
         acPowered: Bool,
         usbPowered: Bool,
         wirelessPowered: Bool,
-        statusCode: Int? = nil
+        statusCode: Int? = nil,
+        isCharging: Bool? = nil
     ) {
         self.level = level
         self.scale = max(1, scale)
@@ -359,15 +333,31 @@ public struct DeviceBatteryInfo: Equatable, Sendable {
         self.usbPowered = usbPowered
         self.wirelessPowered = wirelessPowered
         self.statusCode = statusCode
+        if let isCharging {
+            self.isCharging = isCharging
+        } else {
+            self.isCharging = statusCode == 4
+                ? false
+                : (acPowered || usbPowered || wirelessPowered || statusCode == 2)
+        }
+    }
+
+    public init?(from core: AmirrorCoreClient.AdbBatteryInfo) {
+        guard let level = core.level else { return nil }
+        self.init(
+            level: level,
+            scale: 100,
+            acPowered: false,
+            usbPowered: false,
+            wirelessPowered: core.wirelessPowered,
+            statusCode: core.status,
+            isCharging: core.charging
+        )
     }
 
     public var percentage: Int {
         let ratio = Double(level) / Double(max(1, scale))
         return max(0, min(100, Int((ratio * 100.0).rounded())))
-    }
-
-    public var isCharging: Bool {
-        acPowered || usbPowered || wirelessPowered || statusCode == 2
     }
 
     public var symbolName: String {
@@ -387,47 +377,11 @@ public struct DeviceBatteryInfo: Equatable, Sendable {
         isCharging ? "Battery \(percentage) percent, charging" : "Battery \(percentage) percent"
     }
 
-    public static func parse(dumpsysOutput: String) -> DeviceBatteryInfo? {
-        var level: Int?
-        var scale: Int?
-        var ac = false
-        var usb = false
-        var wireless = false
-        var status: Int?
-
-        for rawLine in dumpsysOutput.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            switch key {
-            case "level":
-                level = Int(value)
-            case "scale":
-                scale = Int(value)
-            case "AC powered":
-                ac = value.lowercased() == "true"
-            case "USB powered":
-                usb = value.lowercased() == "true"
-            case "Wireless powered":
-                wireless = value.lowercased() == "true"
-            case "status":
-                status = Int(value)
-            default:
-                continue
-            }
-        }
-        guard let level, let scale, scale > 0, (0...scale).contains(level) else {
+    public static func parse(dumpsysOutput: String, client: AmirrorCoreClient) -> DeviceBatteryInfo? {
+        guard let parsed = try? client.parseBatteryDumpsys(stdout: dumpsysOutput) else {
             return nil
         }
-        return DeviceBatteryInfo(
-            level: level,
-            scale: scale,
-            acPowered: ac,
-            usbPowered: usb,
-            wirelessPowered: wireless,
-            statusCode: status
-        )
+        return DeviceBatteryInfo(from: parsed)
     }
 }
 
@@ -449,28 +403,6 @@ public enum UrlHandoffHelper {
             return nil
         }
         return url
-    }
-
-    public static func posixSingleQuote(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
-    }
-
-    /// Builds `adb shell am start -a VIEW -d '<url>'` args.
-    /// Single-quoting `-d` is required because Android `adb shell` concatenates arguments and
-    /// passes them to remote POSIX `/bin/sh`, where unquoted `&`, `;`, `$`, or `'` would execute
-    /// or split the URL instead of forwarding it literally to `am start`.
-    public static func buildAdbArgs(serial: String, url: URL) -> [String] {
-        [
-            "-s",
-            serial,
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "android.intent.action.VIEW",
-            "-d",
-            posixSingleQuote(url.absoluteString),
-        ]
     }
 
     public static func clipboardPrefillURL(from pasteboardString: String?) -> String {
@@ -510,9 +442,23 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public private(set) var angleRadians: Double = 0.0
     public private(set) var displayWidth: Double = 1.0
     public private(set) var displayHeight: Double = 1.0
+    private let client: AmirrorCoreClient
     private var activeSources: Set<Source> = []
 
-    public init() {}
+    public init(client: AmirrorCoreClient) {
+        self.client = client
+    }
+
+    public static func == (lhs: PinchGestureHelper, rhs: PinchGestureHelper) -> Bool {
+        lhs.isActive == rhs.isActive
+            && lhs.anchorX == rhs.anchorX
+            && lhs.anchorY == rhs.anchorY
+            && lhs.halfSpan == rhs.halfSpan
+            && lhs.angleRadians == rhs.angleRadians
+            && lhs.displayWidth == rhs.displayWidth
+            && lhs.displayHeight == rhs.displayHeight
+            && lhs.activeSources == rhs.activeSources
+    }
 
     public mutating func begin(anchorX: Double, anchorY: Double) -> [PointerPoint] {
         begin(anchorX: anchorX, anchorY: anchorY, source: .magnify)
@@ -620,9 +566,10 @@ public struct PinchGestureHelper: Equatable, Sendable {
     }
 
     private mutating func finalizeRelease() -> [PointerPoint] {
-        let (first, second) = pairCoordinates()
+        let pair = pairCoordinates()
         isActive = false
         angleRadians = 0.0
+        guard let (first, second) = pair else { return [] }
         // Release secondary pointer before primary so scrcpy emits ACTION_POINTER_UP then ACTION_UP.
         return [
             PointerPoint(pointerId: MirrorMetrics.pinchPointerIdSecond, action: 1, x: second.x, y: second.y),
@@ -631,23 +578,29 @@ public struct PinchGestureHelper: Equatable, Sendable {
     }
 
     private func symmetricPair(action: UInt32) -> [PointerPoint] {
-        let (first, second) = pairCoordinates()
+        guard let (first, second) = pairCoordinates() else { return [] }
         return [
             PointerPoint(pointerId: MirrorMetrics.pinchPointerIdFirst, action: action, x: first.x, y: first.y),
             PointerPoint(pointerId: MirrorMetrics.pinchPointerIdSecond, action: action, x: second.x, y: second.y),
         ]
     }
 
-    private func pairCoordinates() -> (first: (x: Double, y: Double), second: (x: Double, y: Double)) {
-        // Compute rotated separation in pixel space so aspect ratios (e.g. 1080x2400) never cause unintended zoom.
-        let w = displayWidth
-        let h = displayHeight
-        let radiusPx = halfSpan * min(w, h)
-        let dx = (radiusPx * cos(angleRadians)) / w
-        let dy = (radiusPx * sin(angleRadians)) / h
-        let p1 = (Self.clampUnit(anchorX - dx), Self.clampUnit(anchorY - dy))
-        let p2 = (Self.clampUnit(anchorX + dx), Self.clampUnit(anchorY + dy))
-        return (p1, p2)
+    private func pairCoordinates() -> (first: (x: Double, y: Double), second: (x: Double, y: Double))? {
+        let vw = UInt32(max(1, min(Double(UInt32.max), displayWidth.rounded())))
+        let vh = UInt32(max(1, min(Double(UInt32.max), displayHeight.rounded())))
+        guard let (p1, p2) = try? client.computePinchPoints(
+            cx: anchorX,
+            cy: anchorY,
+            halfSpan: halfSpan,
+            angleRad: angleRadians,
+            videoW: vw,
+            videoH: vh
+        ) else {
+            return nil
+        }
+        let invW = 1.0 / Double(vw)
+        let invH = 1.0 / Double(vh)
+        return ((p1.x * invW, p1.y * invH), (p2.x * invW, p2.y * invH))
     }
 
     private static func sanitizeDimension(_ value: Double) -> Double {
@@ -663,16 +616,13 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public static func normalizeFlexDisplaySize(
         width: CGFloat,
         height: CGFloat,
-        backingScale: CGFloat
+        backingScale: CGFloat,
+        client: AmirrorCoreClient
     ) -> (width: UInt16, height: UInt16)? {
-        guard width.isFinite, height.isFinite, backingScale.isFinite,
-              width > 0, height > 0, backingScale > 0 else {
-            return nil
-        }
-        let rawW = Int((width * backingScale).rounded())
-        let rawH = Int((height * backingScale).rounded())
-        let clampedW = max(MirrorMetrics.flexResizeMinSide, min(MirrorMetrics.flexResizeMaxSide, rawW)) & ~1
-        let clampedH = max(MirrorMetrics.flexResizeMinSide, min(MirrorMetrics.flexResizeMaxSide, rawH)) & ~1
-        return (UInt16(clampedW), UInt16(clampedH))
+        try? client.normalizeFlexDisplaySize(
+            widthPt: Double(width),
+            heightPt: Double(height),
+            scale: Double(backingScale)
+        )
     }
 }
