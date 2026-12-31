@@ -56,6 +56,136 @@ Kirigami.ScrollablePage {
         function onSendTextSucceeded() {
             sendTextField.text = ""
         }
+        function onWifiAdbConnected() {
+            wifiAdbDialog.close()
+        }
+    }
+
+    Kirigami.Dialog {
+        id: wifiAdbDialog
+        property bool pairExpanded: false
+        title: "Connect via Wi-Fi ADB"
+        preferredWidth: Kirigami.Units.gridUnit * 24
+        padding: Kirigami.Units.largeSpacing
+        standardButtons: Kirigami.Dialog.Close
+
+        onOpened: {
+            if (amirrorBackend.lastWifiAdbEndpoint.length > 0) {
+                wifiEndpointField.text = amirrorBackend.lastWifiAdbEndpoint
+            }
+            amirrorBackend.clearWifiAdbStatus()
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: Kirigami.Units.mediumSpacing
+
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                text: "Connect to an Android device over Wi-Fi or Tailscale using ADB (port defaults to 5555 when omitted)."
+            }
+
+            Controls.Label {
+                text: "Host / IP:Port"
+                font.bold: true
+                color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.TextField {
+                    id: wifiEndpointField
+                    Layout.fillWidth: true
+                    enabled: !amirrorBackend.wifiAdbBusy
+                    placeholderText: "e.g. 192.0.2.50:5555 or Tailscale IP"
+                    Accessible.name: "Wi-Fi ADB host or IP and port"
+                    onTextEdited: amirrorBackend.clearWifiAdbStatus()
+                }
+
+                Controls.Button {
+                    text: "Connect"
+                    enabled: !amirrorBackend.wifiAdbBusy
+                    Accessible.name: "Connect via Wi-Fi ADB"
+                    onClicked: amirrorBackend.connectWirelessAdb(wifiEndpointField.text)
+                }
+
+                Controls.BusyIndicator {
+                    running: amirrorBackend.wifiAdbBusy
+                    visible: amirrorBackend.wifiAdbBusy
+                    implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                    implicitHeight: Kirigami.Units.iconSizes.smallMedium
+                }
+            }
+
+            Controls.ToolButton {
+                Layout.fillWidth: true
+                icon.name: wifiAdbDialog.pairExpanded ? "arrow-down" : "arrow-right"
+                text: "Android 11+ Wireless Debugging Pairing"
+                Accessible.name: "Android 11+ Wireless Debugging Pairing"
+                onClicked: wifiAdbDialog.pairExpanded = !wifiAdbDialog.pairExpanded
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: wifiAdbDialog.pairExpanded
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                    text: "Open Developer options > Wireless debugging > Pair device with pairing code on your phone."
+                }
+
+                Controls.Label {
+                    text: "Pairing IP:Port"
+                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                }
+
+                Controls.TextField {
+                    id: wifiPairEndpointField
+                    Layout.fillWidth: true
+                    enabled: !amirrorBackend.wifiAdbBusy
+                    placeholderText: "e.g. 192.0.2.50:37099"
+                    Accessible.name: "Wi-Fi ADB pairing IP and port"
+                    onTextEdited: amirrorBackend.clearWifiAdbStatus()
+                }
+
+                Controls.Label {
+                    text: "6-digit pairing code"
+                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                }
+
+                Controls.TextField {
+                    id: wifiPairCodeField
+                    Layout.fillWidth: true
+                    enabled: !amirrorBackend.wifiAdbBusy
+                    placeholderText: "e.g. 123 456"
+                    Accessible.name: "6-digit Wi-Fi ADB pairing code"
+                    onTextEdited: amirrorBackend.clearWifiAdbStatus()
+                }
+
+                Controls.Button {
+                    text: "Pair Device"
+                    enabled: !amirrorBackend.wifiAdbBusy
+                    Accessible.name: "Pair Device"
+                    onClicked: amirrorBackend.pairWirelessAdb(wifiPairEndpointField.text, wifiPairCodeField.text)
+                }
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: amirrorBackend.wifiAdbStatus.length > 0
+                type: amirrorBackend.wifiAdbSuccess
+                    ? Kirigami.MessageType.Positive
+                    : (amirrorBackend.wifiAdbWarning ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
+                text: amirrorBackend.wifiAdbStatus
+            }
+        }
     }
 
     header: Rectangle {
@@ -96,6 +226,26 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.selectedOnline
                             ? (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
+                    }
+                }
+            }
+
+            Controls.ToolButton {
+                icon.name: "network-wireless"
+                Accessible.name: "Connect via Wi-Fi ADB"
+                onClicked: wifiAdbDialog.open()
+                background: Rectangle { color: "transparent" }
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: "network-wireless"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                        color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                    }
+                    Controls.Label {
+                        text: "Wi-Fi ADB"
+                        color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                 }
             }
@@ -157,8 +307,12 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: true
-            type: Kirigami.MessageType.Information
-            text: amirrorBackend.waylandClipboardNotice
+            type: (!amirrorBackend.selectedOnline && amirrorBackend.statusText.indexOf("unauthorized") >= 0)
+                ? Kirigami.MessageType.Warning
+                : Kirigami.MessageType.Information
+            text: (!amirrorBackend.selectedOnline && amirrorBackend.statusText.indexOf("unauthorized") >= 0)
+                ? amirrorBackend.statusText
+                : amirrorBackend.waylandClipboardNotice
         }
 
         GridLayout {

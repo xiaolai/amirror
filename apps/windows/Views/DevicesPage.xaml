@@ -13,63 +13,72 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-            <StackPanel Spacing="{StaticResource DSSpace2Xs}">
-                <TextBlock Text="Devices" Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock
-                    Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
-                    Style="{StaticResource BodyTextBlockStyle}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    TextWrapping="Wrap" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
-                <Button
-                    Click="OnMirrorActionClick"
-                    IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
-                    AutomationProperties.AutomationId="StartStopMirrorButton"
-                    AutomationProperties.Name="Start or stop mirroring">
-                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
-                        <FontIcon Glyph="&#xE768;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
-                    </StackPanel>
-                </Button>
-                <Button
-                    Click="OnBackActionClick"
-                    IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
-                    ToolTipService.ToolTip="Android Back (Right-click on surface)"
-                    AutomationProperties.AutomationId="AndroidBackButton"
-                    AutomationProperties.Name="Send Android Back">
-                    <FontIcon Glyph="&#xE72B;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                </Button>
-                <Button
-                    Click="OnHomeActionClick"
-                    IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
-                    ToolTipService.ToolTip="Android Home (Middle-click on surface)"
-                    AutomationProperties.AutomationId="AndroidHomeButton"
-                    AutomationProperties.Name="Send Android Home">
-                    <FontIcon Glyph="&#xE80F;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                </Button>
-                <Button
-                    Click="OnRefreshClick"
-                    AutomationProperties.AutomationId="RefreshDevicesButton"
-                    AutomationProperties.Name="Refresh Devices">
-                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
-                        <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Refresh" />
-                    </StackPanel>
-                </Button>
-                <Button
-                    Click="OnPairHelperClick"
-                    Style="{StaticResource AccentButtonStyle}"
-                    AutomationProperties.AutomationId="PairHelperButton"
-                    AutomationProperties.Name="Pair Helper via Wi-Fi Cast">
-                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
-                        <FontIcon Glyph="&#xE701;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Pair Helper" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
-        </Grid>
+        <StackPanel Grid.Row="0" Spacing="{StaticResource DSSpace2Xs}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Text="Devices" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
+                    <Button
+                        Click="OnMirrorActionClick"
+                        IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
+                        AutomationProperties.AutomationId="StartStopMirrorButton"
+                        AutomationProperties.Name="Start or stop mirroring">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                            <FontIcon Glyph="&#xE768;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                            <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        Click="OnBackActionClick"
+                        IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
+                        ToolTipService.ToolTip="Android Back (Right-click on surface)"
+                        AutomationProperties.AutomationId="AndroidBackButton"
+                        AutomationProperties.Name="Send Android Back">
+                        <FontIcon Glyph="&#xE72B;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                    </Button>
+                    <Button
+                        Click="OnHomeActionClick"
+                        IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
+                        ToolTipService.ToolTip="Android Home (Middle-click on surface)"
+                        AutomationProperties.AutomationId="AndroidHomeButton"
+                        AutomationProperties.Name="Send Android Home">
+                        <FontIcon Glyph="&#xE80F;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                    </Button>
+                    <Button
+                        Click="OnRefreshClick"
+                        AutomationProperties.AutomationId="RefreshDevicesButton"
+                        AutomationProperties.Name="Refresh Devices">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                            <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                            <TextBlock Text="Refresh" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        Click="OnConnectWifiAdbClick"
+                        AutomationProperties.AutomationId="ConnectWifiAdbButton"
+                        AutomationProperties.Name="Connect via Wi-Fi ADB">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                            <FontIcon Glyph="&#xE839;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                            <TextBlock Text="Wi-Fi ADB" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        Click="OnPairHelperClick"
+                        Style="{StaticResource AccentButtonStyle}"
+                        AutomationProperties.AutomationId="PairHelperButton"
+                        AutomationProperties.Name="Pair Helper via Wi-Fi Cast">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                            <FontIcon Glyph="&#xE701;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                            <TextBlock Text="Pair Helper" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+            <TextBlock
+                Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
+                Style="{StaticResource BodyTextBlockStyle}"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextWrapping="Wrap" />
+        </StackPanel>
 
         <InfoBar
             Grid.Row="1"

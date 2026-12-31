@@ -82,6 +82,11 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(QString clipboardPrivacyNote READ clipboardPrivacyNote CONSTANT)
     Q_PROPERTY(QString updatesManagedNotice READ updatesManagedNotice CONSTANT)
     Q_PROPERTY(int i18nKeyCount READ i18nKeyCount CONSTANT)
+    Q_PROPERTY(QString lastWifiAdbEndpoint READ lastWifiAdbEndpoint NOTIFY wifiAdbStateChanged)
+    Q_PROPERTY(QString wifiAdbStatus READ wifiAdbStatus NOTIFY wifiAdbStateChanged)
+    Q_PROPERTY(bool wifiAdbBusy READ wifiAdbBusy NOTIFY wifiAdbStateChanged)
+    Q_PROPERTY(bool wifiAdbSuccess READ wifiAdbSuccess NOTIFY wifiAdbStateChanged)
+    Q_PROPERTY(bool wifiAdbWarning READ wifiAdbWarning NOTIFY wifiAdbStateChanged)
 
 public:
     explicit AmirrorBackend(
@@ -142,10 +147,18 @@ public:
     QString clipboardPrivacyNote() const;
     QString updatesManagedNotice() const;
     int i18nKeyCount() const;
+    QString lastWifiAdbEndpoint() const { return lastWifiAdbEndpoint_; }
+    QString wifiAdbStatus() const { return wifiAdbStatus_; }
+    bool wifiAdbBusy() const { return wifiAdbBusy_; }
+    bool wifiAdbSuccess() const { return wifiAdbSuccess_; }
+    bool wifiAdbWarning() const { return wifiAdbWarning_; }
 
     void setWindowFocused(bool focused);
     Q_INVOKABLE void onHostClipboardChanged();
     Q_INVOKABLE void refreshDevices();
+    Q_INVOKABLE void connectWirelessAdb(const QString& hostInput);
+    Q_INVOKABLE void pairWirelessAdb(const QString& pairEndpointInput, const QString& pairingCodeInput);
+    Q_INVOKABLE void clearWifiAdbStatus();
     Q_INVOKABLE void setAllTogglesOn();
     Q_INVOKABLE QString startMirrorRequested();
     Q_INVOKABLE void stopMirroring();
@@ -194,6 +207,14 @@ public:
     Q_INVOKABLE void stopAudioHookForTest();
 
     static bool parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError);
+    static bool parseAdbExecRawResponse(
+        const QByteArray& raw,
+        bool* outOk,
+        int* outStatus,
+        QString* outStdout,
+        QString* outStderr,
+        QString* outError
+    );
     static QString defaultProfilePath();
     static QString findScrcpyServerJar();
 
@@ -209,6 +230,8 @@ signals:
     void frameDecoded(const QImage& frame);
     void frameCleared();
     void sendTextSucceeded();
+    void wifiAdbStateChanged();
+    void wifiAdbConnected();
     void notificationRequested(const QString& message);
 
 private:
@@ -263,6 +286,11 @@ private:
     QString activeSessionSerial_;
     QString activeSessionClipboardSyncMode_{QStringLiteral("off")};
     QString lastLocalClip_;
+    QString lastWifiAdbEndpoint_;
+    QString wifiAdbStatus_;
+    bool wifiAdbBusy_ = false;
+    bool wifiAdbSuccess_ = false;
+    bool wifiAdbWarning_ = false;
     std::atomic<uint64_t> clipSeq_{1};
 
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);

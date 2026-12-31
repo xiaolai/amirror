@@ -414,6 +414,108 @@ private slots:
         QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QString(64, QLatin1Char('A'))));
         QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QStringLiteral("short")));
     }
+
+    void wifiAdbValidationAndOutputClassification() {
+        QString endpoint;
+        QString err;
+
+        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QCOMPARE(endpoint, QStringLiteral("192.0.2.50:5555"));
+        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("  192.0.2.50:5556  "), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QCOMPARE(endpoint, QStringLiteral("192.0.2.50:5556"));
+        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("pixel-10a.local"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QCOMPARE(endpoint, QStringLiteral("pixel-10a.local:5555"));
+        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[fe80::1]:37099"), 0, &endpoint, &err), qPrintable(err));
+        QCOMPARE(endpoint, QStringLiteral("[fe80::1]:37099"));
+        QVERIFY2(amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[::1]"), amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(err));
+        QCOMPARE(endpoint, QStringLiteral("[::1]:5555"));
+
+        const QStringList badEndpoints = {
+            QString(),
+            QStringLiteral("   "),
+            QStringLiteral("-s"),
+            QStringLiteral("--help"),
+            QStringLiteral("192.0.2.50 5555"),
+            QStringLiteral("192.0.2.50\n:5555"),
+            QStringLiteral("192.0.2.50;id"),
+            QStringLiteral("$(id)"),
+            QStringLiteral("`id`"),
+            QStringLiteral("192.0.2.50:0"),
+            QStringLiteral("192.0.2.50:65536"),
+            QStringLiteral("192.0.2.50:abc"),
+            QStringLiteral("::1"),
+            QStringLiteral("[]:5555"),
+            QStringLiteral("[fe80::1]:0"),
+            QStringLiteral("[fe80::1]junk"),
+            QStringLiteral("..evil"),
+        };
+        for (const auto& bad : badEndpoints) {
+            QVERIFY2(!amirror::kde::normalizeWifiAdbEndpoint(bad, amirror::kde::kDefaultWifiAdbPort, &endpoint, &err), qPrintable(bad));
+        }
+        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), 0, &endpoint, &err));
+        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("[::1]"), 0, &endpoint, &err));
+        QVERIFY(!amirror::kde::normalizeWifiAdbEndpoint(QStringLiteral("192.0.2.50"), -1, &endpoint, &err));
+
+        QString code;
+        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral("123456"), &code, &err), qPrintable(err));
+        QCOMPARE(code, QStringLiteral("123456"));
+        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral("123 456"), &code, &err), qPrintable(err));
+        QCOMPARE(code, QStringLiteral("123456"));
+        QVERIFY2(amirror::kde::validatePairingCode(QStringLiteral(" 12-34 56 "), &code, &err), qPrintable(err));
+        QCOMPARE(code, QStringLiteral("123456"));
+        for (const auto& badCode : {QString(), QStringLiteral("12345"), QStringLiteral("1234567"), QStringLiteral("12a456"), QStringLiteral("123;56"), QStringLiteral("123_456")}) {
+            QVERIFY2(!amirror::kde::validatePairingCode(badCode, &code, &err), qPrintable(badCode));
+        }
+
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("connected to 192.0.2.50:5555\n"), QString(), 0),
+            amirror::kde::WifiAdbConnectStatus::Connected
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("already connected to 192.0.2.50:5555\n"), QString(), 0),
+            amirror::kde::WifiAdbConnectStatus::Connected
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("failed to authenticate to 192.0.2.50:5555\n"), QString(), 0),
+            amirror::kde::WifiAdbConnectStatus::Unauthorized
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QString(), QStringLiteral("device unauthorized."), 1),
+            amirror::kde::WifiAdbConnectStatus::Unauthorized
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("cannot connect to 192.0.2.50:5555: Connection refused"), QString(), 0),
+            amirror::kde::WifiAdbConnectStatus::Failed
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("disconnected from 192.0.2.50:5555"), QString(), 0),
+            amirror::kde::WifiAdbConnectStatus::Failed
+        );
+        QCOMPARE(
+            amirror::kde::classifyAdbConnectOutput(QStringLiteral("connected to 192.0.2.50:5555"), QString(), 1),
+            amirror::kde::WifiAdbConnectStatus::Failed
+        );
+
+        QVERIFY(amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Successfully paired to 192.0.2.50:37099"), QString(), 0));
+        QVERIFY(!amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Failed: Wrong password or connection was dropped."), QString(), 0));
+        QVERIFY(!amirror::kde::isAdbPairOutputSuccess(QStringLiteral("Successfully paired to 192.0.2.50:37099"), QString(), 1));
+
+        bool ok = false;
+        int status = -1;
+        QString stdoutText;
+        QString stderrText;
+        QVERIFY(amirror::kde::AmirrorBackend::parseAdbExecRawResponse(
+            QByteArrayLiteral(R"({"ok":true,"status":0,"stdout_b64":"Y29ubmVjdGVkIHRvIDEyNy4wLjAuMTo1NTU1Cg==","stderr_b64":""})"),
+            &ok,
+            &status,
+            &stdoutText,
+            &stderrText,
+            &err
+        ));
+        QVERIFY(ok);
+        QCOMPARE(status, 0);
+        QCOMPARE(stdoutText, QStringLiteral("connected to 127.0.0.1:5555"));
+    }
 };
 
 QTEST_MAIN(TestAmirrorKde)

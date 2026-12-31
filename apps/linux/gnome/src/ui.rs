@@ -16,6 +16,7 @@ use crate::ds_tokens;
 use crate::ffmpeg::{decode_annexb_file, VideoCodecKind};
 use crate::model::{
     demo_devices, parse_adb_devices, AppPreferences, BatteryInfo, DeviceRow, LaunchOptions,
+    WifiAdbConnectStatus, UNAUTHORIZED_BANNER_MESSAGE,
 };
 use crate::portal::{
     detect_display_server, evaluate_clipboard_policy, open_file_transfer_dialog,
@@ -34,6 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 type MainUiCb<T> = Box<dyn Fn(T)>;
+type SharedUiCb<T> = Rc<dyn Fn(T)>;
 
 thread_local! {
     static REFRESH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
@@ -41,6 +43,8 @@ thread_local! {
     static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
     static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
+    static WIFI_CONNECT_HANDLER: RefCell<Option<SharedUiCb<Result<(WifiAdbConnectStatus, String, String), String>>>> = const { RefCell::new(None) };
+    static WIFI_PAIR_HANDLER: RefCell<Option<SharedUiCb<Result<String, String>>>> = const { RefCell::new(None) };
 }
 
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -94,6 +98,7 @@ struct AppUiState {
     session_started_with_audio: bool,
     session: Option<LiveMirrorSession>,
     last_local_clip: String,
+    last_wifi_adb_endpoint: String,
     window_focused: bool,
 }
 
@@ -160,6 +165,7 @@ pub fn build_main_window(
         session_started_with_audio: false,
         session: None,
         last_local_clip: String::new(),
+        last_wifi_adb_endpoint: String::new(),
         window_focused: true,
     }));
     let rebuilding = Rc::new(Cell::new(false));
@@ -267,6 +273,22 @@ pub fn build_main_window(
         .build();
     refresh_btn.update_property(&[gtk::accessible::Property::Label("Refresh Android devices")]);
 
+    let wifi_adb_btn_content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(ds_tokens::SPACE_SM)
+        .build();
+    wifi_adb_btn_content.append(
+        &gtk::Image::builder()
+            .icon_name("network-wireless-symbolic")
+            .build(),
+    );
+    wifi_adb_btn_content.append(&gtk::Label::new(Some("Wi-Fi ADB")));
+    let wifi_adb_btn = gtk::Button::builder()
+        .child(&wifi_adb_btn_content)
+        .tooltip_text("Connect via Wi-Fi ADB")
+        .build();
+    wifi_adb_btn.update_property(&[gtk::accessible::Property::Label("Connect via Wi-Fi ADB")]);
+
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
         .tooltip_text("Transfer a file to Android /sdcard/Download")
@@ -297,6 +319,7 @@ pub fn build_main_window(
     content_header.pack_end(&prefs_btn);
     content_header.pack_end(&send_file_btn);
     content_header.pack_end(&refresh_btn);
+    content_header.pack_end(&wifi_adb_btn);
 
     // Persistent stack switching between empty AdwStatusPage and live detail view.
     let stack = gtk::Stack::new();
@@ -703,7 +726,11 @@ pub fn build_main_window(
                     btn.set_sensitive(device.online);
                 }
 
-                status_label.set_label(&format!("{} • Serial {}", st.status_line, device.serial));
+                status_label.set_label(&if device.is_unauthorized() {
+                    UNAUTHORIZED_BANNER_MESSAGE.to_string()
+                } else {
+                    format!("{} • Serial {}", st.status_line, device.serial)
+                });
             } else {
                 stack.set_visible_child_name("empty");
                 window_title.set_title("aMirror");
@@ -1393,6 +1420,318 @@ pub fn build_main_window(
     }
     window.add_action(&transfer_action);
 
+    // Wi-Fi ADB connect / Android 11+ pair dialog
+    let wifi_adb_action = gtk::gio::SimpleAction::new("wifi-adb", None);
+    {
+        let win_weak = window.downgrade();
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let overlay = toast_overlay.clone();
+        wifi_adb_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let dialog = adw::Dialog::builder()
+                .title("Connect via Wi-Fi ADB")
+                .content_width(440)
+                .build();
+
+            let toolbar = adw::ToolbarView::new();
+            let header = adw::HeaderBar::new();
+            toolbar.add_top_bar(&header);
+
+            let body = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(ds_tokens::SPACE_MD)
+                .margin_start(ds_tokens::SPACE_LG)
+                .margin_end(ds_tokens::SPACE_LG)
+                .margin_top(ds_tokens::SPACE_MD)
+                .margin_bottom(ds_tokens::SPACE_LG)
+                .build();
+
+            let connect_group = adw::PreferencesGroup::builder()
+                .title("Device Endpoint")
+                .description("Enter a LAN or Tailscale IP:port (port defaults to 5555 when omitted).")
+                .build();
+            let host_row = adw::EntryRow::builder()
+                .title("Host / IP:Port")
+                .build();
+            let last_ep = state.borrow().last_wifi_adb_endpoint.clone();
+            if !last_ep.is_empty() {
+                host_row.set_text(&last_ep);
+            }
+            host_row.update_property(&[gtk::accessible::Property::Label("Wi-Fi ADB host or IP and port")]);
+            connect_group.add(&host_row);
+            body.append(&connect_group);
+
+            let status_banner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(ds_tokens::SPACE_SM)
+                .visible(false)
+                .build();
+            status_banner.add_css_class("amirror-notice-banner");
+            let status_icon = gtk::Image::builder()
+                .icon_name("dialog-information-symbolic")
+                .build();
+            let status_lbl = gtk::Label::builder()
+                .wrap(true)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            status_lbl.add_css_class("caption");
+            status_banner.append(&status_icon);
+            status_banner.append(&status_lbl);
+            body.append(&status_banner);
+
+            let pair_group = adw::PreferencesGroup::new();
+            let pair_expander = adw::ExpanderRow::builder()
+                .title("Android 11+ Wireless Debugging Pairing")
+                .subtitle("Pair once with a 6-digit code before connecting")
+                .expanded(false)
+                .build();
+            let pair_endpoint_row = adw::EntryRow::builder()
+                .title("Pairing IP:Port")
+                .build();
+            pair_endpoint_row.update_property(&[gtk::accessible::Property::Label("Wi-Fi ADB pairing IP and port")]);
+            let pair_code_row = adw::EntryRow::builder()
+                .title("6-digit pairing code")
+                .build();
+            pair_code_row.update_property(&[gtk::accessible::Property::Label("6-digit Wi-Fi ADB pairing code")]);
+            let pair_action_row = adw::ActionRow::builder()
+                .title("Run adb pair")
+                .build();
+            let pair_spinner = gtk::Spinner::builder()
+                .spinning(false)
+                .visible(false)
+                .build();
+            let pair_btn = gtk::Button::builder()
+                .label("Pair Device")
+                .valign(gtk::Align::Center)
+                .build();
+            pair_btn.add_css_class("pill");
+            pair_action_row.add_suffix(&pair_spinner);
+            pair_action_row.add_suffix(&pair_btn);
+            pair_expander.add_row(&pair_endpoint_row);
+            pair_expander.add_row(&pair_code_row);
+            pair_expander.add_row(&pair_action_row);
+            pair_group.add(&pair_expander);
+            body.append(&pair_group);
+
+            let footer = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(ds_tokens::SPACE_SM)
+                .halign(gtk::Align::End)
+                .margin_top(ds_tokens::SPACE_SM)
+                .build();
+            let connect_spinner = gtk::Spinner::builder()
+                .spinning(false)
+                .visible(false)
+                .build();
+            let cancel_btn = gtk::Button::builder().label("Close").build();
+            cancel_btn.add_css_class("pill");
+            let connect_btn = gtk::Button::builder().label("Connect").build();
+            connect_btn.add_css_class("pill");
+            connect_btn.add_css_class("suggested-action");
+            footer.append(&connect_spinner);
+            footer.append(&cancel_btn);
+            footer.append(&connect_btn);
+            body.append(&footer);
+
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(&body)
+                .build();
+            toolbar.set_content(Some(&scroll));
+            dialog.set_child(Some(&toolbar));
+
+            let busy = Rc::new(Cell::new(false));
+            let set_busy: Rc<dyn Fn(bool, bool)> = {
+                let busy = Rc::clone(&busy);
+                let connect_btn = connect_btn.clone();
+                let pair_btn = pair_btn.clone();
+                let host_row = host_row.clone();
+                let pair_endpoint_row = pair_endpoint_row.clone();
+                let pair_code_row = pair_code_row.clone();
+                let connect_spinner = connect_spinner.clone();
+                let pair_spinner = pair_spinner.clone();
+                Rc::new(move |is_busy, is_pair| {
+                    busy.set(is_busy);
+                    connect_btn.set_sensitive(!is_busy);
+                    pair_btn.set_sensitive(!is_busy);
+                    host_row.set_sensitive(!is_busy);
+                    pair_endpoint_row.set_sensitive(!is_busy);
+                    pair_code_row.set_sensitive(!is_busy);
+                    connect_spinner.set_visible(is_busy && !is_pair);
+                    connect_spinner.set_spinning(is_busy && !is_pair);
+                    pair_spinner.set_visible(is_busy && is_pair);
+                    pair_spinner.set_spinning(is_busy && is_pair);
+                })
+            };
+            let set_status: Rc<dyn Fn(&str, &str)> = {
+                let status_banner = status_banner.clone();
+                let status_icon = status_icon.clone();
+                let status_lbl = status_lbl.clone();
+                Rc::new(move |icon_name, msg| {
+                    status_icon.set_icon_name(Some(icon_name));
+                    status_lbl.set_label(msg);
+                    status_banner.set_visible(true);
+                })
+            };
+
+            for row in [&host_row, &pair_endpoint_row, &pair_code_row] {
+                let busy = Rc::clone(&busy);
+                let status_banner = status_banner.clone();
+                row.connect_changed(move |_| {
+                    if !busy.get() && status_banner.is_visible() {
+                        status_banner.set_visible(false);
+                    }
+                });
+            }
+
+            {
+                let dialog_c = dialog.clone();
+                cancel_btn.connect_clicked(move |_| {
+                    dialog_c.close();
+                });
+            }
+
+            {
+                let state_c = Rc::clone(&state);
+                let kernel_c = kernel.clone();
+                let overlay_c = overlay.clone();
+                let dialog_weak = dialog.downgrade();
+                let set_busy = Rc::clone(&set_busy);
+                let set_status = Rc::clone(&set_status);
+                WIFI_CONNECT_HANDLER.with(|slot| {
+                    *slot.borrow_mut() = Some(Rc::new(move |res| {
+                        set_busy(false, false);
+                        match res {
+                            Ok((WifiAdbConnectStatus::Connected, endpoint, msg)) => {
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                if let Some(ref k) = kernel_c {
+                                    spawn_async_adb_refresh(Arc::clone(k));
+                                }
+                                overlay_c.add_toast(plain_toast(&msg));
+                                if let Some(dlg) = dialog_weak.upgrade() {
+                                    dlg.close();
+                                }
+                            }
+                            Ok((WifiAdbConnectStatus::Unauthorized, endpoint, msg)) => {
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                if let Some(ref k) = kernel_c {
+                                    spawn_async_adb_refresh(Arc::clone(k));
+                                }
+                                set_status("dialog-warning-symbolic", &msg);
+                            }
+                            Ok((WifiAdbConnectStatus::Failed, endpoint, msg)) => {
+                                state_c.borrow_mut().last_wifi_adb_endpoint = endpoint;
+                                if let Some(ref k) = kernel_c {
+                                    spawn_async_adb_refresh(Arc::clone(k));
+                                }
+                                set_status("dialog-error-symbolic", &msg);
+                            }
+                            Err(err) => {
+                                set_status("dialog-error-symbolic", &err);
+                            }
+                        }
+                    }));
+                });
+            }
+
+            {
+                let set_busy = Rc::clone(&set_busy);
+                let set_status = Rc::clone(&set_status);
+                WIFI_PAIR_HANDLER.with(|slot| {
+                    *slot.borrow_mut() = Some(Rc::new(move |res| {
+                        set_busy(false, true);
+                        match res {
+                            Ok(msg) => {
+                                set_status(
+                                    "object-select-symbolic",
+                                    &format!("{msg} Enter the connect IP:port above and click Connect."),
+                                );
+                            }
+                            Err(err) => {
+                                set_status("dialog-error-symbolic", &err);
+                            }
+                        }
+                    }));
+                });
+            }
+
+            {
+                let busy = Rc::clone(&busy);
+                let kernel_c = kernel.clone();
+                let host_row = host_row.clone();
+                let set_busy = Rc::clone(&set_busy);
+                let set_status = Rc::clone(&set_status);
+                connect_btn.connect_clicked(move |_| {
+                    if busy.get() {
+                        return;
+                    }
+                    let Some(ref k) = kernel_c else {
+                        set_status("dialog-error-symbolic", "Core kernel unavailable.");
+                        return;
+                    };
+                    let host = host_row.text().to_string();
+                    set_busy(true, false);
+                    set_status("dialog-information-symbolic", "Running adb connect...");
+                    let k_bg = Arc::clone(k);
+                    std::thread::spawn(move || {
+                        let res = k_bg.adb_connect(&host);
+                        gtk::glib::idle_add_once(move || {
+                            let cb = WIFI_CONNECT_HANDLER.with(|slot| slot.borrow().clone());
+                            if let Some(cb) = cb {
+                                cb(res);
+                            }
+                        });
+                    });
+                });
+            }
+
+            {
+                let busy = Rc::clone(&busy);
+                let kernel_c = kernel.clone();
+                let pair_endpoint_row = pair_endpoint_row.clone();
+                let pair_code_row = pair_code_row.clone();
+                let set_busy = Rc::clone(&set_busy);
+                let set_status = Rc::clone(&set_status);
+                pair_btn.connect_clicked(move |_| {
+                    if busy.get() {
+                        return;
+                    }
+                    let Some(ref k) = kernel_c else {
+                        set_status("dialog-error-symbolic", "Core kernel unavailable.");
+                        return;
+                    };
+                    let pair_ep = pair_endpoint_row.text().to_string();
+                    let code = pair_code_row.text().to_string();
+                    set_busy(true, true);
+                    set_status("dialog-information-symbolic", "Running adb pair...");
+                    let k_bg = Arc::clone(k);
+                    std::thread::spawn(move || {
+                        let res = k_bg.adb_pair(&pair_ep, &code);
+                        gtk::glib::idle_add_once(move || {
+                            let cb = WIFI_PAIR_HANDLER.with(|slot| slot.borrow().clone());
+                            if let Some(cb) = cb {
+                                cb(res);
+                            }
+                        });
+                    });
+                });
+            }
+
+            dialog.connect_closed(|_| {
+                WIFI_CONNECT_HANDLER.with(|s| *s.borrow_mut() = None);
+                WIFI_PAIR_HANDLER.with(|s| *s.borrow_mut() = None);
+            });
+
+            dialog.present(Some(&win));
+        });
+    }
+    window.add_action(&wifi_adb_action);
+
     // Preferences action
     let prefs_action = gtk::gio::SimpleAction::new("preferences", None);
     {
@@ -1469,6 +1808,8 @@ pub fn build_main_window(
                 Ok(out) => {
                     let rows = parse_adb_devices(&out);
                     let count = rows.len();
+                    let online_count = rows.iter().filter(|d| d.online).count();
+                    let has_unauthorized = rows.iter().any(|d| d.is_unauthorized());
                     let probes: Vec<(String, bool)> = rows
                         .iter()
                         .filter(|d| d.online)
@@ -1482,7 +1823,11 @@ pub fn build_main_window(
                         let preferred = st.pending_initial_select.take().or(st.selected_index);
                         preferred.filter(|&i| i < count).or(Some(0))
                     };
-                    st.status_line = format!("{count} device(s) detected via libamirror_core");
+                    st.status_line = if online_count == 0 && has_unauthorized {
+                        UNAUTHORIZED_BANNER_MESSAGE.to_string()
+                    } else {
+                        format!("{count} device(s) detected via libamirror_core")
+                    };
                     drop(st);
                     load_prof();
                     rebuild();
@@ -1671,6 +2016,12 @@ pub fn build_main_window(
             let _ = WidgetExt::activate_action(&win, "win.refresh", None);
         }
     });
+    wifi_adb_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.wifi-adb", None);
+        }
+    });
     send_file_btn.connect_clicked({
         let win = window.clone();
         move |_| {
@@ -1706,6 +2057,8 @@ pub fn build_main_window(
             PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
             TEXT_HANDLER.with(|s| *s.borrow_mut() = None);
             IMAGE_HANDLER.with(|s| *s.borrow_mut() = None);
+            WIFI_CONNECT_HANDLER.with(|s| *s.borrow_mut() = None);
+            WIFI_PAIR_HANDLER.with(|s| *s.borrow_mut() = None);
             gtk::glib::Propagation::Proceed
         });
     }

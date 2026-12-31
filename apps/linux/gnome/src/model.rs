@@ -60,6 +60,199 @@ pub fn parse_dumpsys_battery(output: &str) -> Option<BatteryInfo> {
     })
 }
 
+pub const DEFAULT_WIFI_ADB_PORT: u16 = 5555;
+pub const UNAUTHORIZED_BANNER_MESSAGE: &str =
+    "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiAdbConnectStatus {
+    Connected,
+    Unauthorized,
+    Failed,
+}
+
+/// Validates and normalizes a Wi-Fi ADB endpoint (`host`, `host:port`, `[ipv6]`, or `[ipv6]:port`).
+/// Passing `default_port = None` requires an explicit port (used for Android 11+ `adb pair`).
+pub fn normalize_wifi_adb_endpoint(
+    input: &str,
+    default_port: Option<u16>,
+) -> Result<String, String> {
+    if default_port == Some(0) {
+        return Err("Default port must be between 1 and 65535.".to_string());
+    }
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(if default_port.is_none() {
+            "Enter the pairing IP:port shown in Wireless debugging.".to_string()
+        } else {
+            "Enter a device IP address or hostname.".to_string()
+        });
+    }
+    if trimmed.starts_with('-') {
+        return Err("Host must not start with '-'.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Endpoint must not contain whitespace or control characters.".to_string());
+    }
+
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some(close_idx) = rest.find(']') else {
+            return Err("Invalid IPv6 endpoint format. Use [ipv6]:port.".to_string());
+        };
+        let ipv6 = &rest[..close_idx];
+        if ipv6.is_empty()
+            || ipv6.len() > 45
+            || !ipv6.contains(':')
+            || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+        {
+            return Err("Invalid IPv6 address inside brackets.".to_string());
+        }
+        let remainder = &rest[close_idx + 1..];
+        if remainder.is_empty() {
+            let Some(port) = default_port else {
+                return Err(
+                    "Enter the pairing port after the IPv6 address (e.g. [::1]:37099).".to_string(),
+                );
+            };
+            return Ok(format!("[{ipv6}]:{port}"));
+        }
+        let Some(port_part) = remainder.strip_prefix(':') else {
+            return Err("Invalid IPv6 endpoint format. Use [ipv6]:port.".to_string());
+        };
+        let port = parse_wifi_adb_port(port_part)?;
+        return Ok(format!("[{ipv6}]:{port}"));
+    }
+
+    if let Some((host, port_part)) = trimmed.split_once(':') {
+        if port_part.contains(':') {
+            return Err("Use [ipv6]:port format for IPv6 addresses.".to_string());
+        }
+        validate_wifi_adb_host(host)?;
+        let port = parse_wifi_adb_port(port_part)?;
+        return Ok(format!("{host}:{port}"));
+    }
+
+    validate_wifi_adb_host(trimmed)?;
+    let Some(port) = default_port else {
+        return Err(
+            "Enter the pairing IP:port shown in Wireless debugging (port required).".to_string(),
+        );
+    };
+    Ok(format!("{trimmed}:{port}"))
+}
+
+fn validate_wifi_adb_host(host: &str) -> Result<(), String> {
+    if host.is_empty() || host.len() > 253 {
+        return Err("Enter a valid IP address or hostname.".to_string());
+    }
+    if host.starts_with('-') || host.starts_with('.') || host.contains("..") {
+        return Err("Host contains invalid leading or repeated punctuation.".to_string());
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("Host contains unsupported or unsafe characters.".to_string());
+    }
+    Ok(())
+}
+
+fn parse_wifi_adb_port(port_part: &str) -> Result<u16, String> {
+    if port_part.is_empty()
+        || port_part.len() > 5
+        || !port_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("Port must contain digits only (1–65535).".to_string());
+    }
+    let port: u16 = port_part
+        .parse()
+        .map_err(|_| "Port must be between 1 and 65535.".to_string())?;
+    if port == 0 {
+        return Err("Port must be between 1 and 65535.".to_string());
+    }
+    Ok(port)
+}
+
+/// Validates an Android 11+ Wireless Debugging pairing code (6 ASCII digits; spaces/hyphens stripped).
+pub fn validate_pairing_code(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the 6-digit Wi-Fi pairing code.".to_string());
+    }
+    let mut digits = String::with_capacity(6);
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '-' {
+            continue;
+        }
+        if !ch.is_ascii_digit() {
+            return Err(
+                "Pairing code must contain exactly 6 digits (spaces or hyphens allowed)."
+                    .to_string(),
+            );
+        }
+        if digits.len() == 6 {
+            return Err("Pairing code must contain exactly 6 digits.".to_string());
+        }
+        digits.push(ch);
+    }
+    if digits.len() != 6 {
+        return Err("Pairing code must contain exactly 6 digits.".to_string());
+    }
+    Ok(digits)
+}
+
+/// Classifies `adb connect` output (note: `adb connect` often exits 0 on authentication or socket failure).
+pub fn classify_adb_connect_output(
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+) -> WifiAdbConnectStatus {
+    let lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    if lower.contains("failed to authenticate") || lower.contains("unauthorized") {
+        return WifiAdbConnectStatus::Unauthorized;
+    }
+    if lower.contains("failed to connect")
+        || lower.contains("cannot connect")
+        || lower.contains("unable to connect")
+        || lower.contains("connection refused")
+        || lower.contains("connection timed out")
+        || lower.contains("timed out")
+        || lower.contains("no route to host")
+        || lower.contains("protocol fault")
+    {
+        return WifiAdbConnectStatus::Failed;
+    }
+    if exit_code == 0 {
+        for raw_line in lower.lines() {
+            let line = raw_line.trim();
+            if line.starts_with("connected to ") || line.starts_with("already connected to ") {
+                return WifiAdbConnectStatus::Connected;
+            }
+        }
+    }
+    WifiAdbConnectStatus::Failed
+}
+
+pub fn is_adb_pair_output_success(stdout: &str, stderr: &str, exit_code: i32) -> bool {
+    if exit_code != 0 {
+        return false;
+    }
+    let lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    if lower.contains("failed:")
+        || lower.contains("failed to ")
+        || lower.contains("wrong password")
+        || lower.contains("unable to ")
+        || lower.contains("cannot ")
+        || lower.contains("error:")
+        || lower.contains("protocol fault")
+        || lower.contains("connection refused")
+        || lower.contains("timed out")
+    {
+        return false;
+    }
+    lower.contains("successfully paired")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRow {
     pub serial: String,
@@ -72,6 +265,10 @@ pub struct DeviceRow {
 }
 
 impl DeviceRow {
+    pub fn is_unauthorized(&self) -> bool {
+        !self.online && self.transport_label.eq_ignore_ascii_case("Unauthorized")
+    }
+
     pub fn profile_key(&self) -> Option<&str> {
         if let Some(hw) = self.hardware_serial.as_deref() {
             if is_valid_hardware_serial(hw) {

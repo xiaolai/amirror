@@ -45,6 +45,7 @@
     <Page Include="Views\SettingsPage.xaml" />
     <Page Include="Views\HelpPage.xaml" />
     <Page Include="Views\CastPairingDialog.xaml" />
+    <Page Include="Views\WirelessAdbDialog.xaml" />
     <Page Include="Generated\SpinaTokens.generated.xaml" Link="Generated\SpinaTokens.generated.xaml" />
     <Page Include="Tokens.xaml" />
   </ItemGroup>
@@ -76,6 +77,9 @@
     </Compile>
     <Compile Include="Views\CastPairingDialog.xaml.cs">
       <DependentUpon>Views\CastPairingDialog.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\WirelessAdbDialog.xaml.cs">
+      <DependentUpon>Views\WirelessAdbDialog.xaml</DependentUpon>
     </Compile>
     <Compile Include="Services\DisplayInterop.cs" />
     <Compile Include="Services\D3D11VideoPresenter.cs" />

@@ -512,6 +512,45 @@ QByteArray AmirrorBackend::dispatchJson(const QByteArray& json) const {
     return dispatchWithOwner(kernel_, json);
 }
 
+bool AmirrorBackend::parseAdbExecRawResponse(
+    const QByteArray& raw,
+    bool* outOk,
+    int* outStatus,
+    QString* outStdout,
+    QString* outStderr,
+    QString* outError
+) {
+    if (outOk) *outOk = false;
+    if (outStatus) *outStatus = -1;
+    if (outStdout) outStdout->clear();
+    if (outStderr) outStderr->clear();
+    if (outError) outError->clear();
+
+    const auto doc = QJsonDocument::fromJson(raw);
+    if (!doc.isObject()) {
+        if (outError) {
+            *outError = QStringLiteral("invalid adb response");
+        }
+        return false;
+    }
+    const auto resp = doc.object();
+    const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
+    const auto statusVal = resp.value(QStringLiteral("status"));
+    const int status = statusVal.isDouble() ? statusVal.toInt(-1) : -1;
+    const QByteArray stdoutRaw = QByteArray::fromBase64(
+        resp.value(QStringLiteral("stdout_b64")).toString().toLatin1()
+    );
+    const QByteArray stderrRaw = QByteArray::fromBase64(
+        resp.value(QStringLiteral("stderr_b64")).toString().toLatin1()
+    );
+    if (outOk) *outOk = ok;
+    if (outStatus) *outStatus = status;
+    if (outStdout) *outStdout = QString::fromUtf8(stdoutRaw).trimmed();
+    if (outStderr) *outStderr = QString::fromUtf8(stderrRaw).trimmed();
+    if (outError) *outError = resp.value(QStringLiteral("error")).toString().trimmed();
+    return true;
+}
+
 bool AmirrorBackend::parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError) {
     const auto doc = QJsonDocument::fromJson(raw);
     if (!doc.isObject()) {
@@ -1145,6 +1184,15 @@ void AmirrorBackend::refreshDevices() {
                     }
                 }
                 const int count = static_cast<int>(rows.size());
+                int onlineCount = 0;
+                bool hasUnauthorized = false;
+                for (const auto& r : rows) {
+                    if (r.online) {
+                        ++onlineCount;
+                    } else if (r.transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) {
+                        hasUnauthorized = true;
+                    }
+                }
                 int nextIdx = -1;
                 if (count > 0) {
                     const int preferred = (self->pendingInitialSelect_ >= 0) ? self->pendingInitialSelect_ : self->selectedIndex_;
@@ -1160,7 +1208,9 @@ void AmirrorBackend::refreshDevices() {
                 self->deviceModel_.setDevices(std::move(rows));
                 self->selectedIndex_ = nextIdx;
                 self->loadSelectedProfile();
-                self->statusText_ = QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+                self->statusText_ = (onlineCount == 0 && hasUnauthorized)
+                    ? unauthorizedBannerMessage()
+                    : QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
                 emit self->selectedIndexChanged();
                 emit self->selectedDeviceChanged();
                 emit self->statusTextChanged();
@@ -1173,6 +1223,220 @@ void AmirrorBackend::refreshDevices() {
         );
     });
     activeWorker_->start();
+}
+
+void AmirrorBackend::clearWifiAdbStatus() {
+    if (wifiAdbBusy_ || (wifiAdbStatus_.isEmpty() && !wifiAdbSuccess_ && !wifiAdbWarning_)) {
+        return;
+    }
+    wifiAdbStatus_.clear();
+    wifiAdbSuccess_ = false;
+    wifiAdbWarning_ = false;
+    emit wifiAdbStateChanged();
+}
+
+void AmirrorBackend::connectWirelessAdb(const QString& hostInput) {
+    if (wifiAdbBusy_) {
+        return;
+    }
+    QString endpoint;
+    QString validationError;
+    if (!normalizeWifiAdbEndpoint(hostInput, kDefaultWifiAdbPort, &endpoint, &validationError)) {
+        wifiAdbStatus_ = validationError;
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+    if (!kernel_) {
+        wifiAdbStatus_ = QStringLiteral("Core library unavailable.");
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        wifiAdbStatus_ = QStringLiteral("adb was not found on PATH or standard SDK locations.");
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+
+    wifiAdbBusy_ = true;
+    wifiAdbSuccess_ = false;
+    wifiAdbWarning_ = false;
+    wifiAdbStatus_ = QStringLiteral("Running adb connect\u2026");
+    emit wifiAdbStateChanged();
+
+    auto owner = kernel_;
+    auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
+    spawnTrackedThread([self, owner, alive, adbPath, endpoint]() {
+        const QJsonObject cmd{
+            {QStringLiteral("op"), QStringLiteral("adb_exec")},
+            {QStringLiteral("adb_path"), adbPath},
+            {QStringLiteral("args"), QJsonArray{QStringLiteral("connect"), endpoint}},
+            {QStringLiteral("timeout_ms"), 10000},
+        };
+        const QByteArray raw = dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+        bool ok = false;
+        int status = -1;
+        QString stdoutText;
+        QString stderrText;
+        QString errText;
+        (void)AmirrorBackend::parseAdbExecRawResponse(raw, &ok, &status, &stdoutText, &stderrText, &errText);
+        const int exitCode = ok ? status : -1;
+        const auto kind = classifyAdbConnectOutput(stdoutText, stderrText, exitCode);
+        QString detail = errText;
+        if (detail.isEmpty()) {
+            if (!stdoutText.isEmpty() && !stderrText.isEmpty()) {
+                detail = QStringLiteral("%1 (%2)").arg(stdoutText, stderrText);
+            } else if (!stdoutText.isEmpty()) {
+                detail = stdoutText;
+            } else if (!stderrText.isEmpty()) {
+                detail = stderrText;
+            } else {
+                detail = QStringLiteral("adb connect exited %1").arg(exitCode);
+            }
+        }
+        if (!alive->load(std::memory_order_acquire) || !self) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, alive, endpoint, kind, detail]() {
+                if (!alive->load(std::memory_order_acquire) || !self) {
+                    return;
+                }
+                self->wifiAdbBusy_ = false;
+                self->lastWifiAdbEndpoint_ = endpoint;
+                if (kind == WifiAdbConnectStatus::Connected) {
+                    self->wifiAdbSuccess_ = true;
+                    self->wifiAdbWarning_ = false;
+                    self->wifiAdbStatus_ = detail.isEmpty()
+                        ? QStringLiteral("Connected to %1.").arg(endpoint)
+                        : detail;
+                    emit self->wifiAdbStateChanged();
+                    emit self->notificationRequested(self->wifiAdbStatus_);
+                    self->refreshDevices();
+                    emit self->wifiAdbConnected();
+                } else if (kind == WifiAdbConnectStatus::Unauthorized) {
+                    self->wifiAdbSuccess_ = false;
+                    self->wifiAdbWarning_ = true;
+                    self->wifiAdbStatus_ = QStringLiteral("Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Refresh.");
+                    emit self->wifiAdbStateChanged();
+                    self->refreshDevices();
+                } else {
+                    self->wifiAdbSuccess_ = false;
+                    self->wifiAdbWarning_ = false;
+                    self->wifiAdbStatus_ = detail;
+                    emit self->wifiAdbStateChanged();
+                    self->refreshDevices();
+                }
+            },
+            Qt::QueuedConnection
+        );
+    });
+}
+
+void AmirrorBackend::pairWirelessAdb(const QString& pairEndpointInput, const QString& pairingCodeInput) {
+    if (wifiAdbBusy_) {
+        return;
+    }
+    QString pairEndpoint;
+    QString endpointError;
+    if (!normalizeWifiAdbEndpoint(pairEndpointInput, /*defaultPort=*/0, &pairEndpoint, &endpointError)) {
+        wifiAdbStatus_ = endpointError;
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+    QString code;
+    QString codeError;
+    if (!validatePairingCode(pairingCodeInput, &code, &codeError)) {
+        wifiAdbStatus_ = codeError;
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+    if (!kernel_) {
+        wifiAdbStatus_ = QStringLiteral("Core library unavailable.");
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        wifiAdbStatus_ = QStringLiteral("adb was not found on PATH or standard SDK locations.");
+        wifiAdbSuccess_ = false;
+        wifiAdbWarning_ = false;
+        emit wifiAdbStateChanged();
+        return;
+    }
+
+    wifiAdbBusy_ = true;
+    wifiAdbSuccess_ = false;
+    wifiAdbWarning_ = false;
+    wifiAdbStatus_ = QStringLiteral("Running adb pair\u2026");
+    emit wifiAdbStateChanged();
+
+    auto owner = kernel_;
+    auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
+    spawnTrackedThread([self, owner, alive, adbPath, pairEndpoint, code]() {
+        const QJsonObject cmd{
+            {QStringLiteral("op"), QStringLiteral("adb_exec")},
+            {QStringLiteral("adb_path"), adbPath},
+            {QStringLiteral("args"), QJsonArray{QStringLiteral("pair"), pairEndpoint, code}},
+            {QStringLiteral("timeout_ms"), 15000},
+        };
+        const QByteArray raw = dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+        bool ok = false;
+        int status = -1;
+        QString stdoutText;
+        QString stderrText;
+        QString errText;
+        (void)AmirrorBackend::parseAdbExecRawResponse(raw, &ok, &status, &stdoutText, &stderrText, &errText);
+        const int exitCode = ok ? status : -1;
+        const bool paired = isAdbPairOutputSuccess(stdoutText, stderrText, exitCode);
+        QString detail = errText;
+        if (detail.isEmpty()) {
+            if (!stdoutText.isEmpty() && !stderrText.isEmpty()) {
+                detail = QStringLiteral("%1 (%2)").arg(stdoutText, stderrText);
+            } else if (!stdoutText.isEmpty()) {
+                detail = stdoutText;
+            } else if (!stderrText.isEmpty()) {
+                detail = stderrText;
+            } else {
+                detail = QStringLiteral("adb pair exited %1").arg(exitCode);
+            }
+        }
+        if (!alive->load(std::memory_order_acquire) || !self) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, alive, pairEndpoint, paired, detail]() {
+                if (!alive->load(std::memory_order_acquire) || !self) {
+                    return;
+                }
+                self->wifiAdbBusy_ = false;
+                self->wifiAdbSuccess_ = paired;
+                self->wifiAdbWarning_ = false;
+                self->wifiAdbStatus_ = paired
+                    ? QStringLiteral("%1 Enter the connect IP:port above and click Connect.")
+                          .arg(detail.isEmpty() ? QStringLiteral("Paired with %1.").arg(pairEndpoint) : detail)
+                    : detail;
+                emit self->wifiAdbStateChanged();
+            },
+            Qt::QueuedConnection
+        );
+    });
 }
 
 void AmirrorBackend::setAllTogglesOn() {

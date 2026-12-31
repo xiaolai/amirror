@@ -1,7 +1,11 @@
 //! Safe Rust wrappers around `libamirror_core.so` (`spina_kernel.h` + `amirror_media.h`)
 //! and the native `libpipewire-0.3` RT playback hook.
 
-use crate::model::{parse_dumpsys_battery, BatteryInfo};
+use crate::model::{
+    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
+    parse_dumpsys_battery, validate_pairing_code, BatteryInfo, WifiAdbConnectStatus,
+    DEFAULT_WIFI_ADB_PORT,
+};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -327,6 +331,65 @@ impl CoreKernel {
         parse_adb_exec_response(&resp)
     }
 
+    pub fn adb_exec_raw(
+        &self,
+        adb_path: &Path,
+        args: &[&str],
+        timeout_ms: u64,
+    ) -> Result<AdbExecRawOutput, String> {
+        let cmd = serde_json::json!({
+            "op": "adb_exec",
+            "adb_path": adb_path.to_string_lossy(),
+            "args": args,
+            "timeout_ms": timeout_ms,
+        });
+        let resp = self.dispatch(&cmd)?;
+        parse_adb_exec_raw_response(&resp)
+    }
+
+    pub fn adb_connect(&self, host_input: &str) -> Result<(WifiAdbConnectStatus, String, String), String> {
+        let endpoint = normalize_wifi_adb_endpoint(host_input, Some(DEFAULT_WIFI_ADB_PORT))?;
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
+        let raw = self.adb_exec_raw(&adb_path, &["connect", &endpoint], 10_000)?;
+        let exit_code = if raw.ok { raw.status.unwrap_or(-1) } else { -1 };
+        let status = classify_adb_connect_output(&raw.stdout, &raw.stderr, exit_code);
+        let detail = combine_adb_detail(&raw, exit_code, "adb connect");
+        let message = match status {
+            WifiAdbConnectStatus::Connected => {
+                if detail.is_empty() {
+                    format!("Connected to {endpoint}.")
+                } else {
+                    detail
+                }
+            }
+            WifiAdbConnectStatus::Unauthorized => {
+                "Device requires authorization — tap Allow USB debugging on your phone, then click Refresh.".to_string()
+            }
+            WifiAdbConnectStatus::Failed => detail,
+        };
+        Ok((status, endpoint, message))
+    }
+
+    pub fn adb_pair(&self, pair_endpoint_input: &str, pairing_code_input: &str) -> Result<String, String> {
+        let pair_endpoint = normalize_wifi_adb_endpoint(pair_endpoint_input, None)?;
+        let code = validate_pairing_code(pairing_code_input)?;
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
+        let raw = self.adb_exec_raw(&adb_path, &["pair", &pair_endpoint, &code], 15_000)?;
+        let exit_code = if raw.ok { raw.status.unwrap_or(-1) } else { -1 };
+        let detail = combine_adb_detail(&raw, exit_code, "adb pair");
+        if is_adb_pair_output_success(&raw.stdout, &raw.stderr, exit_code) {
+            Ok(if detail.is_empty() {
+                format!("Paired with {pair_endpoint}.")
+            } else {
+                detail
+            })
+        } else {
+            Err(detail)
+        }
+    }
+
     pub fn list_adb_devices(&self) -> Result<String, String> {
         self.adb_exec(&["devices", "-l"], 4000)
     }
@@ -618,6 +681,64 @@ impl Drop for CoreKernel {
             self.handle = ptr::null_mut();
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdbExecRawOutput {
+    pub ok: bool,
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub error: Option<String>,
+}
+
+pub fn parse_adb_exec_raw_response(resp: &serde_json::Value) -> Result<AdbExecRawOutput, String> {
+    let ok = resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let status = resp.get("status").and_then(|v| v.as_i64()).map(|s| s as i32);
+    let stdout = resp
+        .get("stdout_b64")
+        .and_then(|v| v.as_str())
+        .map(decode_base64_lossy)
+        .transpose()?
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let stderr = resp
+        .get("stderr_b64")
+        .and_then(|v| v.as_str())
+        .map(decode_base64_lossy)
+        .transpose()?
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let error = resp
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Ok(AdbExecRawOutput {
+        ok,
+        status,
+        stdout,
+        stderr,
+        error,
+    })
+}
+
+fn combine_adb_detail(raw: &AdbExecRawOutput, exit_code: i32, op_name: &str) -> String {
+    if let Some(ref err) = raw.error {
+        return err.trim().to_string();
+    }
+    if !raw.stdout.is_empty() && !raw.stderr.is_empty() {
+        return format!("{} ({})", raw.stdout, raw.stderr);
+    }
+    if !raw.stdout.is_empty() {
+        return raw.stdout.clone();
+    }
+    if !raw.stderr.is_empty() {
+        return raw.stderr.clone();
+    }
+    format!("{op_name} exited {exit_code}")
 }
 
 pub fn parse_adb_exec_response(resp: &serde_json::Value) -> Result<String, String> {

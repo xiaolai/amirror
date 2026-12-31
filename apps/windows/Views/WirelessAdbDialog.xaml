@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="Amirror.Windows.Views.WirelessAdbDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Connect via Wi-Fi ADB"
+    PrimaryButtonText="Connect"
+    CloseButtonText="Close"
+    DefaultButton="Primary"
+    PrimaryButtonClick="OnConnectClick">
+    <StackPanel Spacing="{StaticResource DSSpaceMd}" MinWidth="{StaticResource DSDialogMinWidth}">
+        <TextBlock
+            Text="Connect to an Android device over Wi-Fi or Tailscale using ADB (port defaults to 5555 when omitted)."
+            Style="{StaticResource BodyTextBlockStyle}"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            TextWrapping="Wrap" />
+
+        <TextBox
+            x:Name="EndpointBox"
+            Header="Host / IP:Port"
+            PlaceholderText="e.g. 192.0.2.50:5555 or Tailscale IP"
+            Text="{x:Bind EndpointInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            TextChanged="OnInputTextChanged"
+            AutomationProperties.AutomationId="WifiAdbEndpointBox"
+            AutomationProperties.Name="Wi-Fi ADB host or IP and port" />
+
+        <Expander
+            x:Name="PairExpander"
+            Header="Android 11+ Wireless Debugging Pairing"
+            HorizontalAlignment="Stretch"
+            HorizontalContentAlignment="Stretch"
+            IsExpanded="False"
+            AutomationProperties.AutomationId="WifiAdbPairExpander"
+            AutomationProperties.Name="Android 11+ Wireless Debugging Pairing">
+            <StackPanel Spacing="{StaticResource DSSpaceSm}">
+                <TextBlock
+                    Text="Open Developer options &gt; Wireless debugging &gt; Pair device with pairing code on your phone."
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap" />
+                <TextBox
+                    x:Name="PairEndpointBox"
+                    Header="Pairing IP:Port"
+                    PlaceholderText="e.g. 192.0.2.50:37099"
+                    Text="{x:Bind PairEndpointInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    TextChanged="OnInputTextChanged"
+                    AutomationProperties.AutomationId="WifiAdbPairEndpointBox"
+                    AutomationProperties.Name="Wi-Fi ADB pairing IP and port" />
+                <TextBox
+                    x:Name="PairCodeBox"
+                    Header="6-digit pairing code"
+                    PlaceholderText="e.g. 123 456"
+                    Text="{x:Bind PairingCodeInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    TextChanged="OnInputTextChanged"
+                    AutomationProperties.AutomationId="WifiAdbPairCodeBox"
+                    AutomationProperties.Name="6-digit Wi-Fi ADB pairing code" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}">
+                    <Button
+                        x:Name="PairDeviceButton"
+                        Content="Pair Device"
+                        Click="OnPairDeviceClick"
+                        AutomationProperties.AutomationId="PairWirelessAdbButton"
+                        AutomationProperties.Name="Pair Device" />
+                    <ProgressRing
+                        x:Name="PairBusyRing"
+                        IsActive="False"
+                        Visibility="Collapsed"
+                        Width="20"
+                        Height="20" />
+                </StackPanel>
+            </StackPanel>
+        </Expander>
+
+        <InfoBar
+            x:Name="StatusBar"
+            IsOpen="False"
+            IsClosable="False"
+            Severity="Informational"
+            Message="" />
+    </StackPanel>
+</ContentDialog>

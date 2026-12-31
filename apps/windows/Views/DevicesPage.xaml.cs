@@ -47,6 +47,15 @@ public sealed partial class DevicesPage : Page
         await ViewModel.RefreshDevicesAsync();
     }
 
+    private async void OnConnectWifiAdbClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new WirelessAdbDialog(ViewModel)
+        {
+            XamlRoot = XamlRoot,
+        };
+        await dialog.ShowAsync();
+    }
+
     private async void OnPairHelperClick(object sender, RoutedEventArgs e)
     {
         var dialog = new CastPairingDialog(ViewModel)

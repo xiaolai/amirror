@@ -78,6 +78,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _mirrorConnected;
     [ObservableProperty] private bool _isMirrorSessionActive;
     [ObservableProperty] private bool _hasAdbExecutable;
+    [ObservableProperty] private string _lastWifiAdbEndpoint = string.Empty;
     [ObservableProperty] private bool _clipboardListenerAttached;
     [ObservableProperty] private string _clipboardListenerDescription = "Win32 AddClipboardFormatListener idle. Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.";
 
@@ -1028,10 +1029,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var parsed = AdbDeviceListParser.Parse(text);
             ReplaceDevices(parsed);
             var online = parsed.Count(d => d.Online);
-            StatusMessage = online == 0 ? "No Android device connected" : $"{online} {(online == 1 ? "device" : "devices")} ready";
-            DeviceBannerMessage = online == 0
-                ? "No online Android device detected. Enable USB debugging or pair via Wi-Fi Cast."
-                : "Select a device and click Start Mirror to stream over Media Foundation + D3D11.";
+            var hasUnauthorized = parsed.Any(d => d.Unauthorized);
+            StatusMessage = online > 0
+                ? $"{online} {(online == 1 ? "device" : "devices")} ready"
+                : hasUnauthorized
+                    ? "Device detected (unauthorized)"
+                    : "No Android device connected";
+            DeviceBannerMessage = online > 0
+                ? "Select a device and click Start Mirror to stream over Media Foundation + D3D11."
+                : hasUnauthorized
+                    ? WirelessAdbValidator.UnauthorizedBannerMessage
+                    : "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB.";
             UpdateBannerState();
         }
         catch (Exception ex)
@@ -1074,6 +1082,111 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         SelectedDevice = Devices.FirstOrDefault(d => d.Serial == previousSerial) ?? Devices.FirstOrDefault();
         OnPropertyChanged(nameof(DeviceCountLabel));
+    }
+
+    public async Task<(WirelessAdbConnectStatus Status, string Message)> ConnectWirelessAdbAsync(string hostInput)
+    {
+        if (!WirelessAdbValidator.TryNormalizeEndpoint(hostInput, WirelessAdbValidator.DefaultConnectPort, out var endpoint, out var validationError))
+        {
+            return (WirelessAdbConnectStatus.Failed, validationError);
+        }
+
+        var core = _core;
+        if (core is null)
+        {
+            return (WirelessAdbConnectStatus.Failed, "Core library unavailable.");
+        }
+
+        var adbPath = LocateAdbPath();
+        if (adbPath is null)
+        {
+            return (WirelessAdbConnectStatus.Failed, "adb.exe was not found on PATH or beside the app.");
+        }
+
+        try
+        {
+            var res = await Task.Run(() => core.AdbExec(adbPath, ["connect", endpoint], timeoutMs: 10_000));
+            var stdout = Encoding.UTF8.GetString(res.Stdout).Trim();
+            var stderr = Encoding.UTF8.GetString(res.Stderr).Trim();
+            var exitCode = res.Ok ? (res.Status ?? -1) : -1;
+            var status = WirelessAdbValidator.ClassifyConnectOutput(stdout, stderr, exitCode);
+            var detail = CombineAdbDetail(stdout, stderr, res.Error, $"adb connect exited {exitCode}");
+
+            LastWifiAdbEndpoint = endpoint;
+            await RefreshDevicesAsync();
+
+            return status switch
+            {
+                WirelessAdbConnectStatus.Connected => (status, string.IsNullOrWhiteSpace(detail) ? $"Connected to {endpoint}." : detail),
+                WirelessAdbConnectStatus.Unauthorized => (status, "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Refresh."),
+                _ => (WirelessAdbConnectStatus.Failed, detail),
+            };
+        }
+        catch (Exception ex)
+        {
+            return (WirelessAdbConnectStatus.Failed, ex.Message);
+        }
+    }
+
+    public async Task<(bool Ok, string Message)> PairWirelessAdbAsync(string pairEndpointInput, string pairingCodeInput)
+    {
+        if (!WirelessAdbValidator.TryNormalizeEndpoint(pairEndpointInput, defaultPort: 0, out var pairEndpoint, out var endpointError))
+        {
+            return (false, endpointError);
+        }
+
+        if (!WirelessAdbValidator.TryValidatePairingCode(pairingCodeInput, out var code, out var codeError))
+        {
+            return (false, codeError);
+        }
+
+        var core = _core;
+        if (core is null)
+        {
+            return (false, "Core library unavailable.");
+        }
+
+        var adbPath = LocateAdbPath();
+        if (adbPath is null)
+        {
+            return (false, "adb.exe was not found on PATH or beside the app.");
+        }
+
+        try
+        {
+            var res = await Task.Run(() => core.AdbExec(adbPath, ["pair", pairEndpoint, code], timeoutMs: 15_000));
+            var stdout = Encoding.UTF8.GetString(res.Stdout).Trim();
+            var stderr = Encoding.UTF8.GetString(res.Stderr).Trim();
+            var exitCode = res.Ok ? (res.Status ?? -1) : -1;
+            var detail = CombineAdbDetail(stdout, stderr, res.Error, $"adb pair exited {exitCode}");
+            var ok = WirelessAdbValidator.IsPairOutputSuccess(stdout, stderr, exitCode);
+            return (ok, ok && string.IsNullOrWhiteSpace(detail) ? $"Paired with {pairEndpoint}." : detail);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    private static string CombineAdbDetail(string stdout, string stderr, string? error, string fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            return error.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(stdout) && !string.IsNullOrWhiteSpace(stderr))
+        {
+            return $"{stdout} ({stderr})";
+        }
+        if (!string.IsNullOrWhiteSpace(stdout))
+        {
+            return stdout;
+        }
+        if (!string.IsNullOrWhiteSpace(stderr))
+        {
+            return stderr;
+        }
+        return fallback;
     }
 
     public (bool Ok, string Message) ParseCastPairingUrl(string pairingUrl)

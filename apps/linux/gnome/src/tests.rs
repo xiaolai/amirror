@@ -23,9 +23,11 @@ use crate::input::{
     map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
 };
 use crate::model::{
-    demo_devices, is_valid_hardware_serial, parse_adb_devices, parse_dumpsys_battery,
-    select_launcher_backend, spina_defaults, AppPreferences, BatteryInfo, LaunchOptions,
-    LauncherBackend,
+    classify_adb_connect_output, demo_devices, is_adb_pair_output_success,
+    is_valid_hardware_serial, normalize_wifi_adb_endpoint, parse_adb_devices,
+    parse_dumpsys_battery, select_launcher_backend, spina_defaults, validate_pairing_code,
+    AppPreferences, BatteryInfo, LaunchOptions, LauncherBackend, WifiAdbConnectStatus,
+    DEFAULT_WIFI_ADB_PORT,
 };
 use crate::portal::{evaluate_clipboard_policy, ClipboardAccessDecision, DisplayServer};
 use gtk4::glib::translate::IntoGlib;
@@ -514,4 +516,100 @@ fn clipboard_image_validation_sha256_and_safe_args() {
     assert!(kernel.validate_clipboard_image(&png_b64).is_ok());
     assert!(kernel.validate_clipboard_image("AAAA").is_err());
     assert!(kernel.validate_clipboard_image(&base64_encode(&valid_1x1_png[..20])).is_err());
+}
+
+#[test]
+fn wifi_adb_validation_and_output_classification() {
+    assert_eq!(
+        normalize_wifi_adb_endpoint("192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        "192.0.2.50:5555"
+    );
+    assert_eq!(
+        normalize_wifi_adb_endpoint("  192.0.2.50:5556  ", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        "192.0.2.50:5556"
+    );
+    assert_eq!(
+        normalize_wifi_adb_endpoint("pixel-10a.local", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        "pixel-10a.local:5555"
+    );
+    assert_eq!(
+        normalize_wifi_adb_endpoint("[fe80::1]:37099", None).unwrap(),
+        "[fe80::1]:37099"
+    );
+    assert_eq!(
+        normalize_wifi_adb_endpoint("[::1]", Some(DEFAULT_WIFI_ADB_PORT)).unwrap(),
+        "[::1]:5555"
+    );
+
+    for bad in [
+        "",
+        "   ",
+        "-s",
+        "--help",
+        "192.0.2.50 5555",
+        "192.0.2.50\n:5555",
+        "192.0.2.50;id",
+        "$(id)",
+        "`id`",
+        "192.0.2.50:0",
+        "192.0.2.50:65536",
+        "192.0.2.50:abc",
+        "::1",
+        "[]:5555",
+        "[fe80::1]:0",
+        "[fe80::1]junk",
+        "..evil",
+    ] {
+        assert!(
+            normalize_wifi_adb_endpoint(bad, Some(DEFAULT_WIFI_ADB_PORT)).is_err(),
+            "expected rejection for {bad:?}"
+        );
+    }
+    assert!(normalize_wifi_adb_endpoint("192.0.2.50", None).is_err());
+    assert!(normalize_wifi_adb_endpoint("[::1]", None).is_err());
+    assert!(normalize_wifi_adb_endpoint("192.0.2.50", Some(0)).is_err());
+
+    assert_eq!(validate_pairing_code("123456").unwrap(), "123456");
+    assert_eq!(validate_pairing_code("123 456").unwrap(), "123456");
+    assert_eq!(validate_pairing_code(" 12-34 56 ").unwrap(), "123456");
+    for bad in ["", "12345", "1234567", "12a456", "123;56", "123_456"] {
+        assert!(validate_pairing_code(bad).is_err(), "expected rejection for {bad:?}");
+    }
+
+    assert_eq!(
+        classify_adb_connect_output("connected to 192.0.2.50:5555\n", "", 0),
+        WifiAdbConnectStatus::Connected
+    );
+    assert_eq!(
+        classify_adb_connect_output("already connected to 192.0.2.50:5555\n", "", 0),
+        WifiAdbConnectStatus::Connected
+    );
+    assert_eq!(
+        classify_adb_connect_output("failed to authenticate to 192.0.2.50:5555\n", "", 0),
+        WifiAdbConnectStatus::Unauthorized
+    );
+    assert_eq!(
+        classify_adb_connect_output("", "device unauthorized.", 1),
+        WifiAdbConnectStatus::Unauthorized
+    );
+    assert_eq!(
+        classify_adb_connect_output("cannot connect to 192.0.2.50:5555: Connection refused", "", 0),
+        WifiAdbConnectStatus::Failed
+    );
+    assert_eq!(
+        classify_adb_connect_output("disconnected from 192.0.2.50:5555", "", 0),
+        WifiAdbConnectStatus::Failed
+    );
+    assert_eq!(
+        classify_adb_connect_output("connected to 192.0.2.50:5555", "", 1),
+        WifiAdbConnectStatus::Failed
+    );
+
+    assert!(is_adb_pair_output_success("Successfully paired to 192.0.2.50:37099", "", 0));
+    assert!(!is_adb_pair_output_success("Failed: Wrong password or connection was dropped.", "", 0));
+    assert!(!is_adb_pair_output_success("Successfully paired to 192.0.2.50:37099", "", 1));
+
+    let rows = parse_adb_devices("List of devices attached\nDEF987\tunauthorized transport_id:9\n");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_unauthorized());
 }
