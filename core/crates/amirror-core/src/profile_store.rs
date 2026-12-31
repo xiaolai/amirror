@@ -1,4 +1,5 @@
-//! Atomic JSON profile store keyed strictly by hardware `ro.serialno` (never transient `ip:port`).
+//! Atomic JSON profile store keyed strictly by hardware `ro.serialno` (never transient `ip:port`),
+//! plus backwards-compatible `GlobalPrefs` stored in the same `profiles.json` file.
 
 use crate::defaults;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DeviceProfile {
     pub mirror_video_quality: String,
     pub mirror_fps: i64,
@@ -17,6 +19,14 @@ pub struct DeviceProfile {
     pub mirror_clipboard_sync_mode: String,
     pub mirror_keep_phone_screen_awake: bool,
     pub mirror_window_zoom: Option<f64>,
+    pub mirror_video_codec: Option<String>,
+    pub mirror_audio_source: Option<String>,
+    pub mirror_audio_dup: Option<bool>,
+    pub mirror_direct_hid_mode: Option<bool>,
+    pub mirror_auto_screen_off: Option<bool>,
+    pub mirror_power_off_on_close: Option<bool>,
+    pub mirror_window_muted: Option<bool>,
+    pub mirror_window_volume: Option<f64>,
 }
 
 impl Default for DeviceProfile {
@@ -30,8 +40,30 @@ impl Default for DeviceProfile {
             mirror_clipboard_sync_mode: defaults::DEFAULT_MIRROR_CLIPBOARD_SYNC_MODE.to_string(),
             mirror_keep_phone_screen_awake: defaults::DEFAULT_MIRROR_KEEP_PHONE_SCREEN_AWAKE,
             mirror_window_zoom: defaults::DEFAULT_MIRROR_WINDOW_ZOOM,
+            mirror_video_codec: None,
+            mirror_audio_source: None,
+            mirror_audio_dup: None,
+            mirror_direct_hid_mode: None,
+            mirror_auto_screen_off: None,
+            mirror_power_off_on_close: None,
+            mirror_window_muted: None,
+            mirror_window_volume: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWifiEndpoint {
+    pub alias: String,
+    pub endpoint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalPrefs {
+    pub keep_running_in_tray: Option<bool>,
+    pub last_wifi_adb_endpoint: Option<String>,
+    pub saved_wifi_endpoints: Vec<SavedWifiEndpoint>,
 }
 
 /// Validates that `serial` is a stable hardware `ro.serialno`, rejecting transient
@@ -55,12 +87,17 @@ pub fn is_valid_hardware_serial(serial: &str) -> bool {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct ProfileFile {
+    #[serde(default)]
     schema_version: u32,
+    #[serde(default)]
+    global: GlobalPrefs,
+    #[serde(default)]
     profiles: BTreeMap<String, DeviceProfile>,
 }
 
 pub struct ProfileStore {
     path: Option<PathBuf>,
+    global: GlobalPrefs,
     profiles: BTreeMap<String, DeviceProfile>,
 }
 
@@ -68,22 +105,24 @@ impl ProfileStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            global: GlobalPrefs::default(),
             profiles: BTreeMap::new(),
         }
     }
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
-        let profiles = if path.is_file() {
+        let (global, profiles) = if path.is_file() {
             let text = fs::read_to_string(&path).map_err(|e| format!("read profile store: {e}"))?;
             let parsed: ProfileFile =
                 serde_json::from_str(&text).map_err(|e| format!("parse profile store: {e}"))?;
-            parsed.profiles
+            (parsed.global, parsed.profiles)
         } else {
-            BTreeMap::new()
+            (GlobalPrefs::default(), BTreeMap::new())
         };
         Ok(Self {
             path: Some(path),
+            global,
             profiles,
         })
     }
@@ -101,16 +140,54 @@ impl ProfileStore {
         }
         let mut next = self.profiles.clone();
         next.insert(serial.trim().to_string(), profile);
-        self.persist_map(&next)?;
+        self.persist_state(&self.global, &next)?;
         self.profiles = next;
         Ok(())
+    }
+
+    pub fn get_global_prefs(&self) -> GlobalPrefs {
+        self.global.clone()
+    }
+
+    pub fn set_global_prefs(&mut self, global: GlobalPrefs) -> Result<(), String> {
+        self.persist_state(&global, &self.profiles)?;
+        self.global = global;
+        Ok(())
+    }
+
+    /// Atomically updates `global` and/or a single `ro.serialno` device profile in one write+rename.
+    pub fn update_atomic(
+        &mut self,
+        global: Option<GlobalPrefs>,
+        device: Option<(&str, DeviceProfile)>,
+    ) -> Result<(), String> {
+        let next_global = global.unwrap_or_else(|| self.global.clone());
+        let mut next_profiles = self.profiles.clone();
+        if let Some((serial, profile)) = device {
+            if !is_valid_hardware_serial(serial) {
+                return Err("profile key must be a valid hardware ro.serialno".to_string());
+            }
+            next_profiles.insert(serial.trim().to_string(), profile);
+        }
+        self.persist_state(&next_global, &next_profiles)?;
+        self.global = next_global;
+        self.profiles = next_profiles;
+        Ok(())
+    }
+
+    pub fn all_profiles(&self) -> &BTreeMap<String, DeviceProfile> {
+        &self.profiles
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    fn persist_map(&self, map: &BTreeMap<String, DeviceProfile>) -> Result<(), String> {
+    fn persist_state(
+        &self,
+        global: &GlobalPrefs,
+        map: &BTreeMap<String, DeviceProfile>,
+    ) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -119,6 +196,7 @@ impl ProfileStore {
         }
         let payload = ProfileFile {
             schema_version: 1,
+            global: global.clone(),
             profiles: map.clone(),
         };
         let bytes =
@@ -163,10 +241,88 @@ mod tests {
             mirror_fps: 120,
             ..Default::default()
         };
-        store.set("R3CR1234ABC", p.clone()).expect("set");
+        store.set("R3CR1234ABC", p).expect("set");
 
         let reloaded = ProfileStore::open(&path).expect("reload");
         assert_eq!(reloaded.get("R3CR1234ABC").expect("get").mirror_fps, 120);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn loads_v1_json_without_global_or_extended_fields() {
+        let path = std::env::temp_dir().join(format!(
+            "amirror_profile_v1_compat_{}.json",
+            std::process::id()
+        ));
+        let v1_json = r#"{
+  "schema_version": 1,
+  "profiles": {
+    "R3CR1234V1": {
+      "mirror_video_quality": "High",
+      "mirror_fps": 90,
+      "mirror_audio_enabled": true,
+      "mirror_display_id": 0,
+      "mirror_auto_reconnect": true,
+      "mirror_clipboard_sync_mode": "manual",
+      "mirror_keep_phone_screen_awake": false,
+      "mirror_window_zoom": 1.25
+    }
+  }
+}"#;
+        fs::write(&path, v1_json).expect("write v1 json");
+
+        let store = ProfileStore::open(&path).expect("open v1");
+        assert_eq!(store.get_global_prefs(), GlobalPrefs::default());
+        let p = store.get("R3CR1234V1").expect("get v1 profile");
+        assert_eq!(p.mirror_video_quality, "High");
+        assert_eq!(p.mirror_fps, 90);
+        assert_eq!(p.mirror_window_zoom, Some(1.25));
+        assert_eq!(p.mirror_video_codec, None);
+        assert_eq!(p.mirror_audio_source, None);
+        assert_eq!(p.mirror_audio_dup, None);
+        assert_eq!(p.mirror_direct_hid_mode, None);
+        assert_eq!(p.mirror_auto_screen_off, None);
+        assert_eq!(p.mirror_power_off_on_close, None);
+        assert_eq!(p.mirror_window_muted, None);
+        assert_eq!(p.mirror_window_volume, None);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extended_fields_and_global_prefs_round_trip() {
+        let path = std::env::temp_dir().join(format!(
+            "amirror_profile_ext_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+
+        let mut store = ProfileStore::open(&path).expect("open");
+        let global = GlobalPrefs {
+            keep_running_in_tray: Some(true),
+            last_wifi_adb_endpoint: Some("192.0.2.42:5555".to_string()),
+            saved_wifi_endpoints: vec![SavedWifiEndpoint {
+                alias: "Desk Phone".to_string(),
+                endpoint: "192.0.2.42:5555".to_string(),
+            }],
+        };
+        let profile = DeviceProfile {
+            mirror_video_codec: Some("h265".to_string()),
+            mirror_audio_source: Some("output".to_string()),
+            mirror_audio_dup: Some(true),
+            mirror_direct_hid_mode: Some(true),
+            mirror_auto_screen_off: Some(false),
+            mirror_power_off_on_close: Some(true),
+            mirror_window_muted: Some(false),
+            mirror_window_volume: Some(0.75),
+            ..Default::default()
+        };
+        store
+            .update_atomic(Some(global.clone()), Some(("R3CR5678EXT", profile.clone())))
+            .expect("atomic update");
+
+        let reloaded = ProfileStore::open(&path).expect("reload");
+        assert_eq!(reloaded.get_global_prefs(), global);
+        assert_eq!(reloaded.get("R3CR5678EXT").expect("get ext"), profile);
         let _ = fs::remove_file(&path);
     }
 
@@ -182,6 +338,7 @@ mod tests {
 
         let mut store = ProfileStore {
             path: Some(target_is_dir),
+            global: GlobalPrefs::default(),
             profiles: BTreeMap::new(),
         };
         let bad = DeviceProfile {
@@ -193,6 +350,14 @@ mod tests {
             store.get("R3CR9999XYZ").expect("get").mirror_fps,
             defaults::DEFAULT_MIRROR_FPS
         );
+
+        let bad_global = GlobalPrefs {
+            keep_running_in_tray: Some(true),
+            last_wifi_adb_endpoint: Some("198.51.100.8:5555".to_string()),
+            saved_wifi_endpoints: Vec::new(),
+        };
+        assert!(store.set_global_prefs(bad_global).is_err());
+        assert_eq!(store.get_global_prefs(), GlobalPrefs::default());
 
         let good_path = dir.join("valid_profiles.json");
         store.path = Some(good_path.clone());
@@ -207,6 +372,7 @@ mod tests {
             defaults::DEFAULT_MIRROR_FPS
         );
         assert_eq!(reloaded.get("R3CR0001AAA").expect("get unrelated").mirror_fps, 90);
+        assert_eq!(reloaded.get_global_prefs(), GlobalPrefs::default());
         let _ = fs::remove_dir_all(&dir);
     }
 }

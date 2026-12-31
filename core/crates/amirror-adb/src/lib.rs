@@ -13,6 +13,14 @@
 //! - Persistent `PropertyConnection` probe, mDNS GUID matching, USB->Wi-Fi switch with `adb usb` rollback
 //! - SCID-scoped stale reverse cleanup (`localabstract:scrcpy_am_<scid>`, incl. `UsbFfs`)
 
+pub mod parsers;
+pub use parsers::{
+    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
+    parse_adb_devices, parse_battery_dumpsys, validate_adb_serial_arg, validate_handoff_url,
+    validate_pairing_code, AdbDeviceRow, BatteryInfo, WifiConnectResult, WifiConnectStatus,
+    DEFAULT_WIFI_ADB_PORT, UNAUTHORIZED_BANNER_MESSAGE,
+};
+
 use amirror_proto::reverse::stale_am_reverses;
 use amirror_proto::route::select_wlan_route_ip;
 use amirror_proto::track::{TrackFrameEvent, TrackFrameParser};

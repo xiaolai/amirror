@@ -1,0 +1,1078 @@
+//! Wave R1 additive JSON dispatch ops (`adb_*`, `geometry_*`, `prefs_*`).
+//!
+//! Keeps C-ABI v1 unchanged (`spina_kernel_abi_version() == 1`, `amirror_media_abi_version() == 1`).
+//! All blocking `adb` subprocess calls execute strictly outside the hub mutex.
+
+use crate::{SpinaKernelHandle, ERR_INVALID_ARG, ERR_PANIC};
+use amirror_adb::{
+    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
+    parse_adb_devices, parse_battery_dumpsys, validate_adb_serial_arg, validate_handoff_url,
+    validate_pairing_code, AdbRequest, WifiConnectStatus, DEFAULT_WIFI_ADB_PORT,
+};
+use amirror_core::{is_valid_hardware_serial, DeviceProfile, GlobalPrefs};
+use amirror_proto::geometry::{
+    aspect_fit_rect, compute_pinch_points, map_pointer_to_video, normalize_flex_display_size,
+    zoom_next_step,
+};
+use amirror_scrcpy::shell_single_quote;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const DEFAULT_ADB_PATH: &str = "adb";
+const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
+const DEFAULT_LIST_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_ENRICH_TIMEOUT_MS: u64 = 3_000;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 12_000;
+const DEFAULT_PAIR_TIMEOUT_MS: u64 = 15_000;
+const DEFAULT_TCPIP_TIMEOUT_MS: u64 = 8_000;
+const DEFAULT_OPEN_URL_TIMEOUT_MS: u64 = 8_000;
+
+pub(crate) fn dispatch_core_op(
+    h: &SpinaKernelHandle,
+    op: &str,
+    raw: &Value,
+) -> Option<Result<Value, i32>> {
+    let res = match op {
+        "adb_parse_devices" => handle_adb_parse_devices(raw),
+        "adb_devices_list" => handle_adb_devices_list(h, raw),
+        "adb_parse_battery" => handle_adb_parse_battery(raw),
+        "adb_validate_wifi_endpoint" => handle_adb_validate_wifi_endpoint(raw),
+        "adb_validate_pairing_code" => handle_adb_validate_pairing_code(raw),
+        "adb_wifi_connect" => handle_adb_wifi_connect(h, raw),
+        "adb_wifi_pair" => handle_adb_wifi_pair(h, raw),
+        "adb_wifi_tcpip" => handle_adb_wifi_tcpip(h, raw),
+        "adb_open_url" => handle_adb_open_url(h, raw),
+        "geometry_aspect_fit" => handle_geometry_aspect_fit(raw),
+        "geometry_map_pointer" => handle_geometry_map_pointer(raw),
+        "geometry_normalize_flex" => handle_geometry_normalize_flex(raw),
+        "geometry_zoom_step" => handle_geometry_zoom_step(raw),
+        "geometry_pinch_points" => handle_geometry_pinch_points(raw),
+        "prefs_get" => handle_prefs_get(h),
+        "prefs_set" => handle_prefs_set(h, raw),
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn opt_adb_path(raw: &Value) -> PathBuf {
+    raw.get("adb_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_ADB_PATH))
+}
+
+fn opt_adb_server_port(raw: &Value, key: &str) -> Result<u16, i32> {
+    match raw.get(key) {
+        None | Some(Value::Null) => Ok(DEFAULT_ADB_SERVER_PORT),
+        Some(v) => {
+            let p = v.as_u64().ok_or(ERR_INVALID_ARG)?;
+            u16::try_from(p).map_err(|_| ERR_INVALID_ARG)
+        }
+    }
+}
+
+fn opt_timeout(raw: &Value, default_ms: u64) -> Duration {
+    let ms = raw
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .unwrap_or(default_ms)
+        .clamp(500, 120_000);
+    Duration::from_millis(ms)
+}
+
+fn req_u32(raw: &Value, key: &str) -> Result<u32, i32> {
+    let n = raw.get(key).and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    u32::try_from(n).map_err(|_| ERR_INVALID_ARG)
+}
+
+fn req_f64(raw: &Value, key: &str) -> Result<f64, i32> {
+    raw.get(key).and_then(Value::as_f64).ok_or(ERR_INVALID_ARG)
+}
+
+fn handle_adb_parse_devices(raw: &Value) -> Result<Value, i32> {
+    let stdout = raw.get("stdout").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let devices = parse_adb_devices(stdout);
+    Ok(json!({ "ok": true, "devices": devices }))
+}
+
+fn handle_adb_parse_battery(raw: &Value) -> Result<Value, i32> {
+    let stdout = raw.get("stdout").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let info = parse_battery_dumpsys(stdout);
+    Ok(json!({
+        "ok": true,
+        "level": info.level,
+        "charging": info.charging,
+        "status": info.status,
+        "wireless_powered": info.wireless_powered,
+    }))
+}
+
+fn handle_adb_devices_list(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let port = opt_adb_server_port(raw, "port")?;
+    let timeout = opt_timeout(raw, DEFAULT_LIST_TIMEOUT_MS);
+    let enrich_battery = raw
+        .get("enrich_battery")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let enrich_serial = raw
+        .get("enrich_serial")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut req = AdbRequest::new(
+        adb_path.clone(),
+        port,
+        vec!["devices".to_string(), "-l".to_string()],
+    );
+    req.timeout = timeout;
+    let resp = h.adb.exec_blocking(&req);
+    let stdout = resp.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&resp.stderr).into_owned();
+    let exit_code = resp.status.unwrap_or(-1);
+
+    if !resp.success() {
+        return Ok(json!({
+            "ok": false,
+            "devices": [],
+            "exit_code": exit_code,
+            "stderr": resp.error.unwrap_or(stderr),
+        }));
+    }
+
+    let rows = parse_adb_devices(&stdout);
+    let mut devices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut obj = serde_json::to_value(&row).map_err(|_| ERR_PANIC)?;
+        if let Some(map) = obj.as_object_mut() {
+            if enrich_serial {
+                let hw_serial = if row.online {
+                    let mut sreq = AdbRequest::new(
+                        adb_path.clone(),
+                        port,
+                        vec![
+                            "-s".to_string(),
+                            row.serial.clone(),
+                            "shell".to_string(),
+                            "getprop".to_string(),
+                            "ro.serialno".to_string(),
+                        ],
+                    );
+                    sreq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+                    sreq.max_output_bytes = 4 * 1024;
+                    let sresp = h.adb.exec_blocking(&sreq);
+                    if sresp.success() {
+                        let candidate = sresp.stdout_lossy().trim().to_string();
+                        if is_valid_hardware_serial(&candidate) {
+                            Some(candidate)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                map.insert("hardware_serial".to_string(), json!(hw_serial));
+            }
+            if enrich_battery {
+                let battery = if row.online {
+                    let mut breq = AdbRequest::new(
+                        adb_path.clone(),
+                        port,
+                        vec![
+                            "-s".to_string(),
+                            row.serial.clone(),
+                            "shell".to_string(),
+                            "dumpsys".to_string(),
+                            "battery".to_string(),
+                        ],
+                    );
+                    breq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+                    breq.max_output_bytes = 64 * 1024;
+                    let bresp = h.adb.exec_blocking(&breq);
+                    if bresp.success() {
+                        Some(parse_battery_dumpsys(&bresp.stdout_lossy()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                map.insert("battery".to_string(), json!(battery));
+            }
+        }
+        devices.push(obj);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "devices": devices,
+        "exit_code": exit_code,
+        "stderr": stderr,
+    }))
+}
+
+fn handle_adb_validate_wifi_endpoint(raw: &Value) -> Result<Value, i32> {
+    let input = raw.get("input").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let default_port = match raw.get("default_port") {
+        None | Some(Value::Null) => DEFAULT_WIFI_ADB_PORT,
+        Some(v) => {
+            let Some(p) = v.as_u64() else {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "Default port must be between 0 and 65535.",
+                }));
+            };
+            match u16::try_from(p) {
+                Ok(val) => val,
+                Err(_) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "error": "Default port must be between 0 and 65535.",
+                    }));
+                }
+            }
+        }
+    };
+    match normalize_wifi_adb_endpoint(input, default_port) {
+        Ok(endpoint) => Ok(json!({ "ok": true, "endpoint": endpoint })),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn handle_adb_validate_pairing_code(raw: &Value) -> Result<Value, i32> {
+    let input = raw.get("input").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    match validate_pairing_code(input) {
+        Ok(code) => Ok(json!({ "ok": true, "code": code })),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn handle_adb_wifi_connect(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let adb_port = opt_adb_server_port(raw, "port")?;
+    let raw_endpoint = raw
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let default_port = match raw.get("default_port") {
+        None | Some(Value::Null) => DEFAULT_WIFI_ADB_PORT,
+        Some(v) => {
+            let Some(p) = v.as_u64().and_then(|n| u16::try_from(n).ok()) else {
+                return Ok(json!({
+                    "ok": false,
+                    "status": "failed",
+                    "endpoint": raw_endpoint.trim(),
+                    "message": "Default port must be between 0 and 65535.",
+                    "stdout": "",
+                    "stderr": "",
+                    "exit_code": -1,
+                }));
+            };
+            p
+        }
+    };
+    let endpoint = match normalize_wifi_adb_endpoint(raw_endpoint, default_port) {
+        Ok(ep) => ep,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "status": "failed",
+                "endpoint": raw_endpoint.trim(),
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+
+    let mut req = AdbRequest::new(
+        adb_path,
+        adb_port,
+        vec!["connect".to_string(), endpoint.clone()],
+    );
+    req.timeout = opt_timeout(raw, DEFAULT_CONNECT_TIMEOUT_MS);
+    req.max_output_bytes = 64 * 1024;
+    let resp = h.adb.exec_blocking(&req);
+    let stdout = resp.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&resp.stderr).into_owned();
+    let exit_code = resp.status.unwrap_or(-1);
+
+    if resp.timed_out || resp.cancelled || resp.error.is_some() {
+        let msg = resp
+            .error
+            .unwrap_or_else(|| "adb connect did not complete".to_string());
+        return Ok(json!({
+            "ok": false,
+            "status": "failed",
+            "endpoint": endpoint,
+            "message": msg,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": exit_code,
+        }));
+    }
+
+    let classified = classify_adb_connect_output(&stdout, &stderr, exit_code);
+    let ok = classified.status == WifiConnectStatus::Connected;
+    Ok(json!({
+        "ok": ok,
+        "status": classified.status,
+        "endpoint": endpoint,
+        "message": classified.message,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+    }))
+}
+
+fn handle_adb_wifi_pair(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let adb_port = opt_adb_server_port(raw, "port")?;
+    let raw_endpoint = raw
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let raw_code = raw.get("code").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let timeout = opt_timeout(raw, DEFAULT_PAIR_TIMEOUT_MS);
+
+    let endpoint = match normalize_wifi_adb_endpoint(raw_endpoint, 0) {
+        Ok(ep) => ep,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "endpoint": raw_endpoint.trim(),
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+    let code = match validate_pairing_code(raw_code) {
+        Ok(c) => c,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "endpoint": endpoint,
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+
+    // Pass pairing code strictly via stdin (never argv).
+    let resp = h
+        .adb
+        .runtime()
+        .block_on(h.adb.pair_with_stdin(adb_path, adb_port, &endpoint, &code, timeout));
+    let stdout = resp.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&resp.stderr).into_owned();
+    let exit_code = resp.status.unwrap_or(-1);
+
+    if resp.timed_out || resp.cancelled || resp.error.is_some() {
+        let msg = resp
+            .error
+            .unwrap_or_else(|| "adb pair did not complete".to_string());
+        return Ok(json!({
+            "ok": false,
+            "endpoint": endpoint,
+            "message": msg,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": exit_code,
+        }));
+    }
+
+    let ok = is_adb_pair_output_success(&stdout, &stderr, exit_code);
+    let message = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            if ok {
+                format!("Paired with {endpoint}")
+            } else {
+                format!("adb pair failed (exit {exit_code})")
+            }
+        });
+    Ok(json!({
+        "ok": ok,
+        "endpoint": endpoint,
+        "message": message,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+    }))
+}
+
+fn handle_adb_wifi_tcpip(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let adb_port = opt_adb_server_port(raw, "adb_port")?;
+    let raw_serial = raw
+        .get("serial")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let serial = match validate_adb_serial_arg(raw_serial) {
+        Ok(s) => s,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "serial": raw_serial.trim(),
+                "port": DEFAULT_WIFI_ADB_PORT,
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+    let tcp_port = match raw.get("port") {
+        None | Some(Value::Null) => DEFAULT_WIFI_ADB_PORT,
+        Some(v) => {
+            let Some(p) = v.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0) else {
+                return Ok(json!({
+                    "ok": false,
+                    "serial": serial,
+                    "port": 0,
+                    "message": "TCP/IP port must be between 1 and 65535.",
+                    "stdout": "",
+                    "stderr": "",
+                    "exit_code": -1,
+                }));
+            };
+            p
+        }
+    };
+
+    let mut req = AdbRequest::new(
+        adb_path,
+        adb_port,
+        vec![
+            "-s".to_string(),
+            serial.clone(),
+            "tcpip".to_string(),
+            tcp_port.to_string(),
+        ],
+    );
+    req.timeout = opt_timeout(raw, DEFAULT_TCPIP_TIMEOUT_MS);
+    req.max_output_bytes = 64 * 1024;
+    let resp = h.adb.exec_blocking(&req);
+    let stdout = resp.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&resp.stderr).into_owned();
+    let exit_code = resp.status.unwrap_or(-1);
+    let ok = resp.success();
+    let message = if let Some(err) = resp.error {
+        err
+    } else {
+        stderr
+            .lines()
+            .chain(stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if ok {
+                    format!("Switched {serial} to TCP/IP port {tcp_port}")
+                } else {
+                    format!("adb tcpip failed (exit {exit_code})")
+                }
+            })
+    };
+
+    Ok(json!({
+        "ok": ok,
+        "serial": serial,
+        "port": tcp_port,
+        "message": message,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+    }))
+}
+
+fn handle_adb_open_url(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let adb_port = opt_adb_server_port(raw, "port")?;
+    let raw_serial = raw
+        .get("serial")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let raw_url = raw.get("url").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+
+    let serial = match validate_adb_serial_arg(raw_serial) {
+        Ok(s) => s,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "serial": raw_serial.trim(),
+                "url": raw_url.trim(),
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+    let validated_url = match validate_handoff_url(raw_url) {
+        Ok(u) => u,
+        Err(err) => {
+            return Ok(json!({
+                "ok": false,
+                "serial": serial,
+                "url": raw_url.trim(),
+                "message": err,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": -1,
+            }));
+        }
+    };
+
+    let mut req = AdbRequest::new(
+        adb_path,
+        adb_port,
+        vec![
+            "-s".to_string(),
+            serial.clone(),
+            "shell".to_string(),
+            "am".to_string(),
+            "start".to_string(),
+            "-a".to_string(),
+            "android.intent.action.VIEW".to_string(),
+            "-d".to_string(),
+            shell_single_quote(&validated_url),
+        ],
+    );
+    req.timeout = opt_timeout(raw, DEFAULT_OPEN_URL_TIMEOUT_MS);
+    req.max_output_bytes = 32 * 1024;
+    let resp = h.adb.exec_blocking(&req);
+    let stdout = resp.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&resp.stderr).into_owned();
+    let exit_code = resp.status.unwrap_or(-1);
+    let ok = resp.success() && !stderr.to_ascii_lowercase().contains("error:");
+    let message = if let Some(err) = resp.error {
+        err
+    } else {
+        stderr
+            .lines()
+            .chain(stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if ok {
+                    format!("Opened {validated_url}")
+                } else {
+                    format!("Open URL failed (exit {exit_code})")
+                }
+            })
+    };
+
+    Ok(json!({
+        "ok": ok,
+        "serial": serial,
+        "url": validated_url,
+        "message": message,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+    }))
+}
+
+fn handle_geometry_aspect_fit(raw: &Value) -> Result<Value, i32> {
+    let cw = req_f64(raw, "container_w")?;
+    let ch = req_f64(raw, "container_h")?;
+    let vw = req_u32(raw, "video_w")?;
+    let vh = req_u32(raw, "video_h")?;
+    match aspect_fit_rect(cw, ch, vw, vh) {
+        Some((x, y, w, h)) => Ok(json!({
+            "ok": true,
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
+        })),
+        None => Ok(json!({ "ok": false, "error": "invalid geometry inputs" })),
+    }
+}
+
+fn handle_geometry_map_pointer(raw: &Value) -> Result<Value, i32> {
+    let px = req_f64(raw, "px")?;
+    let py = req_f64(raw, "py")?;
+    let cw = req_f64(raw, "container_w")?;
+    let ch = req_f64(raw, "container_h")?;
+    let vw = req_u32(raw, "video_w")?;
+    let vh = req_u32(raw, "video_h")?;
+    let clamp = raw.get("clamp").and_then(Value::as_bool).unwrap_or(false);
+    match map_pointer_to_video(px, py, cw, ch, vw, vh, clamp) {
+        Some((nx, ny)) => Ok(json!({ "ok": true, "nx": nx, "ny": ny })),
+        None => Ok(json!({ "ok": false, "error": "pointer outside letterbox or invalid inputs" })),
+    }
+}
+
+fn handle_geometry_normalize_flex(raw: &Value) -> Result<Value, i32> {
+    let w = req_f64(raw, "width_pt")?;
+    let h = req_f64(raw, "height_pt")?;
+    let scale = req_f64(raw, "scale")?;
+    match normalize_flex_display_size(w, h, scale) {
+        Some((width, height)) => Ok(json!({ "ok": true, "width": width, "height": height })),
+        None => Ok(json!({ "ok": false, "error": "invalid flex display dimensions" })),
+    }
+}
+
+fn handle_geometry_zoom_step(raw: &Value) -> Result<Value, i32> {
+    let direction = raw
+        .get("direction")
+        .and_then(Value::as_u64)
+        .ok_or(ERR_INVALID_ARG)?;
+    let current_pm = raw
+        .get("current_pm")
+        .and_then(Value::as_u64)
+        .ok_or(ERR_INVALID_ARG)?;
+    Ok(json!({
+        "ok": true,
+        "step_pm": zoom_next_step(direction, current_pm),
+    }))
+}
+
+fn handle_geometry_pinch_points(raw: &Value) -> Result<Value, i32> {
+    let cx = req_f64(raw, "cx")?;
+    let cy = req_f64(raw, "cy")?;
+    let half_span = req_f64(raw, "half_span")?;
+    let angle_rad = req_f64(raw, "angle_rad")?;
+    let vw = req_u32(raw, "video_w")?;
+    let vh = req_u32(raw, "video_h")?;
+    match compute_pinch_points(cx, cy, half_span, angle_rad, vw, vh) {
+        Some(((x1, y1), (x2, y2))) => Ok(json!({
+            "ok": true,
+            "p1": { "x": x1, "y": y1 },
+            "p2": { "x": x2, "y": y2 },
+        })),
+        None => Ok(json!({ "ok": false, "error": "invalid pinch inputs" })),
+    }
+}
+
+fn handle_prefs_get(h: &SpinaKernelHandle) -> Result<Value, i32> {
+    let hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+    Ok(json!({
+        "ok": true,
+        "global": hub.profiles.get_global_prefs(),
+        "profiles": hub.profiles.all_profiles(),
+    }))
+}
+
+fn handle_prefs_set(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let global: Option<GlobalPrefs> = match raw.get("global") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| ERR_INVALID_ARG)?),
+    };
+    let serial_opt = raw.get("serial").and_then(Value::as_str);
+    let profile_val = raw.get("profile").filter(|v| !v.is_null());
+
+    if serial_opt.is_some() != profile_val.is_some() {
+        return Ok(json!({
+            "ok": false,
+            "error": "serial and profile must be provided together",
+        }));
+    }
+    let device: Option<(&str, DeviceProfile)> = match (serial_opt, profile_val) {
+        (Some(serial), Some(pv)) => {
+            if !is_valid_hardware_serial(serial) {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "profile key must be a valid hardware ro.serialno",
+                }));
+            }
+            let profile: DeviceProfile =
+                serde_json::from_value(pv.clone()).map_err(|_| ERR_INVALID_ARG)?;
+            Some((serial, profile))
+        }
+        _ => None,
+    };
+    if global.is_none() && device.is_none() {
+        return Ok(json!({
+            "ok": false,
+            "error": "provide global and/or serial+profile",
+        }));
+    }
+
+    let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+    let device_key = device.as_ref().map(|(s, _)| s.trim().to_string());
+    match hub.profiles.update_atomic(global, device) {
+        Ok(()) => {
+            let mut out = json!({
+                "ok": true,
+                "global": hub.profiles.get_global_prefs(),
+            });
+            if let Some(key) = device_key {
+                if let Ok(profile) = hub.profiles.get(&key) {
+                    if let Some(map) = out.as_object_mut() {
+                        map.insert("profile".to_string(), json!(profile));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{spina_buf_free, spina_kernel_close, spina_kernel_dispatch, spina_kernel_open, SpinaBuf, OK};
+    use std::ptr;
+
+    unsafe fn call_dispatch(handle: *mut SpinaKernelHandle, payload: &Value) -> Value {
+        let bytes = payload.to_string().into_bytes();
+        let mut buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let rc = spina_kernel_dispatch(handle, bytes.as_ptr(), bytes.len(), &mut buf);
+        assert_eq!(rc, OK, "dispatch failed for {payload}");
+        let s = String::from_utf8(std::slice::from_raw_parts(buf.ptr, buf.len).to_vec())
+            .expect("utf8");
+        spina_buf_free(buf);
+        serde_json::from_str(&s).expect("json")
+    }
+
+    #[test]
+    fn dispatch_adb_parsers_validators_and_geometry_ops() {
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf), OK);
+            spina_buf_free(open_buf);
+
+            let parsed = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_parse_devices",
+                    "stdout": "List of devices attached\n192.0.2.50:5555\tunauthorized model:Pixel_10a transport_id:7\n"
+                }),
+            );
+            assert_eq!(parsed["ok"], true);
+            assert_eq!(parsed["devices"][0]["unauthorized"], true);
+            assert_eq!(parsed["devices"][0]["is_wifi"], true);
+            assert_eq!(parsed["devices"][0]["display_name"], "Pixel 10a");
+
+            let batt = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_parse_battery",
+                    "stdout": "  USB powered: true\n  Wireless powered: true\n  status: 4\n  level: 80\n"
+                }),
+            );
+            assert_eq!(batt["level"], 80);
+            assert_eq!(batt["charging"], false);
+            assert_eq!(batt["status"], 4);
+            assert_eq!(batt["wireless_powered"], true);
+
+            let ep_ok = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_wifi_endpoint", "input": "192.0.2.9" }),
+            );
+            assert_eq!(ep_ok["ok"], true);
+            assert_eq!(ep_ok["endpoint"], "192.0.2.9:5555");
+
+            let ep_bad = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_wifi_endpoint", "input": "-H 192.0.2.9" }),
+            );
+            assert_eq!(ep_bad["ok"], false);
+
+            let code_ok = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_pairing_code", "input": "456-789" }),
+            );
+            assert_eq!(code_ok["ok"], true);
+            assert_eq!(code_ok["code"], "456789");
+
+            // Invalid endpoint/serial/url must fail closed before spawning adb.
+            let bad_conn = call_dispatch(
+                handle,
+                &json!({ "op": "adb_wifi_connect", "adb_path": "/nonexistent/adb", "endpoint": "192.0.2.1;id" }),
+            );
+            assert_eq!(bad_conn["ok"], false);
+            assert_eq!(bad_conn["status"], "failed");
+            assert_eq!(bad_conn["exit_code"], -1);
+
+            let bad_pair = call_dispatch(
+                handle,
+                &json!({ "op": "adb_wifi_pair", "adb_path": "/nonexistent/adb", "endpoint": "192.0.2.1", "code": "123456" }),
+            );
+            assert_eq!(bad_pair["ok"], false);
+            assert_eq!(bad_pair["exit_code"], -1);
+
+            let bad_tcpip = call_dispatch(
+                handle,
+                &json!({ "op": "adb_wifi_tcpip", "adb_path": "/nonexistent/adb", "serial": "-s" }),
+            );
+            assert_eq!(bad_tcpip["ok"], false);
+            assert_eq!(bad_tcpip["exit_code"], -1);
+
+            let bad_url = call_dispatch(
+                handle,
+                &json!({ "op": "adb_open_url", "adb_path": "/nonexistent/adb", "serial": "R3CR123", "url": "javascript:alert(1)" }),
+            );
+            assert_eq!(bad_url["ok"], false);
+            assert_eq!(bad_url["exit_code"], -1);
+
+            let fit = call_dispatch(
+                handle,
+                &json!({ "op": "geometry_aspect_fit", "container_w": 1000.0, "container_h": 1000.0, "video_w": 1080, "video_h": 2400 }),
+            );
+            assert_eq!(fit["ok"], true);
+            assert_eq!(fit["x"], 275.0);
+            assert_eq!(fit["w"], 450.0);
+
+            let ptr_out = call_dispatch(
+                handle,
+                &json!({ "op": "geometry_map_pointer", "px": 50.0, "py": 500.0, "container_w": 1000.0, "container_h": 1000.0, "video_w": 1080, "video_h": 2400, "clamp": false }),
+            );
+            assert_eq!(ptr_out["ok"], false);
+
+            let flex = call_dispatch(
+                handle,
+                &json!({ "op": "geometry_normalize_flex", "width_pt": 540.5, "height_pt": 901.0, "scale": 2.0 }),
+            );
+            assert_eq!(flex["width"], 1080);
+            assert_eq!(flex["height"], 1802);
+
+            let zoom = call_dispatch(
+                handle,
+                &json!({ "op": "geometry_zoom_step", "direction": 1, "current_pm": 1000 }),
+            );
+            assert_eq!(zoom["step_pm"], 1250);
+
+            let pinch = call_dispatch(
+                handle,
+                &json!({ "op": "geometry_pinch_points", "cx": 0.5, "cy": 0.5, "half_span": 0.25, "angle_rad": 0.0, "video_w": 1080, "video_h": 2400 }),
+            );
+            assert_eq!(pinch["ok"], true);
+            assert_eq!(pinch["p1"]["x"], 270.0);
+            assert_eq!(pinch["p2"]["x"], 810.0);
+
+            spina_kernel_close(handle);
+        }
+    }
+
+    #[test]
+    fn dispatch_prefs_get_set_and_serial_validation() {
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf), OK);
+            spina_buf_free(open_buf);
+
+            let bad = call_dispatch(
+                handle,
+                &json!({
+                    "op": "prefs_set",
+                    "serial": "192.0.2.50:5555",
+                    "profile": { "mirror_fps": 90 }
+                }),
+            );
+            assert_eq!(bad["ok"], false);
+
+            let set = call_dispatch(
+                handle,
+                &json!({
+                    "op": "prefs_set",
+                    "global": {
+                        "keep_running_in_tray": true,
+                        "last_wifi_adb_endpoint": "192.0.2.50:5555",
+                        "saved_wifi_endpoints": [{ "alias": "Lab", "endpoint": "192.0.2.50:5555" }]
+                    },
+                    "serial": "R3CR7777TEST",
+                    "profile": {
+                        "mirror_video_codec": "h265",
+                        "mirror_audio_dup": true,
+                        "mirror_direct_hid_mode": true,
+                        "mirror_window_muted": false,
+                        "mirror_window_volume": 0.6
+                    }
+                }),
+            );
+            assert_eq!(set["ok"], true);
+
+            let got = call_dispatch(handle, &json!({ "op": "prefs_get" }));
+            assert_eq!(got["ok"], true);
+            assert_eq!(got["global"]["keep_running_in_tray"], true);
+            assert_eq!(got["global"]["saved_wifi_endpoints"][0]["alias"], "Lab");
+            assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_video_codec"], "h265");
+            assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_direct_hid_mode"], true);
+            assert_eq!(got["profiles"]["R3CR7777TEST"]["mirror_window_volume"], 0.6);
+
+            spina_kernel_close(handle);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_adb_subprocess_ops_with_fake_adb() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("amirror_core_ops_fake_adb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let fake_adb = dir.join("fake-adb");
+        let argv_log = dir.join("argv.log");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+while [ "$1" = "-H" ] || [ "$1" = "-P" ]; do
+  shift 2
+done
+if [ "$1" = "devices" ] && [ "$2" = "-l" ]; then
+  printf 'List of devices attached\n'
+  printf 'R3CRTEST01\tdevice model:Pixel_10a transport_id:1\n'
+  printf '192.0.2.50:5555\tunauthorized model:Pixel_8 transport_id:2\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "getprop" ] && [ "$5" = "ro.serialno" ]; then
+  printf 'R3CRHW0001\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "dumpsys" ] && [ "$5" = "battery" ]; then
+  printf '  USB powered: true\n  status: 4\n  level: 77\n'
+  exit 0
+fi
+if [ "$1" = "connect" ]; then
+  printf 'connected to %s\n' "$2"
+  exit 0
+fi
+if [ "$1" = "pair" ]; then
+  IFS= read -r code
+  case "$*" in
+    *"$code"*) echo "ERROR: secret leaked in argv" >&2; exit 2 ;;
+  esac
+  if [ "$code" = "654321" ]; then
+    printf 'Successfully paired to %s [guid=adb-TEST]\n' "$2"
+    exit 0
+  fi
+  printf 'Failed: Wrong password\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "tcpip" ]; then
+  printf 'restarting in TCP mode port: %s\n' "$4"
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "am" ] && [ "$5" = "start" ]; then
+  printf 'Starting: Intent {{ dat=%s }}\n' "$9"
+  exit 0
+fi
+exit 1
+"#,
+            log = argv_log.display()
+        );
+        fs::write(&fake_adb, script).expect("write fake adb");
+        let mut perms = fs::metadata(&fake_adb).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_adb, perms).expect("chmod");
+        let adb_str = fake_adb.to_string_lossy().to_string();
+
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf), OK);
+            spina_buf_free(open_buf);
+
+            let list = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_devices_list",
+                    "adb_path": adb_str,
+                    "enrich_battery": true,
+                    "enrich_serial": true
+                }),
+            );
+            assert_eq!(list["ok"], true);
+            assert_eq!(list["devices"][0]["hardware_serial"], "R3CRHW0001");
+            assert_eq!(list["devices"][0]["battery"]["level"], 77);
+            assert_eq!(list["devices"][0]["battery"]["charging"], false);
+            assert_eq!(list["devices"][1]["unauthorized"], true);
+            assert!(list["devices"][1]["hardware_serial"].is_null());
+
+            let conn = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_connect",
+                    "adb_path": adb_str,
+                    "endpoint": "192.0.2.50"
+                }),
+            );
+            assert_eq!(conn["ok"], true);
+            assert_eq!(conn["status"], "connected");
+            assert_eq!(conn["endpoint"], "192.0.2.50:5555");
+
+            let pair = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_pair",
+                    "adb_path": adb_str,
+                    "endpoint": "192.0.2.50:37099",
+                    "code": "654-321"
+                }),
+            );
+            assert_eq!(pair["ok"], true, "pair result: {pair}");
+
+            let tcpip = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_tcpip",
+                    "adb_path": adb_str,
+                    "serial": "R3CRTEST01",
+                    "port": 5556
+                }),
+            );
+            assert_eq!(tcpip["ok"], true);
+            assert_eq!(tcpip["port"], 5556);
+
+            let open = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_open_url",
+                    "adb_path": adb_str,
+                    "serial": "R3CRTEST01",
+                    "url": "https://example.test/hello?a=1"
+                }),
+            );
+            assert_eq!(open["ok"], true, "open url result: {open}");
+
+            let log_text = fs::read_to_string(&argv_log).expect("read argv log");
+            assert!(!log_text.contains("654321"), "pairing code leaked in argv: {log_text}");
+            assert!(log_text.contains("'https://example.test/hello?a=1'"), "missing single quotes: {log_text}");
+
+            spina_kernel_close(handle);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

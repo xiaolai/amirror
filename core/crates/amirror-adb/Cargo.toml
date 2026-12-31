@@ -8,4 +8,5 @@ publish.workspace = true
 [dependencies]
 amirror-proto = { path = "../amirror-proto" }
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "time", "sync", "macros", "net"] }

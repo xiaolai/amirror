@@ -7,4 +7,6 @@ pub mod profile_store;
 
 pub use defaults::*;
 pub use hub::{DeviceHubState, HubCommand, HubEffect};
-pub use profile_store::{is_valid_hardware_serial, DeviceProfile, ProfileStore};
+pub use profile_store::{
+    is_valid_hardware_serial, DeviceProfile, GlobalPrefs, ProfileStore, SavedWifiEndpoint,
+};

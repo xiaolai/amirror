@@ -292,6 +292,12 @@ pub(crate) struct SessionStartConfig {
     power_off_on_close: bool,
     #[serde(default)]
     auto_reconnect: bool,
+    #[serde(default)]
+    adb_push_timeout_ms: Option<u64>,
+}
+
+fn effective_adb_push_timeout(adb_push_timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(adb_push_timeout_ms.unwrap_or(20_000).clamp(5_000, 120_000))
 }
 
 fn default_port() -> u16 {
@@ -774,7 +780,7 @@ fn start_session_attempt(
             launch.remote_jar_path.clone(),
         ],
         stdin_data: None,
-        timeout: Duration::from_secs(20),
+        timeout: effective_adb_push_timeout(cfg.adb_push_timeout_ms),
         max_output_bytes: 64 * 1024,
     };
     let push_res = adb.exec_blocking(&push_req);

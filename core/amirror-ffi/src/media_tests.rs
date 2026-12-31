@@ -201,4 +201,12 @@ fn session_start_config_deserializes_audio_source_and_dup_defaults() {
     assert_eq!(cfg_cam.camera_fps, Some(30));
     assert!(cfg_cam.camera_torch);
     assert_eq!(cfg_cam.camera_zoom, Some(1.5));
+
+    assert_eq!(effective_adb_push_timeout(cfg_min.adb_push_timeout_ms), Duration::from_secs(20));
+    assert_eq!(effective_adb_push_timeout(Some(1_000)), Duration::from_secs(5));
+    assert_eq!(effective_adb_push_timeout(Some(45_000)), Duration::from_secs(45));
+    assert_eq!(effective_adb_push_timeout(Some(500_000)), Duration::from_secs(120));
+    let push_json = r#"{"adb_path":"/usr/bin/adb","serial":"S1","server_jar_path":"/tmp/s.jar","adb_push_timeout_ms":45000}"#;
+    let cfg_push: SessionStartConfig = serde_json::from_str(push_json).expect("push timeout");
+    assert_eq!(cfg_push.adb_push_timeout_ms, Some(45_000));
 }

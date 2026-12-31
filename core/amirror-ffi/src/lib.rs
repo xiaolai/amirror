@@ -3,6 +3,7 @@
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
 pub mod app_launch;
+pub mod core_ops;
 pub mod media;
 pub mod media_callbacks;
 pub mod media_input;
@@ -479,6 +480,9 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
             }
         }
         _ => {
+            if let Some(res) = core_ops::dispatch_core_op(h, op, &raw) {
+                return res;
+            }
             if let Some(res) = phase3_dispatch::dispatch_phase3_op(h, op, &raw) {
                 return res;
             }

@@ -30,8 +30,10 @@ pub use dedup::{
     dedup_select_transport, DEDUP_KEEP_BOTH, DEDUP_SELECT_A, DEDUP_SELECT_B, DEDUP_SELECT_NONE,
 };
 pub use geometry::{
-    fold_parity_width, zoom_clamp_axis_origin, zoom_clamp_content_height,
-    zoom_effective_short_floor, zoom_next_step, zoom_step_accepted, ZOOM_STEPS_PM,
+    aspect_fit_rect, compute_pinch_points, fold_parity_width, map_pointer_to_video,
+    normalize_flex_display_size, zoom_clamp_axis_origin, zoom_clamp_content_height,
+    zoom_effective_short_floor, zoom_next_step, zoom_step_accepted, FLEX_RESIZE_MAX_SIDE,
+    FLEX_RESIZE_MIN_SIDE, ZOOM_STEPS_PM,
 };
 pub use keyboard::{
     kb_key_emit, kb_next_cached_uhid, kb_next_cmd_held, kb_next_held_keys, kb_next_mode,
