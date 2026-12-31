@@ -763,6 +763,60 @@
       "request_fields": { "text": "string?", "png_b64": "string?", "types": "array?", "source_app": "string?", "is_screen_locked": "bool?", "is_sensitive": "bool?", "window_focused": "bool?", "manual_trigger": "bool?", "serial": "string?", "hw_serial": "string?", "adb_path": "string?", "port": "u16?", "apk_sha256": "string?", "apk_path": "string?" },
       "response_fields": { "ok": "bool", "allowed": "bool", "forwarded": "bool", "reason_i18n_key": "string", "error": "string?" },
       "description": "Enforce clipboard capability and privacy policy, suppress echo in per-handle ClipboardArbitrator, and forward text via ClipboardAgent or PNG via UploadProvider"
+    },
+    {
+      "op": "cast_attach_media",
+      "namespace": "cast",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "session_id": "u64", "media_session_id": "u64" },
+      "response_fields": { "ok": "bool", "error": "string?" },
+      "description": "Bind zero-copy Cast media sink (H.264/JPEG + CAST_CONTROL flag) directly to an amirror_media video callback session"
+    },
+    {
+      "op": "input_zoom_plan",
+      "namespace": "input",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "mode": "string?", "native": "object", "chrome": "object", "visible": "object", "backing_scale": "f64?", "frame": "object?", "current_content": "object?", "proposed": "object?", "action": "string?", "factor": "f64?", "minimum_content_width": "f64?" },
+      "response_fields": { "ok": "bool", "plan": "object?", "bounds": "object?", "frame": "object?", "allowed": "bool?" },
+      "description": "Run canonical 9-step window zoom planner and resize bounds constraint inside amirror-core InputEngine"
+    },
+    {
+      "op": "input_swipe_action",
+      "namespace": "input",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "dx": "f64", "dy": "f64", "threshold": "f64", "dominance_ratio": "f64?" },
+      "response_fields": { "ok": "bool", "action": "u32?" },
+      "description": "Compute dominant swipe navigation action inside amirror-core InputEngine"
+    },
+    {
+      "op": "input_normalize_pointer",
+      "namespace": "input",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "surface_x": "f64", "surface_y": "f64", "surface_w": "f64", "surface_h": "f64", "video_w": "u32", "video_h": "u32" },
+      "response_fields": { "ok": "bool", "x": "f64", "y": "f64", "inside_video": "bool" },
+      "description": "Normalize surface pointer coordinates into clamped aspect-fit video coordinates inside amirror-core InputEngine"
+    },
+    {
+      "op": "input_nav_parse_section",
+      "namespace": "input",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "raw": "string?" },
+      "response_fields": { "ok": "bool", "section": "string" },
+      "description": "Parse hub navigation section name inside amirror-core InputEngine"
+    },
+    {
+      "op": "input_nav_parse_args",
+      "namespace": "input",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "args": "array" },
+      "response_fields": { "ok": "bool", "options": "object" },
+      "description": "Parse desktop hub CLI launch flags inside amirror-core InputEngine"
     }
   ]
 }

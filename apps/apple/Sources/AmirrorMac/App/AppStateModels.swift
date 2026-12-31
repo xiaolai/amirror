@@ -268,6 +268,7 @@ public final class ActiveTransferGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var promiseDownloads = 0
     private var workerQuitLocked = false
+    private var lastWorkerRev: UInt64 = 0
 
     public init() {}
 
@@ -283,9 +284,23 @@ public final class ActiveTransferGuard: @unchecked Sendable {
         lock.unlock()
     }
 
-    public func setWorkerQuitLocked(_ locked: Bool) {
+    public func setWorkerQuitLocked(_ locked: Bool, rev: UInt64? = nil) {
         lock.lock()
-        workerQuitLocked = locked
+        if let rev {
+            if rev >= lastWorkerRev {
+                lastWorkerRev = rev
+                workerQuitLocked = locked
+            }
+        } else {
+            workerQuitLocked = locked
+        }
+        lock.unlock()
+    }
+
+    public func resetWorkerQuitLockedForTesting() {
+        lock.lock()
+        workerQuitLocked = false
+        lastWorkerRev = 0
         lock.unlock()
     }
 

@@ -33,7 +33,7 @@ const SHELL_SPECS = [
     name: 'macos',
     dir: 'apps/apple/Sources',
     exts: new Set(['.swift']),
-    baselineCap: 15085,
+    baselineCap: 15057,
     targetCeiling: 7800,
   },
   {
@@ -47,14 +47,14 @@ const SHELL_SPECS = [
     name: 'gnome',
     dir: 'apps/linux/gnome/src',
     exts: new Set(['.rs']),
-    baselineCap: 5517,
+    baselineCap: 5516,
     targetCeiling: 3250,
   },
   {
     name: 'kde',
     dir: 'apps/linux/kde',
     exts: new Set(['.cpp', '.hpp', '.qml']),
-    baselineCap: 6342,
+    baselineCap: 6339,
     targetCeiling: 4300,
   },
 ];

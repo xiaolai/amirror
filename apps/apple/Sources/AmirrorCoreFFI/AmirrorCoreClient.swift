@@ -69,6 +69,8 @@ public struct VideoPacketMeta: Sendable, Equatable {
     public var isConfig: Bool { (flags & UInt8(AMIRROR_VIDEO_FLAG_CONFIG.rawValue)) != 0 }
     public var isKeyframe: Bool { (flags & UInt8(AMIRROR_VIDEO_FLAG_KEYFRAME.rawValue)) != 0 }
     public var isHevc: Bool { codec == UInt8(AMIRROR_CODEC_HEVC.rawValue) }
+    public var isJpeg: Bool { codec == UInt8(AMIRROR_CODEC_JPEG.rawValue) }
+    public var castControlAllowed: Bool { (flags & UInt8(AMIRROR_VIDEO_FLAG_CAST_CONTROL.rawValue)) != 0 }
 }
 
 public enum AmirrorCoreError: Error, Equatable, Sendable {
@@ -915,7 +917,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         try snapshotSlicesWithMask(mask: mask, clear: clear)?.slices
     }
 
-    public func snapshotSlicesWithMask(mask: AmirrorDirtyMask, clear: Bool = true) throws -> (slices: [String: Any], clearedMask: UInt64)? {
+    public func snapshotSlicesWithMask(mask: AmirrorDirtyMask, clear: Bool = true) throws -> (slices: [String: Any], clearedMask: UInt64, stateRev: UInt64)? {
         let data = try dispatchJSON([
             "op": AmirrorDispatchOp.snapshotSlice,
             "mask": mask.rawValue,
@@ -924,7 +926,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let slices = obj["slices"] as? [String: Any] else { return nil }
         let cleared = (obj["cleared_mask"] as? NSNumber)?.uint64Value ?? 0
-        return (slices, cleared)
+        let rev = (obj["state_rev"] as? NSNumber)?.uint64Value ?? 0
+        return (slices, cleared, rev)
     }
 
     public func pollEffects(maxItems: UInt32 = 32) -> [[String: Any]] {
@@ -1410,6 +1413,39 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             "timeout_ms": timeoutMs,
         ])
         return try JSONDecoder().decode(OpenUrlResult.self, from: respData)
+    }
+
+    public func attachCastMedia(castSessionId: UInt64, mediaSessionId: UInt64) throws {
+        let data = try dispatchJSON([
+            "op": AmirrorDispatchOp.castAttachMedia,
+            "session_id": castSessionId,
+            "media_session_id": mediaSessionId,
+        ])
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["ok"] as? Bool == true else {
+            throw AmirrorCoreError.invalidResponse
+        }
+    }
+
+    public func inputSwipeAction(
+        dx: Double,
+        dy: Double,
+        threshold: Double,
+        dominanceRatio: Double = 1.5
+    ) -> UInt32? {
+        guard dx.isFinite, dy.isFinite, threshold.isFinite, dominanceRatio.isFinite,
+              let data = try? dispatchJSON([
+                  "op": AmirrorDispatchOp.inputSwipeAction,
+                  "dx": dx,
+                  "dy": dy,
+                  "threshold": threshold,
+                  "dominance_ratio": dominanceRatio,
+              ]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let num = obj["action"] as? NSNumber else {
+            return nil
+        }
+        return num.uint32Value
     }
 
     public func normalizeFlexDisplaySize(

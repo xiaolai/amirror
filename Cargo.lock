@@ -45,6 +45,7 @@ name = "amirror-core"
 version = "2.0.0-alpha.0"
 dependencies = [
  "amirror-adb",
+ "amirror-cast",
  "amirror-clipboard",
  "amirror-files",
  "amirror-notify",

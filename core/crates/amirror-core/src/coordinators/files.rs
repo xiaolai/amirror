@@ -67,6 +67,8 @@ struct FilesInner {
     remote_entries: Vec<RemoteFileSnapshotRow>,
     status_i18n_key: Option<String>,
     apps_device_key: Option<String>,
+    apps_refresh_gen: u64,
+    apps_refresh_device_key: Option<String>,
     apps: Vec<LaunchableAppSnapshotRow>,
     favorite_ids: Vec<String>,
 }
@@ -145,7 +147,12 @@ impl FilesCoordinator {
                 cleaned.push(ch);
             }
         }
-        let mut cleaned = cleaned.replace("..", "_").trim().to_string();
+        let mut cleaned = if preserve_dotfiles {
+            // `leaf` has already had all `/` and `\` stripped, so internal `..` cannot traverse.
+            cleaned.trim().to_string()
+        } else {
+            cleaned.replace("..", "_").trim().to_string()
+        };
         if !preserve_dotfiles {
             while cleaned.starts_with('.') {
                 cleaned.remove(0);
@@ -219,6 +226,7 @@ impl FilesCoordinator {
         install_apks: bool,
         preserve_dotfiles: bool,
     ) -> Vec<DropAction> {
+        let mut used_names = BTreeSet::new();
         paths
             .iter()
             .map(|raw| {
@@ -268,10 +276,9 @@ impl FilesCoordinator {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("dropped-file");
-                    DropAction::PushFile {
-                        remote_name: Self::sanitize_remote_filename_opts(name, preserve_dotfiles),
-                        path,
-                    }
+                    let base_name = Self::sanitize_remote_filename_opts(name, preserve_dotfiles);
+                    let remote_name = dedup_remote_filename(&base_name, &mut used_names);
+                    DropAction::PushFile { remote_name, path }
                 }
             })
             .collect()
@@ -839,6 +846,65 @@ impl FilesCoordinator {
         Ok(apps)
     }
 
+    /// Reserves a monotonic refresh generation for `device_key` so stale concurrent
+    /// `apps_refresh` completions can never overwrite a newer device's app catalog.
+    pub fn begin_apps_refresh(&self, device_key: &str) -> u64 {
+        let Ok(mut st) = self.inner.lock() else {
+            return 0;
+        };
+        st.apps_refresh_gen = st.apps_refresh_gen.wrapping_add(1).max(1);
+        st.apps_refresh_device_key = Some(device_key.to_string());
+        st.apps_refresh_gen
+    }
+
+    /// Commits discovered apps only if `(device_key, refresh_gen)` is still the latest refresh.
+    pub fn commit_apps_for_refresh_no_emit(
+        &self,
+        device_key: &str,
+        refresh_gen: u64,
+        mut apps: Vec<LaunchableAppSnapshotRow>,
+        favorite_ids: &[String],
+    ) -> Option<AppsSlice> {
+        Self::sort_apps_with_favorites(&mut apps, favorite_ids);
+        let mut st = self.inner.lock().ok()?;
+        if st.apps_refresh_gen != refresh_gen
+            || st.apps_refresh_device_key.as_deref() != Some(device_key)
+        {
+            return None;
+        }
+        st.apps_device_key = Some(device_key.to_string());
+        st.apps = apps.clone();
+        st.favorite_ids = favorite_ids.to_vec();
+        Some(AppsSlice {
+            device_key: Some(device_key.to_string()),
+            apps,
+            favorite_ids: favorite_ids.to_vec(),
+        })
+    }
+
+    /// Clears cached apps on a failed refresh only if `(device_key, refresh_gen)` is still current.
+    pub fn clear_apps_for_failed_refresh_no_emit(
+        &self,
+        device_key: &str,
+        refresh_gen: u64,
+        favorite_ids: &[String],
+    ) -> Option<AppsSlice> {
+        let mut st = self.inner.lock().ok()?;
+        if st.apps_refresh_gen != refresh_gen
+            || st.apps_refresh_device_key.as_deref() != Some(device_key)
+        {
+            return None;
+        }
+        st.apps_device_key = Some(device_key.to_string());
+        st.apps.clear();
+        st.favorite_ids = favorite_ids.to_vec();
+        Some(AppsSlice {
+            device_key: Some(device_key.to_string()),
+            apps: Vec::new(),
+            favorite_ids: favorite_ids.to_vec(),
+        })
+    }
+
     /// Commits discovered apps under `files.inner` without emitting wakeup hooks (safe while holding `hub`).
     pub fn commit_apps_no_emit(
         &self,
@@ -975,6 +1041,32 @@ impl FilesCoordinator {
             })
             .unwrap_or_default()
     }
+}
+
+fn dedup_remote_filename(base: &str, used: &mut BTreeSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let (stem, suffix) = match base.rfind('.') {
+        Some(idx) if idx > 0 && base.len() - idx - 1 <= 24 => (&base[..idx], &base[idx..]),
+        _ => (base, ""),
+    };
+    for n in 2u32..10_000 {
+        let tag = format!("-{n}");
+        let budget = 200usize.saturating_sub(suffix.len() + tag.len()).max(1);
+        let mut trimmed = String::new();
+        for ch in stem.chars() {
+            if trimmed.len() + ch.len_utf8() > budget {
+                break;
+            }
+            trimmed.push(ch);
+        }
+        let candidate = format!("{trimmed}{tag}{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    base.to_string()
 }
 
 fn transfer_row_from_item(item: FileTransferItem) -> FileTransferSnapshotRow {

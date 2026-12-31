@@ -50,7 +50,7 @@ pub(crate) fn dispatch_phase3_op(
     op: &str,
     raw: &Value,
 ) -> Option<Result<Value, i32>> {
-    if let Some(res) = crate::phase3_cast_ops::dispatch_cast_op(h.session_id, op, raw) {
+    if let Some(res) = crate::phase3_cast_ops::dispatch_cast_op(h, op, raw) {
         return Some(res);
     }
     let res = match op {
@@ -330,6 +330,7 @@ fn handle_clipboard_host_changed(h: &SpinaKernelHandle, raw: &Value) -> Result<V
         port: raw.get("port").and_then(Value::as_u64).unwrap_or(5037) as u16,
         apk_sha256: raw.get("apk_sha256").and_then(Value::as_str).map(ToString::to_string),
         apk_path: raw.get("apk_path").and_then(Value::as_str).map(PathBuf::from),
+        expected_gen: raw.get("expected_gen").and_then(Value::as_u64),
         now_ms: raw.get("now_ms").and_then(Value::as_u64).unwrap_or_else(now_ms),
     };
     let res = h.controller.clipboard().host_clipboard_changed(req);
@@ -428,11 +429,17 @@ fn handle_files_queue_pull(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         dest_path: PathBuf::from(dest_path),
         case_sensitive_dest: case_sensitive,
     }) {
-        Ok((id, quit_locked)) => Ok(json!({ "ok": true, "id": id, "quit_locked": quit_locked })),
+        Ok((id, quit_locked)) => Ok(json!({
+            "ok": true,
+            "id": id,
+            "quit_locked": quit_locked,
+            "state_rev": h.controller.state_rev(),
+        })),
         Err(e) => Ok(json!({
             "ok": false,
             "error": e,
             "quit_locked": h.controller.files().is_quit_locked(),
+            "state_rev": h.controller.state_rev(),
         })),
     }
 }
@@ -459,11 +466,17 @@ fn handle_files_queue_push(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         folder,
         local_path: PathBuf::from(local_path),
     }) {
-        Ok((id, quit_locked)) => Ok(json!({ "ok": true, "id": id, "quit_locked": quit_locked })),
+        Ok((id, quit_locked)) => Ok(json!({
+            "ok": true,
+            "id": id,
+            "quit_locked": quit_locked,
+            "state_rev": h.controller.state_rev(),
+        })),
         Err(e) => Ok(json!({
             "ok": false,
             "error": e,
             "quit_locked": h.controller.files().is_quit_locked(),
+            "state_rev": h.controller.state_rev(),
         })),
     }
 }
@@ -474,17 +487,28 @@ fn handle_files_queue_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value
         return Ok(json!({
             "ok": true,
             "quit_locked": quit_locked,
+            "state_rev": h.controller.state_rev(),
             "item": item,
         }));
     }
     let (quit_locked, items) = h.controller.files().queue_status();
-    Ok(json!({ "ok": true, "quit_locked": quit_locked, "items": items }))
+    Ok(json!({
+        "ok": true,
+        "quit_locked": quit_locked,
+        "state_rev": h.controller.state_rev(),
+        "items": items,
+    }))
 }
 
 fn handle_files_queue_cancel(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let id = raw.get("id").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
     let (cancelled, quit_locked) = h.controller.files().queue_cancel(id);
-    Ok(json!({ "ok": true, "cancelled": cancelled, "quit_locked": quit_locked }))
+    Ok(json!({
+        "ok": true,
+        "cancelled": cancelled,
+        "quit_locked": quit_locked,
+        "state_rev": h.controller.state_rev(),
+    }))
 }
 
 fn handle_files_drop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
@@ -573,6 +597,7 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
         .filter(|s| !s.is_empty())
         .unwrap_or(serial);
     // Canonical lock order: hub -> files.inner (emit hooks only after dropping hub).
+    let refresh_gen = h.controller.files().begin_apps_refresh(device_key);
     let discovered = match h
         .controller
         .files()
@@ -580,17 +605,34 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
     {
         Ok(apps) => apps,
         Err(e) => {
-            let favs = h
-                .controller
-                .hub()
-                .lock()
-                .ok()
-                .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
-                .unwrap_or_default();
-            return Ok(json!({ "ok": false, "device_key": device_key, "apps": [], "favorite_ids": favs, "error": e }));
+            let (favs, cleared) = {
+                let favs = h
+                    .controller
+                    .hub()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.profiles.get_global_prefs().app_favorites.get(device_key).cloned())
+                    .unwrap_or_default();
+                let cleared = h
+                    .controller
+                    .files()
+                    .clear_apps_for_failed_refresh_no_emit(device_key, refresh_gen, &favs);
+                (favs, cleared)
+            };
+            if cleared.is_some() {
+                h.controller.files().emit_apps_dirty();
+            }
+            return Ok(json!({
+                "ok": false,
+                "device_key": device_key,
+                "apps": [],
+                "favorite_ids": favs,
+                "stale": cleared.is_none(),
+                "error": e,
+            }));
         }
     };
-    let slice = {
+    let slice_opt = {
         let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
         let favs = hub
             .profiles
@@ -601,7 +643,16 @@ fn handle_apps_refresh(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
             .unwrap_or_default();
         h.controller
             .files()
-            .commit_apps_no_emit(device_key, discovered, &favs)
+            .commit_apps_for_refresh_no_emit(device_key, refresh_gen, discovered, &favs)
+    };
+    let Some(slice) = slice_opt else {
+        return Ok(json!({
+            "ok": false,
+            "stale": true,
+            "device_key": device_key,
+            "apps": [],
+            "favorite_ids": [],
+        }));
     };
     h.controller.files().emit_apps_dirty();
     Ok(json!({
@@ -1065,6 +1116,7 @@ fn handle_notify_stop_polling(h: &SpinaKernelHandle, raw: &Value) -> Result<Valu
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mirror_window_open = raw.get("mirror_window_open").and_then(Value::as_bool);
+    let enabled_override = raw.get("enabled").and_then(Value::as_bool);
     let override_target = match (
         raw.get("adb_path").and_then(Value::as_str),
         raw.get("serial").and_then(Value::as_str),
@@ -1081,10 +1133,12 @@ fn handle_notify_stop_polling(h: &SpinaKernelHandle, raw: &Value) -> Result<Valu
         )),
         _ => None,
     };
-    let (active, status_key) =
-        h.controller
-            .notify()
-            .stop_polling(send_pause, override_target, mirror_window_open);
+    let (active, status_key) = h.controller.notify().stop_polling_with_enabled(
+        send_pause,
+        override_target,
+        mirror_window_open,
+        enabled_override,
+    );
     Ok(json!({
         "ok": true,
         "polling_active": active,

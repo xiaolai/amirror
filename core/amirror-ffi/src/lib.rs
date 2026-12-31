@@ -947,7 +947,6 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
         }
         let boxed = Box::from_raw(handle);
         boxed.controller.shutdown();
-        phase3_cast_ops::stop_cast_listeners_for_handle(boxed.session_id);
         media::cleanup_session_media(boxed.session_id);
         media::release_rt_audio_slot(boxed.audio_slot, boxed.session_id);
         if let Ok(mut areg) = adb_registry().lock() {

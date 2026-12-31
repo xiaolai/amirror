@@ -6,7 +6,8 @@ pub mod server;
 pub mod tls;
 
 pub use server::{
-    CastListenerSnapshot, CastServerEvent, CastSessionRegistry,
+    CastEventWakeup, CastListenerSnapshot, CastMediaPacket, CastMediaSink, CastServerEvent,
+    CastSessionRegistry,
 };
 pub use tls::{random_token_32, to_lower_hex, CastTlsIdentity};
 

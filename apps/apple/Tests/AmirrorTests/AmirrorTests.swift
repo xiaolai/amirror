@@ -200,26 +200,30 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertTrue(f1.hasSuffix(".png") && f2.hasSuffix(".png"))
     }
 
-    func testZoomInAtFitNeverShrinks() {
+    func testZoomInAtFitNeverShrinks() throws {
+        let client = try AmirrorCoreClient()
         let phone = CGSize(width: 1080, height: 2400)
         let visible = CGRect(x: 0, y: 0, width: 1512, height: 900)
         let chrome = CGSize(width: 0, height: 38)
         let fit = MirrorWindowZoom.plan(
             nativePixels: phone, backingScale: 2, chrome: chrome,
             frame: CGRect(x: 100, y: 0, width: 388, height: 900),
-            visible: visible, currentContent: CGSize(width: 388, height: 862), action: .fit
+            visible: visible, currentContent: CGSize(width: 388, height: 862), action: .fit,
+            client: client
         )
         XCTAssertNotNil(fit)
         guard let atFit = fit else { return }
         let zoomInAgain = MirrorWindowZoom.plan(
             nativePixels: phone, backingScale: 2, chrome: chrome,
-            frame: atFit.frame, visible: visible, currentContent: atFit.content, action: .zoomIn
+            frame: atFit.frame, visible: visible, currentContent: atFit.content, action: .zoomIn,
+            client: client
         )
         XCTAssertEqual(zoomInAgain?.content.width ?? 0, atFit.content.width, accuracy: 0.5)
         XCTAssertEqual(zoomInAgain?.content.height ?? 0, atFit.content.height, accuracy: 0.5)
     }
 
-    func testMirrorWindowZoomFullMatrixAndLowResFit() {
+    func testMirrorWindowZoomFullMatrixAndLowResFit() throws {
+        let client = try AmirrorCoreClient()
         XCTAssertEqual(MirrorWindowZoom.steps, [0.25, 0.33, 0.50, 0.67, 0.75, 1.00, 1.25, 1.50, 2.00])
         XCTAssertEqual(MirrorWindowZoom.minimumShortSide, 180)
         XCTAssertEqual(MirrorWindowZoom.minimumStepDeltaPoints, 16)
@@ -239,18 +243,19 @@ final class AmirrorMacTests: XCTestCase {
             frame: CGRect(x: 100, y: 0, width: 388, height: 900),
             visible: mbpVisible,
             currentContent: CGSize(width: 388, height: 862),
-            action: .fit
+            action: .fit,
+            client: client
         )
         XCTAssertNotNil(fitPhone)
         XCTAssertNil(fitPhone?.rememberedFactor)
         guard let fit = fitPhone else { return }
         XCTAssertFalse(MirrorWindowZoom.canZoomIn(
             nativePixels: phone1080, backingScale: 2, chrome: mbpChrome,
-            visible: mbpVisible, currentContent: fit.content
+            visible: mbpVisible, currentContent: fit.content, client: client
         ))
         XCTAssertTrue(MirrorWindowZoom.canZoomOut(
             nativePixels: phone1080, backingScale: 2, chrome: mbpChrome,
-            visible: mbpVisible, currentContent: fit.content
+            visible: mbpVisible, currentContent: fit.content, client: client
         ))
 
         var cursor = fit.content
@@ -258,11 +263,12 @@ final class AmirrorMacTests: XCTestCase {
         var shrinkSteps = 0
         while MirrorWindowZoom.canZoomOut(
             nativePixels: phone1080, backingScale: 2, chrome: mbpChrome,
-            visible: mbpVisible, currentContent: cursor
+            visible: mbpVisible, currentContent: cursor, client: client
         ) {
             guard let next = MirrorWindowZoom.plan(
                 nativePixels: phone1080, backingScale: 2, chrome: mbpChrome,
-                frame: cursorFrame, visible: mbpVisible, currentContent: cursor, action: .zoomOut
+                frame: cursorFrame, visible: mbpVisible, currentContent: cursor, action: .zoomOut,
+                client: client
             ) else {
                 return XCTFail("expected zoomOut plan")
             }
@@ -281,12 +287,13 @@ final class AmirrorMacTests: XCTestCase {
         let at2x = CGSize(width: 460, height: 1024)
         XCTAssertTrue(MirrorWindowZoom.canZoomIn(
             nativePixels: lowRes, backingScale: 2, chrome: mbpChrome,
-            visible: bigVisible, currentContent: at2x
+            visible: bigVisible, currentContent: at2x, client: client
         ))
         let grown = MirrorWindowZoom.plan(
             nativePixels: lowRes, backingScale: 2, chrome: mbpChrome,
             frame: CGRect(x: 100, y: 100, width: 460, height: 1062),
-            visible: bigVisible, currentContent: at2x, action: .zoomIn
+            visible: bigVisible, currentContent: at2x, action: .zoomIn,
+            client: client
         )
         XCTAssertGreaterThan(grown?.content.height ?? 0, at2x.height)
         XCTAssertLessThanOrEqual(grown?.frame.maxY ?? 9999, bigVisible.maxY + 0.5)
@@ -294,12 +301,12 @@ final class AmirrorMacTests: XCTestCase {
         // Drag-resize bounds clamping + toolbar min width floor
         let tooSmall = MirrorWindowZoom.constrainFrameSize(
             CGSize(width: 80, height: 220), nativePixels: phone1080,
-            chrome: mbpChrome, visible: mbpVisible
+            chrome: mbpChrome, visible: mbpVisible, client: client
         )
         XCTAssertEqual(tooSmall.width - mbpChrome.width, 180, accuracy: 0.6)
         let minWithToolbar = MirrorWindowZoom.constrainFrameSize(
             CGSize(width: 150, height: 350), nativePixels: phone1080,
-            chrome: mbpChrome, visible: mbpVisible, minimumContentWidth: 220
+            chrome: mbpChrome, visible: mbpVisible, minimumContentWidth: 220, client: client
         )
         XCTAssertEqual(minWithToolbar.width - mbpChrome.width, 220, accuracy: 0.6)
 
@@ -482,7 +489,8 @@ final class AmirrorMacTests: XCTestCase {
         XCTAssertEqual(AppState.resolveInitialClipboardSyncMode(defaults: defaults, deviceId: "DEV5", hardwareId: "HW_ON"), "off")
     }
 
-    func testZoomOutAtMinSizeNeverEnlarges() {
+    func testZoomOutAtMinSizeNeverEnlarges() throws {
+        let client = try AmirrorCoreClient()
         let wide = CGSize(width: 1920, height: 864)
         let visible = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         let chrome = CGSize(width: 0, height: 38)
@@ -495,14 +503,16 @@ final class AmirrorMacTests: XCTestCase {
             frame: frame,
             visible: visible,
             currentContent: minSize,
-            action: .zoomOut
+            action: .zoomOut,
+            client: client
         )
         XCTAssertNotNil(plan)
         XCTAssertLessThanOrEqual(plan?.content.width ?? 9999, minSize.width + 0.5)
         XCTAssertLessThanOrEqual(plan?.content.height ?? 9999, minSize.height + 0.5)
     }
 
-    func testZoomStepEnforcesMinimum16ptDelta() {
+    func testZoomStepEnforcesMinimum16ptDelta() throws {
+        let client = try AmirrorCoreClient()
         // Tiny screen where 0.67 -> 0.75 would only grow by ~10pt must skip to a >=16pt step or Fit.
         let phone = CGSize(width: 1080, height: 2400)
         let visible = CGRect(x: 0, y: 0, width: 1200, height: 900)
@@ -515,7 +525,8 @@ final class AmirrorMacTests: XCTestCase {
             frame: CGRect(x: 0, y: 0, width: start.width, height: start.height + 38),
             visible: visible,
             currentContent: start,
-            action: .zoomIn
+            action: .zoomIn,
+            client: client
         )
         XCTAssertNotNil(plan)
         if let p = plan {

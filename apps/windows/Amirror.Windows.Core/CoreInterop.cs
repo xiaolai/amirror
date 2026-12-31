@@ -538,6 +538,30 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 
     public void DeviceSelect(string? serial) => _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceSelect, serial });
 
+    public NavSection ParseNavSection(string? raw)
+    {
+        using var doc = JsonDocument.Parse(DispatchJson(new { op = AmirrorDispatchOps.InputNavParseSection, raw }));
+        var name = doc.RootElement.TryGetProperty("section", out var el) ? el.GetString() : null;
+        return NavigationState.SectionFromName(name);
+    }
+
+    public LaunchOptions ParseLaunchOptions(IReadOnlyList<string> args)
+    {
+        using var doc = JsonDocument.Parse(DispatchJson(new { op = AmirrorDispatchOps.InputNavParseArgs, args }));
+        var o = doc.RootElement.GetProperty("options");
+        return new LaunchOptions(
+            NavigationState.SectionFromName(o.TryGetProperty("initial_section", out var s) ? s.GetString() : null),
+            !o.TryGetProperty("open_inspector", out var oi) || oi.GetBoolean(),
+            o.TryGetProperty("theme_override", out var th) && th.ValueKind == JsonValueKind.String ? th.GetString() : null,
+            o.TryGetProperty("enable_settings_toggles", out var et) && et.GetBoolean(),
+            o.TryGetProperty("window_dip_width", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : null,
+            o.TryGetProperty("window_dip_height", out var h) && h.ValueKind == JsonValueKind.Number ? h.GetDouble() : null,
+            o.TryGetProperty("screenshot_output_path", out var sp) && sp.ValueKind == JsonValueKind.String ? sp.GetString() : null,
+            o.TryGetProperty("screenshot_delay_ms", out var sd) && sd.ValueKind == JsonValueKind.Number ? sd.GetInt32() : 900,
+            o.TryGetProperty("preview_adb_devices_file", out var pd) && pd.ValueKind == JsonValueKind.String ? pd.GetString() : null,
+            o.TryGetProperty("preview_h264_file", out var ph) && ph.ValueKind == JsonValueKind.String ? ph.GetString() : null);
+    }
+
     public void ClipboardSetCapability(string capability, string syncMode, bool windowFocused, bool isScreenLocked) =>
         _ = DispatchJson(new { op = AmirrorDispatchOps.ClipboardSetCapability, capability, sync_mode = syncMode, window_focused = windowFocused, is_screen_locked = isScreenLocked });
 

@@ -12,6 +12,11 @@ use amirror_adb::{
     REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING, REMOTE_SUBMIX_LOW_VOLUME_WARNING,
     REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
 };
+use amirror_core::coordinators::input::{
+    can_zoom_in, can_zoom_out, constrain_window_frame_size, dominant_swipe_action,
+    normalize_pointer, parse_launch_args, parse_nav_section, plan_window_zoom,
+    window_zoom_bounds, Rect2D, Size2D, ZoomAction, AXIS_DOMINANCE_RATIO,
+};
 use amirror_core::{is_valid_hardware_serial, DeviceProfile, GlobalPrefs};
 use amirror_proto::geometry::{
     aspect_fit_rect, compute_pinch_points, map_pointer_to_video, normalize_flex_display_size,
@@ -55,6 +60,11 @@ pub(crate) fn dispatch_core_op(
         "geometry_normalize_flex" => handle_geometry_normalize_flex(raw),
         "geometry_zoom_step" => handle_geometry_zoom_step(raw),
         "geometry_pinch_points" => handle_geometry_pinch_points(raw),
+        "input_zoom_plan" => handle_input_zoom_plan(raw),
+        "input_swipe_action" => handle_input_swipe_action(raw),
+        "input_normalize_pointer" => handle_input_normalize_pointer(raw),
+        "input_nav_parse_section" => handle_input_nav_parse_section(raw),
+        "input_nav_parse_args" => handle_input_nav_parse_args(raw),
         "prefs_get" => handle_prefs_get(h),
         "prefs_set" => handle_prefs_set(h, raw),
         _ => return None,
@@ -972,6 +982,125 @@ fn handle_geometry_pinch_points(raw: &Value) -> Result<Value, i32> {
         })),
         None => Ok(json!({ "ok": false, "error": "invalid pinch inputs" })),
     }
+}
+
+fn opt_size(raw: &Value, key: &str) -> Result<Size2D, i32> {
+    let obj = raw.get(key).ok_or(ERR_INVALID_ARG)?;
+    Ok(Size2D {
+        width: req_f64(obj, "width")?,
+        height: req_f64(obj, "height")?,
+    })
+}
+
+fn opt_rect(raw: &Value, key: &str) -> Result<Rect2D, i32> {
+    let obj = raw.get(key).ok_or(ERR_INVALID_ARG)?;
+    Ok(Rect2D {
+        x: req_f64(obj, "x")?,
+        y: req_f64(obj, "y")?,
+        width: req_f64(obj, "width")?,
+        height: req_f64(obj, "height")?,
+    })
+}
+
+fn handle_input_zoom_plan(raw: &Value) -> Result<Value, i32> {
+    let mode = raw.get("mode").and_then(Value::as_str).unwrap_or("plan");
+    let native = opt_size(raw, "native")?;
+    let chrome = opt_size(raw, "chrome")?;
+    let visible = opt_rect(raw, "visible")?;
+    let min_w = raw
+        .get("minimum_content_width")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    match mode {
+        "bounds" => match window_zoom_bounds(native, chrome, visible, min_w) {
+            Some(b) => Ok(json!({ "ok": true, "bounds": b })),
+            None => Ok(json!({ "ok": false })),
+        },
+        "constrain" => {
+            let proposed = opt_size(raw, "proposed")?;
+            let out = constrain_window_frame_size(proposed, native, chrome, visible, min_w);
+            Ok(json!({ "ok": true, "frame": out }))
+        }
+        "can_zoom_in" => {
+            let scale = raw.get("backing_scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let current = opt_size(raw, "current_content")?;
+            Ok(json!({
+                "ok": true,
+                "allowed": can_zoom_in(native, scale, chrome, visible, current, min_w),
+            }))
+        }
+        "can_zoom_out" => {
+            let scale = raw.get("backing_scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let current = opt_size(raw, "current_content")?;
+            Ok(json!({
+                "ok": true,
+                "allowed": can_zoom_out(native, scale, chrome, visible, current, min_w),
+            }))
+        }
+        _ => {
+            let scale = raw.get("backing_scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let frame = opt_rect(raw, "frame")?;
+            let current = opt_size(raw, "current_content")?;
+            let action = match raw.get("action").and_then(Value::as_str).unwrap_or("fit") {
+                "zoom_in" => ZoomAction::ZoomIn,
+                "zoom_out" => ZoomAction::ZoomOut,
+                "actual_size" => ZoomAction::ActualSize,
+                "factor" => ZoomAction::Factor {
+                    value: req_f64(raw, "factor")?,
+                },
+                _ => ZoomAction::Fit,
+            };
+            match plan_window_zoom(native, scale, chrome, frame, visible, current, action, min_w) {
+                Some(plan) => Ok(json!({ "ok": true, "plan": plan })),
+                None => Ok(json!({ "ok": false })),
+            }
+        }
+    }
+}
+
+fn handle_input_swipe_action(raw: &Value) -> Result<Value, i32> {
+    let dx = req_f64(raw, "dx")?;
+    let dy = req_f64(raw, "dy")?;
+    let threshold = req_f64(raw, "threshold")?;
+    let ratio = raw
+        .get("dominance_ratio")
+        .and_then(Value::as_f64)
+        .unwrap_or(AXIS_DOMINANCE_RATIO);
+    let action = dominant_swipe_action(dx, dy, threshold, ratio);
+    Ok(json!({ "ok": true, "action": action }))
+}
+
+fn handle_input_normalize_pointer(raw: &Value) -> Result<Value, i32> {
+    let sx = req_f64(raw, "surface_x")?;
+    let sy = req_f64(raw, "surface_y")?;
+    let sw = req_f64(raw, "surface_w")?;
+    let sh = req_f64(raw, "surface_h")?;
+    let vw = req_u32(raw, "video_w")?;
+    let vh = req_u32(raw, "video_h")?;
+    let ptr = normalize_pointer(sx, sy, sw, sh, vw, vh);
+    Ok(json!({
+        "ok": true,
+        "x": ptr.x,
+        "y": ptr.y,
+        "inside_video": ptr.inside_video,
+    }))
+}
+
+fn handle_input_nav_parse_section(raw: &Value) -> Result<Value, i32> {
+    let s = raw.get("raw").and_then(Value::as_str);
+    Ok(json!({ "ok": true, "section": parse_nav_section(s) }))
+}
+
+fn handle_input_nav_parse_args(raw: &Value) -> Result<Value, i32> {
+    let args: Vec<String> = raw
+        .get("args")
+        .and_then(Value::as_array)
+        .ok_or(ERR_INVALID_ARG)?
+        .iter()
+        .filter_map(|v| v.as_str().map(ToString::to_string))
+        .collect();
+    let opts = parse_launch_args(&args);
+    Ok(json!({ "ok": true, "options": opts }))
 }
 
 fn handle_prefs_get(h: &SpinaKernelHandle) -> Result<Value, i32> {

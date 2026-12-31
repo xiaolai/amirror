@@ -226,6 +226,40 @@ impl ClipboardArbitrator {
         });
     }
 
+    /// Arbitrates an inbound clipboard item polled from an active remote agent.
+    /// Rejects sensitive items, active suppressions, and outbound host echoes (`record_sent_to`),
+    /// while intentionally allowing repeated legitimate remote sequences such as `A -> B -> A`
+    /// within the dedup window.
+    pub fn arbitrate_remote_poll(
+        &mut self,
+        sha256: &str,
+        device_id: &str,
+        is_sensitive: bool,
+        now_ms: u64,
+    ) -> ArbitrationVerdict {
+        self.prune(now_ms);
+        let suppressed = self.suppressions.iter().any(|s| {
+            s.sha256 == sha256
+                && (s.device_id.is_none() || s.device_id.as_deref() == Some(device_id))
+        });
+        let already_sent = self
+            .records
+            .iter()
+            .any(|r| r.sha256 == sha256 && r.target_device_id.as_deref() == Some(device_id));
+        match clip_arbitrate_incoming(
+            u64::from(suppressed),
+            u64::from(already_sent),
+            0,
+            u64::from(is_sensitive),
+        ) {
+            CLIP_ARB_DROP_SENSITIVE => ArbitrationVerdict::DropSensitive,
+            CLIP_ARB_DROP_SUPPRESSED => ArbitrationVerdict::DropSuppressed,
+            CLIP_ARB_DROP_ECHO => ArbitrationVerdict::DropEcho,
+            CLIP_ARB_ACCEPT => ArbitrationVerdict::Accept,
+            _ => ArbitrationVerdict::DropSensitive,
+        }
+    }
+
     pub fn arbitrate_incoming(
         &mut self,
         sha256: &str,
@@ -451,5 +485,12 @@ mod tests {
             arb.arbitrate_incoming("h2", "dev1", false, 2000),
             ArbitrationVerdict::DropEcho
         );
+        // Remote polling allows legitimate A -> B -> A within 2s while still blocking outbound echoes.
+        let mut poll_arb = ClipboardArbitrator::new(2_000);
+        assert_eq!(poll_arb.arbitrate_remote_poll("shaA", "dev1", false, 1000), ArbitrationVerdict::Accept);
+        assert_eq!(poll_arb.arbitrate_remote_poll("shaB", "dev1", false, 1100), ArbitrationVerdict::Accept);
+        assert_eq!(poll_arb.arbitrate_remote_poll("shaA", "dev1", false, 1200), ArbitrationVerdict::Accept);
+        poll_arb.record_sent_to("shaHost", "dev1", 1300);
+        assert_eq!(poll_arb.arbitrate_remote_poll("shaHost", "dev1", false, 1400), ArbitrationVerdict::DropEcho);
     }
 }

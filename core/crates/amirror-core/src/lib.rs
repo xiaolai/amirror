@@ -17,12 +17,12 @@ pub use coordinators::{
     normalize_clipboard_mode, normalize_video_codec, parse_android_major, quality_preset_params,
     sanitize_session_gain,
     select_wlan_ip_from_outputs, snapshot_row_from_adb, AgentStartTicket, BuiltSessionConfig,
-    CameraConfigInput, ClipboardCapability, ClipboardCoordinator, DeviceCoordinator,
-    DeviceEnableWifiResult, DeviceWakeupHooks, DisplayCaptureResult, DisplayTarget, DropAction,
-    DropBatchOutcome, DropItemOutcome, FilesCoordinator, HostClipboardChangeRequest,
-    HostClipboardChangeResult, NormalizedAudioSource, NotifyCoordinator, NotifyPollingConfig,
-    SessionConfigOverrides, SessionConfigRequest, SessionCoordinator, SessionPatch,
-    SessionWakeupHooks, VirtualDisplayInput,
+    CameraConfigInput, CastCoordinator, ClipboardCapability, ClipboardCoordinator,
+    DeviceCoordinator, DeviceEnableWifiResult, DeviceWakeupHooks, DisplayCaptureResult,
+    DisplayTarget, DropAction, DropBatchOutcome, DropItemOutcome, FilesCoordinator,
+    HostClipboardChangeRequest, HostClipboardChangeResult, NormalizedAudioSource,
+    NotifyCoordinator, NotifyPollingConfig, SessionConfigOverrides, SessionConfigRequest,
+    SessionCoordinator, SessionPatch, SessionWakeupHooks, VirtualDisplayInput,
 };
 pub use defaults::*;
 pub use effects::{AppEffect, CoordinatorWakeupHooks, ToastSeverity};

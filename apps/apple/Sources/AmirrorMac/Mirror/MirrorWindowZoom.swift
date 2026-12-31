@@ -1,8 +1,9 @@
+import AmirrorCoreFFI
 import CoreGraphics
+import Foundation
 
-/// Fixed 9-step mirror window zoom math matching `amirror-proto::geometry` and v1.8.2 invariants.
-/// Enforces 16pt visible delta on both zoom-in and zoom-out, skips redundant presets,
-/// and expands/shrinks past extreme presets up to screen fit / `minimumShortSide`.
+/// Thin Swift wrapper delegating fixed 9-step mirror window zoom math strictly to
+/// Rust `amirror-core::coordinators::input` (`input_zoom_plan`).
 public enum MirrorWindowZoom {
     public static let steps: [CGFloat] = [0.25, 0.33, 0.50, 0.67, 0.75, 1.00, 1.25, 1.50, 2.00]
     public static let minimumShortSide: CGFloat = MirrorMetrics.minimumShortSide
@@ -47,14 +48,10 @@ public enum MirrorWindowZoom {
             return nil
         }
         switch normalized {
-        case "=", "+":
-            return .zoomIn
-        case "-":
-            return shift ? nil : .zoomOut
-        case "0":
-            return shift ? nil : .actualSize
-        default:
-            return nil
+        case "=", "+": return .zoomIn
+        case "-": return shift ? nil : .zoomOut
+        case "0": return shift ? nil : .actualSize
+        default: return nil
         }
     }
 
@@ -62,34 +59,25 @@ public enum MirrorWindowZoom {
         nativePixels: CGSize,
         chrome: CGSize,
         visible: CGRect,
-        minimumContentWidth: CGFloat = 0
+        minimumContentWidth: CGFloat = 0,
+        client: AmirrorCoreClient
     ) -> Bounds? {
-        guard nativePixels.width > 1, nativePixels.height > 1, visible.width > 1, visible.height > 1 else {
+        guard let data = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.inputZoomPlan,
+            "mode": "bounds",
+            "native": sizeDict(nativePixels),
+            "chrome": sizeDict(chrome),
+            "visible": rectDict(visible),
+            "minimum_content_width": Double(minimumContentWidth),
+        ]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true,
+              let b = obj["bounds"] as? [String: Any],
+              let minC = decodeSize(b["min_content"]),
+              let maxC = decodeSize(b["max_content"]) else {
             return nil
         }
-        let aspect = nativePixels.width / nativePixels.height
-        let available = CGSize(
-            width: max(1, visible.width - max(0, chrome.width)),
-            height: max(1, visible.height - max(0, chrome.height))
-        )
-        let fitScale = min(available.width / nativePixels.width, available.height / nativePixels.height)
-        let maxContent = snapped(
-            CGSize(width: nativePixels.width * fitScale, height: nativePixels.height * fitScale),
-            aspect: aspect,
-            limit: available
-        )
-        let shortMin = aspect >= 1
-            ? CGSize(width: minimumShortSide * aspect, height: minimumShortSide)
-            : CGSize(width: minimumShortSide, height: minimumShortSide / aspect)
-        let floorWidth = max(shortMin.width, max(0, minimumContentWidth))
-        let rawMin = CGSize(width: floorWidth, height: floorWidth / aspect)
-        let minContent: CGSize
-        if rawMin.width > maxContent.width || rawMin.height > maxContent.height {
-            minContent = maxContent
-        } else {
-            minContent = snapped(rawMin, aspect: aspect, limit: maxContent)
-        }
-        return Bounds(minContent: minContent, maxContent: maxContent)
+        return Bounds(minContent: minC, maxContent: maxC)
     }
 
     public static func canZoomIn(
@@ -98,20 +86,10 @@ public enum MirrorWindowZoom {
         chrome: CGSize,
         visible: CGRect,
         currentContent: CGSize,
-        minimumContentWidth: CGFloat = 0
+        minimumContentWidth: CGFloat = 0,
+        client: AmirrorCoreClient
     ) -> Bool {
-        guard let planned = plan(
-            nativePixels: nativePixels,
-            backingScale: backingScale,
-            chrome: chrome,
-            frame: CGRect(origin: visible.origin, size: currentContent),
-            visible: visible,
-            currentContent: currentContent,
-            action: .zoomIn,
-            minimumContentWidth: minimumContentWidth
-        ) else { return false }
-        return planned.content.width > currentContent.width + boundaryTolerancePoints
-            || planned.content.height > currentContent.height + boundaryTolerancePoints
+        queryCanZoom(mode: "can_zoom_in", nativePixels: nativePixels, backingScale: backingScale, chrome: chrome, visible: visible, currentContent: currentContent, minimumContentWidth: minimumContentWidth, client: client)
     }
 
     public static func canZoomOut(
@@ -120,20 +98,10 @@ public enum MirrorWindowZoom {
         chrome: CGSize,
         visible: CGRect,
         currentContent: CGSize,
-        minimumContentWidth: CGFloat = 0
+        minimumContentWidth: CGFloat = 0,
+        client: AmirrorCoreClient
     ) -> Bool {
-        guard let planned = plan(
-            nativePixels: nativePixels,
-            backingScale: backingScale,
-            chrome: chrome,
-            frame: CGRect(origin: visible.origin, size: currentContent),
-            visible: visible,
-            currentContent: currentContent,
-            action: .zoomOut,
-            minimumContentWidth: minimumContentWidth
-        ) else { return false }
-        return planned.content.width < currentContent.width - boundaryTolerancePoints
-            || planned.content.height < currentContent.height - boundaryTolerancePoints
+        queryCanZoom(mode: "can_zoom_out", nativePixels: nativePixels, backingScale: backingScale, chrome: chrome, visible: visible, currentContent: currentContent, minimumContentWidth: minimumContentWidth, client: client)
     }
 
     public static func constrainFrameSize(
@@ -141,33 +109,24 @@ public enum MirrorWindowZoom {
         nativePixels: CGSize,
         chrome: CGSize,
         visible: CGRect,
-        minimumContentWidth: CGFloat = 0
+        minimumContentWidth: CGFloat = 0,
+        client: AmirrorCoreClient
     ) -> CGSize {
-        guard let limits = bounds(
-            nativePixels: nativePixels,
-            chrome: chrome,
-            visible: visible,
-            minimumContentWidth: minimumContentWidth
-        ) else {
+        guard let data = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.inputZoomPlan,
+            "mode": "constrain",
+            "proposed": sizeDict(proposedFrame),
+            "native": sizeDict(nativePixels),
+            "chrome": sizeDict(chrome),
+            "visible": rectDict(visible),
+            "minimum_content_width": Double(minimumContentWidth),
+        ]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true,
+              let size = decodeSize(obj["frame"]) else {
             return proposedFrame
         }
-        let chromeW = max(0, chrome.width)
-        let chromeH = max(0, chrome.height)
-        let aspect = nativePixels.width / nativePixels.height
-        let proposedW = max(1, proposedFrame.width - chromeW)
-        let proposedH = max(1, proposedFrame.height - chromeH)
-        let candidate = aspect >= 1
-            ? CGSize(width: proposedW, height: proposedW / aspect)
-            : CGSize(width: proposedH * aspect, height: proposedH)
-        let enforced: CGSize
-        if candidate.width <= limits.minContent.width || candidate.height <= limits.minContent.height {
-            enforced = limits.minContent
-        } else if candidate.width >= limits.maxContent.width || candidate.height >= limits.maxContent.height {
-            enforced = limits.maxContent
-        } else {
-            enforced = snapped(candidate, aspect: aspect, limit: limits.maxContent)
-        }
-        return CGSize(width: enforced.width + chromeW, height: enforced.height + chromeH)
+        return size
     }
 
     public static func plan(
@@ -178,147 +137,89 @@ public enum MirrorWindowZoom {
         visible: CGRect,
         currentContent: CGSize,
         action: Action,
-        minimumContentWidth: CGFloat = 0
+        minimumContentWidth: CGFloat = 0,
+        client: AmirrorCoreClient
     ) -> Plan? {
-        guard let limits = bounds(
-            nativePixels: nativePixels,
-            chrome: chrome,
-            visible: visible,
-            minimumContentWidth: minimumContentWidth
-        ) else { return nil }
-        let scale = backingScale > 0 ? backingScale : 1
-        let aspect = nativePixels.width / nativePixels.height
-        let nativePoints = CGSize(width: nativePixels.width / scale, height: nativePixels.height / scale)
-        let currentFactor = currentContent.width > 1 ? currentContent.width / nativePoints.width : 1
-        let maxContent = limits.maxContent
-
-        func contentForFactor(_ factor: CGFloat, bumpMinimum: Bool) -> CGSize {
-            var content = CGSize(width: nativePoints.width * factor, height: nativePoints.height * factor)
-            if bumpMinimum, (content.width < limits.minContent.width || content.height < limits.minContent.height) {
-                content = limits.minContent
-            }
-            let fitted = min(1, maxContent.width / content.width, maxContent.height / content.height)
-            content = CGSize(width: content.width * fitted, height: content.height * fitted)
-            return snapped(content, aspect: aspect, limit: maxContent)
-        }
-
-        let currentLong = max(currentContent.width, currentContent.height)
-        let requested: CGFloat?
-        let content: CGSize
-
+        var req: [String: Any] = [
+            "op": AmirrorDispatchOp.inputZoomPlan,
+            "mode": "plan",
+            "native": sizeDict(nativePixels),
+            "backing_scale": Double(backingScale),
+            "chrome": sizeDict(chrome),
+            "frame": rectDict(frame),
+            "visible": rectDict(visible),
+            "current_content": sizeDict(currentContent),
+            "minimum_content_width": Double(minimumContentWidth),
+        ]
         switch action {
-        case .zoomIn:
-            if currentContent.width >= maxContent.width - boundaryTolerancePoints
-                && currentContent.height >= maxContent.height - boundaryTolerancePoints {
-                // Already at Fit ceiling — never shrink on Zoom In.
-                requested = maxContent.width / nativePoints.width
-                content = currentContent
-                break
-            }
-            var chosenFactor = currentFactor
-            var chosenContent = currentContent
-            var foundStep = false
-            for step in steps where step > currentFactor + 0.005 {
-                let candidate = contentForFactor(step, bumpMinimum: true)
-                let candidateLong = max(candidate.width, candidate.height)
-                let atMax = candidate.width >= maxContent.width - boundaryTolerancePoints
-                    && candidate.height >= maxContent.height - boundaryTolerancePoints
-                // Enforce 16-pt minimum-delta invariant (never accept a smaller-delta preset step).
-                if candidateLong >= currentLong + minimumStepDeltaPoints || atMax {
-                    chosenFactor = step
-                    chosenContent = candidate
-                    foundStep = true
-                    break
-                }
-            }
-            if !foundStep,
-               maxContent.width > currentContent.width + boundaryTolerancePoints
-               || maxContent.height > currentContent.height + boundaryTolerancePoints {
-                chosenContent = maxContent
-                chosenFactor = maxContent.width / nativePoints.width
-            }
-            requested = chosenFactor
-            content = chosenContent
-
-        case .zoomOut:
-            if currentContent.width <= limits.minContent.width + boundaryTolerancePoints
-                && currentContent.height <= limits.minContent.height + boundaryTolerancePoints {
-                // Already at minimum size — never enlarge on Zoom Out.
-                requested = limits.minContent.width / nativePoints.width
-                content = currentContent
-                break
-            }
-            var chosenFactor = currentFactor
-            var chosenContent = currentContent
-            var foundStep = false
-            for step in steps.reversed() where step < currentFactor - 0.005 {
-                let candidate = contentForFactor(step, bumpMinimum: true)
-                let candidateLong = max(candidate.width, candidate.height)
-                let atMin = candidate.width <= limits.minContent.width + boundaryTolerancePoints
-                    && candidate.height <= limits.minContent.height + boundaryTolerancePoints
-                // Enforce 16-pt minimum-delta invariant (never accept a smaller-delta preset step).
-                if candidateLong <= currentLong - minimumStepDeltaPoints || atMin {
-                    chosenFactor = step
-                    chosenContent = candidate
-                    foundStep = true
-                    break
-                }
-            }
-            if !foundStep,
-               currentContent.width > limits.minContent.width + boundaryTolerancePoints
-               || currentContent.height > limits.minContent.height + boundaryTolerancePoints {
-                chosenContent = limits.minContent
-                chosenFactor = limits.minContent.width / nativePoints.width
-            }
-            if chosenContent.width > currentContent.width + boundaryTolerancePoints
-                || chosenContent.height > currentContent.height + boundaryTolerancePoints {
-                chosenContent = currentContent
-                chosenFactor = currentFactor
-            }
-            requested = chosenFactor
-            content = chosenContent
-
-        case .actualSize:
-            requested = 1
-            content = contentForFactor(1, bumpMinimum: true)
-
-        case .fit:
-            requested = nil
-            content = maxContent
-
-        case let .factor(factor):
-            guard factor.isFinite, factor > 0 else { return nil }
-            requested = factor
-            content = contentForFactor(factor, bumpMinimum: true)
+        case .zoomIn: req["action"] = "zoom_in"
+        case .zoomOut: req["action"] = "zoom_out"
+        case .actualSize: req["action"] = "actual_size"
+        case .fit: req["action"] = "fit"
+        case let .factor(value):
+            guard value.isFinite, value > 0 else { return nil }
+            req["action"] = "factor"
+            req["factor"] = Double(value)
         }
-
-        let size = CGSize(width: content.width + max(0, chrome.width), height: content.height + max(0, chrome.height))
-        var origin = CGPoint(x: frame.minX, y: frame.maxY - size.height)
-        if origin.x < visible.minX { origin.x = visible.minX }
-        if origin.y < visible.minY { origin.y = visible.minY }
-        if origin.x + size.width > visible.maxX { origin.x = visible.maxX - size.width }
-        if origin.y + size.height > visible.maxY { origin.y = visible.maxY - size.height }
-        if origin.x < visible.minX { origin.x = visible.minX }
-        if origin.y < visible.minY { origin.y = visible.minY }
-
-        return Plan(
-            frame: CGRect(origin: origin, size: size),
-            content: content,
-            rememberedFactor: requested
-        )
+        guard let data = try? client.dispatchJSON(req),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true,
+              let p = obj["plan"] as? [String: Any],
+              let outFrame = decodeRect(p["frame"]),
+              let outContent = decodeSize(p["content"]) else {
+            return nil
+        }
+        let remembered = (p["remembered_factor"] as? NSNumber).map { CGFloat($0.doubleValue) }
+        return Plan(frame: outFrame, content: outContent, rememberedFactor: remembered)
     }
 
-    private static func snapped(_ content: CGSize, aspect: CGFloat, limit: CGSize) -> CGSize {
-        var width = Swift.max(1, content.width.rounded())
-        var height = Swift.max(1, (width / aspect).rounded())
-        if height > limit.height {
-            height = Swift.max(1, limit.height.rounded(.down))
-            width = Swift.max(1, (height * aspect).rounded())
+    private static func queryCanZoom(
+        mode: String,
+        nativePixels: CGSize,
+        backingScale: CGFloat,
+        chrome: CGSize,
+        visible: CGRect,
+        currentContent: CGSize,
+        minimumContentWidth: CGFloat,
+        client: AmirrorCoreClient
+    ) -> Bool {
+        guard let data = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.inputZoomPlan,
+            "mode": mode,
+            "native": sizeDict(nativePixels),
+            "backing_scale": Double(backingScale),
+            "chrome": sizeDict(chrome),
+            "visible": rectDict(visible),
+            "current_content": sizeDict(currentContent),
+            "minimum_content_width": Double(minimumContentWidth),
+        ]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return false
         }
-        if width > limit.width {
-            width = Swift.max(1, limit.width.rounded(.down))
-            height = Swift.max(1, (width / aspect).rounded())
-        }
-        return CGSize(width: width, height: height)
+        return obj["allowed"] as? Bool == true
+    }
+
+    private static func sizeDict(_ s: CGSize) -> [String: Double] {
+        ["width": Double(s.width), "height": Double(s.height)]
+    }
+
+    private static func rectDict(_ r: CGRect) -> [String: Double] {
+        ["x": Double(r.origin.x), "y": Double(r.origin.y), "width": Double(r.width), "height": Double(r.height)]
+    }
+
+    private static func decodeSize(_ raw: Any?) -> CGSize? {
+        guard let d = raw as? [String: Any],
+              let w = (d["width"] as? NSNumber)?.doubleValue,
+              let h = (d["height"] as? NSNumber)?.doubleValue else { return nil }
+        return CGSize(width: w, height: h)
+    }
+
+    private static func decodeRect(_ raw: Any?) -> CGRect? {
+        guard let d = raw as? [String: Any],
+              let x = (d["x"] as? NSNumber)?.doubleValue,
+              let y = (d["y"] as? NSNumber)?.doubleValue,
+              let w = (d["width"] as? NSNumber)?.doubleValue,
+              let h = (d["height"] as? NSNumber)?.doubleValue else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 }

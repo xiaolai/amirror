@@ -58,21 +58,32 @@ extension AppState {
     public func toggleAppFavorite(_ app: LaunchableApp, deviceId: String) {
         guard let client = coreClient else { return }
         appsMutationSeq &+= 1
-        if let data = try? client.dispatchJSON([
-            "op": AmirrorDispatchOp.appsToggleFavorite,
-            "device_key": deviceId,
-            "package": app.id,
-        ]),
-           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           obj["ok"] as? Bool == true {
-            if (obj["apps_matched"] as? Bool) ?? true { applyAppsSlice(obj) }
-            if let prefs = try? client.getPrefs() { cachedGlobalPrefs = prefs.global }
-            loadAppFavorites()
+        let data: Data
+        do {
+            data = try client.dispatchJSON([
+                "op": AmirrorDispatchOp.appsToggleFavorite,
+                "device_key": deviceId,
+                "package": app.id,
+            ])
+        } catch {
+            statusMessage = "Failed to save favorite for \(app.name): \(error.localizedDescription)"
+            return
         }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true else {
+            let err = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "core error"
+            statusMessage = "Failed to save favorite for \(app.name): \(err)"
+            return
+        }
+        if (obj["apps_matched"] as? Bool) ?? true { applyAppsSlice(obj) }
+        if let prefs = try? client.getPrefs() { cachedGlobalPrefs = prefs.global }
+        loadAppFavorites()
     }
 
     func applyAppsSlice(_ dict: [String: Any]) {
-        guard let rawApps = dict["apps"] as? [[String: Any]] else { return }
+        guard let devKey = dict["device_key"] as? String,
+              devKey == selectedDeviceId,
+              let rawApps = dict["apps"] as? [[String: Any]] else { return }
         launchableApps = rawApps.compactMap { row in
             guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
             return LaunchableApp(id: id, name: name)
@@ -90,18 +101,28 @@ extension AppState {
         appsMutationSeq &+= 1
         let seq = appsMutationSeq
         Task.detached { [weak self] in
-            guard let data = try? client.dispatchJSON([
+            let data = try? client.dispatchJSON([
                 "op": AmirrorDispatchOp.appsRefresh,
                 "adb_path": adbPath,
                 "port": 5037,
                 "serial": dev.serial,
                 "device_key": deviceKey,
-            ]),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  obj["ok"] as? Bool == true else { return }
+            ])
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let ok = obj?["ok"] as? Bool ?? false
+            let stale = obj?["stale"] as? Bool ?? false
+            let err = obj?["error"] as? String
             await MainActor.run {
                 guard let self, self.selectedDeviceId == deviceKey, self.appsMutationSeq == seq else { return }
-                self.applyAppsSlice(obj)
+                if stale { return }
+                if ok, let obj {
+                    self.applyAppsSlice(obj)
+                } else {
+                    self.launchableApps = []
+                    if let err, !err.isEmpty {
+                        self.statusMessage = "Failed to load apps: \(err)"
+                    }
+                }
             }
         }
     }

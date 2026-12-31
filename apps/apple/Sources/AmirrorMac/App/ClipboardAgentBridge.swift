@@ -96,6 +96,7 @@ public final class ClipboardAgentBridge {
 
     private let isTestEnvironment: Bool
     private var sessions: [String: SessionEntry] = [:]
+    private var inFlightPolls: [String: UInt64] = [:]
     private var pollTask: Task<Void, Never>?
     private var lastObservedChangeCount: Int = NSPasteboard.general.changeCount
 
@@ -203,7 +204,8 @@ public final class ClipboardAgentBridge {
             Task { @MainActor [weak self] in
                 guard let self, self.sessions[serial]?.requestSeq == seq else {
                     if case let .success(ok) = res, ok.ok, ok.aborted != true, let gen = ok.gen {
-                        DispatchQueue.global(qos: .utility).async { _ = try? client.clipAgentStop(serial: serial, expectedGen: gen) }
+                        let stopSeq = Self.nextClientSeq()
+                        DispatchQueue.global(qos: .utility).async { _ = try? client.clipAgentStop(serial: serial, expectedGen: gen, clientSeq: stopSeq) }
                     }
                     return
                 }
@@ -211,7 +213,9 @@ public final class ClipboardAgentBridge {
                 case let .success(ok) where ok.ok:
                     self.sessions[serial]?.verifiedActive = true; self.sessions[serial]?.rustGen = ok.gen
                     self.startPollerIfNeeded(); onStateChange(.active)
-                case let .success(ok) where ok.aborted == true: return
+                case let .success(ok) where ok.aborted == true:
+                    self.sessions.removeValue(forKey: serial); self.stopPollerIfIdle()
+                    onStateChange(.unavailable(ok.error ?? "ClipboardAgent start aborted"))
                 case let .success(ok):
                     self.sessions.removeValue(forKey: serial); self.stopPollerIfIdle()
                     onStateChange(.unavailable(ok.error ?? "ClipboardAgent start failed"))
@@ -292,16 +296,17 @@ public final class ClipboardAgentBridge {
               pb.changeCount == current, text.utf8.count <= ClipboardWireCodec.maxTextBytes else { return }
         let types = (pb.types ?? []).map(\.rawValue)
         let sourceApp = pb.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
-        let serials = active.map(\.serial)
+        let targets = active.map { (serial: $0.serial, gen: $0.rustGen) }
         DispatchQueue.global(qos: .utility).async {
-            for serial in serials {
+            for target in targets {
                 if AppState.isMacScreenLocked() { break }
                 var req: [String: Any] = [
                     "op": AmirrorDispatchOp.clipboardHostChanged,
-                    "serial": serial,
+                    "serial": target.serial,
                     "text": text,
                     "types": types,
                 ]
+                if let gen = target.gen { req["expected_gen"] = gen }
                 if let sourceApp { req["source_app"] = sourceApp }
                 _ = try? client.dispatchJSON(req)
             }
@@ -313,12 +318,19 @@ public final class ClipboardAgentBridge {
         for session in sessions.values where session.verifiedActive {
             let serial = session.serial
             let reqSeq = session.requestSeq
+            if inFlightPolls[serial] == reqSeq { continue }
+            inFlightPolls[serial] = reqSeq
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard let res = try? client.clipAgentPoll(serial: serial, maxItems: 64) else { return }
+                let res = try? client.clipAgentPoll(serial: serial, maxItems: 64)
                 Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.inFlightPolls[serial] == reqSeq {
+                        self.inFlightPolls.removeValue(forKey: serial)
+                    }
+                    guard let res else { return }
                     // Rust ClipboardCoordinator delivers accepted items strictly via WriteHostClipboard
                     // effects (single delivery path); ignore stale poll completions for replaced sessions.
-                    guard let self, let cur = self.sessions[serial], cur.requestSeq == reqSeq else { return }
+                    guard let cur = self.sessions[serial], cur.requestSeq == reqSeq else { return }
                     if !res.ok || !res.active {
                         let stopSeq = Self.nextClientSeq()
                         let gen = cur.rustGen

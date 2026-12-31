@@ -38,6 +38,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _suppressPrefsPersist;
     private bool _applyingCoreSlice;
     private bool _trackingActive;
+    private bool _wakeupRegistered;
     private int _wakeupPending;
     private bool _disposed;
     private string? _loadedProfileSerial;
@@ -184,6 +185,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var codecProbe = MediaFoundationDecoder.ProbeCodecs();
         CodecStatus = codecProbe.Summary;
 
+        if (CoreAvailable && _core is { } coreForWake)
+        {
+            RegisterEffectWakeup(coreForWake);
+        }
         if (!string.IsNullOrWhiteSpace(options.PreviewAdbDevicesFile) && File.Exists(options.PreviewAdbDevicesFile))
         {
             LoadPreviewFixture(options.PreviewAdbDevicesFile);
@@ -1266,6 +1271,21 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void RegisterEffectWakeup(AmirrorCoreSession core)
+    {
+        if (_wakeupRegistered || _disposed) return;
+        _wakeupRegistered = true;
+        // Post asynchronously so DrainCoreSnapshotDoorbell never re-enters CoreInterop's non-recursive _rwLock.
+        core.SetEffectWakeup((_, _) =>
+        {
+            if (Interlocked.Exchange(ref _wakeupPending, 1) == 0)
+            {
+                if (_dispatcher is { } dq) dq.TryEnqueue(DrainCoreSnapshotDoorbell);
+                else _ = Task.Run(DrainCoreSnapshotDoorbell);
+            }
+        });
+    }
+
     private void StartDeviceTracking(AmirrorCoreSession core, string adbPath)
     {
         if (_trackingActive || _disposed) return;
@@ -1275,8 +1295,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             core.ClipboardSetCapability(AmirrorClipboardSlice.CapReadAlways, ClipboardSyncMode, windowFocused: true, isScreenLocked: ClipboardBridge.IsSessionLocked);
         }
         catch { }
-        // Post asynchronously so DrainCoreSnapshotDoorbell never re-enters CoreInterop's non-recursive _rwLock.
-        core.SetEffectWakeup((_, _) => { if (Interlocked.Exchange(ref _wakeupPending, 1) == 0) { if (_dispatcher is { } dq) dq.TryEnqueue(DrainCoreSnapshotDoorbell); else _ = Task.Run(DrainCoreSnapshotDoorbell); } });
+        RegisterEffectWakeup(core);
         try
         {
             core.DeviceStartTracking(adbPath, port: 5037, batteryPollSecs: 30);
@@ -1326,12 +1345,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     NotificationStatus = FormatNotifyStatus(keyEl.GetString());
                 }
             }
-            var effRaw = core.PollEffectsJson(32);
-            using var effDoc = JsonDocument.Parse(effRaw);
-            if (effDoc.RootElement.ValueKind == JsonValueKind.Array)
+            // Drain full FIFO batches of 32 (bounded to 32 batches / 1024 effects) so bursts never strand.
+            for (var drained = 1; drained <= 32; drained++)
             {
+                var effRaw = core.PollEffectsJson(32);
+                using var effDoc = JsonDocument.Parse(effRaw);
+                if (effDoc.RootElement.ValueKind != JsonValueKind.Array) break;
+                var count = 0;
                 foreach (var eff in effDoc.RootElement.EnumerateArray())
                 {
+                    count++;
                     var kind = eff.TryGetProperty("kind", out var kEl) ? kEl.GetString() : null;
                     if (kind == "show_toast" && eff.TryGetProperty("i18n_key", out var tEl))
                     {
@@ -1349,6 +1372,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     {
                         OnDismissNotificationEffect?.Invoke(dEl.GetString() ?? "");
                     }
+                }
+                if (count < 32) break;
+                if (drained == 32 && Interlocked.Exchange(ref _wakeupPending, 1) == 0)
+                {
+                    if (_dispatcher is { } dq) dq.TryEnqueue(DrainCoreSnapshotDoorbell);
+                    else _ = Task.Run(DrainCoreSnapshotDoorbell);
                 }
             }
         }

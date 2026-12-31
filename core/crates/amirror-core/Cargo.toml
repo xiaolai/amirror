@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 amirror-proto = { path = "../amirror-proto" }
 amirror-adb = { path = "../amirror-adb" }
+amirror-cast = { path = "../amirror-cast" }
 amirror-clipboard = { path = "../amirror-clipboard" }
 amirror-files = { path = "../amirror-files" }
 amirror-notify = { path = "../amirror-notify" }

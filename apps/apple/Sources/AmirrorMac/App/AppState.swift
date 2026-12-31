@@ -56,7 +56,10 @@ public final class AppState {
     public var selectedDeviceId: String? {
         didSet {
             syncMenuBar()
-            if oldValue != selectedDeviceId { appsMutationSeq &+= 1 }
+            if oldValue != selectedDeviceId {
+                appsMutationSeq &+= 1
+                launchableApps = []
+            }
             if !isApplyingCoreSlice, oldValue != selectedDeviceId, let client = coreClient {
                 try? client.deviceSelect(serial: selectedDeviceId)
             }
@@ -143,7 +146,6 @@ public final class AppState {
     public var onOpenHubWindow: (() -> Void)?
     public var onWindowVisibilityChanged: (() -> Void)?
     var pendingStartTokens: [String: UUID] = [:]
-    var castPollTask: Task<Void, Never>?
     var audioVolumeCheckTasks: [String: Task<Void, Never>] = [:]
     var audioVolumeCheckTokens: [String: UUID] = [:]
     var audioVolumeCheckDeviceKeys: [UInt64: String] = [:]
@@ -1000,7 +1002,7 @@ public final class AppState {
     private func drainCoreSnapshotDoorbell() {
         doorbell.clear()
         guard let client = coreClient else { return }
-        let mask: AmirrorDirtyMask = [.devices, .files, .apps, .notify, .clipboard]
+        let mask: AmirrorDirtyMask = [.devices, .files, .apps, .cast, .notify, .clipboard]
         if let res = try? client.snapshotSlicesWithMask(mask: mask, clear: true) {
             let cleared = res.clearedMask
             let slices = res.slices
@@ -1011,9 +1013,11 @@ public final class AppState {
                 applyDevicesSlice(devSlice, adbPath: Self.locateAdbPath(), scanSucceeded: devSlice.hasScanned && devSlice.scanError == nil)
             }
             if (cleared & AmirrorDirtyMask.files.rawValue) != 0,
-               let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict) }
+               let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict, rev: res.stateRev) }
             if (cleared & AmirrorDirtyMask.apps.rawValue) != 0,
-               let appsDict = slices["apps"] as? [String: Any] { applyAppsSlice(appsDict) }
+               let appsDict = slices["apps"] as? [String: Any],
+               appsDict["device_key"] as? String == selectedDeviceId { applyAppsSlice(appsDict) }
+            if (cleared & AmirrorDirtyMask.cast.rawValue) != 0 { drainCastEventsIfNeeded() }
             if (cleared & AmirrorDirtyMask.notify.rawValue) != 0,
                let key = (slices["notify"] as? [String: Any])?["status_i18n_key"] as? String,
                !Self.shouldPreserveNotifyGuidance(incomingStatusKey: key, notificationsEnabled: notificationsEnabled, deviceOnline: selectedDevice?.online == true, allowlistEmpty: selectedDevice.map { allowedNotificationApps(forDeviceKey: $0.serial).isEmpty } ?? true, companionBundled: NotificationBridgeClient.bundledCompanionAPKURL() != nil) {

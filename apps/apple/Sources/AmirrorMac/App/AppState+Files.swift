@@ -11,6 +11,7 @@ extension AppState {
     /// and filename sanitization strictly to Rust `FilesCoordinator` (`files_drop`).
     public func handleDroppedFiles(_ urls: [URL], onDeviceSerial serial: String, displayName: String) {
         let localPaths = urls.filter(\.isFileURL).map(\.path)
+        let nonFileCount = urls.count - localPaths.count
         guard !localPaths.isEmpty else {
             statusMessage = "Only local files can be dropped onto aMirror"
             return
@@ -32,7 +33,7 @@ extension AppState {
             let ok = obj?["ok"] as? Bool ?? false
             let succeeded = (obj?["succeeded"] as? NSNumber)?.intValue ?? 0
             let failed = (obj?["failed"] as? NSNumber)?.intValue ?? 0
-            let skipped = (obj?["skipped"] as? NSNumber)?.intValue ?? 0
+            let skipped = ((obj?["skipped"] as? NSNumber)?.intValue ?? 0) + nonFileCount
             let firstErr = ((obj?["results"] as? [[String: Any]]) ?? []).compactMap { $0["error"] as? String }.first
                 ?? (obj?["error"] as? String)
             let msg = Self.formatDropOutcome(ok: ok, succeeded: succeeded, failed: failed, skipped: skipped, displayName: displayName, error: firstErr)
@@ -46,6 +47,24 @@ extension AppState {
                 "files.drop.failed": "Transfer failed (\(f) item(s))", "files.drop.unsupported": "Skipped \(k) unsupported item(s)",
                 "clipboard.image.sent": "Sent clipboard image", "clipboard.image.failed": "Clipboard image send failed",
                 "clipboard.error.privacy_blocked": "Blocked by clipboard privacy policy", "clipboard.error.invalid_png": "Invalid PNG clipboard image"][key] ?? key
+    }
+
+    public nonisolated static func countNonFileDropURLs(_ urls: [URL]) -> Int {
+        urls.reduce(0) { $0 + ($1.isFileURL ? 0 : 1) }
+    }
+
+    public nonisolated static func applyQuitLockFromResponse(_ obj: [String: Any]?, ok: Bool) {
+        guard let obj else {
+            if ok { ActiveTransferGuard.shared.setWorkerQuitLocked(true) }
+            return
+        }
+        let rev = (obj["state_rev"] as? NSNumber)?.uint64Value
+        if let ql = obj["quit_locked"] as? Bool {
+            ActiveTransferGuard.shared.setWorkerQuitLocked(ql, rev: rev)
+        } else if ok {
+            ActiveTransferGuard.shared.setWorkerQuitLocked(true, rev: rev)
+        }
+        // Fail closed when enqueue failed without an authoritative quit_locked field.
     }
 
     public nonisolated static func formatDropOutcome(ok: Bool, succeeded: Int, failed: Int, skipped: Int, displayName: String, error: String?) -> String {
@@ -133,7 +152,7 @@ extension AppState {
             ])
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
-            ActiveTransferGuard.shared.setWorkerQuitLocked(obj?["quit_locked"] as? Bool ?? false)
+            Self.applyQuitLockFromResponse(obj, ok: ok)
             let err = obj?["error"] as? String ?? "pull rejected"
             await MainActor.run {
                 self?.fileStatusMessage = ok ? "Pulling \(remoteName)…" : "Pull failed: \(err)"
@@ -177,7 +196,7 @@ extension AppState {
             ])
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
-            ActiveTransferGuard.shared.setWorkerQuitLocked(obj?["quit_locked"] as? Bool ?? false)
+            Self.applyQuitLockFromResponse(obj, ok: ok)
             let err = obj?["error"] as? String ?? "push rejected"
             await MainActor.run {
                 self?.fileStatusMessage = ok ? "Pushing \(name)…" : "Push failed: \(err)"
@@ -196,8 +215,10 @@ extension AppState {
     public func startFilePollingIfNeeded() { refreshTransferQueueStatus() }
     public func stopFilePolling() {}
 
-    func applyFilesSlice(_ dict: [String: Any]) {
-        ActiveTransferGuard.shared.setWorkerQuitLocked(dict["quit_locked"] as? Bool ?? false)
+    func applyFilesSlice(_ dict: [String: Any], rev: UInt64? = nil) {
+        if let ql = dict["quit_locked"] as? Bool {
+            ActiveTransferGuard.shared.setWorkerQuitLocked(ql, rev: rev)
+        }
         let rawItems = (dict["items"] as? [[String: Any]]) ?? []
         let rows = rawItems.compactMap { Self.decodeTransferRow($0) }
         let wasActive = fileTransferQueue.contains(where: \.isActive)
@@ -215,7 +236,7 @@ extension AppState {
             guard let data = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   obj["ok"] as? Bool == true else { return }
-            ActiveTransferGuard.shared.setWorkerQuitLocked(obj["quit_locked"] as? Bool ?? false)
+            Self.applyQuitLockFromResponse(obj, ok: false)
             let rows = ((obj["items"] as? [[String: Any]]) ?? []).compactMap { Self.decodeTransferRow($0) }
             await MainActor.run { self?.fileTransferQueue = rows }
         }
@@ -263,12 +284,16 @@ extension AppState {
             let err = (try? JSONSerialization.jsonObject(with: qData) as? [String: Any])?["error"] as? String
             throw NSError(domain: "local.adbmirror.files", code: -1, userInfo: [NSLocalizedDescriptionKey: err ?? "Could not enqueue pull for \(remoteName)"])
         }
-        ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true)
+        let qRev = (qObj["state_rev"] as? NSNumber)?.uint64Value
+        ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true, rev: qRev)
         defer {
             let agg = (try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            // Fail closed: trust Rust aggregate quit_locked (includes in_flight_jobs cleanup).
-            ActiveTransferGuard.shared.setWorkerQuitLocked(agg?["quit_locked"] as? Bool ?? true)
+            let aggRev = (agg?["state_rev"] as? NSNumber)?.uint64Value
+            if let ql = agg?["quit_locked"] as? Bool {
+                ActiveTransferGuard.shared.setWorkerQuitLocked(ql, rev: aggRev)
+            }
+            // If status poll failed, preserve current guard state rather than clobbering a newer MainActor clear.
         }
         func waitForTerminal(until end: Date) throws -> Bool {
             while Date() < end {

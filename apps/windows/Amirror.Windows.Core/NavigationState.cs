@@ -52,69 +52,14 @@ public sealed class NavigationState
 
     public static LaunchOptions ParseLaunchArgs(IReadOnlyList<string> args)
     {
-        var section = NavSection.Devices;
-        var inspector = true;
-        string? theme = null;
-        var enableToggles = false;
-        double? width = null;
-        double? height = null;
-        string? screenshotPath = null;
-        var delayMs = 900;
-        string? previewDevicesFile = null;
-        string? previewH264File = null;
-
-        for (var i = 0; i < args.Count; i++)
+        if (args.Count > 0 && AmirrorCoreSession.TryOpen(out var session, out _, profilePath: null) && session is not null)
         {
-            var arg = args[i];
-            if (string.Equals(arg, "--section", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                section = ParseSection(args[++i]);
-            }
-            else if (string.Equals(arg, "--inspector", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                inspector = !string.Equals(args[++i], "off", StringComparison.OrdinalIgnoreCase);
-            }
-            else if (string.Equals(arg, "--theme", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                theme = args[++i];
-            }
-            else if (string.Equals(arg, "--demo-toggles-on", StringComparison.OrdinalIgnoreCase))
-            {
-                enableToggles = true;
-            }
-            else if (string.Equals(arg, "--width", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count &&
-                     double.TryParse(args[++i], out var w) && w >= 640)
-            {
-                width = w;
-            }
-            else if (string.Equals(arg, "--height", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count &&
-                     double.TryParse(args[++i], out var h) && h >= 480)
-            {
-                height = h;
-            }
-            else if (string.Equals(arg, "--screenshot", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                screenshotPath = args[++i];
-            }
-            else if (string.Equals(arg, "--screenshot-delay-ms", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count &&
-                     int.TryParse(args[++i], out var d) && d >= 100)
-            {
-                delayMs = d;
-            }
-            else if (string.Equals(arg, "--preview-adb-devices-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                previewDevicesFile = args[++i];
-            }
-            else if (string.Equals(arg, "--preview-h264-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
-            {
-                previewH264File = args[++i];
-            }
+            using (session) return session.ParseLaunchOptions(args);
         }
-
-        return new LaunchOptions(section, inspector, theme, enableToggles, width, height, screenshotPath, delayMs, previewDevicesFile, previewH264File);
+        return new LaunchOptions(NavSection.Devices, true, null, false, null, null, null, 900, null, null);
     }
 
-    public static NavSection ParseSection(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    internal static NavSection SectionFromName(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {
         "apps" => NavSection.Apps,
         "files" => NavSection.Files,
@@ -122,4 +67,6 @@ public sealed class NavigationState
         "help" => NavSection.Help,
         _ => NavSection.Devices,
     };
+
+    public static NavSection ParseSection(string? raw) => SectionFromName(raw);
 }

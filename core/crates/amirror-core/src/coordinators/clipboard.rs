@@ -80,6 +80,7 @@ pub struct HostClipboardChangeRequest {
     pub port: u16,
     pub apk_sha256: Option<String>,
     pub apk_path: Option<PathBuf>,
+    pub expected_gen: Option<u64>,
     pub now_ms: u64,
 }
 
@@ -241,6 +242,29 @@ impl ClipboardCoordinator {
             .lock()
             .map_err(|_| "clipboard arbitrator poisoned".to_string())?;
         Ok(arb.arbitrate_incoming(sha256, device_id, is_sensitive, now_ms))
+    }
+
+    pub fn arbitrate_remote_poll(
+        &self,
+        sha256: &str,
+        device_id: &str,
+        is_sensitive: bool,
+        now_ms: u64,
+    ) -> Result<ArbitrationVerdict, String> {
+        let mut arb = self
+            .arbitrator
+            .lock()
+            .map_err(|_| "clipboard arbitrator poisoned".to_string())?;
+        Ok(arb.arbitrate_remote_poll(sha256, device_id, is_sensitive, now_ms))
+    }
+
+    pub fn record_sent_to(&self, sha256: &str, target_device_id: &str, now_ms: u64) -> Result<(), String> {
+        let mut arb = self
+            .arbitrator
+            .lock()
+            .map_err(|_| "clipboard arbitrator poisoned".to_string())?;
+        arb.record_sent_to(sha256, target_device_id, now_ms);
+        Ok(())
     }
 
     pub fn suppress_echo(
@@ -420,7 +444,9 @@ impl ClipboardCoordinator {
             if expected_epoch.is_some_and(|exp_ep| cur_epoch != exp_ep) {
                 (Vec::new(), true)
             } else if let Some(ser) = serial.filter(|s| !s.is_empty()) {
+                let cur_seq = st.client_seq.get(ser).copied().unwrap_or(0).max(st.stop_client_seq);
                 if expected_gen.is_some_and(|exp_gen| st.key_gen.get(ser).copied() != Some(exp_gen))
+                    || client_seq.is_some_and(|seq| seq <= cur_seq)
                 {
                     (Vec::new(), true)
                 } else {
@@ -428,8 +454,7 @@ impl ClipboardCoordinator {
                         hook();
                     }
                     if let Some(seq) = client_seq {
-                        let next_seq = st.client_seq.get(ser).copied().unwrap_or(0).max(seq);
-                        st.client_seq.insert(ser.to_string(), next_seq);
+                        st.client_seq.insert(ser.to_string(), seq);
                     }
                     st.next_gen = st.next_gen.wrapping_add(1);
                     let gen = st.next_gen;
@@ -438,7 +463,9 @@ impl ClipboardCoordinator {
                     st.allow_images.remove(ser);
                     (st.sessions.remove(ser).into_iter().collect(), false)
                 }
-            } else if expected_gen.is_some_and(|exp_gen| st.last_gen != Some(exp_gen)) {
+            } else if expected_gen.is_some_and(|exp_gen| st.last_gen != Some(exp_gen))
+                || client_seq.is_some_and(|seq| seq <= st.stop_client_seq)
+            {
                 (Vec::new(), true)
             } else {
                 if let Some(hook) = under_lock_hook {
@@ -446,16 +473,40 @@ impl ClipboardCoordinator {
                 }
                 if let Some(seq) = client_seq {
                     st.stop_client_seq = st.stop_client_seq.max(seq);
+                    // Only stop sessions started at or before `seq`; preserve newer concurrent starts.
+                    let to_stop: Vec<String> = st
+                        .sessions
+                        .keys()
+                        .filter(|k| st.client_seq.get(*k).copied().unwrap_or(0) <= seq)
+                        .cloned()
+                        .collect();
+                    let mut list = Vec::with_capacity(to_stop.len());
+                    for key in to_stop {
+                        st.key_gen.remove(&key);
+                        st.allow_images.remove(&key);
+                        if let Some(s) = st.sessions.remove(&key) {
+                            list.push(s);
+                        }
+                    }
+                    if st.sessions.is_empty() {
+                        st.stop_epoch = st.stop_epoch.wrapping_add(1);
+                        st.epoch = cur_epoch.wrapping_add(1);
+                        st.last_gen = None;
+                        st.key_gen.clear();
+                        st.allow_images.clear();
+                    }
+                    (list, false)
+                } else {
+                    st.stop_epoch = st.stop_epoch.wrapping_add(1);
+                    st.epoch = cur_epoch.wrapping_add(1);
+                    st.last_gen = None;
+                    st.key_gen.clear();
+                    st.allow_images.clear();
+                    let list: Vec<Arc<ClipboardAgentSession>> =
+                        st.sessions.values().cloned().collect();
+                    st.sessions.clear();
+                    (list, false)
                 }
-                st.stop_epoch = st.stop_epoch.wrapping_add(1);
-                st.epoch = cur_epoch.wrapping_add(1);
-                st.last_gen = None;
-                st.key_gen.clear();
-                st.allow_images.clear();
-                let list: Vec<Arc<ClipboardAgentSession>> =
-                    st.sessions.values().cloned().collect();
-                st.sessions.clear();
-                (list, false)
             }
         };
         let count = removed.len();
@@ -498,7 +549,7 @@ impl ClipboardCoordinator {
         serial: &str,
         max_items: usize,
     ) -> Result<(Vec<ClipboardAgentEvent>, ClipboardAgentStatus), String> {
-        let (sess, allow_images, locked, effective_mode) = {
+        let (sess, expected_gen, allow_images, locked, effective_mode) = {
             let st = self
                 .state
                 .lock()
@@ -513,6 +564,7 @@ impl ClipboardCoordinator {
                 .unwrap_or(st.sync_mode);
             (
                 sess,
+                st.key_gen.get(serial).copied(),
                 st.allow_images.get(serial).copied().unwrap_or(false),
                 st.is_screen_locked,
                 effective_mode,
@@ -528,7 +580,7 @@ impl ClipboardCoordinator {
                 match evt {
                     ClipboardAgentEvent::Text(text) => {
                         let sha = sha256_hex(text.as_bytes());
-                        if self.arbitrate_incoming(&sha, serial, false, ts)?
+                        if self.arbitrate_remote_poll(&sha, serial, false, ts)?
                             == ArbitrationVerdict::Accept
                         {
                             effects.push(AppEffect::WriteHostClipboard {
@@ -547,7 +599,7 @@ impl ClipboardCoordinator {
                             continue;
                         }
                         let sha = sha256_hex(&png);
-                        if self.arbitrate_incoming(&sha, serial, false, ts)?
+                        if self.arbitrate_remote_poll(&sha, serial, false, ts)?
                             == ArbitrationVerdict::Accept
                         {
                             effects.push(AppEffect::WriteHostClipboard {
@@ -563,6 +615,21 @@ impl ClipboardCoordinator {
                     }
                 }
             }
+        }
+        // Re-verify generation, lock state, and mode strictly under lock before emitting host writes.
+        let still_valid = {
+            let st = self
+                .state
+                .lock()
+                .map_err(|_| "clipboard state poisoned".to_string())?;
+            let mode_now = st.device_modes.get(serial).copied().unwrap_or(st.sync_mode);
+            st.key_gen.get(serial).copied() == expected_gen
+                && st.sessions.contains_key(serial)
+                && !st.is_screen_locked
+                && mode_now != ClipboardSyncMode::Off
+        };
+        if !still_valid {
+            return Ok((Vec::new(), status));
         }
         if !effects.is_empty() {
             self.hooks.emit_effects_and_dirty(effects, DIRTY_CLIPBOARD);
@@ -626,11 +693,19 @@ impl ClipboardCoordinator {
                     .unwrap_or(st.sync_mode)
             };
             let targets: Vec<(String, Arc<ClipboardAgentSession>)> = match req.serial.as_deref() {
-                Some(ser) => st
-                    .sessions
-                    .get(ser)
-                    .map(|s| vec![(ser.to_string(), Arc::clone(s))])
-                    .unwrap_or_default(),
+                Some(ser) => {
+                    if req
+                        .expected_gen
+                        .is_some_and(|exp| st.key_gen.get(ser).copied() != Some(exp))
+                    {
+                        Vec::new()
+                    } else {
+                        st.sessions
+                            .get(ser)
+                            .map(|s| vec![(ser.to_string(), Arc::clone(s))])
+                            .unwrap_or_default()
+                    }
+                }
                 None => st
                     .sessions
                     .iter()
@@ -738,12 +813,14 @@ impl ClipboardCoordinator {
                     error: Some("apk_sha256 or apk_path is required".to_string()),
                 };
             };
+            let img_sha = sha256_hex(&png_bytes);
             let _ = self.suppress_echo(
-                &sha256_hex(&png_bytes),
+                &img_sha,
                 Some(serial),
                 DEFAULT_ECHO_SUPPRESSION_MS,
                 req.now_ms,
             );
+            let _ = self.record_sent_to(&img_sha, serial, req.now_ms);
             match push_image_via_adb(
                 &self.adb,
                 adb_path,
@@ -789,9 +866,12 @@ impl ClipboardCoordinator {
             let _ = self.suppress_echo(&sha, req.serial.as_deref(), DEFAULT_ECHO_SUPPRESSION_MS, req.now_ms);
             let mut forwarded = false;
             let mut last_err = None;
-            for (_, sess) in targets {
+            for (ser, sess) in targets {
                 match sess.send_text(&text) {
-                    Ok(()) => forwarded = true,
+                    Ok(()) => {
+                        let _ = self.record_sent_to(&sha, &ser, req.now_ms);
+                        forwarded = true;
+                    }
                     Err(e) => last_err = Some(e),
                 }
             }

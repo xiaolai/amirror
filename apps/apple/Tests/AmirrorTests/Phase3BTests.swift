@@ -683,4 +683,27 @@ final class Phase3BTests: XCTestCase {
         XCTAssertNil(state.castListenerSessionId)
         XCTAssertNil(state.castConnectedDeviceId)
     }
+
+    func testQuitLockSafetyPairAndMixedDropNonFileAccounting() {
+        // (a) Failed enqueue missing quit_locked must NOT clear an active worker lock;
+        // stale background rev must NOT overwrite a newer cleared state.
+        let guardObj = ActiveTransferGuard.shared
+        guardObj.resetWorkerQuitLockedForTesting()
+        defer { guardObj.resetWorkerQuitLockedForTesting() }
+
+        guardObj.setWorkerQuitLocked(true, rev: 10)
+        AppState.applyQuitLockFromResponse(["ok": false, "error": "rejected"], ok: false)
+        XCTAssertTrue(guardObj.hasActiveTransfers, "missing quit_locked on failed enqueue must fail closed")
+
+        guardObj.setWorkerQuitLocked(false, rev: 12)
+        guardObj.setWorkerQuitLocked(true, rev: 11)
+        XCTAssertFalse(guardObj.hasActiveTransfers, "stale rev=11 must not overwrite newer rev=12 clear")
+
+        // (k) Mixed drop preserves non-file URL rejections in skipped count.
+        let mixed = [URL(fileURLWithPath: "/tmp/a.txt"), URL(string: "https://example.com/x")!]
+        let nonFile = AppState.countNonFileDropURLs(mixed)
+        XCTAssertEqual(nonFile, 1)
+        let msg = AppState.formatDropOutcome(ok: true, succeeded: 1, failed: 0, skipped: nonFile, displayName: "Pixel", error: nil)
+        XCTAssertTrue(msg.contains("sent 1") && msg.contains("skipped 1"))
+    }
 }

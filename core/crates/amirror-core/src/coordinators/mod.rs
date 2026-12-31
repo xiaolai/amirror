@@ -1,11 +1,14 @@
 //! Per-handle single-owner domain coordinators managed by `AppController`.
 
+pub mod cast;
 pub mod clipboard;
 pub mod device;
 pub mod files;
+pub mod input;
 pub mod notify;
 pub mod session;
 
+pub use cast::CastCoordinator;
 pub use clipboard::{
     AgentStartTicket, ClipboardCapability, ClipboardCoordinator, HostClipboardChangeRequest,
     HostClipboardChangeResult,

@@ -173,8 +173,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var recordingURL: URL?
     private var activeRecordingId: UInt64 = 0
     private var pinchHelper: PinchGestureHelper
-    private var threeFingerSwipeTracker = ThreeFingerSwipeTracker()
-    private var optionScrollSwipeTracker = OptionScrollSwipeTracker()
+    private var threeFingerSwipeTracker: ThreeFingerSwipeTracker
+    private var optionScrollSwipeTracker: OptionScrollSwipeTracker
     private var doubleTapTask: Task<Void, Never>?
     private var flexResizeWorkItem: DispatchWorkItem?
     private var flexResizeWatchdogWorkItem: DispatchWorkItem?
@@ -361,6 +361,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     ) {
         self.client = client
         self.pinchHelper = PinchGestureHelper(client: client)
+        self.threeFingerSwipeTracker = ThreeFingerSwipeTracker(client: client)
+        self.optionScrollSwipeTracker = OptionScrollSwipeTracker(client: client)
         self.deviceSerial = deviceSerial
         self.currentDisplayId = displayId
         self.isCameraMode = isCameraMode
@@ -1187,10 +1189,41 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         castControlsActive = false
         castScreenLocked = false
         castDragOrigin = nil
+        relay.clearAndInvalidate()
+        if mirrorSessionId != 0 {
+            _ = client.setVideoCallback(sessionId: mirrorSessionId, nil, userData: nil)
+        }
         updateRecordToolbarItem()
         updateMuteToolbarItem()
         videoView.clearPresentation()
         decoder.reset()
+    }
+
+    /// Registers the zero-copy `amirror_media.h` video callback for Helper Cast JPEG/H.264 frames.
+    /// Control gating is enforced directly from `AMIRROR_VIDEO_FLAG_CAST_CONTROL` on each packet.
+    public func attachCastVideoRelay() {
+        guard !sessionReleased, mirrorSessionId != 0 else { return }
+        relay.configure(
+            onVideo: { [weak self] gen, meta, data in
+                guard let self else { return }
+                Task { @MainActor in
+                    guard self.relay.isValid(generation: gen), self.isCastMode else { return }
+                    if meta.isJpeg {
+                        self.castControlsActive = meta.castControlAllowed
+                        self.presentCastJpeg(data)
+                    } else {
+                        self.castControlsActive = false
+                        self.submitEncodedPacket(meta: meta, data: data)
+                    }
+                }
+            },
+            onStatus: { _, _, _, _ in }
+        )
+        if retainedRelay == nil {
+            retainedRelay = Unmanaged.passRetained(relay)
+        }
+        let rawRelay = retainedRelay?.toOpaque()
+        _ = client.setVideoCallback(sessionId: mirrorSessionId, Self.cVideoCallback, userData: rawRelay)
     }
 
     public func presentCastJpeg(_ data: Data) {
@@ -1296,7 +1329,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             nativePixels: newSize,
             chrome: chrome,
             visible: visible,
-            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
+            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth,
+            client: client
         )
         var frame = window.frame
         frame.origin.y = frame.maxY - constrained.height
@@ -1327,7 +1361,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             nativePixels: effectiveNativeSize,
             chrome: chrome,
             visible: visible,
-            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
+            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth,
+            client: client
         )
     }
 
@@ -1401,7 +1436,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             visible: visible,
             currentContent: videoView.bounds.size,
             action: action,
-            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
+            minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth,
+            client: client
         ) else { return }
         window.setFrame(plan.frame, display: true, animate: false)
     }

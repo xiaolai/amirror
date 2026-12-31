@@ -844,41 +844,38 @@ void AmirrorBackend::drainCoreSnapshotDoorbell() {
             lastWifiAdbEndpoint_ = globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).toString();
         }
     }
-    SpinaBuf effBuf{};
-    if (spina_kernel_poll_effects(kernel_->handle, 32, &effBuf) == 0 && effBuf.ptr && effBuf.len > 0) {
+    auto translateToastKey = [](const QString& key, const QJsonObject& params) -> QString {
+        if (key.startsWith(QStringLiteral("files.drop."))) return {};
+        static const QHash<QString, QString> kMap = {
+            {QStringLiteral("clipboard.image.sent"), QStringLiteral("Sent clipboard image")}, {QStringLiteral("clipboard.image.failed"), QStringLiteral("Clipboard image send failed")},
+            {QStringLiteral("clipboard.error.privacy_blocked"), QStringLiteral("Blocked by clipboard privacy policy")}, {QStringLiteral("clipboard.error.invalid_png"), QStringLiteral("Invalid PNG clipboard image")},
+            {QStringLiteral("notify.reply.sent"), QStringLiteral("Reply sent")}, {QStringLiteral("notify.reply.failed"), QStringLiteral("Reply failed")},
+            {QStringLiteral("clipboard.text.sent"), QStringLiteral("Sent clipboard text")}, {QStringLiteral("clipboard.text.failed"), QStringLiteral("Clipboard text send failed")},
+        };
+        if (const auto it = kMap.constFind(key); it != kMap.constEnd()) return *it;
+        if (key == QStringLiteral("files.transfer.done")) return QStringLiteral("Sent %1 item(s), skipped %2, failed %3").arg(params.value(QStringLiteral("succeeded")).toString(QStringLiteral("0")), params.value(QStringLiteral("skipped")).toString(QStringLiteral("0")), params.value(QStringLiteral("failed")).toString(QStringLiteral("0")));
+        return key;
+    };
+    auto alive = alive_; QPointer<AmirrorBackend> self(this);
+    for (int drained = 1; drained <= 32; ++drained) {
+        SpinaBuf effBuf{};
+        if (spina_kernel_poll_effects(kernel_->handle, 32, &effBuf) != 0 || !effBuf.ptr || effBuf.len == 0) { if (effBuf.ptr) spina_buf_free(effBuf); break; }
         const QByteArray raw(reinterpret_cast<const char*>(effBuf.ptr), static_cast<qsizetype>(effBuf.len));
         spina_buf_free(effBuf);
         const QJsonArray arr = QJsonDocument::fromJson(raw).array();
-        auto alive = alive_;
-        QPointer<AmirrorBackend> self(this);
         for (const auto& item : arr) {
             const QJsonObject eff = item.toObject();
             const QString kind = eff.value(QStringLiteral("kind")).toString();
             if (kind == QStringLiteral("show_toast") || kind == QStringLiteral("show_os_notification")) {
-                const QString msg = kind == QStringLiteral("show_toast")
-                    ? eff.value(QStringLiteral("i18n_key")).toString()
-                    : eff.value(QStringLiteral("app_name")).toString();
-                if (!msg.isEmpty()) {
-                    QMetaObject::invokeMethod(self.data(), [self, alive, msg]() {
-                        if (!alive->load(std::memory_order_acquire) || !self) return;
-                        emit self->notificationRequested(msg);
-                    }, Qt::QueuedConnection);
-                }
+                const QString msg = kind == QStringLiteral("show_toast") ? translateToastKey(eff.value(QStringLiteral("i18n_key")).toString(), eff.value(QStringLiteral("params")).toObject()) : eff.value(QStringLiteral("app_name")).toString();
+                if (!msg.isEmpty()) QMetaObject::invokeMethod(self.data(), [self, alive, msg]() { if (alive->load(std::memory_order_acquire) && self) emit self->notificationRequested(msg); }, Qt::QueuedConnection);
             } else if (kind == QStringLiteral("write_host_clipboard")) {
                 const QString text = eff.value(QStringLiteral("text")).toString();
-                if (!text.isEmpty()) {
-                    QMetaObject::invokeMethod(self.data(), [self, alive, text]() {
-                        if (!alive->load(std::memory_order_acquire) || !self) return;
-                        if (auto* cb = QApplication::clipboard()) {
-                            self->lastLocalClip_ = text;
-                            cb->setText(text);
-                        }
-                    }, Qt::QueuedConnection);
-                }
+                if (!text.isEmpty()) QMetaObject::invokeMethod(self.data(), [self, alive, text]() { if (alive->load(std::memory_order_acquire) && self) if (auto* cb = QApplication::clipboard()) { self->lastLocalClip_ = text; cb->setText(text); } }, Qt::QueuedConnection);
             }
         }
-    } else if (effBuf.ptr) {
-        spina_buf_free(effBuf);
+        if (arr.size() < 32) break;
+        if (drained == 32 && !wakeupPending_.exchange(true, std::memory_order_acq_rel)) QMetaObject::invokeMethod(self.data(), [self, alive]() { if (alive->load(std::memory_order_acquire) && self) self->drainCoreSnapshotDoorbell(); }, Qt::QueuedConnection);
     }
 }
 

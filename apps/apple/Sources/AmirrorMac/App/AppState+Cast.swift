@@ -146,12 +146,11 @@ extension AppState {
         castFingerprintHex = sess["pin_hex"] as? String ?? ""
         castListenerPort = UInt16((sess["port"] as? NSNumber)?.intValue ?? 0)
         castPairingStatus = "Listening on \(lanIP):\(castListenerPort) (TLS P-256 pinned)"
-        startCastPolling(sessionId: sid)
+        // Initial non-frame events drain once; ongoing events arrive via amirror_effect_wakeup (DIRTY_CAST).
+        drainCastEventsIfNeeded()
     }
 
     public func stopCastListener() {
-        castPollTask?.cancel()
-        castPollTask = nil
         if let sid = castListenerSessionId, let client = coreClient {
             _ = try? client.dispatchJSON([
                 "op": "cast_stop_listener",
@@ -215,30 +214,23 @@ extension AppState {
         }
     }
 
-    private func startCastPolling(sessionId: UInt64) {
-        castPollTask?.cancel()
-        castPollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, let client = self.coreClient, self.castListenerSessionId == sessionId else { return }
-                let data = await Task.detached {
-                    try? client.dispatchJSON([
-                        "op": "cast_listener_status",
-                        "session_id": sessionId,
-                        "drain_events": true,
-                    ])
-                }.value
-                if let data,
-                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                   obj["ok"] as? Bool == true,
-                   let sess = obj["session"] as? [String: Any] {
-                    self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
-                    if sess["stopped"] as? Bool == true {
-                        self.castPollTask = nil
-                        return
-                    }
-                }
-                let isLive = self.castConnectedDeviceId != nil
-                try? await Task.sleep(for: .milliseconds(isLive ? 33 : 120))
+    /// Drains non-frame Cast events (`connected`, `status`, `clipboard`, `stopped`) triggered
+    /// strictly by the `DIRTY_CAST` wakeup doorbell. Video/JPEG frames stream zero-copy over
+    /// `amirror_set_video_callback` (`AMIRROR_CODEC_JPEG` / `AMIRROR_CODEC_H264`).
+    func drainCastEventsIfNeeded() {
+        guard let sessionId = castListenerSessionId, let client = coreClient else { return }
+        Task.detached { [weak self] in
+            guard let data = try? client.dispatchJSON([
+                "op": AmirrorDispatchOp.castListenerStatus,
+                "session_id": sessionId,
+                "drain_events": true,
+            ]),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  obj["ok"] as? Bool == true,
+                  let sess = obj["session"] as? [String: Any] else { return }
+            await MainActor.run {
+                guard let self, self.castListenerSessionId == sessionId else { return }
+                self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
             }
         }
     }
@@ -281,32 +273,6 @@ extension AppState {
                 castMirrorWindow?.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 castMirrorWindow?.window?.title = devName
                 castPairingStatus = controls ? "Connected (JPEG-25fps control active)" : "Connected (view-only)"
-            case "video_frame":
-                guard let b64 = ev["payload"] as? String,
-                      let payload = Data(base64Encoded: b64) else { continue }
-                let win = openCastMirrorWindowIfNeeded(castSessionId: sessionId)
-                let width = (ev["width"] as? NSNumber)?.intValue ?? 0
-                let height = (ev["height"] as? NSNumber)?.intValue ?? 0
-                var flags: UInt8 = 0
-                if ev["is_config"] as? Bool == true { flags |= UInt8(AMIRROR_VIDEO_FLAG_CONFIG.rawValue) }
-                if ev["is_keyframe"] as? Bool == true { flags |= UInt8(AMIRROR_VIDEO_FLAG_KEYFRAME.rawValue) }
-                let meta = VideoPacketMeta(
-                    sessionId: sessionId,
-                    ptsUs: UInt64(Date().timeIntervalSince1970 * 1_000_000),
-                    frameSeq: (snapshot["frame_count"] as? NSNumber)?.uint64Value ?? 0,
-                    width: width,
-                    height: height,
-                    cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
-                    codec: UInt8(AMIRROR_CODEC_H264.rawValue),
-                    flags: flags,
-                    colorSpace: VideoColorSpaceTag(matrix: .bt709, fullRange: false)
-                )
-                win?.submitEncodedPacket(meta: meta, data: payload)
-            case "jpeg_frame":
-                guard let b64 = ev["payload"] as? String,
-                      let payload = Data(base64Encoded: b64) else { continue }
-                let win = openCastMirrorWindowIfNeeded(castSessionId: sessionId)
-                win?.presentCastJpeg(payload)
             case "clipboard":
                 deliverCastClipboardEvent(ev)
             case "stopped":
@@ -338,6 +304,8 @@ extension AppState {
             return nil
         }
         controller.enterCastMode(title: "Android Helper Cast")
+        controller.attachCastVideoRelay()
+        try? client.attachCastMedia(castSessionId: castSessionId, mediaSessionId: controller.mirrorSessionId)
         controller.onStatusMessage = { [weak self] msg in
             self?.statusMessage = msg
         }

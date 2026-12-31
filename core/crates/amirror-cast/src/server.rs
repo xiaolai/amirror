@@ -104,6 +104,28 @@ pub struct CastListenerSnapshot {
     pub events: Vec<CastServerEvent>,
 }
 
+/// Optional zero-copy media frame delivered directly to the host video callback
+/// without base64 JSON serialization.
+#[derive(Clone, Debug)]
+pub enum CastMediaPacket {
+    H264 {
+        flags: u8,
+        width: u16,
+        height: u16,
+        frame_seq: u64,
+        payload: Vec<u8>,
+    },
+    Jpeg {
+        frame_seq: u64,
+        controls_active: bool,
+        screen_locked: bool,
+        payload: Vec<u8>,
+    },
+}
+
+pub type CastMediaSink = Arc<dyn Fn(CastMediaPacket) + Send + Sync>;
+pub type CastEventWakeup = Arc<dyn Fn() + Send + Sync>;
+
 struct SessionShared {
     listening: bool,
     connected: bool,
@@ -121,6 +143,11 @@ struct SessionShared {
     events: VecDeque<CastServerEvent>,
     queued_bytes: usize,
     outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
+    stream_frames_out_of_band: bool,
+    media_sink: Option<CastMediaSink>,
+    pending_h264_config: Option<CastMediaPacket>,
+    pending_latest_frame: Option<CastMediaPacket>,
+    on_event: Option<CastEventWakeup>,
 }
 
 impl SessionShared {
@@ -179,7 +206,41 @@ impl CastSessionRegistry {
         if !is_private_pairing_ipv4(advertise_ip) {
             return Err("bind/advertise IP must be a non-loopback private LAN IPv4 address".to_string());
         }
-        self.start_listener_inner(advertise_ip, advertise_ip, port, ttl_secs)
+        self.start_listener_inner_with_secrets(
+            advertise_ip,
+            advertise_ip,
+            port,
+            ttl_secs,
+            false,
+            None,
+            None,
+        )
+        .map(|(snap, _, _)| snap)
+    }
+
+    /// Binds a real `rustls` TLS listener with out-of-band media streaming (zero base64 JSON
+    /// allocations on the frame hot path) and an event wakeup callback fired strictly outside locks.
+    pub fn start_listener_with_hooks(
+        &self,
+        advertise_ip: Ipv4Addr,
+        port: u16,
+        ttl_secs: Option<u64>,
+        media_sink: Option<CastMediaSink>,
+        on_event: Option<CastEventWakeup>,
+    ) -> Result<CastListenerSnapshot, String> {
+        if !is_private_pairing_ipv4(advertise_ip) {
+            return Err("bind/advertise IP must be a non-loopback private LAN IPv4 address".to_string());
+        }
+        self.start_listener_inner_with_secrets(
+            advertise_ip,
+            advertise_ip,
+            port,
+            ttl_secs,
+            true,
+            media_sink,
+            on_event,
+        )
+        .map(|(snap, _, _)| snap)
     }
 
     #[cfg(test)]
@@ -188,28 +249,46 @@ impl CastSessionRegistry {
         advertise_ip: Ipv4Addr,
         ttl_secs: Option<u64>,
     ) -> Result<(CastListenerSnapshot, Vec<u8>, [u8; 32]), String> {
-        let (snap, cert_der, token) =
-            self.start_listener_inner_with_secrets(Ipv4Addr::LOCALHOST, advertise_ip, 0, ttl_secs)?;
-        Ok((snap, cert_der, token))
+        self.start_listener_inner_with_secrets(
+            Ipv4Addr::LOCALHOST,
+            advertise_ip,
+            0,
+            ttl_secs,
+            false,
+            None,
+            None,
+        )
     }
 
-    fn start_listener_inner(
+    #[cfg(test)]
+    pub(crate) fn start_listener_for_loopback_test_with_hooks(
         &self,
-        bind_ip: Ipv4Addr,
         advertise_ip: Ipv4Addr,
-        port: u16,
         ttl_secs: Option<u64>,
-    ) -> Result<CastListenerSnapshot, String> {
-        self.start_listener_inner_with_secrets(bind_ip, advertise_ip, port, ttl_secs)
-            .map(|(snap, _, _)| snap)
+        media_sink: Option<CastMediaSink>,
+        on_event: Option<CastEventWakeup>,
+    ) -> Result<(CastListenerSnapshot, Vec<u8>, [u8; 32]), String> {
+        self.start_listener_inner_with_secrets(
+            Ipv4Addr::LOCALHOST,
+            advertise_ip,
+            0,
+            ttl_secs,
+            true,
+            media_sink,
+            on_event,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_listener_inner_with_secrets(
         &self,
         bind_ip: Ipv4Addr,
         advertise_ip: Ipv4Addr,
         port: u16,
         ttl_secs: Option<u64>,
+        stream_frames_out_of_band: bool,
+        media_sink: Option<CastMediaSink>,
+        on_event: Option<CastEventWakeup>,
     ) -> Result<(CastListenerSnapshot, Vec<u8>, [u8; 32]), String> {
         let identity = Arc::new(CastTlsIdentity::generate(advertise_ip)?);
         let token = random_token_32()?;
@@ -251,6 +330,11 @@ impl CastSessionRegistry {
             }]),
             queued_bytes: 0,
             outbound_tx: None,
+            stream_frames_out_of_band,
+            media_sink,
+            pending_h264_config: None,
+            pending_latest_frame: None,
+            on_event,
         }));
 
         let acceptor = identity.tls_acceptor();
@@ -278,6 +362,43 @@ impl CastSessionRegistry {
                 },
             );
         Ok((snap, cert_der, token))
+    }
+
+    /// Installs or clears the zero-copy media sink and replays any pre-attach config/frame
+    /// strictly outside the session mutex.
+    pub fn attach_media_sink(
+        &self,
+        session_id: u64,
+        sink: Option<CastMediaSink>,
+    ) -> Result<(), String> {
+        let shared = self
+            .sessions
+            .lock()
+            .map_err(|_| "cast registry poisoned".to_string())?
+            .get(&session_id)
+            .map(|s| Arc::clone(&s.shared))
+            .ok_or_else(|| "cast session not found".to_string())?;
+        let replay: Vec<CastMediaPacket> = {
+            let mut g = shared.lock().map_err(|_| "state poisoned".to_string())?;
+            g.stream_frames_out_of_band = true;
+            g.media_sink = sink.clone();
+            let mut out = Vec::with_capacity(2);
+            if sink.is_some() {
+                if let Some(cfg) = g.pending_h264_config.take() {
+                    out.push(cfg);
+                }
+                if let Some(frame) = g.pending_latest_frame.take() {
+                    out.push(frame);
+                }
+            }
+            out
+        };
+        if let Some(cb) = sink {
+            for pkt in replay {
+                cb(pkt);
+            }
+        }
+        Ok(())
     }
 
     pub fn listener_status(
@@ -351,6 +472,9 @@ impl CastSessionRegistry {
             g.connected = false;
             g.stopped = true;
             g.outbound_tx = None;
+            g.media_sink = None;
+            g.pending_h264_config = None;
+            g.pending_latest_frame = None;
             if g.stop_reason.is_none() {
                 g.stop_reason = Some("stopped_by_host".to_string());
             }
@@ -442,17 +566,66 @@ fn snapshot_from_shared(
 }
 
 fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
-    if let Ok(mut g) = shared.lock() {
+    let wakeup = if let Ok(mut g) = shared.lock() {
         g.listening = false;
         g.connected = false;
         g.stopped = true;
         g.outbound_tx = None;
+        g.media_sink = None;
+        g.pending_h264_config = None;
+        g.pending_latest_frame = None;
         if g.stop_reason.is_none() {
             g.stop_reason = Some(reason.to_string());
         }
         g.push_event(CastServerEvent::Stopped {
             reason: reason.to_string(),
         });
+        g.on_event.clone()
+    } else {
+        None
+    };
+    if let Some(cb) = wakeup {
+        cb();
+    }
+}
+
+fn dispatch_media_packet(shared: &Arc<Mutex<SessionShared>>, pkt: CastMediaPacket) -> bool {
+    enum Action {
+        Forward(CastMediaSink),
+        Deferred,
+        LegacyQueue,
+    }
+    let action = match shared.lock() {
+        Ok(mut g) => {
+            if !g.stream_frames_out_of_band {
+                Action::LegacyQueue
+            } else if let Some(cb) = g.media_sink.clone() {
+                Action::Forward(cb)
+            } else {
+                match &pkt {
+                    CastMediaPacket::H264 { flags, .. } if (*flags & crate::AMV_FLAG_CONFIG) != 0 => {
+                        g.pending_h264_config = Some(pkt.clone());
+                    }
+                    CastMediaPacket::H264 { .. } => {
+                        g.pending_latest_frame = Some(pkt.clone());
+                    }
+                    CastMediaPacket::Jpeg { .. } => {
+                        g.pending_h264_config = None;
+                        g.pending_latest_frame = Some(pkt.clone());
+                    }
+                }
+                Action::Deferred
+            }
+        }
+        Err(_) => return true,
+    };
+    match action {
+        Action::Forward(cb) => {
+            cb(pkt);
+            true
+        }
+        Action::Deferred => true,
+        Action::LegacyQueue => false,
     }
 }
 
@@ -593,11 +766,17 @@ async fn run_cast_accept_loop(
     };
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
-    if let Ok(mut g) = shared.lock() {
+    let connected_wakeup = if let Ok(mut g) = shared.lock() {
         g.listening = false;
         g.connected = true;
         g.outbound_tx = Some(tx);
         g.push_event(CastServerEvent::Connected);
+        g.on_event.clone()
+    } else {
+        None
+    };
+    if let Some(cb) = connected_wakeup {
+        cb();
     }
 
     let (mut reader, mut writer) = tokio::io::split(tls_stream);
@@ -650,7 +829,7 @@ async fn run_cast_accept_loop(
         }
         let prior_locked = shared.lock().map(|g| g.screen_locked).unwrap_or(false);
         if let Ok(status) = CastStatusPacket::decode_with_prior(&body, prior_locked) {
-            if let Ok(mut g) = shared.lock() {
+            let wakeup = if let Ok(mut g) = shared.lock() {
                 g.controls_active = status.controls_active;
                 g.screen_locked = status.screen_locked;
                 if status.video_codec.as_deref() == Some("jpeg") {
@@ -660,6 +839,12 @@ async fn run_cast_accept_loop(
                 }
                 g.status = Some(status.clone());
                 g.push_event(CastServerEvent::Status { status });
+                g.on_event.clone()
+            } else {
+                None
+            };
+            if let Some(cb) = wakeup {
+                cb();
             }
             continue;
         }
@@ -670,44 +855,90 @@ async fn run_cast_accept_loop(
                 None
             };
             let payload_len = clip.payload.len();
-            if let Ok(mut g) = shared.lock() {
+            let wakeup = if let Ok(mut g) = shared.lock() {
                 g.push_event(CastServerEvent::Clipboard {
                     clip_kind: clip.kind,
                     payload_len,
                     text,
                     payload: clip.payload,
                 });
+                g.on_event.clone()
+            } else {
+                None
+            };
+            if let Some(cb) = wakeup {
+                cb();
             }
             continue;
         }
         if let Ok(vid) = CastVideoPacket::decode(&body) {
-            let payload_len = vid.annex_b.len();
-            let is_config = vid.is_config();
-            let is_keyframe = vid.is_keyframe();
-            if let Ok(mut g) = shared.lock() {
+            let (frame_seq, oob) = if let Ok(mut g) = shared.lock() {
                 g.is_jpeg_mode = false;
                 g.frame_count = g.frame_count.saturating_add(1);
-                g.push_event(CastServerEvent::VideoFrame {
-                    flags: vid.flags,
-                    width: vid.width,
-                    height: vid.height,
-                    payload_len,
-                    is_config,
-                    is_keyframe,
-                    payload: vid.annex_b,
-                });
+                (g.frame_count, g.stream_frames_out_of_band)
+            } else {
+                (0, false)
+            };
+            if oob {
+                let _ = dispatch_media_packet(
+                    &shared,
+                    CastMediaPacket::H264 {
+                        flags: vid.flags,
+                        width: vid.width,
+                        height: vid.height,
+                        frame_seq,
+                        payload: vid.annex_b,
+                    },
+                );
+            } else {
+                let payload_len = vid.annex_b.len();
+                let is_config = vid.is_config();
+                let is_keyframe = vid.is_keyframe();
+                if let Ok(mut g) = shared.lock() {
+                    g.push_event(CastServerEvent::VideoFrame {
+                        flags: vid.flags,
+                        width: vid.width,
+                        height: vid.height,
+                        payload_len,
+                        is_config,
+                        is_keyframe,
+                        payload: vid.annex_b,
+                    });
+                }
             }
             continue;
         }
         if is_valid_jpeg_frame(&body) {
-            let payload_len = body.len();
-            if let Ok(mut g) = shared.lock() {
+            let (frame_seq, controls_active, screen_locked, oob) = if let Ok(mut g) = shared.lock() {
                 g.is_jpeg_mode = true;
                 g.frame_count = g.frame_count.saturating_add(1);
-                g.push_event(CastServerEvent::JpegFrame {
-                    payload_len,
-                    payload: body,
-                });
+                (
+                    g.frame_count,
+                    g.controls_active,
+                    g.screen_locked,
+                    g.stream_frames_out_of_band,
+                )
+            } else {
+                (0, false, true, false)
+            };
+            if oob {
+                let _ = dispatch_media_packet(
+                    &shared,
+                    CastMediaPacket::Jpeg {
+                        frame_seq,
+                        controls_active,
+                        screen_locked,
+                        payload: body,
+                    },
+                );
+            } else {
+                let payload_len = body.len();
+                if let Ok(mut g) = shared.lock() {
+                    g.push_event(CastServerEvent::JpegFrame {
+                        payload_len,
+                        payload: body,
+                    });
+                }
             }
             continue;
         }
@@ -937,6 +1168,11 @@ mod tests {
             events: VecDeque::new(),
             queued_bytes: 0,
             outbound_tx: None,
+            stream_frames_out_of_band: false,
+            media_sink: None,
+            pending_h264_config: None,
+            pending_latest_frame: None,
+            on_event: None,
         }));
         let task = reg.runtime.spawn(run_cast_accept_loop(
             listener,
@@ -977,5 +1213,101 @@ mod tests {
         let _ = reg.runtime.block_on(task);
         let _ = stop_tx.send(true);
         assert_eq!(shared.lock().unwrap().stop_reason.as_deref(), Some("pairing_expired"));
+    }
+
+    #[test]
+    fn out_of_band_media_sink_omits_frames_from_events_and_replays_preattach() {
+        use std::sync::atomic::AtomicUsize;
+        let reg = CastSessionRegistry::new().expect("registry");
+        let advertise_ip = Ipv4Addr::new(192, 168, 1, 42);
+        let wakeups = Arc::new(AtomicUsize::new(0));
+        let w_cb = Arc::clone(&wakeups);
+        let (snap, _cert_der, _token) = reg
+            .start_listener_for_loopback_test_with_hooks(
+                advertise_ip,
+                Some(30),
+                None,
+                Some(Arc::new(move || {
+                    w_cb.fetch_add(1, Ordering::Relaxed);
+                })),
+            )
+            .expect("bind");
+        let parsed = parse_pairing_url(&snap.pairing_url).unwrap();
+        let received = Arc::new(Mutex::new(Vec::<CastMediaPacket>::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            #[allow(deprecated)]
+            let client_cfg = rustls::ClientConfig::builder_with_protocol_versions(&[
+                &rustls::version::TLS13,
+                &rustls::version::TLS12,
+            ])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinVerifier {
+                expected_pin_hex: parsed.pin_hex.clone(),
+            }))
+            .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+            let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, snap.port))
+                .await
+                .unwrap();
+            let mut tls = connector
+                .connect(ServerName::try_from(advertise_ip.to_string()).unwrap(), tcp)
+                .await
+                .unwrap();
+            tls.write_all(&parsed.token_bytes).await.unwrap();
+            tls.flush().await.unwrap();
+            let mut ack = [0u8; 1];
+            tls.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [1u8]);
+
+            let ams = CastStatusPacket {
+                controls_active: true,
+                blocked_reason: String::new(),
+                device_id: "pixel-oob".to_string(),
+                device_name: "Pixel OOB".to_string(),
+                frame_seq: 1,
+                screen_locked: false,
+                video_codec: Some("jpeg".to_string()),
+            }
+            .encode()
+            .unwrap();
+            let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0x11, 0x22, 0x33, 0x44, 0xFF, 0xD9];
+            for pkt in [&ams, &jpeg] {
+                tls.write_all(&(pkt.len() as u32).to_be_bytes()).await.unwrap();
+                tls.write_all(pkt).await.unwrap();
+            }
+            tls.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+
+            // Events contain NO JpegFrame or VideoFrame base64 JSON payload.
+            let st = reg.listener_status(snap.session_id, true).unwrap();
+            assert_eq!(st.frame_count, 1);
+            assert!(
+                !st.events.iter().any(|e| matches!(
+                    e,
+                    CastServerEvent::JpegFrame { .. } | CastServerEvent::VideoFrame { .. }
+                )),
+                "frames must NEVER enter JSON events when out-of-band media stream is enabled"
+            );
+            assert!(wakeups.load(Ordering::Relaxed) >= 2);
+
+            // Attaching sink replays the pre-attach JPEG with live control flags.
+            let r_cb = Arc::clone(&received);
+            reg.attach_media_sink(
+                snap.session_id,
+                Some(Arc::new(move |pkt| {
+                    r_cb.lock().unwrap().push(pkt);
+                })),
+            )
+            .unwrap();
+            let got = received.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert!(matches!(
+                &got[0],
+                CastMediaPacket::Jpeg { controls_active: true, screen_locked: false, payload, .. }
+                    if payload == &jpeg
+            ));
+        });
+        assert!(reg.stop_listener(snap.session_id).unwrap());
     }
 }

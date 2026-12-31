@@ -745,7 +745,7 @@ impl CoreKernel {
             .to_string())
     }
 
-    pub fn clipboard_host_changed_image(
+    #[cfg(test)] pub fn clipboard_host_changed_image(
         &self,
         adb_path: &Path,
         serial: &str,
@@ -764,7 +764,7 @@ impl CoreKernel {
         )
     }
 
-    pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
+    #[cfg(test)] pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
         self.dispatch_ok(&serde_json::json!({ "op": "clip_image_validate", "png_b64": png_b64 }), "Invalid PNG clipboard payload.").map(|_| ())
     }
 
@@ -894,7 +894,7 @@ impl Drop for CoreKernel {
     }
 }
 
-pub fn parse_adb_exec_response(resp: &serde_json::Value) -> Result<String, String> {
+#[cfg(test)] pub fn parse_adb_exec_response(resp: &serde_json::Value) -> Result<String, String> {
     let ok = resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let status = resp.get("status").and_then(|v| v.as_i64());
     if !ok || status != Some(0) {
@@ -946,7 +946,7 @@ pub fn pipewire_audio_stop() {
     unsafe { amirror_pw_audio_stop() };
 }
 
-fn decode_base64_lossy(input: &str) -> Result<String, String> {
+#[cfg(test)] fn decode_base64_lossy(input: &str) -> Result<String, String> {
     fn val(b: u8) -> Option<u32> {
         match b {
             b'A'..=b'Z' => Some((b - b'A') as u32),

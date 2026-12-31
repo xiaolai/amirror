@@ -617,34 +617,70 @@ pub(crate) fn emit_status(session_id: u64, kind: u32, code: i32, msg: &str) {
 }
 
 pub(crate) fn emit_video_frame(meta: VideoFrameMeta, payload: &[u8]) {
+    let codec = match meta.codec {
+        StreamCodec::H264 => AMIRROR_CODEC_H264,
+        StreamCodec::Hevc => AMIRROR_CODEC_HEVC,
+    };
+    emit_raw_video_packet(
+        meta.session_id,
+        meta.pts_us,
+        meta.frame_seq,
+        meta.width,
+        meta.height,
+        meta.crop_left,
+        meta.crop_top,
+        meta.crop_right,
+        meta.crop_bottom,
+        codec,
+        meta.flags,
+        meta.color_space.matrix as u8,
+        u8::from(meta.color_space.full_range),
+        payload,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_raw_video_packet(
+    session_id: u64,
+    pts_us: u64,
+    frame_seq: u64,
+    width: u32,
+    height: u32,
+    crop_left: u32,
+    crop_top: u32,
+    crop_right: u32,
+    crop_bottom: u32,
+    codec: u8,
+    flags: u8,
+    color_matrix: u8,
+    color_range: u8,
+    payload: &[u8],
+) {
     let slot = video_cbs()
         .lock()
         .ok()
-        .and_then(|m| m.live.get(&meta.session_id).cloned());
+        .and_then(|m| m.live.get(&session_id).cloned());
     let Some(slot) = slot else {
         return;
     };
-    let Some(_guard) = slot.enter(meta.session_id, CB_VIDEO) else {
+    let Some(_guard) = slot.enter(session_id, CB_VIDEO) else {
         return;
     };
     if let Some(func) = slot.entry.cb {
         let pkt = AmirrorVideoPacket {
-            session_id: meta.session_id,
-            pts_us: meta.pts_us,
-            frame_seq: meta.frame_seq,
-            width: meta.width,
-            height: meta.height,
-            crop_left: meta.crop_left,
-            crop_top: meta.crop_top,
-            crop_right: meta.crop_right,
-            crop_bottom: meta.crop_bottom,
-            codec: match meta.codec {
-                StreamCodec::H264 => AMIRROR_CODEC_H264,
-                StreamCodec::Hevc => AMIRROR_CODEC_HEVC,
-            },
-            flags: meta.flags,
-            color_matrix: meta.color_space.matrix as u8,
-            color_range: u8::from(meta.color_space.full_range),
+            session_id,
+            pts_us,
+            frame_seq,
+            width,
+            height,
+            crop_left,
+            crop_top,
+            crop_right,
+            crop_bottom,
+            codec,
+            flags,
+            color_matrix,
+            color_range,
             data: payload.as_ptr(),
             len: payload.len(),
         };

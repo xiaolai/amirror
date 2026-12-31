@@ -68,21 +68,20 @@ fn spawn_device_refresh(kernel: Arc<CoreKernel>) {
     });
 }
 
-fn drain_devices_slice_on_main(kernel: &CoreKernel) {
+fn drain_devices_slice_on_main(kernel: &Arc<CoreKernel>) {
     WAKEUP_PENDING.store(false, Ordering::Release);
     if let Ok(slice) = kernel.snapshot_devices_slice(true) {
-        SLICE_HANDLER.with(|slot| {
-            if let Some(cb) = slot.borrow().as_ref() {
-                cb(slice);
-            }
-        });
+        SLICE_HANDLER.with(|slot| if let Some(cb) = slot.borrow().as_ref() { cb(slice); });
     }
-    for eff in kernel.poll_effects(32) {
-        EFFECT_HANDLER.with(|slot| {
-            if let Some(cb) = slot.borrow().as_ref() {
-                cb(eff.clone());
-            }
-        });
+    for drained in 1..=32 {
+        let batch = kernel.poll_effects(32);
+        let n = batch.len();
+        EFFECT_HANDLER.with(|slot| if let Some(cb) = slot.borrow().as_ref() { for eff in batch { cb(eff); } });
+        if n < 32 { break; }
+        if drained == 32 && !WAKEUP_PENDING.swap(true, Ordering::AcqRel) {
+            let k_idle = Arc::clone(kernel);
+            gtk::glib::idle_add_once(move || drain_devices_slice_on_main(&k_idle));
+        }
     }
 }
 

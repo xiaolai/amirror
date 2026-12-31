@@ -55,6 +55,12 @@ pub const ERR_IO: i32 = -6;
 
 pub const AMIRROR_CODEC_H264: u8 = 0;
 pub const AMIRROR_CODEC_HEVC: u8 = 1;
+pub const AMIRROR_CODEC_JPEG: u8 = 2;
+
+pub const AMIRROR_VIDEO_FLAG_NONE: u8 = 0;
+pub const AMIRROR_VIDEO_FLAG_CONFIG: u8 = 1 << 0;
+pub const AMIRROR_VIDEO_FLAG_KEYFRAME: u8 = 1 << 1;
+pub const AMIRROR_VIDEO_FLAG_CAST_CONTROL: u8 = 1 << 2;
 
 pub const AMIRROR_INPUT_TOUCH: u32 = 0;
 pub const AMIRROR_INPUT_SCROLL: u32 = 1;

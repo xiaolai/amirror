@@ -126,6 +126,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
             "op": AmirrorDispatchOp.notifyStopPolling,
             "send_pause": sendPause,
             "mirror_window_open": state.hasOpenMirrorWindow,
+            "enabled": state.notificationsEnabled,
         ]
         if sendPause,
            let dev = state.selectedDevice, dev.online,
@@ -144,8 +145,10 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
     func handleShowOsNotificationEffect(_ effect: [String: Any]) {
         guard Self.isAppBundleEnvironment(),
               let state, state.notificationsEnabled, !state.hasOpenMirrorWindow,
+              let dev = state.selectedDevice, dev.online,
               let id = effect["id"] as? String,
               let appId = effect["app_id"] as? String,
+              state.allowedNotificationApps(forDeviceKey: dev.serial).contains(appId),
               let appName = effect["app_name"] as? String,
               let token = effect["token"] as? String else { return }
         let canReply = effect["can_reply"] as? Bool ?? false

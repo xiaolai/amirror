@@ -33,14 +33,21 @@ fn clip_image_validate_rejects_bad_base64_and_truncated_png() {
 
 #[test]
 fn cast_loopback_rejected_and_notify_missing_timestamps_fail_closed() {
-    let bad = crate::phase3_cast_ops::dispatch_cast_op(
-        1,
-        "cast_start_listener",
-        &json!({ "advertise_ip": "127.0.0.1" }),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(bad["ok"], false);
+    let mut h: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut b = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    unsafe {
+        assert_eq!(spina_kernel_open(ptr::null(), 0, &mut h, &mut b), OK);
+        spina_buf_free(b);
+        let bad = crate::phase3_cast_ops::dispatch_cast_op(
+            &*h,
+            "cast_start_listener",
+            &json!({ "advertise_ip": "127.0.0.1" }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(bad["ok"], false);
+        spina_kernel_close(h);
+    }
 
     let np = handle_notify_policy_check(&json!({ "enabled": true, "adb_connected": true })).unwrap();
     assert_eq!(np["should_poll"], false);
@@ -431,6 +438,102 @@ fn rc4_rc6_rc7_lock_order_client_seq_and_effect_drain() {
         assert_eq!(b1.len(), 32);
         assert_eq!(b2.len(), 3);
         assert_eq!(b2[2]["token"], "tok-34");
+
+        spina_kernel_close(handle);
+    }
+}
+
+#[test]
+fn wave_t5_regression_guards_filename_clip_seq_apps_gen_and_notify_disable() {
+    // (b) Valid non-traversal `release..notes.pdf` preserved with preserve_dotfiles=true,
+    // and same-batch collision deduped when preserve_dotfiles=false.
+    assert_eq!(
+        FilesCoordinator::sanitize_remote_filename_opts("release..notes.pdf", true),
+        "release..notes.pdf"
+    );
+    assert_eq!(
+        FilesCoordinator::sanitize_remote_filename_opts("..", true),
+        "dropped-file"
+    );
+    let tmp = std::env::temp_dir().join(format!("amirror-t5-dedup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let f1 = tmp.join("release..notes.pdf");
+    let f2 = tmp.join("release_notes.pdf");
+    std::fs::write(&f1, b"a").unwrap();
+    std::fs::write(&f2, b"b").unwrap();
+    let actions = FilesCoordinator::classify_drop_paths_opts(
+        &[f1.to_string_lossy().into_owned(), f2.to_string_lossy().into_owned()],
+        true,
+        false,
+    );
+    let names: Vec<String> = actions
+        .into_iter()
+        .filter_map(|a| match a {
+            DropAction::PushFile { remote_name, .. } => Some(remote_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1], "collision must be disambiguated, never silently overwrite");
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut buf = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    unsafe {
+        assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf), OK);
+        spina_buf_free(buf);
+
+        // (c) Stale per-serial stop(seq=10) after start(seq=15) MUST be rejected as stale.
+        let clip = (*handle).controller.clipboard();
+        let t_new = clip.begin_agent_start_with_seq("DEV_SEQ", Some(15)).unwrap().unwrap();
+        let (_, stale_stop) = clip
+            .stop_agent_with_seq_and_hook(Some("DEV_SEQ"), None, None, Some(10), None)
+            .unwrap();
+        assert!(stale_stop);
+        let t_after_stale = clip.begin_agent_start_with_seq("DEV_SEQ", Some(16)).unwrap().unwrap();
+        assert!(t_after_stale.gen > t_new.gen);
+
+        // (c) Stale stopAll(seq=14) MUST NOT bump past newer per-serial start(seq=16).
+        let (_, stale_all) = clip
+            .stop_agent_with_seq_and_hook(None, None, None, Some(14), None)
+            .unwrap();
+        assert!(!stale_all);
+        assert!(clip.begin_agent_start_with_seq("DEV_SEQ", Some(15)).unwrap().is_none());
+
+        // (e) host_clipboard_changed with mismatched expected_gen fails closed.
+        let mismatch = call_dispatch(
+            handle,
+            &json!({
+                "op": "clipboard_host_changed",
+                "serial": "DEV_SEQ",
+                "text": "secret",
+                "expected_gen": 999_999u64,
+                "manual_trigger": true
+            }),
+        );
+        assert_eq!(mismatch["forwarded"], false);
+
+        // (f) apps_refresh_gen blocks stale device catalog overwrite.
+        let files = (*handle).controller.files();
+        let g1 = files.begin_apps_refresh("DEV_A");
+        let g2 = files.begin_apps_refresh("DEV_B");
+        assert!(files.commit_apps_for_refresh_no_emit("DEV_A", g1, vec![], &[]).is_none());
+        assert!(files.commit_apps_for_refresh_no_emit("DEV_B", g2, vec![], &[]).is_some());
+        assert_eq!(files.snapshot_apps_slice().device_key.as_deref(), Some("DEV_B"));
+
+        // (h) notify_stop_polling with enabled=false forces enabled=false & status off.
+        let stop_res = call_dispatch(
+            handle,
+            &json!({
+                "op": "notify_stop_polling",
+                "send_pause": false,
+                "mirror_window_open": true,
+                "enabled": false
+            }),
+        );
+        assert_eq!(stop_res["status_i18n_key"], "notify.status.off");
+        assert!(!(*handle).controller.notify().snapshot_slice().enabled);
 
         spina_kernel_close(handle);
     }

@@ -261,6 +261,16 @@ impl NotifyCoordinator {
         override_target: Option<(PathBuf, u16, String, Option<String>, String)>,
         mirror_window_open: Option<bool>,
     ) -> (bool, String) {
+        self.stop_polling_with_enabled(send_pause, override_target, mirror_window_open, None)
+    }
+
+    pub fn stop_polling_with_enabled(
+        &self,
+        send_pause: bool,
+        override_target: Option<(PathBuf, u16, String, Option<String>, String)>,
+        mirror_window_open: Option<bool>,
+        enabled_override: Option<bool>,
+    ) -> (bool, String) {
         let task = self.poll_task.lock().ok().and_then(|mut s| s.take());
         let had_task = task.is_some();
         if let Some(t) = task {
@@ -273,8 +283,10 @@ impl NotifyCoordinator {
             let prev_active = st.polling_active;
             let prev_status = st.status_i18n_key.clone();
             let prev_mirror_open = st.mirror_window_open;
+            let prev_enabled = st.enabled;
             let next_mirror_open = mirror_window_open.unwrap_or(st.mirror_window_open);
-            let next_status = if next_mirror_open && st.enabled {
+            let next_enabled = enabled_override.unwrap_or(st.enabled);
+            let next_status = if next_mirror_open && next_enabled {
                 "notify.status.paused_mirror_open".to_string()
             } else {
                 "notify.status.off".to_string()
@@ -282,11 +294,13 @@ impl NotifyCoordinator {
             let changed = had_task
                 || prev_active
                 || prev_status != next_status
-                || prev_mirror_open != next_mirror_open;
+                || prev_mirror_open != next_mirror_open
+                || prev_enabled != next_enabled;
             if changed {
                 st.generation = st.generation.wrapping_add(1);
             }
             st.polling_active = false;
+            st.enabled = next_enabled;
             st.lease_granted_at_secs = None;
             st.mirror_window_open = next_mirror_open;
             st.status_i18n_key = next_status.clone();
@@ -699,6 +713,34 @@ fn poll_once_blocking(
     );
 
     let mut effects = Vec::new();
+    let stale_pause = {
+        let Ok(st) = inner.lock() else {
+            return false;
+        };
+        if st.generation != expected_gen
+            || !st.polling_active
+            || !st.enabled
+            || st.mirror_window_open
+        {
+            poll_res.is_ok()
+        } else {
+            false
+        }
+    };
+    if stale_pause {
+        // First blocking poll ran before `cached_catalog` was populated; release the lease now.
+        let _ = notify_pause_via_adb(
+            adb,
+            &cfg.adb_path,
+            cfg.port,
+            &cfg.serial,
+            cfg.hw_serial.as_deref(),
+            &cfg.apk_sha256,
+            &catalog.instance,
+            &session_id,
+        );
+        return false;
+    }
     let (keep_going, should_emit) = {
         let Ok(mut st) = inner.lock() else {
             return false;
@@ -772,6 +814,8 @@ fn poll_once_blocking(
                 st.status_i18n_key = "notify.status.active".to_string();
             }
             Err(_) => {
+                // Invalidate cached catalog so companion reinstalls (new instance UUID) self-heal.
+                st.cached_catalog.remove(&cfg.serial);
                 st.status_i18n_key = "notify.status.poll_failed".to_string();
             }
         }

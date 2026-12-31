@@ -126,7 +126,8 @@ final class TrackpadGestureHelperTests: XCTestCase {
         )
     }
 
-    func testThreeFingerSwipeAllDirectionsDominanceLatchAndResets() {
+    func testThreeFingerSwipeAllDirectionsDominanceLatchAndResets() throws {
+        let client = try requireCoreClient()
         func fingers(dx: Double, dy: Double) -> [(id: AnyHashable, x: Double, y: Double)] {
             [
                 (AnyHashable("a"), 0.4 + dx, 0.5 + dy),
@@ -136,7 +137,7 @@ final class TrackpadGestureHelperTests: XCTestCase {
         }
 
         // Up -> Home (1)
-        var t1 = ThreeFingerSwipeTracker()
+        var t1 = ThreeFingerSwipeTracker(client: client)
         XCTAssertNil(t1.update(touches: fingers(dx: 0, dy: 0)))
         XCTAssertNil(t1.update(touches: fingers(dx: 0, dy: 0.08))) // below 0.12
         XCTAssertEqual(t1.update(touches: fingers(dx: 0, dy: 0.15)), TrackpadGestureHelper.actionHome)
@@ -147,22 +148,22 @@ final class TrackpadGestureHelperTests: XCTestCase {
         XCTAssertFalse(t1.isTracking)
 
         // Down -> Expand Notification Shade (3)
-        var t2 = ThreeFingerSwipeTracker()
+        var t2 = ThreeFingerSwipeTracker(client: client)
         XCTAssertNil(t2.update(touches: fingers(dx: 0, dy: 0)))
         XCTAssertEqual(t2.update(touches: fingers(dx: 0, dy: -0.15)), TrackpadGestureHelper.actionExpandNotifications)
 
         // Right -> Back (0)
-        var t3 = ThreeFingerSwipeTracker()
+        var t3 = ThreeFingerSwipeTracker(client: client)
         XCTAssertNil(t3.update(touches: fingers(dx: 0, dy: 0)))
         XCTAssertEqual(t3.update(touches: fingers(dx: 0.15, dy: 0)), TrackpadGestureHelper.actionBack)
 
         // Left -> Recents (2)
-        var t4 = ThreeFingerSwipeTracker()
+        var t4 = ThreeFingerSwipeTracker(client: client)
         XCTAssertNil(t4.update(touches: fingers(dx: 0, dy: 0)))
         XCTAssertEqual(t4.update(touches: fingers(dx: -0.15, dy: 0)), TrackpadGestureHelper.actionRecents)
 
         // Ambiguous diagonal (< 1.5x dominance) rejected
-        var t5 = ThreeFingerSwipeTracker()
+        var t5 = ThreeFingerSwipeTracker(client: client)
         XCTAssertNil(t5.update(touches: fingers(dx: 0, dy: 0)))
         XCTAssertNil(t5.update(touches: fingers(dx: 0.12, dy: 0.10)))
         // Reset clears tracking
@@ -175,10 +176,11 @@ final class TrackpadGestureHelperTests: XCTestCase {
         XCTAssertFalse(t5.isTracking)
     }
 
-    func testOptionScrollSwipeNaturalAndNonNaturalMomentumAndLatch() {
+    func testOptionScrollSwipeNaturalAndNonNaturalMomentumAndLatch() throws {
+        let client = try requireCoreClient()
         // Natural scrolling ON (isDirectionInvertedFromDevice == true):
         // Swipe UP -> scrollingDeltaY < 0 -> Home (1)
-        var natural = OptionScrollSwipeTracker()
+        var natural = OptionScrollSwipeTracker(client: client)
         XCTAssertNil(natural.consume(deltaX: 0, deltaY: -20, isDirectionInvertedFromDevice: true, isMomentum: false, isBegan: true))
         // Momentum ignored even with huge delta
         XCTAssertNil(natural.consume(deltaX: 0, deltaY: -100, isDirectionInvertedFromDevice: true, isMomentum: true))
@@ -209,7 +211,7 @@ final class TrackpadGestureHelperTests: XCTestCase {
         )
 
         // Natural scrolling OFF (isDirectionInvertedFromDevice == false):
-        var classic = OptionScrollSwipeTracker()
+        var classic = OptionScrollSwipeTracker(client: client)
         // Swipe UP -> scrollingDeltaY > 0 -> Home (1)
         XCTAssertEqual(
             classic.consume(deltaX: 0, deltaY: 50, isDirectionInvertedFromDevice: false, isMomentum: false),

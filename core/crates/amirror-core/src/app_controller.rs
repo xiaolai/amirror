@@ -1,6 +1,7 @@
 //! Thin per-handle `AppController` facade (`<= 350` LOC) owning single-owner coordinators,
 //! shared `AdbClient`, revision/dirty-mask atomics, and wakeup emission.
 
+use crate::coordinators::cast::CastCoordinator;
 use crate::coordinators::clipboard::ClipboardCoordinator;
 use crate::coordinators::device::{DeviceCoordinator, DeviceEnableWifiResult, DeviceWakeupHooks};
 use crate::coordinators::files::FilesCoordinator;
@@ -29,6 +30,7 @@ pub struct AppController {
     files: FilesCoordinator,
     notify: NotifyCoordinator,
     clipboard: ClipboardCoordinator,
+    cast: CastCoordinator,
     hub: Mutex<DeviceHubState>,
     app_effects: Arc<Mutex<VecDeque<AppEffect>>>,
     state_rev: Arc<AtomicU64>,
@@ -84,7 +86,8 @@ impl AppController {
         });
         let files = FilesCoordinator::new(Arc::clone(&adb), coord_hooks.clone());
         let notify = NotifyCoordinator::new(Arc::clone(&adb), coord_hooks.clone());
-        let clipboard = ClipboardCoordinator::new(Arc::clone(&adb), coord_hooks);
+        let clipboard = ClipboardCoordinator::new(Arc::clone(&adb), coord_hooks.clone());
+        let cast = CastCoordinator::new(coord_hooks);
         let hub = DeviceHubState::new_with_adb(session_id, Arc::clone(&adb), profile_path)?;
         Ok(Self {
             session_id,
@@ -94,6 +97,7 @@ impl AppController {
             files,
             notify,
             clipboard,
+            cast,
             hub: Mutex::new(hub),
             app_effects,
             state_rev,
@@ -120,6 +124,10 @@ impl AppController {
 
     pub fn clipboard(&self) -> &ClipboardCoordinator {
         &self.clipboard
+    }
+
+    pub fn cast(&self) -> &CastCoordinator {
+        &self.cast
     }
 
     pub fn hub(&self) -> &Mutex<DeviceHubState> {
@@ -332,6 +340,7 @@ impl AppController {
         self.devices.stop_tracking();
         self.notify.shutdown();
         self.clipboard.shutdown();
+        self.cast.shutdown();
         self.files.shutdown();
         if let Ok(mut hub) = self.hub.lock() {
             hub.stop_track_relay();
