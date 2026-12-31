@@ -9,6 +9,7 @@ pub use worker::{FileTransferWorker, PullJobSpec, PushJobSpec};
 use amirror_proto::phase3::{file_commit_allowed, file_name_valid, file_path_contained};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io;
 use std::path::Path;

@@ -13,6 +13,7 @@ pub struct FfmpegDecoderHandle {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct DmabufPlane {
     pub fd: c_int,
     pub offset: u32,
@@ -101,12 +102,14 @@ pub fn ffmpeg_available() -> bool {
     unsafe { amirror_ff_available() != 0 }
 }
 
+#[allow(dead_code)]
 pub struct DmabufPlanes {
     pub fourcc: u32,
     pub modifier: u64,
     pub planes: Vec<DmabufPlane>,
 }
 
+#[allow(dead_code)]
 impl DmabufPlanes {
     /// Closes all owned DMABuf file descriptors at most once (idempotent).
     pub fn close_once(&mut self) {
@@ -133,10 +136,12 @@ impl Drop for DmabufPlanes {
 
 /// Thread-safe single-close guard bridging `DmabufPlanes` ownership into GTK's
 /// `GDestroyNotify` callback so FDs close exactly once on both success and error paths.
+#[allow(dead_code)]
 pub struct DmabufFdGuard {
     inner: std::sync::Mutex<Option<DmabufPlanes>>,
 }
 
+#[allow(dead_code)]
 impl DmabufFdGuard {
     pub fn new(planes: DmabufPlanes) -> Self {
         Self {
@@ -166,6 +171,7 @@ pub struct DecodedFrame {
     pub height: u32,
     pub bgra_stride: u32,
     pub bgra: Vec<u8>,
+    #[allow(dead_code)]
     pub dmabuf: Option<DmabufPlanes>,
     #[allow(dead_code)]
     pub hw_accel_active: bool,

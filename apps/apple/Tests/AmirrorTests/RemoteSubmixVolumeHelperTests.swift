@@ -232,6 +232,30 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         XCTAssertFalse(badSerialRes.ok)
         XCTAssertFalse(badSerialRes.unmuted)
         XCTAssertNil(badSerialRes.unmuteAttempted)
+        XCTAssertNil(badSerialRes.cancelled)
+
+        // Cancel API: requestId 0 returns false; pre-cancelled requestId skips keyevent 164.
+        XCTAssertFalse(client.cancelAdbRequest(0))
+        let stub4 = try makeStubAdbScript(body: """
+        printf '%s\\n' "$*" >> "$LOG"
+        cat <<'EOF'
+        \(mutedWithSpeakerAndZeroSubmix)
+        EOF
+        """)
+        defer { try? FileManager.default.removeItem(at: stub4.dir) }
+        let cancelId: UInt64 = 99_4040
+        XCTAssertTrue(client.cancelAdbRequest(cancelId))
+        let cancelledRes = try client.unmuteRemoteSubmix(
+            adbPath: stub4.script.path,
+            serial: "SER1",
+            settleMs: 0,
+            requestId: cancelId
+        )
+        XCTAssertFalse(cancelledRes.ok)
+        XCTAssertEqual(cancelledRes.cancelled, true)
+        XCTAssertEqual(cancelledRes.unmuteAttempted, false)
+        XCTAssertFalse(cancelledRes.unmuted)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stub4.log.path))
     }
 
     @MainActor

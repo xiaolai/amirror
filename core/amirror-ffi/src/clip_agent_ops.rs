@@ -61,7 +61,7 @@ fn finish_agent_start(
     }
     let status = session.status();
     reg.sessions.insert(key, Arc::new(session));
-    Ok(Ok(json!({ "ok": true, "status": status })))
+    Ok(Ok(json!({ "ok": true, "gen": start_gen, "epoch": start_epoch, "status": status })))
 }
 
 pub(crate) fn stop_agents_for_handle(handle_session_id: u64) {
@@ -236,23 +236,36 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
     }
 }
 
+fn opt_u64_strict(raw: &Value, key: &str) -> Result<Option<u64>, i32> {
+    match raw.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or(ERR_INVALID_ARG),
+    }
+}
+
 fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let serial_opt = raw.get("serial").and_then(Value::as_str).map(str::trim);
-    let removed: Vec<Arc<ClipboardAgentSession>> = {
+    let expected_gen = opt_u64_strict(raw, "expected_gen")?;
+    let expected_epoch = opt_u64_strict(raw, "expected_epoch")?;
+    let (removed, stale): (Vec<Arc<ClipboardAgentSession>>, bool) = {
         let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
-        if let Some(serial) = serial_opt.filter(|s| !s.is_empty()) {
+        let cur_epoch = reg.handle_epoch.get(&h.session_id).copied().unwrap_or(0);
+        if expected_epoch.is_some_and(|exp_ep| cur_epoch != exp_ep) {
+            (Vec::new(), true)
+        } else if let Some(serial) = serial_opt.filter(|s| !s.is_empty()) {
             let key = (h.session_id, serial.to_string());
-            reg.next_gen = reg.next_gen.wrapping_add(1);
-            let gen = reg.next_gen;
-            reg.key_gen.insert(key.clone(), gen);
-            reg.sessions.remove(&key).into_iter().collect()
+            if expected_gen.is_some_and(|exp_gen| reg.key_gen.get(&key).copied() != Some(exp_gen)) {
+                (Vec::new(), true)
+            } else {
+                reg.next_gen = reg.next_gen.wrapping_add(1);
+                let gen = reg.next_gen;
+                reg.key_gen.insert(key.clone(), gen);
+                (reg.sessions.remove(&key).into_iter().collect(), false)
+            }
+        } else if expected_gen.is_some_and(|exp_gen| reg.next_gen != exp_gen) {
+            (Vec::new(), true)
         } else {
-            let next_epoch = reg
-                .handle_epoch
-                .get(&h.session_id)
-                .copied()
-                .unwrap_or(0)
-                .wrapping_add(1);
+            let next_epoch = cur_epoch.wrapping_add(1);
             reg.handle_epoch.insert(h.session_id, next_epoch);
             reg.key_gen.retain(|(sid, _), _| *sid != h.session_id);
             let keys: Vec<AgentKey> = reg
@@ -261,16 +274,19 @@ fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i
                 .filter(|(sid, _)| *sid == h.session_id)
                 .cloned()
                 .collect();
-            keys.into_iter()
-                .filter_map(|k| reg.sessions.remove(&k))
-                .collect()
+            (
+                keys.into_iter()
+                    .filter_map(|k| reg.sessions.remove(&k))
+                    .collect(),
+                false,
+            )
         }
     };
     let count = removed.len();
     for session in removed {
         session.stop();
     }
-    Ok(json!({ "ok": true, "stopped_count": count }))
+    Ok(json!({ "ok": true, "stopped_count": count, "stale": stale }))
 }
 
 fn handle_clip_agent_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
@@ -591,6 +607,258 @@ mod tests {
             srv3.join().expect("srv3 join");
 
             srv.join().expect("srv join");
+            spina_kernel_close(handle);
+        }
+    }
+
+    fn spawn_ping_echo_server() -> (u16, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let thr = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            sock.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let ping = ClipboardWireCodec::read_from(&mut sock).expect("ping");
+            assert_eq!(ping.frame_type, 5);
+            ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping");
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        });
+        (port, thr)
+    }
+
+    #[test]
+    fn clip_agent_stop_rejects_stale_expected_gen_atomically() {
+        use std::sync::Barrier;
+
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(
+                spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf),
+                OK
+            );
+            spina_buf_free(open_buf);
+
+            let sid = (*handle).session_id;
+            let key = (sid, "SER_ATOMIC".to_string());
+
+            let bad_arg = json!({
+                "op": "clip_agent_stop",
+                "serial": "SER_ATOMIC",
+                "expected_gen": "invalid"
+            })
+            .to_string()
+            .into_bytes();
+            let mut out = SpinaBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_arg.as_ptr(), bad_arg.len(), &mut out),
+                ERR_INVALID_ARG
+            );
+            spina_buf_free(out);
+
+            // Start generation g1, then supersede with active g2.
+            let (p1, s1) = spawn_ping_echo_server();
+            let (ep1, g1, _) = begin_agent_start(&key).expect("begin g1");
+            let sess1 = ClipboardAgentSession::connect_loopback(p1, false, 2_500).expect("conn g1");
+            let fin1 = finish_agent_start(key.clone(), ep1, g1, sess1)
+                .expect("fin1 ok")
+                .expect("fin1 published");
+            assert_eq!(fin1["gen"].as_u64(), Some(g1));
+            assert_eq!(fin1["epoch"].as_u64(), Some(ep1));
+
+            let (p2, s2) = spawn_ping_echo_server();
+            let (ep2, g2, prev) = begin_agent_start(&key).expect("begin g2");
+            if let Some(old) = prev {
+                old.stop();
+            }
+            assert_ne!(g1, g2);
+            let sess2 = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn g2");
+            let fin2 = finish_agent_start(key, ep2, g2, sess2)
+                .expect("fin2 ok")
+                .expect("fin2 published");
+            assert_eq!(fin2["gen"].as_u64(), Some(g2));
+
+            // Race stale stop(expected_gen = g1) against active g2 verification using a barrier.
+            let start_barrier = Arc::new(Barrier::new(2));
+            let done_barrier = Arc::new(Barrier::new(2));
+            let sb = Arc::clone(&start_barrier);
+            let db = Arc::clone(&done_barrier);
+            let handle_addr = handle as usize;
+            let stale_worker = std::thread::spawn(move || {
+                sb.wait();
+                let res = call_dispatch(
+                    handle_addr as *mut SpinaKernelHandle,
+                    &json!({
+                        "op": "clip_agent_stop",
+                        "serial": "SER_ATOMIC",
+                        "expected_gen": g1
+                    }),
+                );
+                db.wait();
+                res
+            });
+
+            start_barrier.wait();
+            done_barrier.wait();
+            let stale_res = stale_worker.join().expect("stale worker join");
+            assert_eq!(stale_res["ok"], true);
+            assert_eq!(stale_res["stopped_count"], 0);
+            assert_eq!(stale_res["stale"], true);
+
+            let still_active = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_ATOMIC" }),
+            );
+            assert_eq!(still_active["active"], true);
+
+            // Matching expected_gen stops g2 cleanly.
+            let stop_g2 = call_dispatch(
+                handle,
+                &json!({
+                    "op": "clip_agent_stop",
+                    "serial": "SER_ATOMIC",
+                    "expected_gen": g2
+                }),
+            );
+            assert_eq!(stop_g2["ok"], true);
+            assert_eq!(stop_g2["stopped_count"], 1);
+            assert_eq!(stop_g2["stale"], false);
+
+            let after = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_ATOMIC" }),
+            );
+            assert_eq!(after["active"], false);
+
+            s1.join().expect("s1 join");
+            s2.join().expect("s2 join");
+            spina_kernel_close(handle);
+        }
+    }
+
+    #[test]
+    fn clip_agent_stop_all_rejects_stale_expected_epoch_and_gen_atomically() {
+        use std::sync::Barrier;
+
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(
+                spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf),
+                OK
+            );
+            spina_buf_free(open_buf);
+
+            let sid = (*handle).session_id;
+            let bad_arg = json!({
+                "op": "clip_agent_stop",
+                "expected_epoch": -1
+            })
+            .to_string()
+            .into_bytes();
+            let mut out = SpinaBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_arg.as_ptr(), bad_arg.len(), &mut out),
+                ERR_INVALID_ARG
+            );
+            spina_buf_free(out);
+
+            // Start session A at epoch_a / gen_a, then stopAll to advance epoch.
+            let (p1, s1) = spawn_ping_echo_server();
+            let key_a = (sid, "SER_ALL_A".to_string());
+            let (ep_a, gen_a, _) = begin_agent_start(&key_a).expect("begin a");
+            let sess_a = ClipboardAgentSession::connect_loopback(p1, false, 2_500).expect("conn a");
+            let fin_a = finish_agent_start(key_a, ep_a, gen_a, sess_a)
+                .expect("fin a ok")
+                .expect("fin a published");
+            assert_eq!(fin_a["epoch"].as_u64(), Some(ep_a));
+            assert_eq!(fin_a["gen"].as_u64(), Some(gen_a));
+
+            let stop_first = call_dispatch(handle, &json!({ "op": "clip_agent_stop" }));
+            assert_eq!(stop_first["ok"], true);
+            assert_eq!(stop_first["stopped_count"], 1);
+            assert_eq!(stop_first["stale"], false);
+
+            // Start session B under the new epoch_b / gen_b.
+            let (p2, s2) = spawn_ping_echo_server();
+            let key_b = (sid, "SER_ALL_B".to_string());
+            let (ep_b, gen_b, _) = begin_agent_start(&key_b).expect("begin b");
+            assert_eq!(ep_b, ep_a.wrapping_add(1));
+            let sess_b = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn b");
+            let fin_b = finish_agent_start(key_b, ep_b, gen_b, sess_b)
+                .expect("fin b ok")
+                .expect("fin b published");
+            assert_eq!(fin_b["epoch"].as_u64(), Some(ep_b));
+
+            // Concurrent stale wildcard stops using ep_a and gen_a must both reject without stopping B.
+            let barrier = Arc::new(Barrier::new(3));
+            let handle_addr = handle as usize;
+            let b_ep = Arc::clone(&barrier);
+            let stale_ep_thr = std::thread::spawn(move || {
+                b_ep.wait();
+                call_dispatch(
+                    handle_addr as *mut SpinaKernelHandle,
+                    &json!({ "op": "clip_agent_stop", "expected_epoch": ep_a }),
+                )
+            });
+            let b_gen = Arc::clone(&barrier);
+            let stale_gen_thr = std::thread::spawn(move || {
+                b_gen.wait();
+                call_dispatch(
+                    handle_addr as *mut SpinaKernelHandle,
+                    &json!({ "op": "clip_agent_stop", "expected_gen": gen_a }),
+                )
+            });
+            barrier.wait();
+            let stale_ep_res = stale_ep_thr.join().expect("stale ep join");
+            let stale_gen_res = stale_gen_thr.join().expect("stale gen join");
+
+            assert_eq!(stale_ep_res["ok"], true);
+            assert_eq!(stale_ep_res["stopped_count"], 0);
+            assert_eq!(stale_ep_res["stale"], true);
+            assert_eq!(stale_gen_res["ok"], true);
+            assert_eq!(stale_gen_res["stopped_count"], 0);
+            assert_eq!(stale_gen_res["stale"], true);
+
+            let still_b = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_ALL_B" }),
+            );
+            assert_eq!(still_b["active"], true);
+
+            // Matching expected_epoch stops B cleanly.
+            let stop_b = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_stop", "expected_epoch": ep_b }),
+            );
+            assert_eq!(stop_b["ok"], true);
+            assert_eq!(stop_b["stopped_count"], 1);
+            assert_eq!(stop_b["stale"], false);
+
+            let after_b = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_ALL_B" }),
+            );
+            assert_eq!(after_b["active"], false);
+
+            s1.join().expect("s1 join");
+            s2.join().expect("s2 join");
             spina_kernel_close(handle);
         }
     }

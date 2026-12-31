@@ -10,6 +10,21 @@ public enum RemoteSubmixVolumeHelper {
     public static let zeroVolumeWarningMessage =
         "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings."
 
+    private final class RequestIdAllocator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var next: UInt64 = 1
+
+        func allocate() -> UInt64 {
+            lock.lock()
+            defer { lock.unlock() }
+            let id = next
+            next = next == UInt64.max ? 1 : next + 1
+            return id
+        }
+    }
+
+    private static let requestIds = RequestIdAllocator()
+
     public static func shouldRunCheck(
         audioEnabled: Bool,
         audioSource: AudioSourcePreset,
@@ -28,25 +43,32 @@ public enum RemoteSubmixVolumeHelper {
         isStillEligible: @Sendable () async -> Bool = { true },
         isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     ) async -> String? {
-        await checkAndRemediate(
-            fetchStatus: {
-                try? client.audioSubmixStatus(
-                    adbPath: adbPath,
-                    serial: serial,
-                    timeoutMs: timeoutMs
-                )
-            },
-            performUnmute: {
-                try? client.unmuteRemoteSubmix(
-                    adbPath: adbPath,
-                    serial: serial,
-                    timeoutMs: timeoutMs,
-                    settleMs: settleMs
-                )
-            },
-            isStillEligible: isStillEligible,
-            isCancelled: isCancelled
-        )
+        guard !isCancelled() else { return nil }
+        let requestId = requestIds.allocate()
+        return await withTaskCancellationHandler {
+            await checkAndRemediate(
+                fetchStatus: {
+                    try? client.audioSubmixStatus(
+                        adbPath: adbPath,
+                        serial: serial,
+                        timeoutMs: timeoutMs
+                    )
+                },
+                performUnmute: {
+                    try? client.unmuteRemoteSubmix(
+                        adbPath: adbPath,
+                        serial: serial,
+                        timeoutMs: timeoutMs,
+                        settleMs: settleMs,
+                        requestId: requestId
+                    )
+                },
+                isStillEligible: isStillEligible,
+                isCancelled: isCancelled
+            )
+        } onCancel: {
+            _ = client.cancelAdbRequest(requestId)
+        }
     }
 
     static func checkAndRemediate(
@@ -62,7 +84,7 @@ public enum RemoteSubmixVolumeHelper {
             guard !isCancelled(), await isStillEligible(), !isCancelled() else {
                 return nil
             }
-            guard let res = performUnmute(), res.ok else {
+            guard let res = performUnmute(), res.ok, res.cancelled != true else {
                 return nil
             }
             return res.isRemoteSubmixZero == true ? (res.warning ?? zeroVolumeWarningMessage) : nil

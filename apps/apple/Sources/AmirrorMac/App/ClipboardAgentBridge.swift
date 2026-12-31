@@ -213,6 +213,7 @@ public final class ClipboardAgentBridge {
         let serial: String
         let allowImages: Bool
         let generation: UInt64
+        var rustGen: UInt64?
         var verifiedActive: Bool
         let onStateChange: @MainActor (ClipboardAgentStatus) -> Void
         let onReceiveText: (@MainActor (String) -> Void)?
@@ -362,6 +363,7 @@ public final class ClipboardAgentBridge {
             serial: serial,
             allowImages: allowImages,
             generation: generation,
+            rustGen: nil,
             verifiedActive: false,
             onStateChange: onStateChange,
             onReceiveText: onReceiveText,
@@ -392,11 +394,17 @@ public final class ClipboardAgentBridge {
                 guard let self,
                       let current = self.sessions[serial],
                       current.generation == generation else {
+                    if case let .success(res) = outcome, res.ok, let rustGen = res.gen {
+                        DispatchQueue.global(qos: .utility).async {
+                            _ = try? client.clipAgentStop(serial: serial, expectedGen: rustGen)
+                        }
+                    }
                     return
                 }
                 switch outcome {
                 case let .success(res) where res.ok:
                     self.sessions[serial]?.verifiedActive = true
+                    self.sessions[serial]?.rustGen = res.gen
                     self.startPollerIfNeeded()
                     current.onStateChange(.active)
                 case let .success(res):
@@ -417,7 +425,9 @@ public final class ClipboardAgentBridge {
     }
 
     public func stop(serial: String) {
-        let hadSession = sessions.removeValue(forKey: serial) != nil
+        let removed = sessions.removeValue(forKey: serial)
+        let hadSession = removed != nil
+        let expectedGen = removed?.rustGen
         inFlightPolls.remove(serial)
         stopPollerIfIdle()
         guard let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: hadSession),
@@ -427,12 +437,13 @@ public final class ClipboardAgentBridge {
         let gate = lifecycleGate
         DispatchQueue.global(qos: .utility).async {
             guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
-            _ = try? client.clipAgentStop(serial: serial)
+            _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
             gate.finishStop(serial: serial, gen: stopGen)
         }
     }
 
     public func stopAll() {
+        let expectedGens = sessions.compactMapValues(\.rustGen)
         let activeSerials = Array(sessions.keys)
         sessions.removeAll()
         inFlightPolls.removeAll()
@@ -443,7 +454,7 @@ public final class ClipboardAgentBridge {
         DispatchQueue.global(qos: .utility).async {
             for stop in serialStops {
                 guard gate.isStopCurrent(serial: stop.serial, gen: stop.gen) else { continue }
-                _ = try? client.clipAgentStop(serial: stop.serial)
+                _ = try? client.clipAgentStop(serial: stop.serial, expectedGen: expectedGens[stop.serial])
                 gate.finishStop(serial: stop.serial, gen: stop.gen)
             }
         }
@@ -538,8 +549,9 @@ public final class ClipboardAgentBridge {
                     onReceivePng: current.onReceivePng
                 )
             }
-            guard sessions[serial]?.generation == gen else { return }
+            guard let currentAfter = sessions[serial], currentAfter.generation == gen else { return }
             if !res.ok || !res.active {
+                let expectedGen = currentAfter.rustGen
                 sessions.removeValue(forKey: serial)
                 stopPollerIfIdle()
                 if let client = coreClient,
@@ -547,13 +559,14 @@ public final class ClipboardAgentBridge {
                     let gate = lifecycleGate
                     DispatchQueue.global(qos: .utility).async {
                         guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
-                        _ = try? client.clipAgentStop(serial: serial)
+                        _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
                         gate.finishStop(serial: serial, gen: stopGen)
                     }
                 }
                 current.onStateChange(.unavailable(res.error ?? "ClipboardAgent disconnected"))
             }
         case let .failure(error):
+            let expectedGen = current.rustGen
             sessions.removeValue(forKey: serial)
             stopPollerIfIdle()
             if let client = coreClient,
@@ -561,7 +574,7 @@ public final class ClipboardAgentBridge {
                 let gate = lifecycleGate
                 DispatchQueue.global(qos: .utility).async {
                     guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
-                    _ = try? client.clipAgentStop(serial: serial)
+                    _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
                     gate.finishStop(serial: serial, gen: stopGen)
                 }
             }
@@ -572,6 +585,7 @@ public final class ClipboardAgentBridge {
     func seedActiveSessionForTesting(
         serial: String,
         allowImages: Bool = false,
+        rustGen: UInt64? = nil,
         onStateChange: @escaping @MainActor (ClipboardAgentStatus) -> Void,
         onReceiveText: (@MainActor (String) -> Void)? = nil,
         onReceivePng: (@MainActor (Data) -> Void)? = nil
@@ -581,6 +595,7 @@ public final class ClipboardAgentBridge {
             serial: serial,
             allowImages: allowImages,
             generation: gen,
+            rustGen: rustGen,
             verifiedActive: true,
             onStateChange: onStateChange,
             onReceiveText: onReceiveText,

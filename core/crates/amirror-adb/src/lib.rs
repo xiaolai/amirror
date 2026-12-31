@@ -729,6 +729,26 @@ impl CancelRegistry {
     }
 }
 
+pub struct RequestCancelScope {
+    cancels: Arc<std::sync::Mutex<CancelRegistry>>,
+    request_id: u64,
+    token: Arc<CancelToken>,
+}
+
+impl RequestCancelScope {
+    pub fn token(&self) -> Arc<CancelToken> {
+        Arc::clone(&self.token)
+    }
+}
+
+impl Drop for RequestCancelScope {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.cancels.lock() {
+            reg.finish(self.request_id);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrackState {
     pub epoch: u64,
@@ -779,19 +799,30 @@ impl AdbClient {
         self.runtime().block_on(exec_adb(req))
     }
 
-    pub fn exec_blocking_with_id(&self, request_id: u64, req: &AdbRequest) -> AdbResponse {
+    pub fn begin_request_scope(&self, request_id: u64) -> RequestCancelScope {
         let token = self
             .cancels
             .lock()
             .map(|mut reg| reg.register(request_id))
             .unwrap_or_else(|_| Arc::new(CancelToken::default()));
-        let resp = self
-            .runtime()
-            .block_on(exec_adb_cancellable(req, Some(token)));
-        if let Ok(mut reg) = self.cancels.lock() {
-            reg.finish(request_id);
+        RequestCancelScope {
+            cancels: Arc::clone(&self.cancels),
+            request_id,
+            token,
         }
-        resp
+    }
+
+    pub fn exec_blocking_with_token(
+        &self,
+        req: &AdbRequest,
+        token: Option<Arc<CancelToken>>,
+    ) -> AdbResponse {
+        self.runtime().block_on(exec_adb_cancellable(req, token))
+    }
+
+    pub fn exec_blocking_with_id(&self, request_id: u64, req: &AdbRequest) -> AdbResponse {
+        let scope = self.begin_request_scope(request_id);
+        self.exec_blocking_with_token(req, Some(scope.token()))
     }
 
     pub fn cancel_request(&self, request_id: u64) -> bool {

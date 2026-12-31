@@ -400,6 +400,27 @@ final class ClipboardAndFocusTests: XCTestCase {
         let stopped = try client.clipAgentStop(serial: "NON_EXISTENT")
         XCTAssertTrue(stopped.ok)
         XCTAssertEqual(stopped.stoppedCount, 0)
+        XCTAssertEqual(stopped.stale, false)
+
+        // Stale expected_gen / expected_epoch rejected atomically via AmirrorCoreClient.
+        let staleGenStop = try client.clipAgentStop(serial: "NON_EXISTENT", expectedGen: 999_999)
+        XCTAssertTrue(staleGenStop.ok)
+        XCTAssertEqual(staleGenStop.stoppedCount, 0)
+        XCTAssertEqual(staleGenStop.stale, true)
+
+        let staleEpochStop = try client.clipAgentStop(expectedEpoch: 999_999)
+        XCTAssertTrue(staleEpochStop.ok)
+        XCTAssertEqual(staleEpochStop.stoppedCount, 0)
+        XCTAssertEqual(staleEpochStop.stale, true)
+
+        // ClipAgentStartResult decodes optional gen & epoch cleanly.
+        let decodedStart = try JSONDecoder().decode(
+            AmirrorCoreClient.ClipAgentStartResult.self,
+            from: Data(#"{"ok":true,"gen":42,"epoch":3}"#.utf8)
+        )
+        XCTAssertTrue(decodedStart.ok)
+        XCTAssertEqual(decodedStart.gen, 42)
+        XCTAssertEqual(decodedStart.epoch, 3)
 
         let sendRes = try client.clipAgentSendText(serial: "NON_EXISTENT", text: "hi")
         XCTAssertFalse(sendRes.ok)

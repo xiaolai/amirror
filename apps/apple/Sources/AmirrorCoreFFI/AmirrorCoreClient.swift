@@ -426,6 +426,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     public struct UnmuteRemoteSubmixResult: Equatable, Sendable, Decodable {
         public let ok: Bool
         public let found: Bool?
+        public let cancelled: Bool?
         public let unmuteAttempted: Bool?
         public let unmuted: Bool
         public let muted: Bool?
@@ -440,7 +441,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let error: String?
 
         private enum CodingKeys: String, CodingKey {
-            case ok, found, unmuted, muted, min, max, warning, error
+            case ok, found, cancelled, unmuted, muted, min, max, warning, error
             case unmuteAttempted = "unmute_attempted"
             case speakerVolume = "speaker_volume"
             case remoteSubmixVolume = "remote_submix_volume"
@@ -553,6 +554,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     public struct ClipAgentStartResult: Equatable, Sendable, Decodable {
         public let ok: Bool
         public let aborted: Bool?
+        public let gen: UInt64?
+        public let epoch: UInt64?
         public let status: ClipAgentStatus?
         public let error: String?
     }
@@ -560,9 +563,10 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     public struct ClipAgentStopResult: Equatable, Sendable, Decodable {
         public let ok: Bool
         public let stoppedCount: Int
+        public let stale: Bool?
 
         private enum CodingKeys: String, CodingKey {
-            case ok
+            case ok, stale
             case stoppedCount = "stopped_count"
         }
     }
@@ -1142,17 +1146,35 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         serial: String,
         port: UInt16 = 5037,
         timeoutMs: UInt64 = 3_000,
-        settleMs: UInt64 = 150
+        settleMs: UInt64 = 150,
+        requestId: UInt64? = nil
     ) throws -> UnmuteRemoteSubmixResult {
-        let respData = try dispatchJSON([
+        var req: [String: Any] = [
             "op": "adb_unmute_remote_submix",
             "adb_path": adbPath,
             "port": Int(port),
             "serial": serial,
             "timeout_ms": timeoutMs,
             "settle_ms": settleMs,
-        ])
+        ]
+        if let requestId {
+            req["request_id"] = requestId
+        }
+        let respData = try dispatchJSON(req)
         return try JSONDecoder().decode(UnmuteRemoteSubmixResult.self, from: respData)
+    }
+
+    @discardableResult
+    public func cancelAdbRequest(_ requestId: UInt64) -> Bool {
+        guard requestId != 0 else { return false }
+        guard let respData = try? dispatchJSON([
+            "op": "adb_cancel",
+            "request_id": requestId,
+        ]),
+        let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
+            return false
+        }
+        return obj["cancelled"] as? Bool ?? false
     }
 
     public func recordingStatus(sessionId overrideId: UInt64? = nil) throws -> RecordingStatusResult {
@@ -1208,10 +1230,20 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return try JSONDecoder().decode(ClipAgentStartResult.self, from: respData)
     }
 
-    public func clipAgentStop(serial: String? = nil) throws -> ClipAgentStopResult {
+    public func clipAgentStop(
+        serial: String? = nil,
+        expectedGen: UInt64? = nil,
+        expectedEpoch: UInt64? = nil
+    ) throws -> ClipAgentStopResult {
         var req: [String: Any] = ["op": "clip_agent_stop"]
         if let serial {
             req["serial"] = serial
+        }
+        if let expectedGen {
+            req["expected_gen"] = expectedGen
+        }
+        if let expectedEpoch {
+            req["expected_epoch"] = expectedEpoch
         }
         let respData = try dispatchJSON(req)
         return try JSONDecoder().decode(ClipAgentStopResult.self, from: respData)

@@ -47,6 +47,7 @@ pub(crate) fn dispatch_core_op(
         "adb_open_url" => handle_adb_open_url(h, raw),
         "adb_audio_submix_status" => handle_adb_audio_submix_status(h, raw),
         "adb_unmute_remote_submix" => handle_adb_unmute_remote_submix(h, raw),
+        "adb_cancel" => handle_adb_cancel(h, raw),
         "recording_status" => handle_recording_status(raw),
         "geometry_aspect_fit" => handle_geometry_aspect_fit(raw),
         "geometry_map_pointer" => handle_geometry_map_pointer(raw),
@@ -672,9 +673,35 @@ fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<
     }))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_DUMPSYS_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn handle_adb_cancel(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let request_id = raw
+        .get("request_id")
+        .and_then(Value::as_u64)
+        .filter(|&id| id != 0)
+        .ok_or(ERR_INVALID_ARG)?;
+    let cancelled = h.adb.cancel_request(request_id);
+    Ok(json!({ "ok": true, "cancelled": cancelled }))
+}
+
 fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let adb_path = opt_adb_path(raw);
     let adb_port = opt_adb_server_port(raw, "port")?;
+    let request_id = match raw.get("request_id") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let id = v.as_u64().ok_or(ERR_INVALID_ARG)?;
+            if id == 0 {
+                return Err(ERR_INVALID_ARG);
+            }
+            Some(id)
+        }
+    };
     let raw_serial = raw
         .get("serial")
         .and_then(Value::as_str)
@@ -690,6 +717,10 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
         .unwrap_or(150)
         .min(2_000);
 
+    let _scope = request_id.map(|id| h.adb.begin_request_scope(id));
+    let cancel_token = _scope.as_ref().map(|s| s.token());
+    let is_cancelled = || cancel_token.as_ref().is_some_and(|t| t.is_cancelled());
+
     let read_dumpsys = || {
         let mut req = AdbRequest::new(
             adb_path.clone(),
@@ -704,10 +735,19 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
         );
         req.timeout = timeout;
         req.max_output_bytes = 512 * 1024;
-        h.adb.exec_blocking(&req)
+        h.adb.exec_blocking_with_token(&req, cancel_token.clone())
     };
 
     let initial_resp = read_dumpsys();
+    if initial_resp.cancelled || is_cancelled() {
+        return Ok(json!({
+            "ok": false,
+            "cancelled": true,
+            "unmute_attempted": false,
+            "unmuted": false,
+            "error": "cancelled",
+        }));
+    }
     if !initial_resp.success() {
         return Ok(json!({
             "ok": false,
@@ -727,9 +767,22 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
             "warning": Value::Null,
         }));
     }
+    #[cfg(test)]
+    if let Some(hook) = AFTER_DUMPSYS_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
     let mut unmute_attempted = false;
     let mut unmuted = false;
     if state.should_attempt_unmute {
+        if is_cancelled() {
+            return Ok(json!({
+                "ok": false,
+                "cancelled": true,
+                "unmute_attempted": false,
+                "unmuted": false,
+                "error": "cancelled",
+            }));
+        }
         unmute_attempted = true;
         let mut key_req = AdbRequest::new(
             adb_path.clone(),
@@ -744,11 +797,48 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
             ],
         );
         key_req.timeout = timeout;
-        let key_resp = h.adb.exec_blocking(&key_req);
+        let key_resp = h.adb.exec_blocking_with_token(&key_req, cancel_token.clone());
+        if key_resp.cancelled || is_cancelled() {
+            return Ok(json!({
+                "ok": false,
+                "cancelled": true,
+                "unmute_attempted": true,
+                "unmuted": false,
+                "error": "cancelled",
+            }));
+        }
         if settle_ms > 0 {
-            std::thread::sleep(Duration::from_millis(settle_ms));
+            let sleep_cancelled = if let Some(ref tok) = cancel_token {
+                h.adb.runtime().block_on(async {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(settle_ms)) => false,
+                        _ = tok.wait() => true,
+                    }
+                })
+            } else {
+                std::thread::sleep(Duration::from_millis(settle_ms));
+                false
+            };
+            if sleep_cancelled || is_cancelled() {
+                return Ok(json!({
+                    "ok": false,
+                    "cancelled": true,
+                    "unmute_attempted": true,
+                    "unmuted": false,
+                    "error": "cancelled",
+                }));
+            }
         }
         let refreshed_resp = read_dumpsys();
+        if refreshed_resp.cancelled || is_cancelled() {
+            return Ok(json!({
+                "ok": false,
+                "cancelled": true,
+                "unmute_attempted": true,
+                "unmuted": false,
+                "error": "cancelled",
+            }));
+        }
         if refreshed_resp.success() {
             let refreshed = parse_remote_submix_audio_state(&refreshed_resp.stdout_lossy());
             if refreshed.found {
@@ -1476,6 +1566,182 @@ exit 1
             assert!(
                 log_text.contains("'https://example.com/a?b=1&c='\\''x'\\'''"),
                 "missing POSIX single-quote escaping: {log_text}"
+            );
+
+            spina_kernel_close(handle);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adb_unmute_remote_submix_cancel_between_dumpsys_and_keyevent_skips_keyevent() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Barrier};
+
+        let dir = std::env::temp_dir().join(format!(
+            "amirror_core_ops_cancel_submix_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let fake_adb = dir.join("fake-adb");
+        let argv_log = dir.join("argv.log");
+        let step1_exited = dir.join("step1_exited");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+while [ "$1" = "-H" ] || [ "$1" = "-P" ]; do
+  shift 2
+done
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "dumpsys" ] && [ "$5" = "audio" ]; then
+  if [ -f "{dir}/unmuted" ]; then
+    printf -- '- STREAM_MUSIC:\n   Muted: false\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 12\n'
+  else
+    printf -- '- STREAM_MUSIC:\n   Muted: true\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 0\n'
+    touch "{step1}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "input" ] && [ "$5" = "keyevent" ] && [ "$6" = "164" ]; then
+  touch "{dir}/unmuted"
+  exit 0
+fi
+exit 1
+"#,
+            log = argv_log.display(),
+            dir = dir.display(),
+            step1 = step1_exited.display()
+        );
+        fs::write(&fake_adb, script).expect("write fake adb");
+        let mut perms = fs::metadata(&fake_adb).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_adb, perms).expect("chmod");
+        let adb_str = fake_adb.to_string_lossy().to_string();
+
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(
+                spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf),
+                OK
+            );
+            spina_buf_free(open_buf);
+
+            // request_id == 0 must be rejected with ERR_INVALID_ARG.
+            let bad_cancel = json!({ "op": "adb_cancel", "request_id": 0 })
+                .to_string()
+                .into_bytes();
+            let mut out = SpinaBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_cancel.as_ptr(), bad_cancel.len(), &mut out),
+                ERR_INVALID_ARG
+            );
+            spina_buf_free(out);
+
+            let bad_unmute = json!({
+                "op": "adb_unmute_remote_submix",
+                "adb_path": adb_str,
+                "serial": "R3CRCANCEL01",
+                "request_id": 0
+            })
+            .to_string()
+            .into_bytes();
+            let mut out2 = SpinaBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                spina_kernel_dispatch(handle, bad_unmute.as_ptr(), bad_unmute.len(), &mut out2),
+                ERR_INVALID_ARG
+            );
+            spina_buf_free(out2);
+
+            // 1. Cancel strictly between Step 1 dumpsys returning Muted:true and Step 2 keyevent 164.
+            let req_id: u64 = 7001;
+            let after_step1 = Arc::new(Barrier::new(2));
+            let after_cancel = Arc::new(Barrier::new(2));
+            let b1 = Arc::clone(&after_step1);
+            let b2 = Arc::clone(&after_cancel);
+            let handle_addr = handle as usize;
+            let step1_check = step1_exited.clone();
+
+            let canceller = std::thread::spawn(move || {
+                b1.wait();
+                assert!(
+                    step1_check.exists(),
+                    "Step 1 dumpsys must have exited cleanly before cancel fires"
+                );
+                let h_ptr = handle_addr as *mut SpinaKernelHandle;
+                let res = call_dispatch(h_ptr, &json!({ "op": "adb_cancel", "request_id": req_id }));
+                assert_eq!(res["ok"], true);
+                assert_eq!(res["cancelled"], true);
+                b2.wait();
+            });
+
+            AFTER_DUMPSYS_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    after_step1.wait();
+                    after_cancel.wait();
+                }));
+            });
+
+            let cancelled = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_unmute_remote_submix",
+                    "adb_path": adb_str,
+                    "serial": "R3CRCANCEL01",
+                    "settle_ms": 0,
+                    "request_id": req_id
+                }),
+            );
+            canceller.join().expect("canceller join");
+
+            assert_eq!(cancelled["ok"], false, "cancelled resp: {cancelled}");
+            assert_eq!(cancelled["cancelled"], true);
+            assert_eq!(cancelled["unmute_attempted"], false);
+            assert_eq!(cancelled["unmuted"], false);
+            let log_cancelled = fs::read_to_string(&argv_log).expect("read argv log");
+            assert!(
+                log_cancelled.contains("dumpsys audio"),
+                "expected dumpsys audio in log: {log_cancelled}"
+            );
+            assert!(
+                !log_cancelled.contains("input keyevent 164"),
+                "keyevent 164 must NOT be sent after cancel: {log_cancelled}"
+            );
+
+            // 2. Control run without cancel still sends input keyevent 164 and unmutes.
+            let _ = fs::remove_file(&argv_log);
+            let control = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_unmute_remote_submix",
+                    "adb_path": adb_str,
+                    "serial": "R3CRCANCEL01",
+                    "settle_ms": 0,
+                    "request_id": req_id + 1
+                }),
+            );
+            assert_eq!(control["ok"], true, "control resp: {control}");
+            assert_eq!(control["unmute_attempted"], true);
+            assert_eq!(control["unmuted"], true);
+            assert_eq!(control["remote_submix_volume"], 12);
+            let log_control = fs::read_to_string(&argv_log).expect("read control argv log");
+            assert!(
+                log_control.contains("input keyevent 164"),
+                "control run must send keyevent 164: {log_control}"
             );
 
             spina_kernel_close(handle);
