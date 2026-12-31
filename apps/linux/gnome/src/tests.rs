@@ -373,9 +373,38 @@ fn per_device_profile_persistence_and_pipewire_lifecycle() {
         kernel
             .prefs_set(None, Some(("4B190DLHN00214", &merged)))
             .expect("persist profile via prefs_set");
+        // Simulate KDE migrating linux-prefs.json into profiles.json while GTK holds an open handle.
+        let mut external_state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&profile_path).expect("read profiles.json"))
+                .expect("parse profiles.json");
+        external_state["global"]["keep_running_in_tray"] = serde_json::json!(true);
+        external_state["global"]["saved_wifi_endpoints"] = serde_json::json!([
+            { "alias": "Desk", "endpoint": "192.0.2.99:5555" }
+        ]);
+        external_state["profiles"]["MIGRATED001"] = serde_json::json!({
+            "mirror_video_quality": "Balanced",
+            "mirror_fps": 60,
+            "mirror_audio_enabled": true,
+            "mirror_display_id": -1,
+            "mirror_auto_reconnect": true,
+            "mirror_clipboard_sync_mode": "textAndImages",
+            "mirror_keep_phone_screen_awake": false,
+            "mirror_direct_hid_mode": true
+        });
+        std::fs::write(
+            &profile_path,
+            serde_json::to_vec_pretty(&external_state).expect("serialize external state"),
+        )
+        .expect("write external state");
+
         kernel
             .prefs_update_last_wifi_endpoint("192.0.2.50:5555")
-            .expect("persist last_wifi_adb_endpoint via prefs_set");
+            .expect("persist last_wifi_adb_endpoint without clobbering external writes");
+        kernel
+            .prefs_upsert_device_profile("4B190DLHN00214", |existing| {
+                prefs.merge_into_profile_json(existing)
+            })
+            .expect("upsert profile without clobbering external writes");
         assert!(kernel
             .prefs_set(None, Some(("203.0.113.10:5555", &merged)))
             .is_err());
@@ -395,6 +424,20 @@ fn per_device_profile_persistence_and_pipewire_lifecycle() {
         assert_eq!(
             all["global"]["last_wifi_adb_endpoint"].as_str(),
             Some("192.0.2.50:5555")
+        );
+        assert_eq!(
+            all["global"]["keep_running_in_tray"].as_bool(),
+            Some(true),
+            "stale GTK handle must not clobber externally written keep_running_in_tray"
+        );
+        assert_eq!(
+            all["global"]["saved_wifi_endpoints"][0]["endpoint"].as_str(),
+            Some("192.0.2.99:5555")
+        );
+        assert_eq!(
+            all["profiles"]["MIGRATED001"]["mirror_direct_hid_mode"].as_bool(),
+            Some(true),
+            "stale GTK handle must not clobber externally migrated device profiles"
         );
         let loaded = all["profiles"]["4B190DLHN00214"].clone();
         assert_eq!(loaded["mirror_video_codec"].as_str(), Some("h265"));
@@ -690,6 +733,16 @@ fn wifi_adb_validation_and_output_classification() {
         let (st, _, _) = kernel
             .adb_wifi_connect_with_path(&auth_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
             .expect("auth required");
+        assert_eq!(st, WifiAdbConnectStatus::Unauthorized);
+
+        let auth_stderr_adb = write_fake_adb(
+            &tmp_dir,
+            "adb_auth_stderr",
+            "printf 'device unauthorized.\\n' >&2; exit 1",
+        );
+        let (st, _, _) = kernel
+            .adb_wifi_connect_with_path(&auth_stderr_adb, "192.0.2.50", Some(DEFAULT_WIFI_ADB_PORT))
+            .expect("stderr unauthorized");
         assert_eq!(st, WifiAdbConnectStatus::Unauthorized);
 
         let refused_adb = write_fake_adb(

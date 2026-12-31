@@ -215,8 +215,91 @@ pub fn clipboard_mode_to_u32(mode: &str) -> u32 {
     }
 }
 
+fn open_raw_kernel(profile_path: Option<&Path>) -> Result<(*mut SpinaKernelHandle, u64), String> {
+    let cfg_bytes = profile_path
+        .map(|p| {
+            serde_json::json!({
+                "profile_path": p.to_string_lossy()
+            })
+            .to_string()
+            .into_bytes()
+        })
+        .unwrap_or_default();
+
+    let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut buf = SpinaBuf::empty();
+    let rc = unsafe {
+        spina_kernel_open(
+            if cfg_bytes.is_empty() {
+                ptr::null()
+            } else {
+                cfg_bytes.as_ptr()
+            },
+            cfg_bytes.len(),
+            &mut handle,
+            &mut buf,
+        )
+    };
+    let open_json = unsafe { take_buf_string(buf)? };
+    if rc != 0 || handle.is_null() {
+        return Err(format!("spina_kernel_open failed (rc={rc})"));
+    }
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&open_json).map_err(|e| format!("parse kernel snapshot: {e}"))?;
+    let session_id = parsed
+        .get("session_id")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    Ok((handle, session_id))
+}
+
+fn dispatch_on_handle(
+    handle: *mut SpinaKernelHandle,
+    cmd: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let payload = cmd.to_string();
+    let mut buf = SpinaBuf::empty();
+    let rc = unsafe { spina_kernel_dispatch(handle, payload.as_ptr(), payload.len(), &mut buf) };
+    let text = unsafe { take_buf_string(buf)? };
+    if rc != 0 {
+        return Err(format!("spina_kernel_dispatch failed (rc={rc})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("parse dispatch response: {e}"))
+}
+
+// Short-lived handle strictly for disk-synced prefs_get/prefs_set so concurrent GTK + KDE
+// processes never clobber migrated profiles.json entries with stale in-memory state.
+// Unlike CoreKernel::Drop, dropping PrefsHandle never stops PipeWire audio or touches callbacks.
+struct PrefsHandle {
+    handle: *mut SpinaKernelHandle,
+}
+
+impl PrefsHandle {
+    fn open(profile_path: &Path) -> Result<Self, String> {
+        let (handle, _) = open_raw_kernel(Some(profile_path))?;
+        Ok(Self { handle })
+    }
+
+    fn dispatch(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
+        dispatch_on_handle(self.handle, cmd)
+    }
+}
+
+impl Drop for PrefsHandle {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                spina_kernel_close(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
 pub struct CoreKernel {
     handle: *mut SpinaKernelHandle,
+    profile_path: Option<PathBuf>,
     // Shared read lock allows blocking adb_exec (e.g. 60s push) concurrently with UI profile/privacy
     // calls; exclusive write lock is taken strictly inside Drop before spina_kernel_close.
     op_lock: RwLock<()>,
@@ -244,44 +327,11 @@ impl CoreKernel {
             ));
         }
 
-        let cfg_bytes = profile_path
-            .map(|p| {
-                serde_json::json!({
-                    "profile_path": p.to_string_lossy()
-                })
-                .to_string()
-                .into_bytes()
-            })
-            .unwrap_or_default();
-
-        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
-        let mut buf = SpinaBuf::empty();
-        let rc = unsafe {
-            spina_kernel_open(
-                if cfg_bytes.is_empty() {
-                    ptr::null()
-                } else {
-                    cfg_bytes.as_ptr()
-                },
-                cfg_bytes.len(),
-                &mut handle,
-                &mut buf,
-            )
-        };
-        let open_json = unsafe { take_buf_string(buf)? };
-        if rc != 0 || handle.is_null() {
-            return Err(format!("spina_kernel_open failed (rc={rc})"));
-        }
-
-        let parsed: serde_json::Value = serde_json::from_str(&open_json)
-            .map_err(|e| format!("parse kernel snapshot: {e}"))?;
-        let session_id = parsed
-            .get("session_id")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let (handle, session_id) = open_raw_kernel(profile_path)?;
 
         Ok(Self {
             handle,
+            profile_path: profile_path.map(Path::to_path_buf),
             op_lock: RwLock::new(()),
             session_id,
             abi_version,
@@ -291,16 +341,7 @@ impl CoreKernel {
 
     pub fn dispatch(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
         let _guard = self.op_lock.read().map_err(|_| "kernel rwlock poisoned".to_string())?;
-        let payload = cmd.to_string();
-        let mut buf = SpinaBuf::empty();
-        let rc = unsafe {
-            spina_kernel_dispatch(self.handle, payload.as_ptr(), payload.len(), &mut buf)
-        };
-        let text = unsafe { take_buf_string(buf)? };
-        if rc != 0 {
-            return Err(format!("spina_kernel_dispatch failed (rc={rc})"));
-        }
-        serde_json::from_str(&text).map_err(|e| format!("parse dispatch response: {e}"))
+        dispatch_on_handle(self.handle, cmd)
     }
 
     #[allow(dead_code)]
@@ -550,9 +591,18 @@ impl CoreKernel {
         }
     }
 
+    fn dispatch_prefs_cmd(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if let Some(ref path) = self.profile_path {
+            let fresh = PrefsHandle::open(path)?;
+            fresh.dispatch(cmd)
+        } else {
+            self.dispatch(cmd)
+        }
+    }
+
     pub fn prefs_get(&self) -> Result<serde_json::Value, String> {
         let cmd = serde_json::json!({ "op": "prefs_get" });
-        let resp = self.dispatch(&cmd)?;
+        let resp = self.dispatch_prefs_cmd(&cmd)?;
         if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             Ok(resp)
         } else {
@@ -579,7 +629,7 @@ impl CoreKernel {
                 map.insert("profile".to_string(), profile.clone());
             }
         }
-        let resp = self.dispatch(&cmd)?;
+        let resp = self.dispatch_prefs_cmd(&cmd)?;
         if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             Ok(resp)
         } else {
@@ -591,19 +641,88 @@ impl CoreKernel {
         }
     }
 
+    fn with_fresh_prefs_handle<T>(
+        &self,
+        f: impl FnOnce(&dyn Fn(&serde_json::Value) -> Result<serde_json::Value, String>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(ref path) = self.profile_path {
+            let fresh = PrefsHandle::open(path)?;
+            let call = |cmd: &serde_json::Value| fresh.dispatch(cmd);
+            f(&call)
+        } else {
+            let call = |cmd: &serde_json::Value| self.dispatch(cmd);
+            f(&call)
+        }
+    }
+
     pub fn prefs_update_last_wifi_endpoint(&self, endpoint: &str) -> Result<(), String> {
-        let current = self.prefs_get()?;
-        let mut global = current
-            .get("global")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-        global.insert(
-            "last_wifi_adb_endpoint".to_string(),
-            serde_json::json!(endpoint),
-        );
-        self.prefs_set(Some(&serde_json::Value::Object(global)), None)?;
-        Ok(())
+        self.with_fresh_prefs_handle(|call| {
+            let current = call(&serde_json::json!({ "op": "prefs_get" }))?;
+            if !current.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Err(current
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("prefs_get failed")
+                    .to_string());
+            }
+            let mut global = current
+                .get("global")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            global.insert(
+                "last_wifi_adb_endpoint".to_string(),
+                serde_json::json!(endpoint),
+            );
+            let resp = call(&serde_json::json!({
+                "op": "prefs_set",
+                "global": serde_json::Value::Object(global),
+            }))?;
+            if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(resp
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("prefs_set failed")
+                    .to_string())
+            }
+        })
+    }
+
+    pub fn prefs_upsert_device_profile(
+        &self,
+        serial: &str,
+        merge: impl FnOnce(Option<&serde_json::Value>) -> serde_json::Value,
+    ) -> Result<(), String> {
+        self.with_fresh_prefs_handle(|call| {
+            let current = call(&serde_json::json!({ "op": "prefs_get" }))?;
+            if !current.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Err(current
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("prefs_get failed")
+                    .to_string());
+            }
+            let existing = current
+                .get("profiles")
+                .and_then(|p| p.get(serial));
+            let merged = merge(existing);
+            let resp = call(&serde_json::json!({
+                "op": "prefs_set",
+                "serial": serial,
+                "profile": merged,
+            }))?;
+            if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(resp
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("prefs_set failed")
+                    .to_string())
+            }
+        })
     }
 
     pub fn query_battery(&self, serial: &str) -> Option<BatteryInfo> {

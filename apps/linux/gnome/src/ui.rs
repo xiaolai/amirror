@@ -540,12 +540,9 @@ pub fn build_main_window(
                 )
             };
             if let Some(hw) = key {
-                let existing = k
-                    .prefs_get()
-                    .ok()
-                    .and_then(|all| all.get("profiles").and_then(|p| p.get(&hw)).cloned());
-                let prof_json = prefs_snapshot.merge_into_profile_json(existing.as_ref());
-                let _ = k.prefs_set(None, Some((&hw, &prof_json)));
+                let _ = k.prefs_upsert_device_profile(&hw, |existing| {
+                    prefs_snapshot.merge_into_profile_json(existing)
+                });
             }
             if session_matches_selected {
                 {
@@ -2023,16 +2020,14 @@ pub fn build_main_window(
                                 suppress_bat.set(false);
                             }
                             if let Some(ref k) = k_bat {
-                                if let Ok(all) = k.prefs_get() {
-                                    let mut prof = all
-                                        .get("profiles")
-                                        .and_then(|p| p.get(&h))
+                                let _ = k.prefs_upsert_device_profile(&h, |existing| {
+                                    let mut prof = existing
                                         .cloned()
                                         .unwrap_or_else(|| AppPreferences::default().to_profile_json());
                                     prof["mirror_clipboard_sync_mode"] =
                                         serde_json::json!(override_mode);
-                                    let _ = k.prefs_set(None, Some((&h, &prof)));
-                                }
+                                    prof
+                                });
                                 if is_connected {
                                     let _ = k.set_clipboard_privacy(&override_mode, false);
                                 }
@@ -2043,12 +2038,15 @@ pub fn build_main_window(
                             } else if let Some(ref k) = k_bat {
                                 k.prefs_get()
                                     .ok()
-                                    .and_then(|all| {
+                                    .map(|all| {
                                         all.get("profiles")
                                             .and_then(|p| p.get(&h))
                                             .and_then(|p| p.get("mirror_clipboard_sync_mode"))
                                             .and_then(|v| v.as_str())
                                             .map(ToString::to_string)
+                                            .unwrap_or_else(|| {
+                                                AppPreferences::default().clipboard_sync_mode
+                                            })
                                     })
                                     .unwrap_or_else(|| "off".to_string())
                             } else {

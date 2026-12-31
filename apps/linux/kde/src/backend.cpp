@@ -423,13 +423,14 @@ void AmirrorBackend::migrateLegacyLinuxPrefsIfNeeded() {
             !entry.value(QStringLiteral("direct_hid_mode")).isBool()) {
             continue;
         }
-        QJsonObject prof = curProfiles.contains(serial)
-            ? curProfiles.value(serial).toObject()
-            : defaultProfileJson();
-        if (!prof.value(QStringLiteral("mirror_direct_hid_mode")).isNull() &&
-            prof.contains(QStringLiteral("mirror_direct_hid_mode"))) {
+        const bool hadExistingProfile = curProfiles.contains(serial);
+        if (hadExistingProfile &&
+            curProfiles.value(serial).toObject().value(QStringLiteral("mirror_direct_hid_mode")).isBool()) {
             continue;
         }
+        QJsonObject prof = hadExistingProfile
+            ? curProfiles.value(serial).toObject()
+            : defaultProfileJson();
         prof.insert(
             QStringLiteral("mirror_direct_hid_mode"),
             entry.value(QStringLiteral("direct_hid_mode")).toBool()
@@ -1434,12 +1435,15 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
                                 resolvedMode = self->clipboardSyncMode_;
                             } else if (self->kernel_) {
                                 QJsonObject profilesObj;
-                                if (self->prefsGetViaCore(nullptr, &profilesObj, nullptr) &&
-                                    profilesObj.contains(hwSerial)) {
-                                    resolvedMode = profilesObj.value(hwSerial)
-                                        .toObject()
-                                        .value(QStringLiteral("mirror_clipboard_sync_mode"))
-                                        .toString(QStringLiteral("off"));
+                                if (self->prefsGetViaCore(nullptr, &profilesObj, nullptr)) {
+                                    if (profilesObj.contains(hwSerial)) {
+                                        resolvedMode = profilesObj.value(hwSerial)
+                                            .toObject()
+                                            .value(QStringLiteral("mirror_clipboard_sync_mode"))
+                                            .toString(self->defaultClipboardSyncMode_);
+                                    } else {
+                                        resolvedMode = self->defaultClipboardSyncMode_;
+                                    }
                                 }
                             }
                             self->activeSessionClipboardSyncMode_ = resolvedMode;

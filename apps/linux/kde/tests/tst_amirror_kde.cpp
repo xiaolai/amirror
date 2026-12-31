@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <rhi/qshader.h>
@@ -460,7 +461,8 @@ private slots:
 })"));
         }
 
-        // Seed legacy linux-prefs.json with global tray flag, direct_hid_mode map, and invalid ip:port key.
+        // Seed legacy linux-prefs.json with global tray flag, direct_hid_mode map
+        // (including a legacy-only serial absent from profiles.json), and invalid ip:port key.
         {
             QFile lf(legacyFile);
             QVERIFY(lf.open(QIODevice::WriteOnly));
@@ -468,6 +470,7 @@ private slots:
   ":global": { "keep_running_in_tray": true },
   "4B190DLHN00214": { "direct_hid_mode": true },
   "R3CX402ABCD": { "direct_hid_mode": true },
+  "LEGACYONLY001": { "direct_hid_mode": true },
   "192.0.2.9:5555": { "direct_hid_mode": true }
 })"));
         }
@@ -484,6 +487,10 @@ private slots:
             QCOMPARE(migrated.clipboardSyncMode(), QStringLiteral("textOnly"));
             QCOMPARE(migrated.directHidMode(), true);
 
+            // Legacy-only serial absent from profiles.json must migrate direct_hid_mode=true.
+            QVERIFY(migrated.loadProfileForSerial(QStringLiteral("LEGACYONLY001")));
+            QCOMPARE(migrated.directHidMode(), true);
+
             // Existing explicit mirror_direct_hid_mode=false in profiles.json must NOT be clobbered.
             QVERIFY(migrated.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
             QCOMPARE(migrated.directHidMode(), false);
@@ -496,6 +503,13 @@ private slots:
                 QStringLiteral("h265")
             );
             QVERIFY(!profilesObj.contains(QStringLiteral("192.0.2.9:5555")));
+        }
+
+        // Reopen fresh instance to confirm migrated legacy-only serial survived on disk.
+        {
+            amirror::kde::AmirrorBackend reopenedMigrated(/*demoMode=*/true, profileFile);
+            QVERIFY(reopenedMigrated.loadProfileForSerial(QStringLiteral("LEGACYONLY001")));
+            QCOMPARE(reopenedMigrated.directHidMode(), true);
         }
 
         // Corrupt legacy linux-prefs.json must NOT be deleted.
@@ -621,6 +635,10 @@ private slots:
         QVERIFY(backend.wifiConnectViaCore(authAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
         QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Unauthorized);
 
+        const QString authStderrAdb = writeFakeAdbScript(dir, QStringLiteral("adb_auth_stderr"), QStringLiteral("printf 'device unauthorized.\\n' >&2; exit 1"));
+        QVERIFY(backend.wifiConnectViaCore(authStderrAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
+        QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Unauthorized);
+
         const QString refusedAdb = writeFakeAdbScript(dir, QStringLiteral("adb_refused"), QStringLiteral("printf 'cannot connect to 192.0.2.50:5555: Connection refused\\n'"));
         QVERIFY(backend.wifiConnectViaCore(refusedAdb, QStringLiteral("192.0.2.50"), amirror::kde::kDefaultWifiAdbPort, &st, &endpoint, &msg));
         QCOMPARE(st, amirror::kde::WifiAdbConnectStatus::Failed);
@@ -654,6 +672,40 @@ private slots:
             QStringLiteral("IFS= read -r _\nprintf 'Successfully paired to 192.0.2.50:37099\\n'; exit 1")
         );
         QVERIFY(!backend.wifiPairViaCore(pairExit1Adb, QStringLiteral("192.0.2.50:37099"), QStringLiteral("123456"), &msg));
+
+        // Round-trip last_wifi_adb_endpoint via production connectWirelessAdb() -> saveGlobalPrefs() -> reopen.
+        const QString profileFile = dir.filePath(QStringLiteral("profiles.json"));
+        const QString binDir = dir.filePath(QStringLiteral("fakebin"));
+        QVERIFY(QDir().mkpath(binDir));
+        const QString pathAdb = QDir(binDir).filePath(QStringLiteral("adb"));
+        {
+            QFile f(pathAdb);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("#!/bin/sh\n");
+            f.write("while [ $# -gt 0 ]; do case \"$1\" in -H|-P) shift 2 ;; *) break ;; esac; done\n");
+            f.write("if [ \"$1\" = \"connect\" ]; then printf 'connected to 192.0.2.50:5555\\n'; exit 0; fi\n");
+            f.write("printf 'List of devices attached\\n'\n");
+            f.close();
+            f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                             QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                             QFileDevice::ReadOther | QFileDevice::ExeOther);
+        }
+        {
+            struct PathGuard {
+                QByteArray orig;
+                ~PathGuard() { qputenv("PATH", orig); }
+            } pathGuard{qgetenv("PATH")};
+            qputenv("PATH", binDir.toUtf8() + ":" + pathGuard.orig);
+            amirror::kde::AmirrorBackend b(/*demoMode=*/true, profileFile);
+            QSignalSpy spy(&b, &amirror::kde::AmirrorBackend::wifiAdbConnected);
+            b.connectWirelessAdb(QStringLiteral("192.0.2.50"));
+            QVERIFY(spy.wait(5000));
+            QCOMPARE(b.lastWifiAdbEndpoint(), QStringLiteral("192.0.2.50:5555"));
+        }
+        {
+            amirror::kde::AmirrorBackend reopened(/*demoMode=*/true, profileFile);
+            QCOMPARE(reopened.lastWifiAdbEndpoint(), QStringLiteral("192.0.2.50:5555"));
+        }
     }
 
     void spinaI18nLookupMatchesGeneratedCatalog() {
