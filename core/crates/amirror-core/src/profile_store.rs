@@ -285,24 +285,36 @@ impl ProfileStore {
         Ok(())
     }
 
-    /// Atomically updates `global` and/or a single `ro.serialno` device profile in one locked
-    /// reload + write + rename transaction, returning the exact committed `(GlobalPrefs, Option<DeviceProfile>)`.
+    /// Atomically updates `global` and/or sets/deletes a single `ro.serialno` device profile.
     pub fn update_atomic(
         &mut self,
         global: Option<GlobalPrefs>,
         device: Option<(&str, DeviceProfile)>,
     ) -> Result<(GlobalPrefs, Option<DeviceProfile>), String> {
-        if let Some((serial, _)) = &device {
-            if !is_valid_hardware_serial(serial) {
+        self.update_atomic_ext(global, device, None)
+    }
+
+    /// Atomically updates `global`, sets `device`, and/or removes `delete_serial` in one locked write.
+    pub fn update_atomic_ext(
+        &mut self,
+        global: Option<GlobalPrefs>,
+        device: Option<(&str, DeviceProfile)>,
+        delete_serial: Option<&str>,
+    ) -> Result<(GlobalPrefs, Option<DeviceProfile>), String> {
+        let bad = device.as_ref().map(|(s, _)| *s).or(delete_serial);
+        if let Some(s) = bad {
+            if !is_valid_hardware_serial(s) {
                 return Err("profile key must be a valid hardware ro.serialno".to_string());
             }
         }
+        let dev_owned = device.map(|(s, p)| (s.trim().to_string(), p));
+        let del_owned = delete_serial.map(|s| s.trim().to_string());
         if let Some(path) = self.path.clone() {
-            let device_owned = device.map(|(s, p)| (s.trim().to_string(), p));
             let (next_global, next_profiles, committed_device) = with_file_lock(&path, true, || {
                 let (_, cur_global, mut cur_profiles) = read_profile_file_versioned(&path)?;
                 let next_global = global.unwrap_or(cur_global);
-                let committed_device = device_owned.map(|(key, profile)| {
+                if let Some(dk) = &del_owned { cur_profiles.remove(dk); }
+                let committed_device = dev_owned.map(|(key, profile)| {
                     cur_profiles.insert(key, profile.clone());
                     profile
                 });
@@ -316,8 +328,9 @@ impl ProfileStore {
         }
         let next_global = global.unwrap_or_else(|| self.global.clone());
         let mut next_profiles = self.profiles.clone();
-        let committed_device = device.map(|(serial, profile)| {
-            next_profiles.insert(serial.trim().to_string(), profile.clone());
+        if let Some(dk) = &del_owned { next_profiles.remove(dk); }
+        let committed_device = dev_owned.map(|(key, profile)| {
+            next_profiles.insert(key, profile.clone());
             profile
         });
         self.schema_version = PROFILE_SCHEMA_VERSION;

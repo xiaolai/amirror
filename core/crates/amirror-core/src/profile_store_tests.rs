@@ -420,7 +420,7 @@ fn contract_replay_v1_to_v2_upgrade_and_v1_subset_backward_read() {
     });
 
     let report = store
-        .migrate_legacy(Some(legacy_global), legacy_profiles, Some(&legacy_linux))
+        .migrate_legacy(Some(legacy_global.clone()), legacy_profiles.clone(), Some(&legacy_linux))
         .expect("migrate legacy");
     assert_eq!(report.schema_version, PROFILE_SCHEMA_VERSION);
     assert!(report.global_merged);
@@ -433,6 +433,7 @@ fn contract_replay_v1_to_v2_upgrade_and_v1_subset_backward_read() {
     assert_eq!(report.global.last_wifi_adb_endpoint.as_deref(), Some("192.0.2.10:5555"));
     assert_eq!(report.global.saved_wifi_endpoints.len(), 2);
     assert_eq!(report.global.saved_wifi_endpoints[0].alias, "Old");
+    assert_eq!(report.global.saved_wifi_endpoints[0].hardware_serial.as_deref(), Some("IGNORED"));
     assert_eq!(report.global.saved_wifi_endpoints[1].alias, "New");
     assert_eq!(report.global.notifications_enabled, Some(true));
     assert_eq!(report.global.notification_replies_enabled, Some(true));
@@ -453,12 +454,34 @@ fn contract_replay_v1_to_v2_upgrade_and_v1_subset_backward_read() {
     );
     assert_eq!(store.get("R3CRLIN03").expect("lin").mirror_direct_hid_mode, Some(false));
 
-    // Re-running migration is idempotent (no new writes/merges).
+    // Re-running migration with the FULL original input is idempotent (no new writes/merges).
+    let before_bytes = fs::read(&path).expect("read bytes before replay");
+    let before_mtime = fs::metadata(&path).expect("stat before").modified().ok();
     let second = store
-        .migrate_legacy(None, BTreeMap::new(), Some(&legacy_linux))
+        .migrate_legacy(Some(legacy_global), legacy_profiles, Some(&legacy_linux))
         .expect("idempotent migrate");
     assert!(!second.global_merged);
     assert_eq!(second.migrated_profiles, 0);
+    assert_eq!(fs::read(&path).expect("read bytes after replay"), before_bytes);
+    assert_eq!(fs::metadata(&path).expect("stat after").modified().ok(), before_mtime);
+
+    // Existing backfilled hardware_serial must NOT be overwritten by a subsequent migration.
+    let overwrite_global = GlobalPrefs {
+        saved_wifi_endpoints: vec![SavedWifiEndpoint {
+            alias: "LegacyName".into(),
+            endpoint: "192.0.2.10:5555".into(),
+            hardware_serial: Some("R3CROLDHW".into()),
+        }],
+        ..Default::default()
+    };
+    let bf = store.migrate_legacy(Some(overwrite_global), BTreeMap::new(), None).expect("no overwrite");
+    assert!(!bf.global_merged);
+    assert_eq!(bf.global.saved_wifi_endpoints[0].alias, "Old");
+    assert_eq!(bf.global.saved_wifi_endpoints[0].hardware_serial.as_deref(), Some("IGNORED"));
+
+    // Delete via update_atomic_ext removes persisted record cleanly.
+    let _ = store.update_atomic_ext(None, None, Some("R3CRLIN03")).expect("delete lin");
+    assert!(!store.snapshot().expect("snap").1.contains_key("R3CRLIN03"));
 
     // v2 JSON on disk stays readable by an older v1-subset reader.
     let disk_text = fs::read_to_string(&path).expect("read v2 disk");

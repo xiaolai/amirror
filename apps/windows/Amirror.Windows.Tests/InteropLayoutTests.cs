@@ -197,30 +197,56 @@ public sealed class InteropLayoutTests
     }
 
     [Fact]
-    public void SessionOrchestrator_BuildConfigAndAudioSet_WorkViaCore()
+    public void SessionOrchestrator_BuildConfigFocusAudioAndIsolation_WorkViaCore()
     {
-        var loaded = AmirrorCoreSession.TryOpen(out var session, out _);
-        if (!loaded || session is null) return;
-        using (session)
+        var tempDir = Path.Combine(Path.GetTempPath(), $"amirror-sess-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
         {
+            using var session = TestCoreHelper.OpenLiveSession(Path.Combine(tempDir, "profiles.json"));
             var cfgJson = session.BuildSessionConfigJson(new
             {
                 op = AmirrorDispatchOps.SessionBuildConfig,
                 adb_path = "adb",
                 serial = "R3CR0001A",
                 server_jar_path = "scrcpy-server.jar",
-                overrides = new { video_quality = "HighDetail", video_codec = "hevc", max_fps = 120 },
+                overrides = new { video_quality = "HighDetail", video_codec = "hevc", max_fps = 120, audio_enabled = false },
             });
             using var doc = JsonDocument.Parse(cfgJson);
             Assert.Equal("h265", doc.RootElement.GetProperty("video_codec").GetString());
             Assert.Equal(2560, doc.RootElement.GetProperty("max_size").GetInt32());
             Assert.Equal(16_000_000, doc.RootElement.GetProperty("video_bit_rate").GetInt32());
+            Assert.False(doc.RootElement.GetProperty("audio_enabled").GetBoolean());
             Assert.False(doc.RootElement.GetProperty("clipboard_autosync").GetBoolean());
 
+            session.SessionFocus("register", "R3CR0001A", "R3CR0001A", "connecting", cfgJson);
             var (ok, gain, muted) = session.SessionSetAudio(gain: 0.5f, muted: true);
             Assert.True(ok);
             Assert.Equal(0.5f, gain, precision: 3);
             Assert.True(muted);
+            session.SessionFocus("update", status: "connected");
+            using (var snapDoc = JsonDocument.Parse(session.DispatchJson(new { op = "snapshot_slice", mask = 2, clear = false })))
+            {
+                var row = snapDoc.RootElement.GetProperty("slices").GetProperty("sessions").GetProperty("sessions")[0];
+                Assert.Equal("connected", row.GetProperty("status").GetString());
+                Assert.False(row.GetProperty("audio_enabled").GetBoolean());
+                Assert.Equal("h265", row.GetProperty("video_codec").GetString());
+                Assert.Equal(500, row.GetProperty("gain_milli").GetInt32());
+                Assert.True(row.GetProperty("muted").GetBoolean());
+            }
+            session.SessionFocus("close");
+            using (var closedDoc = JsonDocument.Parse(session.DispatchJson(new { op = "snapshot_slice", mask = 2, clear = false })))
+            {
+                Assert.Equal(0, closedDoc.RootElement.GetProperty("slices").GetProperty("sessions").GetProperty("sessions").GetArrayLength());
+            }
+            // Per-device isolation: A's profile never leaks to B; delete_profile clears A.
+            _ = session.SetPrefs(serial: "R3CR0001A", profile: new CoreDeviceProfile { MirrorFps = 120, MirrorAudioEnabled = false, MirrorClipboardSyncMode = "off" });
+            var snapPrefs = session.GetPrefs();
+            Assert.Equal(120L, snapPrefs.Profiles["R3CR0001A"].MirrorFps);
+            Assert.False(snapPrefs.Profiles.ContainsKey("R3CR0002B"));
+            _ = session.DispatchJson(new { op = "prefs_set", serial = "R3CR0001A", delete_profile = true });
+            Assert.False(session.GetPrefs().Profiles.ContainsKey("R3CR0001A"));
         }
+        finally { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
     }
 }

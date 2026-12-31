@@ -196,15 +196,24 @@ final class Phase3BTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let state = AppState(coreClient: nil, defaults: defaults)
+        let profileFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-notify-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: profileFile) }
+        let client = try AmirrorCoreClient(profilePath: profileFile.path)
+        let state = AppState(coreClient: client, defaults: defaults)
         state.devices = [AndroidDeviceRow(id: "SER_N1", serial: "SER_N1", displayName: "Phone", transportLabel: "USB", online: true, resolution: "Auto")]
         state.selectedDeviceId = "SER_N1"
         state.notificationAllowedAppsText = "com.slack, org.mozilla.firefox invalid, com.slack"
         state.saveNotificationAllowedAppsFromText(normalizeField: true)
         let loaded = state.allowedNotificationApps(forDeviceKey: "SER_N1")
         XCTAssertEqual(loaded, ["com.slack", "org.mozilla.firefox"])
-        // Zero new writes to retired UserDefaults key.
+        // Verify persistence via a fresh file-backed Core handle and zero writes to legacy UserDefaults.
+        let reloaded = try AmirrorCoreClient(profilePath: profileFile.path).getPrefs()
+        XCTAssertEqual(reloaded.global.notifyAllowedApps["SER_N1"], ["com.slack", "org.mozilla.firefox"])
         XCTAssertNil(defaults.object(forKey: NotificationBridgeClient.allowedAppsStoragePrefix + "SER_N1"))
+        // Verify legacy loader stays readable for v2 migration.
+        defaults.set(["com.example.legacy"], forKey: NotificationBridgeClient.allowedAppsStoragePrefix + "SER_LEGACY")
+        XCTAssertEqual(NotificationBridgeClient.loadLegacyAllowedApps(defaults: defaults)["SER_LEGACY"], ["com.example.legacy"])
         let req = NotificationBridgeClient.buildPollRequest(
             adbPath: "/opt/homebrew/bin/adb", serial: "SER_N1", hwSerial: "HW_N1",
             apkSha256: String(repeating: "a", count: 64),

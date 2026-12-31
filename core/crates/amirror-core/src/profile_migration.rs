@@ -38,12 +38,21 @@ pub(crate) fn apply_legacy_migration(
             }
         }
         for ep in inc.saved_wifi_endpoints {
-            if !ep.endpoint.trim().is_empty()
-                && !cur_global
-                    .saved_wifi_endpoints
-                    .iter()
-                    .any(|e| e.endpoint == ep.endpoint)
+            if ep.endpoint.trim().is_empty() {
+                continue;
+            }
+            if let Some(existing) = cur_global
+                .saved_wifi_endpoints
+                .iter_mut()
+                .find(|e| e.endpoint == ep.endpoint)
             {
+                if existing.hardware_serial.is_none() {
+                    if let Some(serial) = ep.hardware_serial.filter(|s| !s.trim().is_empty()) {
+                        existing.hardware_serial = Some(serial);
+                        global_merged = true;
+                    }
+                }
+            } else {
                 cur_global.saved_wifi_endpoints.push(ep);
                 global_merged = true;
             }

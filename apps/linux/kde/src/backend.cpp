@@ -1109,15 +1109,9 @@ void AmirrorBackend::setAudioEnabled(bool on) {
     if (matchesActive) {
         activeSessionAudioEnabled_ = on;
     }
-    if (sessionId_ > 0) {
-        (void)amirror_audio_set_muted(sessionId_, on ? 0 : 1);
-        if (kernel_) {
-            (void)dispatchJsonObject(kernel_, QJsonObject{
-                {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)},
-                {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)},
-                {QStringLiteral("muted"), !on},
-            });
-        }
+    if (matchesActive && sessionId_ > 0) {
+        if (kernel_) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("muted"), !on}});
+        else (void)amirror_audio_set_muted(sessionId_, on ? 0 : 1);
     }
     if (!on) {
         if (matchesActive || !mirrorActive_) {
@@ -1875,6 +1869,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             emit statusTextChanged();
             break;
         case AMIRROR_STATUS_CONNECTED:
+            if (kernel_ && sessionId_ > 0) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("update")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("status"), QStringLiteral("connected")}});
             sessionConnected_ = true;
             if (sessionStartedWithAudio_ && activeSessionAudioEnabled_ && sessionId_ > 0) {
                 (void)audioHook_.start(sessionId_);
@@ -1905,6 +1900,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             }
             emit frameCleared();
             if (activeSessionAutoReconnect_) {
+                if (kernel_ && sessionId_ > 0) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("update")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("status"), QStringLiteral("disconnected")}});
                 // Keep core session & reconnect loop alive; Send Text routes via standalone ADB meanwhile.
                 statusText_ = message.isEmpty()
                     ? QStringLiteral("Disconnected — auto-reconnect pending")
@@ -1912,6 +1908,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
                 emit statusTextChanged();
                 emit notificationRequested(statusText_);
             } else {
+                if (kernel_ && sessionId_ > 0) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("close")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}});
                 const bool wasActive = mirrorActive_;
                 stopMirrorThreads(/*asyncTeardown=*/true);
                 mirrorActive_ = false;
@@ -1929,6 +1926,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
         }
         case AMIRROR_STATUS_UNDECODABLE:
         case AMIRROR_STATUS_TEARDOWN_ERROR: {
+            if (kernel_ && sessionId_ > 0) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("close")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}});
             const bool wasActive = mirrorActive_;
             stopMirrorThreads(/*asyncTeardown=*/true);
             mirrorActive_ = false;
@@ -1947,6 +1945,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             break;
         }
         case AMIRROR_STATUS_RECONNECTING:
+            if (kernel_ && sessionId_ > 0) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("update")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("status"), QStringLiteral("reconnecting")}});
             sessionConnected_ = false;
             statusText_ = QStringLiteral("Reconnecting (%1)...").arg(message);
             emit statusTextChanged();
@@ -2100,15 +2099,10 @@ QString AmirrorBackend::startMirrorRequested() {
     }
     const QJsonObject cfg = buildResp.value(QStringLiteral("config")).toObject();
     const QByteArray cfgBytes = QJsonDocument(cfg).toJson(QJsonDocument::Compact);
-    (void)amirror_audio_set_muted(sessionId_, audioEnabled_ ? 0 : 1);
-    (void)dispatchJsonObject(kernel_, QJsonObject{
-        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)},
-        {QStringLiteral("action"), QStringLiteral("register")},
-        {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)},
-        {QStringLiteral("serial"), e->serial},
-        {QStringLiteral("hardware_serial"), e->hardwareSerial},
-        {QStringLiteral("status"), QStringLiteral("connecting")},
-    });
+    QJsonObject regObj{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("register")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("serial"), e->serial}, {QStringLiteral("hardware_serial"), e->hardwareSerial}, {QStringLiteral("status"), QStringLiteral("connecting")}};
+    for (const char* k : {"audio_enabled", "audio_source", "audio_dup", "video_codec"}) if (cfg.contains(QLatin1String(k))) regObj.insert(QLatin1String(k), cfg.value(QLatin1String(k)));
+    (void)dispatchJsonObject(kernel_, regObj);
+    (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("muted"), !audioEnabled_}});
 
     activeCbTag_ = std::make_unique<CallbackTag>(CallbackTag{this, gen});
     amirror_set_video_callback(sessionId_, &AmirrorBackend::onVideoPacketCallback, activeCbTag_.get());
@@ -2151,6 +2145,7 @@ QString AmirrorBackend::startMirrorRequested() {
                 [self, alive, gen, rc]() {
                     if (!alive->load(std::memory_order_acquire) || !self) return;
                     if (gen != self->sessionGeneration_.load(std::memory_order_acquire)) return;
+                    if (self->kernel_ && self->sessionId_ > 0) (void)dispatchJsonObject(self->kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("close")}, {QStringLiteral("session_id"), static_cast<qint64>(self->sessionId_)}});
                     self->mirrorActive_ = false;
                     self->sessionConnected_ = false;
                     self->activeSessionSerial_.clear();

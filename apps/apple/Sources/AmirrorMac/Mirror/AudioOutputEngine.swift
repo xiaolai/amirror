@@ -75,22 +75,20 @@ public final class AudioOutputEngine {
     }
 
     public func setVolume(_ value: Float) {
-        let clamped = value.isFinite
-            ? max(MirrorMetrics.audioMinGain, min(MirrorMetrics.audioMaxGain, value))
-            : MirrorMetrics.audioMaxGain
+        let clamped = value.isFinite ? max(MirrorMetrics.audioMinGain, min(MirrorMetrics.audioMaxGain, value)) : MirrorMetrics.audioMaxGain
         lifecycleLock.lock(); _volume = clamped; lifecycleLock.unlock()
-        client.setAudioGain(sessionId: sessionId, gain: clamped)
+        _ = try? client.sessionSetAudio(sessionId: sessionId, gain: clamped)
     }
 
     public func setMuted(_ muted: Bool) {
         lifecycleLock.lock(); _isMuted = muted; lifecycleLock.unlock()
-        client.setAudioMuted(sessionId: sessionId, muted: muted)
+        _ = try? client.sessionSetAudio(sessionId: sessionId, muted: muted)
     }
 
     @discardableResult
     public func toggleMute() -> Bool {
         lifecycleLock.lock(); _isMuted.toggle(); let muted = _isMuted; lifecycleLock.unlock()
-        client.setAudioMuted(sessionId: sessionId, muted: muted)
+        _ = try? client.sessionSetAudio(sessionId: sessionId, muted: muted)
         return muted
     }
 
@@ -146,6 +144,7 @@ public final class AudioOutputEngine {
         do {
             try engine.start()
             isStarted = true
+            let vol = _volume, muted = _isMuted
             let relay = AudioConfigChangeRelay(owner: self)
             configurationChangeRelay = relay
             configurationChangeObserver = NotificationCenter.default.addObserver(
@@ -156,6 +155,7 @@ public final class AudioOutputEngine {
                 relay.handleChange()
             }
             lifecycleLock.unlock()
+            _ = try? client.sessionSetAudio(sessionId: sessionId, gain: vol, muted: muted)
         } catch {
             lifecycleLock.unlock()
             stop()

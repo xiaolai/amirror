@@ -44,7 +44,7 @@ public final class AppState {
         static let automaticUpdateChecks = "amirror.automaticallyChecksForUpdates"
         static let dynamicDockIconEnabled = "amirror.dynamicDockIconEnabled"
         static let keepRunningInTray = "appKeepRunningInTray"
-        static let profileStoreMigratedKey = "amirror.profileStoreMigrated.v1"
+        static let profileStoreMigratedKey = "amirror.profileStoreMigrated.v2"
     }
 
     public var devices: [AndroidDeviceRow] = [] {
@@ -332,7 +332,6 @@ public final class AppState {
     public var keepRunningInTray: Bool {
         didSet {
             guard !isLoadingDeviceProfile else { return }
-            defaults.set(keepRunningInTray, forKey: Keys.keepRunningInTray)
             AppDelegateState.shared.keepRunningInTray = keepRunningInTray
             persistGlobalPrefsPatch { $0.keepRunningInTray = keepRunningInTray }
         }
@@ -1584,13 +1583,14 @@ public final class AppState {
             }
         }
         let sid = controller.mirrorSessionId
-        if let obj = try? JSONSerialization.jsonObject(with: cfgJSON) as? [String: Any],
-           obj["clipboard_autosync"] as? Bool == true {
-            sessionAutosyncEnabled.insert(sid)
-        }
+        let cfgObj = (try? JSONSerialization.jsonObject(with: cfgJSON)) as? [String: Any]
+        if cfgObj?["clipboard_autosync"] as? Bool == true { sessionAutosyncEnabled.insert(sid) }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
         controller.onSessionStateChanged = { [weak self] in
             guard let self else { return }
+            if let win = self.mirrorWindows[sid] {
+                _ = try? client.sessionFocus(action: "update", sessionId: sid, status: win.isSessionConnected ? "connected" : "connecting", recordingActive: win.isRecording)
+            }
             self.mirrorStateVersion &+= 1
             self.syncMenuBar()
         }
@@ -1601,7 +1601,9 @@ public final class AppState {
             self?.handleDroppedFiles(urls, onDeviceSerial: device.serial, displayName: device.displayName)
         }
         controller.onSessionConnected = { [weak self] connectedSid in
-            guard let self, !isCameraMode else { return }
+            guard let self else { return }
+            _ = try? client.sessionFocus(action: "update", sessionId: connectedSid, status: "connected")
+            guard !isCameraMode else { return }
             self.applyClipboardPrivacy(to: connectedSid)
             self.startClipboardAgentIfNeeded(for: device.serial, sessionId: connectedSid)
             self.scheduleRemoteSubmixVolumeCheck(
@@ -1637,7 +1639,11 @@ public final class AppState {
         }
         mirrorWindows[sid] = controller
         let kind = isCameraMode ? "camera" : (newDisplay != nil ? "virtual_display" : "mirror")
-        if let res = try? client.sessionFocus(action: "register", sessionId: sid, serial: device.serial, hardwareSerial: hardwareId, kind: kind, displayId: displayId) {
+        if let res = try? client.sessionFocus(
+            action: "register", sessionId: sid, serial: device.serial, hardwareSerial: hardwareId, kind: kind, displayId: displayId,
+            audioEnabled: cfgObj?["audio_enabled"] as? Bool, audioSource: cfgObj?["audio_source"] as? String,
+            audioDup: cfgObj?["audio_dup"] as? Bool, videoCodec: cfgObj?["video_codec"] as? String
+        ) {
             focusedSessionId = res.focusedSessionId
             activeMirrorSerial = res.activeSerial
         } else {

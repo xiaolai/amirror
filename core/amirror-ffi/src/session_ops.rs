@@ -83,39 +83,45 @@ fn handle_session_set_audio(h: &SpinaKernelHandle, raw: &Value) -> Result<Value,
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_f64().ok_or(ERR_INVALID_ARG)? as f32),
     };
+    let clean_gain = match gain {
+        Some(g) => match amirror_core::sanitize_session_gain(g) {
+            Ok(cg) => Some(cg),
+            Err(error) => return Ok(json!({ "ok": false, "error": error })),
+        },
+        None => None,
+    };
     let muted = match raw.get("muted") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_bool().ok_or(ERR_INVALID_ARG)?),
     };
-    let (eff_gain, eff_muted) = match h.controller.sessions().set_audio_state(session_id, gain, muted) {
-        Ok(pair) => pair,
-        Err(error) => return Ok(json!({ "ok": false, "error": error })),
-    };
-    // Forward strictly outside coordinator/hub locks into core-rt::SpscAudioRing.
-    if gain.is_some() {
-        let rc = media::amirror_audio_set_gain(session_id, eff_gain);
-        if rc != crate::OK && rc != media::ERR_NOT_FOUND {
+    // Forward strictly outside coordinator/hub locks into core-rt::SpscAudioRing first so
+    // missing/released/reconnecting slots fail honestly without mutating or recreating state.
+    if let Some(cg) = clean_gain {
+        let rc = media::amirror_audio_set_gain(session_id, cg);
+        if rc != crate::OK {
             return Ok(json!({
                 "ok": false,
                 "session_id": session_id,
-                "gain": eff_gain,
-                "muted": eff_muted,
+                "rc": rc,
                 "error": format!("amirror_audio_set_gain failed ({rc})"),
             }));
         }
     }
-    if muted.is_some() {
-        let rc = media::amirror_audio_set_muted(session_id, u8::from(eff_muted));
-        if rc != crate::OK && rc != media::ERR_NOT_FOUND {
+    if let Some(m) = muted {
+        let rc = media::amirror_audio_set_muted(session_id, u8::from(m));
+        if rc != crate::OK {
             return Ok(json!({
                 "ok": false,
                 "session_id": session_id,
-                "gain": eff_gain,
-                "muted": eff_muted,
+                "rc": rc,
                 "error": format!("amirror_audio_set_muted failed ({rc})"),
             }));
         }
     }
+    let (eff_gain, eff_muted) = match h.controller.sessions().set_audio_state(session_id, clean_gain, muted) {
+        Ok(pair) => pair,
+        Err(error) => return Ok(json!({ "ok": false, "error": error })),
+    };
     Ok(json!({
         "ok": true,
         "session_id": session_id,

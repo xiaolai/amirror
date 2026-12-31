@@ -419,6 +419,7 @@ impl SessionCoordinator {
                     }
                     let serial = patch.serial.clone().unwrap_or_default();
                     let audio = normalize_audio_source(patch.audio_source.as_deref());
+                    let prev_audio = st.entries.get(&patch.session_id).map(|e| (e.gain_milli, e.muted));
                     let entry = SessionSnapshotRow {
                         session_id: patch.session_id,
                         serial,
@@ -433,8 +434,8 @@ impl SessionCoordinator {
                         audio_source: audio.scrcpy_audio_source.to_string(),
                         audio_dup: patch.audio_dup.unwrap_or(audio.audio_dup),
                         video_codec: normalize_video_codec(patch.video_codec.as_deref()).to_string(),
-                        gain_milli: 1000,
-                        muted: false,
+                        gain_milli: prev_audio.map_or(1000, |p| p.0),
+                        muted: prev_audio.is_some_and(|p| p.1),
                         last_message: patch.last_message,
                     };
                     st.order.retain(|&id| id != patch.session_id);
@@ -658,12 +659,19 @@ mod tests {
         let rev = Arc::new(AtomicU64::new(0));
         let rev_c = Arc::clone(&rev);
         let wakes_c = Arc::clone(&wakes);
-        let coord = SessionCoordinator::new(SessionWakeupHooks {
+        let coord_slot: Arc<std::sync::OnceLock<Arc<SessionCoordinator>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let slot_c = Arc::clone(&coord_slot);
+        let coord = Arc::new(SessionCoordinator::new(SessionWakeupHooks {
             mark_dirty: Arc::new(move |m| (rev_c.fetch_add(1, Ordering::AcqRel) + 1, m)),
             notify_wakeup: Arc::new(move |_, _| {
+                if let Some(c) = slot_c.get() {
+                    assert!(c.inner.try_lock().is_ok(), "notify_wakeup called while holding session mutex");
+                }
                 wakes_c.fetch_add(1, Ordering::AcqRel);
             }),
-        });
+        }));
+        let _ = coord_slot.set(Arc::clone(&coord));
         let (f1, a1, _, _) = coord
             .apply_session_action(SessionPatch {
                 action: "register".into(),
@@ -673,14 +681,21 @@ mod tests {
             })
             .expect("reg A");
         assert_eq!((f1, a1.as_deref()), (Some(10), Some("SER_A")));
+        // Pre-existing audio state must survive register.
+        let _ = coord.set_audio_state(20, Some(0.5), Some(true)).expect("pre-audio B");
         coord
             .apply_session_action(SessionPatch {
                 action: "register".into(),
                 session_id: 20,
                 serial: Some("SER_B".into()),
+                audio_enabled: Some(false),
+                video_codec: Some("hevc".into()),
                 ..Default::default()
             })
             .expect("reg B");
+        let snap_b = coord.snapshot_slice("opus", true, false);
+        let row_b = snap_b.sessions.iter().find(|r| r.session_id == 20).expect("row B");
+        assert_eq!((row_b.gain_milli, row_b.muted, row_b.audio_enabled, row_b.video_codec.as_str()), (500, true, false, "h265"));
         let (f_refocus, a_refocus, _, _) = coord
             .apply_session_action(SessionPatch {
                 action: "focus".into(),
@@ -700,7 +715,7 @@ mod tests {
             })
             .expect("close A");
         assert_eq!((f_close, a_close.as_deref(), rows.len()), (Some(20), Some("SER_B"), 1));
-        assert!(wakes.load(Ordering::Acquire) >= 4);
+        assert_eq!(wakes.load(Ordering::Acquire), 6);
     }
 
     #[test]

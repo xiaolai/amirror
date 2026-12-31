@@ -9,7 +9,7 @@
 //! - `notify_wakeup` is invoked strictly AFTER releasing `inner`.
 
 use crate::generated_protocol::{
-    DeviceBatteryInfo, DeviceSnapshotRow, DevicesSlice, LaunchRoute, DIRTY_DEVICES,
+    DeviceBatteryInfo, DeviceSnapshotRow, DevicesSlice, LaunchRoute, DIRTY_DEVICES, DIRTY_SESSIONS,
 };
 use crate::hub::HubEffect;
 use crate::profile_store::is_valid_hardware_serial;
@@ -182,13 +182,19 @@ impl DeviceCoordinator {
                 return;
             };
             st.generation = st.generation.wrapping_add(1);
+            let prev_suppress = st.suppress_auto_mirror;
             st.adb_server_epoch = persisted.epoch;
             st.prev_device_count = persisted.prev_device_count;
             st.suppress_auto_mirror = persisted.suppress_auto_mirror;
             st.tracking_active = true;
             st.tracking_adb_path = Some(adb_path.clone());
             st.tracking_port = port;
-            let wm = (self.wakeup.mark_dirty)(DIRTY_DEVICES);
+            let bits = if prev_suppress != persisted.suppress_auto_mirror {
+                DIRTY_DEVICES | DIRTY_SESSIONS
+            } else {
+                DIRTY_DEVICES
+            };
+            let wm = (self.wakeup.mark_dirty)(bits);
             (st.generation, wm)
         };
         (self.wakeup.notify_wakeup)(pending_wake.0, pending_wake.1);
@@ -262,12 +268,18 @@ impl DeviceCoordinator {
                     if st.generation != my_gen {
                         break;
                     }
+                    let prev_suppress = st.suppress_auto_mirror;
                     let targets = apply_track_notification(
                         &mut st,
                         &note,
                         if pre_hw.is_empty() { None } else { Some(&pre_hw) },
                     );
-                    let wm = mark_dirty(DIRTY_DEVICES);
+                    let bits = if prev_suppress != st.suppress_auto_mirror {
+                        DIRTY_DEVICES | DIRTY_SESSIONS
+                    } else {
+                        DIRTY_DEVICES
+                    };
+                    let wm = mark_dirty(bits);
                     (wm, targets)
                 };
                 notify_wakeup(wake.0, wake.1);
@@ -356,6 +368,7 @@ impl DeviceCoordinator {
             let Ok(mut st) = self.inner.lock() else {
                 return;
             };
+            let prev_suppress = st.suppress_auto_mirror;
             st.adb_server_epoch = 0;
             st.prev_device_count = 0;
             st.suppress_auto_mirror = false;
@@ -364,7 +377,12 @@ impl DeviceCoordinator {
             st.enriched_cache.clear();
             st.selected_serial = None;
             st.effects.clear();
-            (self.wakeup.mark_dirty)(DIRTY_DEVICES)
+            let bits = if prev_suppress {
+                DIRTY_DEVICES | DIRTY_SESSIONS
+            } else {
+                DIRTY_DEVICES
+            };
+            (self.wakeup.mark_dirty)(bits)
         };
         (self.wakeup.notify_wakeup)(wake.0, wake.1);
     }
@@ -409,7 +427,12 @@ impl DeviceCoordinator {
             } else if status >= 2 {
                 st.prev_device_count = 0;
             }
-            let wm = (self.wakeup.mark_dirty)(DIRTY_DEVICES);
+            let bits = if prev_suppress != next_suppress {
+                DIRTY_DEVICES | DIRTY_SESSIONS
+            } else {
+                DIRTY_DEVICES
+            };
+            let wm = (self.wakeup.mark_dirty)(bits);
             (status, next_epoch, next_suppress, allow, wm)
         };
         (self.wakeup.notify_wakeup)(wake.0, wake.1);

@@ -1091,7 +1091,11 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         displayId: Int? = nil,
         keyWindowSessionId: UInt64? = nil,
         status: String? = nil,
-        recordingActive: Bool? = nil
+        recordingActive: Bool? = nil,
+        audioEnabled: Bool? = nil,
+        audioSource: String? = nil,
+        audioDup: Bool? = nil,
+        videoCodec: String? = nil
     ) throws -> SessionFocusResult {
         var req: [String: Any] = [
             "op": AmirrorDispatchOp.sessionFocus,
@@ -1105,6 +1109,10 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         if let keyWindowSessionId { req["key_window_session_id"] = keyWindowSessionId }
         if let status { req["status"] = status }
         if let recordingActive { req["recording_active"] = recordingActive }
+        if let audioEnabled { req["audio_enabled"] = audioEnabled }
+        if let audioSource { req["audio_source"] = audioSource }
+        if let audioDup { req["audio_dup"] = audioDup }
+        if let videoCodec { req["video_codec"] = videoCodec }
         let respData = try dispatchJSON(req)
         return try JSONDecoder().decode(SessionFocusResult.self, from: respData)
     }
@@ -1442,20 +1450,19 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     public func setPrefs(
         global: CoreGlobalPrefs? = nil,
         serial: String? = nil,
-        profile: CoreDeviceProfile? = nil
+        profile: CoreDeviceProfile? = nil,
+        deleteProfile: Bool = false
     ) throws -> CorePrefsSetResult {
         var payload: [String: Any] = ["op": "prefs_set"]
         let encoder = JSONEncoder()
         if let global {
-            let data = try encoder.encode(global)
-            payload["global"] = try JSONSerialization.jsonObject(with: data)
+            payload["global"] = try JSONSerialization.jsonObject(with: encoder.encode(global))
         }
-        if let serial {
-            payload["serial"] = serial
-        }
-        if let profile {
-            let data = try encoder.encode(profile)
-            payload["profile"] = try JSONSerialization.jsonObject(with: data)
+        if let serial { payload["serial"] = serial }
+        if deleteProfile {
+            payload["delete_profile"] = true
+        } else if let profile {
+            payload["profile"] = try JSONSerialization.jsonObject(with: encoder.encode(profile))
         }
         let respData = try dispatchJSON(payload)
         return try JSONDecoder().decode(CorePrefsSetResult.self, from: respData)

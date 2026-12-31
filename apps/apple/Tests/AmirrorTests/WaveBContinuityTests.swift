@@ -229,18 +229,22 @@ final class WaveBContinuityTests: XCTestCase {
         let profileFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("amirror-ro-serial-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: profileFile) }
-        let client = try requireCoreClient(profilePath: profileFile.path)
-        _ = try client.setPrefs(serial: "RO_SERIAL_A", profile: .init(
-            mirrorVideoQuality: "Balanced", mirrorFps: 60, mirrorAudioEnabled: true,
-            mirrorAutoReconnect: true, mirrorClipboardSyncMode: "off", mirrorKeepPhoneScreenAwake: false,
-            mirrorVideoCodec: "h265"
-        ))
+        let hwState = AppState(coreClient: try requireCoreClient(profilePath: profileFile.path), defaults: defaults)
+        let hwPhone = AndroidDeviceRow(id: "RO_SERIAL_A", serial: "RO_SERIAL_A", displayName: "Phone A", transportLabel: "USB", online: true, resolution: "Auto")
+        hwState.devices = [hwPhone, phoneB]
+        hwState.selectedDeviceId = hwPhone.id
+        hwState.videoCodec = "h265"
+        hwState.deviceClipboardAutoSyncEnabled = false
         let reloaded = try requireCoreClient(profilePath: profileFile.path).getPrefs()
         XCTAssertEqual(reloaded.profiles["RO_SERIAL_A"]?.mirrorVideoCodec, "h265")
         XCTAssertEqual(reloaded.profiles["RO_SERIAL_A"]?.mirrorClipboardSyncMode, "off")
         XCTAssertNil(defaults.object(forKey: WirelessAdbHelper.legacyProfilesKey))
 
-        // Reset restores defaults.
+        // Reset deletes persisted record and restores defaults across relaunch.
+        hwState.resetSelectedDeviceProfile()
+        XCTAssertFalse(hwState.selectedDeviceHasProfileOverrides)
+        let afterHwReset = try requireCoreClient(profilePath: profileFile.path).getPrefs()
+        XCTAssertNil(afterHwReset.profiles["RO_SERIAL_A"])
         state.selectedDeviceId = phoneA.id
         XCTAssertTrue(state.selectedDeviceHasProfileOverrides)
         state.resetSelectedDeviceProfile()
@@ -265,6 +269,12 @@ final class WaveBContinuityTests: XCTestCase {
         engine.setMuted(true)
         XCTAssertTrue(engine.isMuted)
         XCTAssertFalse(engine.toggleMute())
+        engine.setVolume(0.5)
+        engine.setMuted(true)
+        let snap = try client.sessionFocus(action: "status", sessionId: sid)
+        let row = try XCTUnwrap(snap.sessions.first { $0.sessionId == sid })
+        XCTAssertEqual(row.gainMilli, 500)
+        XCTAssertTrue(row.muted)
 
         var left = [Float](repeating: 0, count: 4)
         var right = [Float](repeating: 0, count: 4)
@@ -598,8 +608,9 @@ final class WaveBContinuityTests: XCTestCase {
         state.saveWirelessEndpoint(alias: "Lab", hostPort: "198.51.100.7:5555")
         XCTAssertEqual(WirelessAdbHelper.loadLegacyEndpoints(from: defaults), [legacyEndpoint])
 
-        // Future writes go solely to ProfileStore v2 (verify via fresh handle reading disk).
+        // Future writes go solely to ProfileStore v2 (verify via fresh handle AND unchanged legacy UserDefaults).
         state.keepRunningInTray = true
+        XCTAssertEqual(defaults.object(forKey: AppState.Keys.keepRunningInTray) as? Bool, false)
         let migPhone = AndroidDeviceRow(
             id: "R3CR1234MIG",
             serial: "R3CR1234MIG",
@@ -617,7 +628,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertEqual(afterWrite.profiles["R3CR1234MIG"]?.mirrorFps, 90)
         state.resetSelectedDeviceProfile()
         let afterReset = try requireCoreClient(profilePath: profileFile.path).getPrefs()
-        XCTAssertNil(afterReset.profiles["R3CR1234MIG"]?.mirrorVideoCodec)
+        XCTAssertNil(afterReset.profiles["R3CR1234MIG"])
 
         // Additive merge: when migrated flag is false and profiles.json already exists, existing entries win.
         let mergeFile = dir.appendingPathComponent("merge.json")

@@ -973,6 +973,24 @@ fn handle_prefs_set(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     };
     let serial_opt = raw.get("serial").and_then(Value::as_str);
     let profile_val = raw.get("profile").filter(|v| !v.is_null());
+    let delete_profile = raw.get("delete_profile").and_then(Value::as_bool).unwrap_or(false);
+
+    if delete_profile {
+        let Some(serial) = serial_opt else {
+            return Ok(json!({ "ok": false, "error": "serial is required for delete_profile" }));
+        };
+        if !is_valid_hardware_serial(serial) {
+            return Ok(json!({
+                "ok": false,
+                "error": "profile key must be a valid hardware ro.serialno",
+            }));
+        }
+        let mut hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
+        return match hub.profiles.update_atomic_ext(global, None, Some(serial)) {
+            Ok((committed_global, _)) => Ok(json!({ "ok": true, "global": committed_global, "deleted_serial": serial.trim() })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        };
+    }
 
     if serial_opt.is_some() != profile_val.is_some() {
         return Ok(json!({

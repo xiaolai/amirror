@@ -985,8 +985,8 @@ pub fn build_main_window(
                     return;
                 }
             };
+            k.session_focus("register", Some(&device.serial), device.hardware_serial.as_deref(), Some("connecting"), Some(&cfg));
             let _ = k.session_set_audio(None, Some(!prefs.audio_enabled));
-            k.session_focus("register", Some(&device.serial), device.hardware_serial.as_deref(), Some("connecting"));
 
             let st_cb = Rc::clone(&state);
             let render_cb = Rc::clone(&render);
@@ -1017,6 +1017,7 @@ pub fn build_main_window(
                     let desc = describe_status_kind(kind, &message);
                     match kind {
                         AMIRROR_STATUS_CONNECTED => {
+                            k_cb.session_focus("update", None, None, Some("connected"), None);
                             let (started_audio, active_audio, clip_mode) = {
                                 let mut st = st_cb.borrow_mut();
                                 st.session_connected = true;
@@ -1068,6 +1069,7 @@ pub fn build_main_window(
                             pipewire_audio_stop();
                             let keep_for_reconnect = st_cb.borrow().active_session_auto_reconnect;
                             if keep_for_reconnect {
+                                k_cb.session_focus("update", None, None, Some("disconnected"), None);
                                 // Leave st.session alive so libamirror_core's reconnect loop is NOT cancelled;
                                 // Send Text checks session_connected and routes via standalone ADB meanwhile.
                                 let mut st = st_cb.borrow_mut();
@@ -1116,6 +1118,7 @@ pub fn build_main_window(
                     render();
                 }
                 Err(err) => {
+                    k.session_focus("close", None, None, None, None);
                     overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}")));
                 }
             }

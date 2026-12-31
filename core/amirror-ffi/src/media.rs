@@ -506,6 +506,9 @@ pub(crate) fn spawn_reconnect_loop(ctx: ReconnectContext) {
     if !ctx.cfg.auto_reconnect || ctx.cancelled.load(Ordering::Acquire) {
         return;
     }
+    let is_suppressed = |sid: u64| {
+        lookup_adb_client(sid).is_some_and(|adb| adb.track_state().suppress_auto_mirror)
+    };
     std::thread::spawn(move || {
         let mut attempts = ctx.initial_attempts;
         let mut started_at = ctx.initial_started_at;
@@ -514,6 +517,21 @@ pub(crate) fn spawn_reconnect_loop(ctx: ReconnectContext) {
 
         loop {
             if ctx.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            if amirror_core::next_reconnect_delay_ms(
+                attempts as u32,
+                ctx.cfg.auto_reconnect,
+                is_suppressed(ctx.session_id),
+            )
+            .is_none()
+            {
+                emit_status(
+                    ctx.session_id,
+                    AMIRROR_STATUS_DISCONNECTED,
+                    ERR_IO,
+                    "reconnect_suppressed",
+                );
                 return;
             }
             let (next_attempts, next_started, delay_secs, should_retry) = next_reconnect_state(
@@ -543,6 +561,15 @@ pub(crate) fn spawn_reconnect_loop(ctx: ReconnectContext) {
                 &format!("reconnecting_in_{delay_secs}s"),
             );
             if !sleep_cancellable(delay_secs, &ctx.cancelled) {
+                return;
+            }
+            if is_suppressed(ctx.session_id) {
+                emit_status(
+                    ctx.session_id,
+                    AMIRROR_STATUS_DISCONNECTED,
+                    ERR_IO,
+                    "reconnect_suppressed",
+                );
                 return;
             }
             // Re-check 600s deadline immediately after sleep before starting the attempt (e.g. 595s+15s=610s).

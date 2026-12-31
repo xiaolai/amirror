@@ -439,6 +439,7 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
             }),
             Err(error) => serde_json::json!({
                 "ok": false,
+                "schema_version": 0,
                 "error": error,
             }),
         };
@@ -1683,13 +1684,29 @@ mod tests {
             assert_eq!(rr["focused_session_id"], sid);
             assert_eq!(rr["active_serial"], "R3CRT3001");
 
-            // session_set_audio forwards directly into SpscAudioRing ramp.
+            // session_set_audio forwards unmuted gain ramp strictly into SpscAudioRing first, then mute.
             let src = vec![0.5_f32; 2048];
             assert_eq!((*h).audio_ring.write_interleaved(&src), 2048);
-            let audio_cmd = serde_json::json!({
+            let gain_cmd = serde_json::json!({
                 "op": "session_set_audio",
                 "session_id": sid,
                 "gain": 0.5,
+                "muted": false
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, gain_cmd.as_ptr(), gain_cmd.len(), &mut buf), OK);
+            let gr: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(gr["ok"], true);
+            assert_eq!(gr["gain"], 0.5);
+            assert_eq!(gr["muted"], false);
+            let mut gain_pcm = vec![0.0_f32; 260 * 2];
+            assert_eq!(amirror_audio_read(sid, gain_pcm.as_mut_ptr(), 260), 260);
+            assert!((gain_pcm[259 * 2] - 0.25).abs() < 1e-4, "left={}", gain_pcm[259 * 2]);
+            assert!((gain_pcm[259 * 2 + 1] - 0.25).abs() < 1e-4, "right={}", gain_pcm[259 * 2 + 1]);
+
+            let audio_cmd = serde_json::json!({
+                "op": "session_set_audio",
+                "session_id": sid,
                 "muted": true
             })
             .to_string();
@@ -1701,6 +1718,18 @@ mod tests {
             let mut pcm = vec![0.0_f32; 260 * 2];
             assert_eq!(amirror_audio_read(sid, pcm.as_mut_ptr(), 260), 260);
             assert_eq!(pcm[259 * 2], 0.0);
+            assert_eq!(pcm[259 * 2 + 1], 0.0);
+
+            // Unknown/missing session ring returns ok=false without creating a coordinator row.
+            let bad_cmd = serde_json::json!({
+                "op": "session_set_audio",
+                "session_id": 999_999_u64,
+                "muted": true
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h, bad_cmd.as_ptr(), bad_cmd.len(), &mut buf), OK);
+            let br: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(br["ok"], false);
 
             let slice_cmd = serde_json::json!({
                 "op": "snapshot_slice",
@@ -1713,6 +1742,7 @@ mod tests {
             assert_eq!(sl["slices"]["prefs"]["schema_version"], 2);
             assert_eq!(sl["slices"]["prefs"]["global"]["notifications_enabled"], true);
             assert_eq!(sl["slices"]["sessions"]["focused_session_id"], sid);
+            assert_eq!(sl["slices"]["sessions"]["sessions"].as_array().unwrap().len(), 1);
             assert_eq!(sl["slices"]["sessions"]["sessions"][0]["muted"], true);
             assert_eq!(sl["slices"]["sessions"]["sessions"][0]["gain_milli"], 500);
 

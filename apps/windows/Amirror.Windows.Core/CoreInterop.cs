@@ -911,12 +911,17 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         return (ok, outGain, outMuted);
     }
 
-    public void SessionFocus(string action, string? serial = null, string? hardwareSerial = null, string? status = null)
+    public void SessionFocus(string action, string? serial = null, string? hardwareSerial = null, string? status = null, string? configJson = null)
     {
         var req = new Dictionary<string, object> { ["op"] = AmirrorDispatchOps.SessionFocus, ["action"] = action, ["session_id"] = SessionId };
         if (serial is not null) req["serial"] = serial;
         if (hardwareSerial is not null) req["hardware_serial"] = hardwareSerial;
         if (status is not null) req["status"] = status;
+        if (configJson is not null)
+        {
+            using var doc = JsonDocument.Parse(configJson);
+            foreach (var k in new[] { "audio_enabled", "audio_source", "audio_dup", "video_codec" }) if (doc.RootElement.TryGetProperty(k, out var v)) req[k] = v.Clone();
+        }
         _ = DispatchJson(req);
     }
 

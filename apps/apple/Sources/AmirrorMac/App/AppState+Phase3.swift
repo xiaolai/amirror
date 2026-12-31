@@ -41,13 +41,9 @@ extension AppState {
     public func saveNotificationAllowedAppsFromText(normalizeField: Bool = false) {
         guard let serial = selectedDevice?.serial else { return }
         let parsed = NotificationBridgeClient.parseAllowedPackages(notificationAllowedAppsText)
-        var nextMap = cachedGlobalPrefs.notifyAllowedApps
-        if parsed.isEmpty {
-            nextMap.removeValue(forKey: serial)
-        } else {
-            nextMap[serial] = parsed
+        persistGlobalPrefsPatch {
+            if parsed.isEmpty { $0.notifyAllowedApps.removeValue(forKey: serial) } else { $0.notifyAllowedApps[serial] = parsed }
         }
-        persistGlobalPrefsPatch { $0.notifyAllowedApps = nextMap }
         if normalizeField {
             notificationAllowedAppsText = parsed.joined(separator: ", ")
         }
@@ -61,15 +57,13 @@ extension AppState {
     }
 
     public func toggleAppFavorite(_ app: LaunchableApp, deviceId: String) {
-        if let idx = appFavorites.firstIndex(where: { $0.id == app.id && $0.deviceId == deviceId }) {
-            appFavorites.remove(at: idx)
-        } else {
-            appFavorites.append(AppFavoriteEntry(id: app.id, name: app.name, deviceId: deviceId))
+        let removing = appFavorites.contains { $0.id == app.id && $0.deviceId == deviceId }
+        persistGlobalPrefsPatch {
+            var ids = $0.appFavorites[deviceId] ?? []
+            if removing { ids.removeAll { $0 == app.id } } else if !ids.contains(app.id) { ids.append(app.id) }
+            if ids.isEmpty { $0.appFavorites.removeValue(forKey: deviceId) } else { $0.appFavorites[deviceId] = ids }
         }
-        var favMap = cachedGlobalPrefs.appFavorites
-        let ids = appFavorites.filter { $0.deviceId == deviceId }.map(\.id)
-        if ids.isEmpty { favMap.removeValue(forKey: deviceId) } else { favMap[deviceId] = ids }
-        persistGlobalPrefsPatch { $0.appFavorites = favMap }
+        loadAppFavorites()
         sortLaunchableApps(deviceId: deviceId)
     }
 

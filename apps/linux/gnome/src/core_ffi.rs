@@ -117,9 +117,6 @@ extern "C" {
     fn amirror_media_abi_version() -> u32;
     #[allow(dead_code)]
     fn amirror_audio_read(session_id: u64, out_interleaved: *mut f32, frames: u32) -> u32;
-    #[allow(dead_code)]
-    fn amirror_audio_set_gain(session_id: u64, gain: f32) -> i32;
-    fn amirror_audio_set_muted(session_id: u64, muted: u8) -> i32;
     fn amirror_set_video_callback(
         session_id: u64,
         cb: AmirrorVideoCallback,
@@ -404,17 +401,6 @@ impl CoreKernel {
             .ok_or_else(|| "invalid device_refresh response".to_string())
     }
 
-    #[allow(dead_code)]
-    pub fn set_audio_gain(&self, gain: f32) -> Result<(), String> {
-        let rc = unsafe { amirror_audio_set_gain(self.session_id, gain) };
-        if rc == 0 { Ok(()) } else { Err(format!("amirror_audio_set_gain failed (rc={rc})")) }
-    }
-
-    pub fn set_audio_muted(&self, muted: bool) -> Result<(), String> {
-        let rc = unsafe { amirror_audio_set_muted(self.session_id, u8::from(muted)) };
-        if rc == 0 { Ok(()) } else { Err(format!("amirror_audio_set_muted failed (rc={rc})")) }
-    }
-
     pub fn session_build_config(&self, req: &serde_json::Value) -> Result<serde_json::Value, String> {
         let mut cmd = req.clone();
         if let Some(obj) = cmd.as_object_mut() {
@@ -430,23 +416,17 @@ impl CoreKernel {
             "session_id": self.session_id,
         });
         if let Some(g) = gain { cmd["gain"] = serde_json::json!(g); }
-        if let Some(m) = muted {
-            cmd["muted"] = serde_json::json!(m);
-            let _ = self.set_audio_muted(m);
-        }
-        let _ = self.dispatch(&cmd)?;
+        if let Some(m) = muted { cmd["muted"] = serde_json::json!(m); }
+        let _ = self.dispatch_ok(&cmd, "session_set_audio failed")?;
         Ok(())
     }
 
-    pub fn session_focus(&self, action: &str, serial: Option<&str>, hw_serial: Option<&str>, status: Option<&str>) {
-        let mut cmd = serde_json::json!({
-            "op": crate::protocol::ops::SESSION_FOCUS,
-            "action": action,
-            "session_id": self.session_id,
-        });
+    pub fn session_focus(&self, action: &str, serial: Option<&str>, hw_serial: Option<&str>, status: Option<&str>, cfg: Option<&serde_json::Value>) {
+        let mut cmd = serde_json::json!({ "op": crate::protocol::ops::SESSION_FOCUS, "action": action, "session_id": self.session_id });
         if let Some(s) = serial { cmd["serial"] = serde_json::json!(s); }
         if let Some(h) = hw_serial { cmd["hardware_serial"] = serde_json::json!(h); }
         if let Some(st) = status { cmd["status"] = serde_json::json!(st); }
+        if let Some(c) = cfg { for k in ["audio_enabled", "audio_source", "audio_dup", "video_codec"] { if let Some(v) = c.get(k) { cmd[k] = v.clone(); } } }
         let _ = self.dispatch(&cmd);
     }
 

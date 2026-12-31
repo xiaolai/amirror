@@ -39,7 +39,7 @@ extension AppState {
     }
 
     private func profileForKey(_ key: String) -> AmirrorCoreClient.CoreDeviceProfile? {
-        cachedDeviceProfiles[key] ?? transientProfileOverrides[key]
+        transientProfileOverrides[key] ?? cachedDeviceProfiles[key]
     }
 
     public func effectiveProfileValues(hardwareSerial: String?, serial: String) -> EffectiveDeviceSettings {
@@ -138,7 +138,7 @@ extension AppState {
             mirrorAudioEnabled: defaults.object(forKey: Keys.audioEnabled) != nil ? defaults.bool(forKey: Keys.audioEnabled) : SpinaDefaults.mirrorAudioEnabled,
             mirrorDisplayId: SpinaDefaults.mirrorDisplayId,
             mirrorAutoReconnect: defaults.object(forKey: Keys.autoReconnect) != nil ? defaults.bool(forKey: Keys.autoReconnect) : SpinaDefaults.mirrorAutoReconnect,
-            mirrorClipboardSyncMode: Self.resolveInitialClipboardSyncMode(defaults: defaults),
+            mirrorClipboardSyncMode: "textOnly",
             mirrorKeepPhoneScreenAwake: defaults.object(forKey: Keys.keepScreenAwake) != nil ? defaults.bool(forKey: Keys.keepScreenAwake) : SpinaDefaults.mirrorKeepPhoneScreenAwake,
             mirrorVideoCodec: Self.normalizeVideoCodec(defaults.string(forKey: Keys.videoCodec)),
             mirrorAudioSource: AudioSourcePreset.normalize(defaults.string(forKey: Keys.audioSource)).rawValue,
@@ -181,8 +181,8 @@ extension AppState {
     func persistGlobalPrefsPatch(_ mutate: (inout AmirrorCoreClient.CoreGlobalPrefs) -> Void) {
         var next = (try? coreClient?.getPrefs().global) ?? cachedGlobalPrefs
         mutate(&next)
-        cachedGlobalPrefs = next
-        if let client = coreClient, let res = try? client.setPrefs(global: next), res.ok, let committed = res.global {
+        guard let client = coreClient else { cachedGlobalPrefs = next; return }
+        if let res = try? client.setPrefs(global: next), res.ok, let committed = res.global {
             cachedGlobalPrefs = committed
         }
     }
@@ -251,21 +251,11 @@ extension AppState {
         guard let key = activeDeviceProfileKey, let serial = selectedDevice?.serial else { return }
         transientProfileOverrides.removeValue(forKey: key)
         if let client = coreClient {
-            var resetProfile = defaultCoreDeviceProfile()
-            resetProfile.mirrorVideoCodec = nil
-            resetProfile.mirrorAudioSource = nil
-            resetProfile.mirrorAudioDup = nil
-            resetProfile.mirrorAutoScreenOff = nil
-            resetProfile.mirrorPowerOffOnClose = nil
-            resetProfile.mirrorDirectHidMode = nil
-            if let existing = cachedDeviceProfiles[key] {
-                resetProfile.mirrorWindowZoom = existing.mirrorWindowZoom
-                resetProfile.mirrorWindowMuted = existing.mirrorWindowMuted
-                resetProfile.mirrorWindowVolume = existing.mirrorWindowVolume
-            }
-            if let res = try? client.setPrefs(serial: key, profile: resetProfile), res.ok {
+            if let res = try? client.setPrefs(serial: key, deleteProfile: true), res.ok {
                 cachedDeviceProfiles.removeValue(forKey: key)
             }
+        } else {
+            cachedDeviceProfiles.removeValue(forKey: key)
         }
         loadEffectiveSettingsForSelectedDevice()
         let windowSummaries = mirrorWindows.map {
@@ -291,17 +281,19 @@ extension AppState {
               let normalized = WirelessAdbHelper.validateHostPort(hostPort, client: client) else { return }
         let label = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayAlias = label.isEmpty ? normalized : label
+        var resolvedSerial = hardwareSerial
         if let idx = wirelessEndpoints.firstIndex(where: { $0.hostPort == normalized }) {
             wirelessEndpoints[idx].alias = displayAlias
             if let hardwareSerial, !hardwareSerial.isEmpty {
                 wirelessEndpoints[idx].hardwareSerial = hardwareSerial
             }
+            resolvedSerial = wirelessEndpoints[idx].hardwareSerial
         } else {
             wirelessEndpoints.append(
                 SavedWirelessEndpoint(alias: displayAlias, hostPort: normalized, hardwareSerial: hardwareSerial)
             )
         }
-        let entry = AmirrorSavedWifiEndpoint(alias: displayAlias, endpoint: normalized, hardwareSerial: hardwareSerial)
+        let entry = AmirrorSavedWifiEndpoint(alias: displayAlias, endpoint: normalized, hardwareSerial: resolvedSerial)
         persistGlobalPrefsPatch { global in
             if let idx = global.savedWifiEndpoints.firstIndex(where: { $0.endpoint == normalized }) {
                 global.savedWifiEndpoints[idx] = entry

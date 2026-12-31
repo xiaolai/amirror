@@ -843,27 +843,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         core.SetVideoCallback(OnNativeVideoPacket);
         core.SetStatusCallback(OnNativeStatusEvent);
 
-        var cfgJson = core.BuildSessionConfigJson(new
-        {
-            op = AmirrorDispatchOps.SessionBuildConfig,
-            adb_path = adbPath,
-            port = 5037,
-            serial = dev.Serial,
-            hardware_serial = dev.HardwareSerial,
-            server_jar_path = serverJar,
-            clipboard_agent_available = false,
-            overrides = new
-            {
-                video_quality = VideoQuality,
-                max_fps = TargetFps,
-                audio_enabled = sessionAudio,
-                stay_awake = KeepScreenAwake,
-                auto_reconnect = AutoReconnect,
-            },
-        });
-
         try
         {
+            var cfgJson = core.BuildSessionConfigJson(new {
+                op = AmirrorDispatchOps.SessionBuildConfig, adb_path = adbPath, port = 5037,
+                serial = dev.Serial, hardware_serial = dev.HardwareSerial, server_jar_path = serverJar,
+                clipboard_agent_available = false,
+                overrides = new { video_quality = VideoQuality, max_fps = TargetFps, audio_enabled = sessionAudio, stay_awake = KeepScreenAwake, auto_reconnect = AutoReconnect },
+            });
             var rc = await Task.Run(() => core.StartMirrorSessionJson(cfgJson));
             if (rc != 0)
             {
@@ -881,7 +868,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _sessionStartedWithAudio = sessionAudio;
             _activeSessionKey = SessionKeyFor(dev);
             _activeSessionAudioEnabled = sessionAudio;
-            try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting"); } catch { }
+            try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
             try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
@@ -892,6 +879,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 AudioStatus = AudioBridge.StatusSummary;
             }
             UpdateBannerState();
+        }
+        catch (Exception ex) {
+            StopDecodeWorker(); core.SetVideoCallback(null); core.SetStatusCallback(null);
+            StatusMessage = $"Session start failed: {ex.Message}"; DeviceBannerMessage = ex.Message; HasScanError = true;
         }
         finally
         {
@@ -1023,6 +1014,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 {
                     try
                     {
+                        try { core.SessionFocus("close"); } catch { }
                         core.SetVideoCallback(null);
                         core.SetStatusCallback(null);
                         core.StopMirrorSession();
@@ -1096,6 +1088,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     UpdateBannerState();
                     break;
                 case StatusEvent.Connected:
+                    try { _core?.SessionFocus("update", status: "connected"); } catch { }
                     _firstDecodedNotified = false;
                     IsMirrorSessionActive = true;
                     if (_videoChannel is null)
@@ -1111,6 +1104,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     UpdateBannerState();
                     break;
                 case StatusEvent.Reconnecting:
+                    try { _core?.SessionFocus("update", status: "reconnecting"); } catch { }
                     StatusMessage = $"Reconnecting ({evt.Message})...";
                     UpdateBannerState();
                     break;
@@ -1123,6 +1117,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     StatusMessage = $"Undecodable video packet: {evt.Message}";
                     break;
                 case StatusEvent.Disconnected:
+                    try { _core?.SessionFocus("update", status: "disconnected"); } catch { }
                     _firstDecodedNotified = false;
                     // Flush stale pre-disconnect packets while keeping a fresh worker channel ready
                     // so auto-reconnect config+IDR packets arriving before UI Connected are not dropped.

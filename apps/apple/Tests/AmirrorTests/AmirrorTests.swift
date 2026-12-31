@@ -123,7 +123,10 @@ final class AmirrorMacTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let state = AppState(coreClient: nil, defaults: defaults)
+        let profileFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-appstate-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: profileFile) }
+        let state = AppState(coreClient: try AmirrorCoreClient(profilePath: profileFile.path), defaults: defaults)
         state.videoQuality = "HighDetail"
         state.targetFps = 120
         state.audioEnabled = false
@@ -131,13 +134,14 @@ final class AmirrorMacTests: XCTestCase {
         state.keepScreenAwake = false
         state.keepRunningInTray = false
 
-        let reloaded = AppState(coreClient: nil, defaults: defaults)
+        let reloaded = AppState(coreClient: try AmirrorCoreClient(profilePath: profileFile.path), defaults: defaults)
         XCTAssertEqual(reloaded.videoQuality, "HighDetail")
         XCTAssertEqual(reloaded.targetFps, 120)
         XCTAssertFalse(reloaded.audioEnabled)
         XCTAssertFalse(reloaded.autoReconnect)
         XCTAssertFalse(reloaded.keepScreenAwake)
         XCTAssertFalse(reloaded.keepRunningInTray)
+        XCTAssertNil(defaults.object(forKey: "appKeepRunningInTray"))
 
         let cfgData = try reloaded.buildSessionConfigJSON(
             adbPath: "/usr/bin/adb",

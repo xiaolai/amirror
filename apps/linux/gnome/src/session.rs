@@ -319,6 +319,7 @@ impl LiveMirrorSession {
         self.stopping = true;
         self.active.store(false, Ordering::Release);
         pipewire_audio_stop();
+        self.kernel.session_focus("close", None, None, None, None);
         let _ = self.kernel.session_stop();
         let _ = self.kernel.set_video_callback(None, std::ptr::null_mut());
         let _ = self.kernel.set_status_callback(None, std::ptr::null_mut());
