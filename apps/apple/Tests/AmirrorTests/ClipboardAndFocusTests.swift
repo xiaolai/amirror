@@ -84,6 +84,134 @@ final class ClipboardAndFocusTests: XCTestCase {
         XCTAssertEqual(suppressed, ["你好世界", longAscii])
     }
 
+    @MainActor
+    func testMirrorWindowControllerForwardsPointerAndScrollEventsWithoutException() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let sid = client.allocMirrorSession()
+        let controller = MirrorWindowController(
+            title: "Pointer Test",
+            deviceSerial: "SER_PTR",
+            displayId: 0,
+            client: client,
+            mirrorSessionId: sid
+        )
+        defer {
+            controller.window?.orderOut(nil)
+            _ = client.releaseMirrorSession(sid)
+        }
+
+        let win = try XCTUnwrap(controller.window)
+        let videoView = controller.videoViewForTesting()
+        let pt = NSPoint(x: videoView.bounds.midX, y: videoView.bounds.midY)
+        let winPt = videoView.convert(pt, to: nil)
+
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var events: [(kind: UInt32, action: UInt32, w: Int32, h: Int32, x: Double, y: Double, rc: Int32)] = []
+        }
+        let box = Box()
+        let done = expectation(description: "pointer and scroll events reach amirror_send_input")
+        done.expectedFulfillmentCount = 4
+        controller.onPointerDispatchForTesting = { kind, action, w, h, x, y, rc in
+            box.lock.lock()
+            box.events.append((kind, action, w, h, x, y, rc))
+            box.lock.unlock()
+            done.fulfill()
+        }
+        let statusExp = expectation(description: "non-zero sendInput rc surfaced")
+        let statusLock = NSLock()
+        var sawStatus = false
+        controller.onStatusMessage = { msg in
+            statusLock.lock()
+            let first = !sawStatus
+            sawStatus = true
+            statusLock.unlock()
+            if first {
+                XCTAssertTrue(msg.contains("-4"), "unexpected status message: \(msg)")
+                statusExp.fulfill()
+            }
+        }
+
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: winPt,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let drag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: winPt.x + 12, y: winPt.y - 8),
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: win.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let up = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: winPt.x + 12, y: winPt.y - 8),
+            modifierFlags: [],
+            timestamp: 0.02,
+            windowNumber: win.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 0
+        ))
+        let cgScroll = try XCTUnwrap(CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: 10,
+            wheel2: -4,
+            wheel3: 0
+        ))
+        let scroll = try XCTUnwrap(NSEvent(cgEvent: cgScroll))
+
+        // Exercise the real MetalVideoView -> MirrorWindowController.forwardPointer chain (no stub).
+        videoView.mouseDown(with: down)
+        videoView.mouseDragged(with: drag)
+        videoView.mouseUp(with: up)
+        videoView.scrollWheel(with: scroll)
+
+        wait(for: [done, statusExp], timeout: 5.0)
+        box.lock.lock()
+        let got = box.events
+        box.lock.unlock()
+
+        XCTAssertEqual(got.count, 4)
+        XCTAssertEqual(got[0].kind, 0)
+        XCTAssertEqual(got[0].action, 0)
+        XCTAssertGreaterThan(got[0].w, 0)
+        XCTAssertGreaterThan(got[0].h, 0)
+        XCTAssertEqual(got[0].x, 0.5, accuracy: 0.01)
+        XCTAssertEqual(got[0].y, 0.5, accuracy: 0.01)
+        XCTAssertEqual(got[0].rc, -4)
+
+        XCTAssertEqual(got[1].kind, 0)
+        XCTAssertEqual(got[1].action, 2)
+        XCTAssertEqual(got[1].rc, -4)
+
+        XCTAssertEqual(got[2].kind, 0)
+        XCTAssertEqual(got[2].action, 1)
+        XCTAssertEqual(got[2].rc, -4)
+
+        XCTAssertEqual(got[3].kind, 1)
+        XCTAssertEqual(got[3].action, 0)
+        XCTAssertEqual(got[3].rc, -4)
+    }
+
     func testClipboardWireCodecRoundTripsAndValidatesBounds() throws {
         let textPayload = Data("你好，ClipboardAgent!".utf8)
         let pngPayload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])

@@ -37,6 +37,41 @@ fn touch_event_encodes_pointer_id_mouse_and_primary_buttons() {
 }
 
 #[test]
+fn touch_frame_clamps_edges_to_valid_bounds() {
+    let make_evt = |x: f64, y: f64, w: i32, h: i32| AmirrorInputEvent {
+        session_id: 1,
+        kind: AMIRROR_INPUT_TOUCH,
+        action: 0,
+        arg0: w,
+        arg1: h,
+        x,
+        y,
+        data: std::ptr::null(),
+        len: 0,
+    };
+
+    let bottom_right = build_touch_frame(&make_evt(1.0, 1.0, 854, 1920));
+    assert_eq!(i32::from_be_bytes(bottom_right[10..14].try_into().unwrap()), 853);
+    assert_eq!(i32::from_be_bytes(bottom_right[14..18].try_into().unwrap()), 1919);
+    assert_eq!(u16::from_be_bytes(bottom_right[18..20].try_into().unwrap()), 854);
+    assert_eq!(u16::from_be_bytes(bottom_right[20..22].try_into().unwrap()), 1920);
+
+    let top_left = build_touch_frame(&make_evt(0.0, 0.0, 854, 1920));
+    assert_eq!(i32::from_be_bytes(top_left[10..14].try_into().unwrap()), 0);
+    assert_eq!(i32::from_be_bytes(top_left[14..18].try_into().unwrap()), 0);
+
+    let out_of_range = build_touch_frame(&make_evt(-0.25, 1.75, 1080, 2400));
+    assert_eq!(i32::from_be_bytes(out_of_range[10..14].try_into().unwrap()), 0);
+    assert_eq!(i32::from_be_bytes(out_of_range[14..18].try_into().unwrap()), 2399);
+
+    let zero_size = build_touch_frame(&make_evt(1.0, 1.0, 0, 0));
+    assert_eq!(i32::from_be_bytes(zero_size[10..14].try_into().unwrap()), 0);
+    assert_eq!(i32::from_be_bytes(zero_size[14..18].try_into().unwrap()), 0);
+    assert_eq!(u16::from_be_bytes(zero_size[18..20].try_into().unwrap()), 1);
+    assert_eq!(u16::from_be_bytes(zero_size[20..22].try_into().unwrap()), 1);
+}
+
+#[test]
 fn nav_display_actions_emit_down_then_up() {
     let back = build_nav_display_action_frames(0).expect("back");
     assert_eq!(back.len(), 2);

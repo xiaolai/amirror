@@ -652,6 +652,7 @@ where
     let mut payload = Vec::<u8>::with_capacity(64 * 1024);
     let mut width = 0u32;
     let mut height = 0u32;
+    let mut session_meta_size: Option<(u32, u32)> = None;
     let mut sps_info: Option<VideoSpsInfo> = None;
     let mut frame_seq = 0u64;
     let mut packets_received = 0u64;
@@ -674,8 +675,11 @@ where
                 height: h,
                 client_resize: _,
             } => {
-                width = w;
-                height = h;
+                if w > 0 && h > 0 {
+                    width = w;
+                    height = h;
+                    session_meta_size = Some((w, h));
+                }
             }
             ScrcpyV5VideoHeader::InvalidSize(sz) => {
                 return VideoReaderExit::InvalidPacketSize(sz);
@@ -708,8 +712,11 @@ where
                         StreamCodec::Hevc => parse_hevc_sps_from_annexb(&payload),
                     };
                     if let Some(info) = parsed {
-                        width = info.width;
-                        height = info.height;
+                        // Keep non-zero SessionMeta dimensions authoritative over encoder SPS crop quirks.
+                        if session_meta_size.is_none() {
+                            width = info.width;
+                            height = info.height;
+                        }
                         sps_info = Some(info);
                     }
                 }
@@ -729,12 +736,16 @@ where
                     crop_bottom: 0,
                     color_space: ColorSpaceTag::default(),
                 });
+                let (meta_width, meta_height) = session_meta_size.unwrap_or((
+                    if width > 0 { width } else { info.width },
+                    if height > 0 { height } else { info.height },
+                ));
                 let meta = VideoFrameMeta {
                     session_id,
                     pts_us,
                     frame_seq,
-                    width: if width > 0 { width } else { info.width },
-                    height: if height > 0 { height } else { info.height },
+                    width: meta_width,
+                    height: meta_height,
                     crop_left: info.crop_left,
                     crop_top: info.crop_top,
                     crop_right: info.crop_right,
@@ -1082,5 +1093,106 @@ mod tests {
         )
         .await;
         assert_eq!(ex, VideoReaderExit::Undecodable);
+    }
+
+    fn build_test_h264_sps_annexb(pic_w_in_mbs: u32, pic_h_in_map_units: u32) -> Vec<u8> {
+        struct BitWriter {
+            bytes: Vec<u8>,
+            cur: u8,
+            bits: u8,
+        }
+        impl BitWriter {
+            fn new() -> Self {
+                Self { bytes: Vec::new(), cur: 0, bits: 0 }
+            }
+            fn bit(&mut self, v: u32) {
+                self.cur = (self.cur << 1) | ((v & 1) as u8);
+                self.bits += 1;
+                if self.bits == 8 {
+                    self.bytes.push(self.cur);
+                    self.cur = 0;
+                    self.bits = 0;
+                }
+            }
+            fn bits_u(&mut self, val: u32, n: usize) {
+                for i in (0..n).rev() {
+                    self.bit((val >> i) & 1);
+                }
+            }
+            fn ue(&mut self, val: u32) {
+                let code = val + 1;
+                let len = 32 - code.leading_zeros() as usize;
+                for _ in 0..(len - 1) {
+                    self.bit(0);
+                }
+                self.bits_u(code, len);
+            }
+            fn finish(mut self) -> Vec<u8> {
+                if self.bits > 0 {
+                    self.bytes.push(self.cur << (8 - self.bits));
+                }
+                self.bytes
+            }
+        }
+        let mut w = BitWriter::new();
+        w.bits_u(100, 8); // High profile
+        w.bits_u(0, 8);
+        w.bits_u(40, 8);
+        w.ue(0); // sps_id
+        w.ue(1); // chroma_format_idc = 4:2:0
+        w.ue(0); // bit_depth_luma_minus8
+        w.ue(0); // bit_depth_chroma_minus8
+        w.bit(0); // qpprime_y_zero_transform_bypass_flag
+        w.bit(0); // seq_scaling_matrix_present_flag
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(0); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1); // max_num_ref_frames
+        w.bit(0); // gaps_in_frame_num_value_allowed_flag
+        w.ue(pic_w_in_mbs - 1);
+        w.ue(pic_h_in_map_units - 1);
+        w.bit(1); // frame_mbs_only_flag
+        w.bit(1); // direct_8x8_inference_flag
+        w.bit(0); // frame_cropping_flag
+        w.bit(0); // vui_parameters_present_flag
+        let mut out = vec![0, 0, 0, 1, 0x67];
+        out.extend_from_slice(&w.finish());
+        out
+    }
+
+    #[tokio::test]
+    async fn session_meta_dimensions_stay_authoritative_over_sps_and_update_on_new_meta() {
+        // SPS advertises 1920x1088 while SessionMeta declares 854x1920.
+        let sps = build_test_h264_sps_annexb(120, 68);
+        let parsed = parse_h264_sps_from_annexb(&sps).expect("valid test H.264 SPS");
+        assert_eq!((parsed.width, parsed.height), (1920, 1088));
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&CODEC_ID_H264.to_be_bytes());
+        stream.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+        stream.extend_from_slice(&854u32.to_be_bytes());
+        stream.extend_from_slice(&1920u32.to_be_bytes());
+        stream.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
+        stream.extend_from_slice(&(sps.len() as u32).to_be_bytes());
+        stream.extend_from_slice(&sps);
+        let idr = [0, 0, 0, 1, 0x65, 0x88];
+        stream.extend_from_slice(&(SCRCPY_V5_FLAG_KEYFRAME_BIT61 | 16_666).to_be_bytes());
+        stream.extend_from_slice(&(idr.len() as u32).to_be_bytes());
+        stream.extend_from_slice(&idr);
+        // Subsequent SessionMeta (e.g. rotation) updates authoritative dimensions.
+        stream.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+        stream.extend_from_slice(&1920u32.to_be_bytes());
+        stream.extend_from_slice(&854u32.to_be_bytes());
+        stream.extend_from_slice(&SCRCPY_V5_FLAG_CONFIG_BIT62.to_be_bytes());
+        stream.extend_from_slice(&(sps.len() as u32).to_be_bytes());
+        stream.extend_from_slice(&sps);
+
+        let mut seen = Vec::new();
+        let exit = run_video_reader(99, std::io::Cursor::new(stream), |meta, _| {
+            seen.push((meta.width, meta.height));
+        })
+        .await;
+        assert_eq!(exit, VideoReaderExit::Eof);
+        assert_eq!(seen, vec![(854, 1920), (854, 1920), (1920, 854)]);
     }
 }

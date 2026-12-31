@@ -271,10 +271,12 @@ pub(crate) fn probe_device_uhid(
 const POINTER_ID_MOUSE: u64 = u64::MAX;
 
 fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
-    let w = e.arg0.max(1) as u16;
-    let h = e.arg1.max(1) as u16;
-    let px = (e.x.clamp(0.0, 1.0) * (w as f64)).round() as i32;
-    let py = (e.y.clamp(0.0, 1.0) * (h as f64)).round() as i32;
+    let w = e.arg0.clamp(1, u16::MAX as i32) as u16;
+    let h = e.arg1.clamp(1, u16::MAX as i32) as u16;
+    let max_x = (w as i32 - 1).max(0);
+    let max_y = (h as i32 - 1).max(0);
+    let px = ((e.x.clamp(0.0, 1.0) * (w as f64)).round() as i32).clamp(0, max_x);
+    let py = ((e.y.clamp(0.0, 1.0) * (h as f64)).round() as i32).clamp(0, max_y);
     let pressure = if e.action == 1 { 0.0 } else { 1.0 };
     let action_button = if e.action == 2 { 0 } else { 1 };
     let buttons = u32::from(e.action != 1);

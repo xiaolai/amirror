@@ -2,6 +2,7 @@ import AmirrorCoreFFI
 import AppKit
 import CAmirrorCore
 import Foundation
+import os
 
 private final class MirrorCallbackRelay: @unchecked Sendable {
     private let lock = NSLock()
@@ -57,6 +58,8 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
 /// `MirrorCallbackRelay` until Rust confirms both callbacks are unregistered and drained.
 @MainActor
 public final class MirrorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+    private nonisolated static let inputLogger = Logger(subsystem: "local.adbmirror.mac", category: "mirror")
+    private let lastInputErrorUptime = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     private static let toolbarIdentifier = NSToolbar.Identifier("local.adbmirror.mirror.toolbar")
     private static let itemBack = NSToolbarItem.Identifier("mirror.back")
     private static let itemHome = NSToolbarItem.Identifier("mirror.home")
@@ -111,6 +114,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onFirstDecodedFrame: ((UInt64) -> Void)?
     public var onBeforeUnicodePaste: ((String) -> Void)?
     public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
+    var onPointerDispatchForTesting: (@Sendable (UInt32, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
 
     func videoViewForTesting() -> MetalVideoView {
         videoView
@@ -646,7 +650,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         let core = client
         let sid = mirrorSessionId
-        inputQueue.async {
+        let errLock = lastInputErrorUptime
+        inputQueue.async { [weak self] in
             var ev = amirror_input_event_t(
                 session_id: sid,
                 kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
@@ -658,7 +663,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 data: nil,
                 len: 0
             )
-            _ = core.sendInput(sessionId: sid, &ev)
+            let rc = core.sendInput(sessionId: sid, &ev)
+            if Self.shouldSurfaceInputError(op: "displayAction(\(action))", sessionId: sid, rc: rc, throttle: true, lock: errLock) {
+                Task { @MainActor in
+                    self?.onStatusMessage?("Navigation input failed (err \(rc))")
+                }
+            }
         }
     }
 
@@ -767,7 +777,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                     data: ptr.baseAddress,
                     len: ptr.count
                 )
-                _ = core.sendInput(sessionId: sid, &ev)
+                let rc = core.sendInput(sessionId: sid, &ev)
+                if rc != 0 {
+                    Self.inputLogger.error("sendInput uhidPair failed (sid=\(sid), rc=\(rc))")
+                }
             }
         }
     }
@@ -792,8 +805,28 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                     data: ptr.baseAddress,
                     len: ptr.count
                 )
-                _ = core.sendInput(sessionId: sid, &ev)
+                let rc = core.sendInput(sessionId: sid, &ev)
+                if rc != 0 {
+                    Self.inputLogger.error("sendInput uhid failed (sid=\(sid), rc=\(rc))")
+                }
             }
+        }
+    }
+
+    private nonisolated static func shouldSurfaceInputError(
+        op: String,
+        sessionId: UInt64,
+        rc: Int32,
+        throttle: Bool,
+        lock: OSAllocatedUnfairLock<TimeInterval>
+    ) -> Bool {
+        guard rc != 0 else { return false }
+        inputLogger.error("sendInput \(op, privacy: .public) failed (sid=\(sessionId), rc=\(rc))")
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock { last in
+            if throttle && last > 0 && now - last < 1.0 { return false }
+            last = now
+            return true
         }
     }
 
@@ -822,32 +855,46 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         let eff = effectiveNativeSize
         let eventType = event.type
-        let scrollDX = Double(event.scrollingDeltaX)
-        let scrollDY = Double(event.scrollingDeltaY)
+        // Only read scrollingDeltaX/Y for .scrollWheel; AppKit raises NSInternalInconsistencyException otherwise.
+        let scrollDeltas: (dx: Double, dy: Double)? = if eventType == .scrollWheel {
+            (Double(event.scrollingDeltaX), Double(event.scrollingDeltaY))
+        } else {
+            nil
+        }
         let core = client
         let sid = mirrorSessionId
+        let errLock = lastInputErrorUptime
+        let testHook = onPointerDispatchForTesting
         // Serialize pointer events behind inputQueue to preserve ordering with keys and text.
-        inputQueue.async {
-            if eventType == .scrollWheel {
-                let px = Int32((nx * Double(max(1, eff.width))).rounded())
-                let py = Int32((ny * Double(max(1, eff.height))).rounded())
+        inputQueue.async { [weak self] in
+            let iw = max(1, Int32(eff.width))
+            let ih = max(1, Int32(eff.height))
+            if let scrollDeltas {
+                let px = min(iw - 1, max(0, Int32((nx * Double(iw)).rounded())))
+                let py = min(ih - 1, max(0, Int32((ny * Double(ih)).rounded())))
                 var coords = [UInt8]()
                 coords.reserveCapacity(8)
                 withUnsafeBytes(of: px.littleEndian) { coords.append(contentsOf: $0) }
                 withUnsafeBytes(of: py.littleEndian) { coords.append(contentsOf: $0) }
-                coords.withUnsafeBufferPointer { ptr in
+                let rc = coords.withUnsafeBufferPointer { ptr -> Int32 in
                     var ev = amirror_input_event_t(
                         session_id: sid,
                         kind: AMIRROR_INPUT_SCROLL.rawValue,
                         action: 0,
-                        arg0: Int32(eff.width),
-                        arg1: Int32(eff.height),
-                        x: scrollDX,
-                        y: scrollDY,
+                        arg0: iw,
+                        arg1: ih,
+                        x: scrollDeltas.dx,
+                        y: scrollDeltas.dy,
                         data: ptr.baseAddress,
                         len: ptr.count
                     )
-                    _ = core.sendInput(sessionId: sid, &ev)
+                    return core.sendInput(sessionId: sid, &ev)
+                }
+                testHook?(AMIRROR_INPUT_SCROLL.rawValue, 0, iw, ih, scrollDeltas.dx, scrollDeltas.dy, rc)
+                if Self.shouldSurfaceInputError(op: "scroll", sessionId: sid, rc: rc, throttle: true, lock: errLock) {
+                    Task { @MainActor in
+                        self?.onStatusMessage?("Pointer input failed (err \(rc))")
+                    }
                 }
                 return
             }
@@ -855,20 +902,33 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             switch eventType {
             case .leftMouseDown: action = 0
             case .leftMouseUp: action = 1
-            default: action = 2
+            case .leftMouseDragged: action = 2
+            default: return
             }
             var ev = amirror_input_event_t(
                 session_id: sid,
                 kind: AMIRROR_INPUT_TOUCH.rawValue,
                 action: action,
-                arg0: Int32(eff.width),
-                arg1: Int32(eff.height),
+                arg0: iw,
+                arg1: ih,
                 x: nx,
                 y: ny,
                 data: nil,
                 len: 0
             )
-            _ = core.sendInput(sessionId: sid, &ev)
+            let rc = core.sendInput(sessionId: sid, &ev)
+            testHook?(AMIRROR_INPUT_TOUCH.rawValue, action, iw, ih, nx, ny, rc)
+            if Self.shouldSurfaceInputError(
+                op: "touch(\(action))",
+                sessionId: sid,
+                rc: rc,
+                throttle: action == 2,
+                lock: errLock
+            ) {
+                Task { @MainActor in
+                    self?.onStatusMessage?("Pointer input failed (err \(rc))")
+                }
+            }
         }
     }
 
@@ -887,7 +947,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 data: nil,
                 len: 0
             )
-            _ = core.sendInput(sessionId: sid, &ev)
+            let rc = core.sendInput(sessionId: sid, &ev)
+            if rc != 0 {
+                Self.inputLogger.error("sendInput keycode(\(keycode), action=\(action)) failed (sid=\(sid), rc=\(rc))")
+            }
         }
     }
 
