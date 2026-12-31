@@ -1,20 +1,20 @@
-# amirror for macOS
+# aMirror for macOS
 
 Open and control multiple Android phones, tablets or emulators from a Mac. Each device has its own mirror window and saved settings. The menu bar device list lets you switch while working in another application.
 
 ## Install and connect
 
-1. Unzip **amirror.zip**, drag **amirror** into Applications, then open it. The app includes adb and scrcpy. It supports macOS 14 and later on Apple silicon and Intel.
+1. Unzip **amirror.zip**, drag **aMirror** into Applications, then open it. The app includes adb and scrcpy. It supports macOS 14 and later on Apple silicon and Intel.
 2. For USB, enable Developer options and USB debugging on Android, connect a data-capable cable, unlock the device and approve the Mac’s key. Click **Mirror** next to the device name.
 3. For Wi-Fi with ADB, open **Connect Device** (⌘K) and choose **ADB QR** under **Android debugging (ADB)**. On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s ADB code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
-4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → amirror Help** for shortcuts and troubleshooting.
+4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → aMirror Help** for shortcuts and troubleshooting.
 
-## Connect with amirror Helper
+## Connect with aMirror Helper
 
 1. Install `amirror-helper-VERSION.apk` from the [same release as your Mac app](https://github.com/xiaolai/amirror/releases) on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
-2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **amirror Helper** and tap **Scan pairing code**. If macOS asks for local network access, allow it for amirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
+2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **aMirror Helper** and tap **Scan pairing code**. If macOS asks for local network access, allow it for aMirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
 3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
-4. For clicks, drags and Android navigation, enable **amirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
+4. For clicks, drags and Android navigation, enable **aMirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
 
 To switch a device’s existing mirror to Helper, choose **Use Android Helper…** in that device’s actions menu, then scan the code on the same phone. You can also select the device under **Mirror window** in the general Helper pairing dialog. Once screen sharing starts, the same Mac window displays the Helper stream. To return to ADB, connect and authorize the device, then choose **Switch to ADB** in the mirror’s **Mac Controls** menu. Finish any recording before switching to Helper.
 
@@ -22,19 +22,19 @@ The mirror uses the same toolbar as an ADB mirror. Use **Back**, **Home** and **
 
 Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. If a display rotation or fold pauses remote controls, pair again to resume them. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
 
-## Update amirror
+## Update aMirror
 
-Open the amirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while amirror is running. This setting starts off and stays as you set it across launches.
+Open the aMirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while aMirror is running. This setting starts off and stays as you set it across launches.
 
-For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the amirror menu to install and relaunch. If you choose **Quit amirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen amirror. Quitting finalizes active recordings and interrupts queued or active transfers.
+For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the aMirror menu to install and relaunch. If you choose **Quit aMirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen aMirror. Quitting finalizes active recordings and interrupts queued or active transfers.
 
-For a Homebrew installation running amirror 1.7 or later, choose **Install Update** in the update window. Finish active mirror sessions, recordings, transfers, or Helper pairing if prompted. After installation is verified, choose **Relaunch** to open the new version. To upgrade an earlier Homebrew installation to 1.7, run `brew upgrade --cask xiaolai/tap/amirror`.
+For a Homebrew installation running aMirror 1.7 or later, choose **Install Update** in the update window. Finish active mirror sessions, recordings, transfers, or Helper pairing if prompted. After installation is verified, choose **Relaunch** to open the new version. To upgrade an earlier Homebrew installation to 1.7, run `brew upgrade --cask xiaolai/tap/amirror`.
 
 ## Mirror window
 
-ADB mirroring uses the bundled tools and requires no Android app installation. Control-click the amirror Dock icon to bring an open phone mirror forward.
+ADB mirroring uses the bundled tools and requires no Android app installation. Control-click the aMirror Dock icon to bring an open phone mirror forward.
 
-Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit amirror** in the menu bar icon menu to exit. If a file transfer is queued or running, amirror asks before interrupting it. Mirror feedback appears on the device’s card in **Devices**.
+Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit aMirror** in the menu bar icon menu to exit. If a file transfer is queued or running, aMirror asks before interrupting it. Mirror feedback appears on the device’s card in **Devices**.
 
 The native toolbar provides Back, Home, Recent Apps, All Apps and a frame toggle. All Apps depends on the Android launcher exposing an app drawer. New windows open with the frame hidden unless you have saved a frame style for that device. Click the phone icon to show the frame and its volume and power keys. The display area supports scrcpy shortcuts, gestures and drag and drop. Frame styles are original illustrations of device families. Choose a style, including no frame, in the device’s Mirror Settings.
 
@@ -70,13 +70,13 @@ The menu beside each phone includes:
 
 ## Import Apple passwords on Android
 
-For a phone using Google Password Manager, use **Import Passwords…** in the amirror toolbar on the Mac. Export the desired logins in Apple Passwords using the File menu, then use the Google Password Manager button. In the browser, confirm the Google Account used on your phone, select **Import** and choose the CSV. Delete the plaintext export after import. Google syncs the imported passwords to that account’s devices. Later edits in Apple Passwords require another import. This path works without ADB or an Android companion.
+For a phone using Google Password Manager, use **Import Passwords…** in the aMirror toolbar on the Mac. Export the desired logins in Apple Passwords using the File menu, then use the Google Password Manager button. In the browser, confirm the Google Account used on your phone, select **Import** and choose the CSV. Delete the plaintext export after import. Google syncs the imported passwords to that account’s devices. Later edits in Apple Passwords require another import. This path works without ADB or an Android companion.
 
 ## Build and distribution
 
 Verify the Rust core and SwiftPM macOS app with `cargo test --workspace` (or `cargo test --workspace --no-default-features` on machines without static `libopus.a`) and `scripts/verify-apple.sh` (if invoking SwiftPM directly instead of `scripts/verify-apple.sh`, run `cargo build --release -p amirror-ffi` first — adding `--no-default-features` without static `libopus.a` — before setting `AMIRROR_CORE_LIB="$PWD/target/release/libamirror_core.dylib"` so live core integration tests are not silently skipped). Run `scripts/package-macos.sh` on macOS to package a universal bundle. Prerequisites are Xcode (with Swift 6 and Icon Composer support), Rust with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets, JDK 21, Android SDK platforms 34/35, and build-tools 35/36 (because `scripts/package-macos.sh` invokes the tracked `android/build-helpers.sh` unconditionally in a standard checkout), and optionally static `libopus.a` per architecture (set `AMIRROR_REQUIRE_OPUS=1` to fail closed if missing; otherwise `audio_codec=raw` fallback is used). Android signing identities live outside the project; keep the contents of `ADB_MIRROR_ANDROID_SIGNING_DIR` (default `~/Library/Application Support/ADB Mirror Build/optional-helpers`) for updates.
 
-The output directory defaults to `dist`. `scripts/package-macos.sh` builds universal `libamirror_core.dylib` and SwiftPM `AmirrorMac`, bundles verified `adb` and `scrcpy-server`, embeds `Sparkle.framework` when present (required via `AMIRROR_REQUIRE_SPARKLE=1`, automatically enabled for signed/notarized builds), compiles `apps/apple/Resources/AppIcon.icon`, and emits **amirror.app**, **amirror.zip**, and the signed standalone **amirror-helper.apk**. Third-party notices and corresponding source archives ship in the application resources. The Helper's ZXing license and notices ship inside the APK.
+The output directory defaults to `dist`. `scripts/package-macos.sh` builds universal `libamirror_core.dylib` and SwiftPM `AmirrorMac`, bundles verified `adb` and `scrcpy-server`, embeds `Sparkle.framework` when present (required via `AMIRROR_REQUIRE_SPARKLE=1`, automatically enabled for signed/notarized builds), compiles `apps/apple/Resources/AppIcon.icon`, and emits **aMirror.app**, **amirror.zip**, and the signed standalone **amirror-helper.apk**. Third-party notices and corresponding source archives ship in the application resources. The Helper's ZXing license and notices ship inside the APK.
 
 The default build is ad-hoc signed for local use. A downloaded copy can trigger Gatekeeper. For public distribution, build with the publisher's Developer ID Application identity in `ADB_MIRROR_SIGN_IDENTITY`, and set `ADB_MIRROR_NOTARY_PROFILE` to the selected Apple notarytool Keychain profile. The build waits for acceptance, staples the ticket, checks Gatekeeper and repackages the app.
 

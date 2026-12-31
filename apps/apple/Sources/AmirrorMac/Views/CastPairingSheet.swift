@@ -23,7 +23,7 @@ struct CastPairingSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium))
 
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Scan from amirror Helper")
+                    Text("Scan from aMirror Helper")
                         .font(.headline)
                     Text("Pins a real P-256 rustls certificate over your private LAN IPv4 address. Remote controls stay locked off until JPEG-25fps unlocked mode.")
                         .font(.callout)

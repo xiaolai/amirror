@@ -106,7 +106,7 @@ public sealed class TrayIconBridge : IDisposable
     private bool _added;
     private uint _taskbarCreatedMsg;
     private string _statusText = "No Android device connected";
-    private string _baseTip = "amirror";
+    private string _baseTip = "aMirror";
     private readonly Action _onShow;
     private readonly Action _onQuit;
 
@@ -118,12 +118,12 @@ public sealed class TrayIconBridge : IDisposable
         _onQuit = onQuit;
     }
 
-    public bool Attach(IntPtr hwnd, string tip = "amirror")
+    public bool Attach(IntPtr hwnd, string tip = "aMirror")
     {
         if (hwnd == IntPtr.Zero) return false;
         Detach();
         _hwnd = hwnd;
-        _baseTip = string.IsNullOrWhiteSpace(tip) ? "amirror" : tip;
+        _baseTip = string.IsNullOrWhiteSpace(tip) ? "aMirror" : tip;
         if (OperatingSystem.IsWindows())
         {
             _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
@@ -200,7 +200,7 @@ public sealed class TrayIconBridge : IDisposable
         {
             AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, TruncateTip($"Status: {_statusText}"));
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
-            AppendMenuW(menu, MF_STRING, CmdShow, "Show amirror");
+            AppendMenuW(menu, MF_STRING, CmdShow, "Show aMirror");
             AppendMenuW(menu, MF_STRING, CmdQuit, "Quit");
 
             GetCursorPos(out var pt);

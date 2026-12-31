@@ -376,6 +376,7 @@ public final class ClipboardAgentBridge {
         }
         candidates.append("\(cwd)/packaging/amirror-clipboard-agent.jar")
         candidates.append("\(cwd)/android/clipboard-agent/amirror-clipboard-agent.jar")
+        candidates.append("\(cwd)/dist/aMirror.app/Contents/Resources/amirror-clipboard-agent.jar")
         candidates.append("\(cwd)/dist/amirror.app/Contents/Resources/amirror-clipboard-agent.jar")
         let fm = FileManager.default
         return candidates.first { fm.fileExists(atPath: $0) }

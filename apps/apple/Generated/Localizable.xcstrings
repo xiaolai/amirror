@@ -177,13 +177,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "amirror"
+            "value": "aMirror"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "amirror"
+            "value": "aMirror"
           }
         }
       }
@@ -415,13 +415,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wayland only allows clipboard sync while amirror is focused."
+            "value": "Wayland only allows clipboard sync while aMirror is focused."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wayland 仅允许在 amirror 窗口获得焦点时同步剪贴板。"
+            "value": "Wayland 仅允许在 aMirror 窗口获得焦点时同步剪贴板。"
           }
         }
       }

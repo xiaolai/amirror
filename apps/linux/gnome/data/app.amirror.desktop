@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=amirror
+Name=aMirror
 GenericName=Android Screen Mirror
 Comment=Low-latency Android screen mirroring and clipboard sync
 Exec=amirror-gtk %U

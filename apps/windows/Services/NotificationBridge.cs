@@ -42,7 +42,7 @@ public sealed class NotificationBridge
         try
         {
             var notification = new AppNotificationBuilder()
-                .AddText(string.IsNullOrWhiteSpace(appLabel) ? "amirror" : appLabel)
+                .AddText(string.IsNullOrWhiteSpace(appLabel) ? "aMirror" : appLabel)
                 .AddText(PrivacySafeBody)
                 .BuildNotification();
             AppNotificationManager.Default.Show(notification);

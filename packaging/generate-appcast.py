@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a latest-only Sparkle appcast from a final, stapled amirror ZIP."""
+"""Generate a latest-only Sparkle appcast from a final, stapled aMirror ZIP."""
 
 import argparse
 import base64
@@ -35,7 +35,11 @@ def capture(*command):
 def read_release(archive):
     with tempfile.TemporaryDirectory(prefix="amirror-appcast-") as directory:
         subprocess.run(["ditto", "-x", "-k", archive, directory], check=True)
-        app = Path(directory) / "amirror.app"
+        app = Path(directory) / "aMirror.app"
+        if not app.exists():
+            legacy_app = Path(directory) / "amirror.app"
+            if legacy_app.exists():
+                app = legacy_app
         subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures",
                         app], check=True)
         # Apply the publisher requirement to the app, whose nested tools have their own identities.
@@ -48,9 +52,9 @@ def read_release(archive):
             metadata = plistlib.load(stream)
 
     if metadata.get("CFBundleIdentifier") != BUNDLE_IDENTIFIER:
-        raise ValueError("The ZIP must contain the amirror release app.")
+        raise ValueError("The ZIP must contain the aMirror release app.")
     if metadata.get("SUFeedURL") != FEED_URL:
-        raise ValueError("The release app must point to the amirror appcast.")
+        raise ValueError("The release app must point to the aMirror appcast.")
     version = metadata["CFBundleShortVersionString"]
     build = metadata["CFBundleVersion"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -65,11 +69,11 @@ def write_feed(output, version, build, length, signature, notes_url):
     sparkle = "{" + SPARKLE_NAMESPACE + "}"
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "amirror updates"
+    ET.SubElement(channel, "title").text = "aMirror updates"
     ET.SubElement(channel, "link").text = RELEASES_URL
-    ET.SubElement(channel, "description").text = "The latest amirror release."
+    ET.SubElement(channel, "description").text = "The latest aMirror release."
     item = ET.SubElement(channel, "item")
-    ET.SubElement(item, "title").text = f"amirror {version}"
+    ET.SubElement(item, "title").text = f"aMirror {version}"
     ET.SubElement(item, "link").text = f"{RELEASES_URL}/tag/v{version}"
     ET.SubElement(item, "pubDate").text = formatdate(usegmt=True)
     ET.SubElement(item, sparkle + "version").text = build

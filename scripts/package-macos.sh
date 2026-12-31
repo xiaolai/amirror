@@ -19,7 +19,7 @@ out="$(cd "$out" && pwd)"
 stage="$(mktemp -d "$out/.mirror-build.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
-bundle="$stage/amirror.app"
+bundle="$stage/aMirror.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
 resources="apps/apple/Resources"
 cp "$resources/Info.plist" "$bundle/Contents/"
@@ -186,10 +186,10 @@ if [[ ${#notary_args[@]} -gt 0 ]]; then
   mv -f "$stage/notarized.zip" "$stage/amirror.zip"
 fi
 
-if [[ -e "$out/amirror.app" ]]; then
-  mv "$out/amirror.app" "$stage/previous.app"
+if [[ -e "$out/aMirror.app" ]]; then
+  mv "$out/aMirror.app" "$stage/previous.app"
 fi
-mv "$bundle" "$out/amirror.app"
+mv "$bundle" "$out/aMirror.app"
 mv -f "$stage/amirror.zip" "$out/amirror.zip"
 [[ -f "$stage/amirror-helper.apk" ]] && mv -f "$stage/amirror-helper.apk" "$out/amirror-helper.apk"
-echo "Packaged $out/amirror.app"
+echo "Packaged $out/aMirror.app"

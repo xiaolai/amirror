@@ -7,7 +7,7 @@ import app.amirror.tokens
 Kirigami.ApplicationWindow {
     id: root
 
-    title: "amirror"
+    title: "aMirror"
     width: initialWindowWidth
     height: initialWindowHeight
     minimumWidth: Kirigami.Units.gridUnit * 22
@@ -72,7 +72,7 @@ Kirigami.ApplicationWindow {
             }
 
             Controls.Label {
-                text: "amirror"
+                text: "aMirror"
                 font.bold: true
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                 Layout.fillWidth: true

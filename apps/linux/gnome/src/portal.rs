@@ -4,7 +4,7 @@ use gtk4 as gtk;
 use gtk::gio::prelude::FileExt;
 
 pub const WAYLAND_CLIPBOARD_NOTICE: &str =
-    "Wayland only allows clipboard sync while amirror is focused.";
+    "Wayland only allows clipboard sync while aMirror is focused.";
 pub const WAYLAND_SHORTCUTS_NOTICE: &str =
     "Global shortcuts require desktop portal support on Wayland.";
 pub const UPDATES_MANAGED_NOTICE: &str =

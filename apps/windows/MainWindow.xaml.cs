@@ -53,7 +53,7 @@ public sealed partial class MainWindow : Window
             ViewModel.SetClipboardListenerStatus(attached, ViewModel.ClipboardBridge.LastPrivacyVerdict);
             if (string.IsNullOrWhiteSpace(launchOptions.ScreenshotOutputPath))
             {
-                _trayIcon.Attach(hwnd, "amirror");
+                _trayIcon.Attach(hwnd, "aMirror");
                 _trayIcon.UpdateStatus(ViewModel.StatusMessage);
             }
         }

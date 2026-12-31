@@ -160,7 +160,7 @@ Kirigami.ScrollablePage {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 28
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-            text: "Syncs while amirror is focused; automatic background sync requires ClipboardAgent on Android. Settings persist per device hardware serial."
+            text: "Syncs while aMirror is focused; automatic background sync requires ClipboardAgent on Android. Settings persist per device hardware serial."
         }
 
         Controls.Label {

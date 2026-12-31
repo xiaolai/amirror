@@ -106,7 +106,7 @@ protected:
                 ce->ignore();
                 window_->hide();
                 tray_->showMessage(
-                    QStringLiteral("amirror"),
+                    QStringLiteral("aMirror"),
                     QStringLiteral("Still running in the system tray."),
                     QSystemTrayIcon::Information,
                     2500
@@ -141,6 +141,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     KLocalizedString::setApplicationDomain("amirror");
     app.setApplicationName(QStringLiteral("amirror"));
+    app.setApplicationDisplayName(QStringLiteral("aMirror"));
     app.setApplicationVersion(QStringLiteral("2.0.0-alpha.0"));
     app.setDesktopFileName(QStringLiteral("app.amirror.desktop"));
     const QIcon appIcon = QIcon::fromTheme(
@@ -154,7 +155,7 @@ int main(int argc, char* argv[]) {
     }
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("amirror v2 — KDE Plasma native shell"));
+    parser.setApplicationDescription(QStringLiteral("aMirror v2 — KDE Plasma native shell"));
     parser.addHelpOption();
     QCommandLineOption demoOpt(QStringLiteral("demo"), QStringLiteral("Populate demo Android devices"));
     QCommandLineOption demoH264Opt(QStringLiteral("demo-h264"), QStringLiteral("Decode real H.264 Annex-B fixture into VideoRhiItem"), QStringLiteral("path"));

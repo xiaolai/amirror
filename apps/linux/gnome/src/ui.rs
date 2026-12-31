@@ -167,7 +167,7 @@ pub fn build_main_window(
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("amirror")
+        .title("aMirror")
         .default_width(opts.width)
         .default_height(opts.height)
         .width_request(ds_tokens::WINDOW_MIN_WIDTH)
@@ -191,7 +191,7 @@ pub fn build_main_window(
     // Sidebar pane
     let sidebar_toolbar = adw::ToolbarView::new();
     let sidebar_header = adw::HeaderBar::new();
-    sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("Devices", "amirror")));
+    sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("Devices", "aMirror")));
     let sidebar_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
@@ -258,7 +258,7 @@ pub fn build_main_window(
         .build();
     content_header.pack_start(&sidebar_toggle);
 
-    let window_title = adw::WindowTitle::new("amirror", "Android Screen Mirror");
+    let window_title = adw::WindowTitle::new("aMirror", "Android Screen Mirror");
     content_header.set_title_widget(Some(&window_title));
 
     let refresh_btn = gtk::Button::builder()
@@ -285,7 +285,7 @@ pub fn build_main_window(
     menu.append(Some("Send Image Clipboard"), Some("win.send-image"));
     menu.append(Some("Transfer File..."), Some("win.transfer-file"));
     menu.append(Some("Preferences"), Some("win.preferences"));
-    menu.append(Some("About amirror"), Some("win.about"));
+    menu.append(Some("About aMirror"), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text("Primary menu")
@@ -706,7 +706,7 @@ pub fn build_main_window(
                 status_label.set_label(&format!("{} • Serial {}", st.status_line, device.serial));
             } else {
                 stack.set_visible_child_name("empty");
-                window_title.set_title("amirror");
+                window_title.set_title("aMirror");
                 window_title.set_subtitle("No device selected");
                 empty_status.set_description(Some(&st.status_line));
                 send_file_btn.set_sensitive(false);
@@ -1445,7 +1445,7 @@ pub fn build_main_window(
         about_action.connect_activate(move |_, _| {
             if let Some(win) = win_weak.upgrade() {
                 let about = adw::AboutDialog::builder()
-                    .application_name("amirror")
+                    .application_name("aMirror")
                     .application_icon("app.amirror")
                     .version("2.0.0-alpha.0")
                     .license_type(gtk::License::Custom)

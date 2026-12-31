@@ -3,7 +3,7 @@
     x:Class="Amirror.Windows.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="amirror">
+    Title="aMirror">
     <Window.SystemBackdrop>
         <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
@@ -22,7 +22,7 @@
 
         <TitleBar
             x:Name="AppTitleBar"
-            Title="amirror"
+            Title="aMirror"
             Subtitle="Windows ARM64"
             IsBackButtonVisible="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
             IsPaneToggleButtonVisible="True"

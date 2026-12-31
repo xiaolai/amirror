@@ -296,7 +296,7 @@ final class Phase3BTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
 
         // Local build without Sparkle.framework reports truthful status (no fake EdDSA string!).
-        let fakeApp = root.appendingPathComponent("Applications/amirror.app")
+        let fakeApp = root.appendingPathComponent("Applications/aMirror.app")
         try fm.createDirectory(at: fakeApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
         let plist: [String: Any] = ["CFBundleShortVersionString": "1.9.0"]
         let pData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
@@ -311,7 +311,8 @@ final class Phase3BTests: XCTestCase {
         let prefix = root.appendingPathComponent("custom-brew")
         let caskVersionDir = prefix.appendingPathComponent("Caskroom/amirror/1.9.0")
         try fm.createDirectory(at: caskVersionDir, withIntermediateDirectories: true)
-        try fm.createSymbolicLink(at: caskVersionDir.appendingPathComponent("amirror.app"), withDestinationURL: fakeApp)
+        XCTAssertEqual(UpdateManager.defaultBundleName, "aMirror.app")
+        try fm.createSymbolicLink(at: caskVersionDir.appendingPathComponent("aMirror.app"), withDestinationURL: fakeApp)
         let env = ["HOMEBREW_PREFIX": prefix.path, "PATH": "\(prefix.path)/bin:/usr/bin:/bin"]
         let brewMgr = UpdateManager(bundleURL: fakeApp, environment: env)
         if case let .homebrewCask(_, ver) = brewMgr.channel {
@@ -320,11 +321,23 @@ final class Phase3BTests: XCTestCase {
             XCTFail("Expected homebrewCask channel, got \(brewMgr.channel)")
         }
 
+        // Legacy lowercase amirror.app Caskroom symlink still resolves existing installs.
+        let legacyRoot = root.appendingPathComponent("legacy-brew")
+        let legacyDir = legacyRoot.appendingPathComponent("Caskroom/amirror/1.9.0")
+        try fm.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: legacyDir.appendingPathComponent("amirror.app"), withDestinationURL: fakeApp)
+        let legacyMgr = UpdateManager(bundleURL: fakeApp, environment: ["HOMEBREW_PREFIX": legacyRoot.path, "PATH": "\(legacyRoot.path)/bin:/usr/bin:/bin"])
+        if case let .homebrewCask(_, ver) = legacyMgr.channel {
+            XCTAssertEqual(ver, "1.9.0")
+        } else {
+            XCTFail("Expected legacy homebrewCask channel, got \(legacyMgr.channel)")
+        }
+
         // Version mismatch in Caskroom (1.8.2 vs installed 1.9.0) MUST NOT claim Homebrew ownership!
         let staleRoot = root.appendingPathComponent("stale-brew")
         let staleDir = staleRoot.appendingPathComponent("Caskroom/amirror/1.8.2")
         try fm.createDirectory(at: staleDir, withIntermediateDirectories: true)
-        try fm.createSymbolicLink(at: staleDir.appendingPathComponent("amirror.app"), withDestinationURL: fakeApp)
+        try fm.createSymbolicLink(at: staleDir.appendingPathComponent("aMirror.app"), withDestinationURL: fakeApp)
         let staleMgr = UpdateManager(bundleURL: fakeApp, environment: ["HOMEBREW_PREFIX": staleRoot.path, "PATH": "/usr/bin:/bin"])
         XCTAssertEqual(staleMgr.channel, .localBuild)
     }

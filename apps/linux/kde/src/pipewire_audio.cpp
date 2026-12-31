@@ -146,7 +146,7 @@ int32_t PipeWireAudioHook::start(uint64_t sessionId) {
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Playback",
         PW_KEY_MEDIA_ROLE, "Screen",
-        PW_KEY_APP_NAME, "amirror-qt",
+        PW_KEY_APP_NAME, "aMirror",
         nullptr
     );
 

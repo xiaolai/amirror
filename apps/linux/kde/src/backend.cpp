@@ -764,7 +764,7 @@ bool AmirrorBackend::shouldHideToTrayOnClose(bool keepRunningInTray, bool trayAv
 }
 
 QString AmirrorBackend::waylandClipboardNotice() const {
-    return QStringLiteral("Wayland only allows clipboard sync while amirror is focused.");
+    return QStringLiteral("Wayland only allows clipboard sync while aMirror is focused.");
 }
 
 QString AmirrorBackend::waylandShortcutsNotice() const {

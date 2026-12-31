@@ -1,5 +1,5 @@
 {
-  "app_name": "amirror",
+  "app_name": "aMirror",
   "nav_devices": "Devices",
   "nav_settings": "Settings",
   "nav_help": "Help",
@@ -23,6 +23,6 @@
   "settings_auto_reconnect": "Reconnect automatically after connection loss",
   "settings_clipboard_mode": "Default sync mode",
   "clipboard_privacy_note": "Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.",
-  "wayland_clipboard_notice": "Wayland only allows clipboard sync while amirror is focused.",
+  "wayland_clipboard_notice": "Wayland only allows clipboard sync while aMirror is focused.",
   "wayland_shortcuts_notice": "Global shortcuts require desktop portal support on Wayland."
 }

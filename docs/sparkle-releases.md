@@ -1,6 +1,6 @@
 # Sparkle release signing
 
-amirror embeds Sparkle 2.10.1 from the checksum-pinned official distribution.
+aMirror embeds Sparkle 2.10.1 from the checksum-pinned official distribution.
 Use `bash packaging/sparkle-distribution.sh` to print the cached distribution
 path. It contains `Sparkle.framework`, `bin/generate_keys`, and `bin/sign_update`.
 
@@ -113,7 +113,7 @@ updates. Leave the private key in Keychain.
 4. Update `Casks/amirror.rb` in `xiaolai/homebrew-tap` to the same `version`
    and the verified `sha256`, and publish the cask. Keep the literal
    `url "https://github.com/xiaolai/amirror/releases/download/v#{version}/amirror-#{version}.zip"`
-   and `app "amirror.app"` stanzas. Confirm the public cask served from
+   and `app "aMirror.app"` stanzas. Confirm the public cask served from
    `https://raw.githubusercontent.com/xiaolai/homebrew-tap/HEAD/Casks/amirror.rb`
    has that version, URL template, and checksum.
 

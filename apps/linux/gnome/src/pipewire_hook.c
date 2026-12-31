@@ -141,7 +141,7 @@ int32_t amirror_pw_audio_start(uint64_t session_id) {
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Playback",
         PW_KEY_MEDIA_ROLE, "Screen",
-        PW_KEY_APP_NAME, "amirror",
+        PW_KEY_APP_NAME, "aMirror",
         NULL
     );
 

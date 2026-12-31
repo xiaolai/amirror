@@ -50,14 +50,14 @@ public enum UpdateInstallChannel: Equatable, Sendable {
 
 /// Honest update coordinator:
 /// - Matches Homebrew Caskroom ownership by comparing installed `CFBundleShortVersionString`
-///   against `<caskroom>/amirror/<version>/amirror.app` symlink identity across custom `PATH` prefixes.
+///   against `<caskroom>/amirror/<version>/aMirror.app` (or legacy `amirror.app`) symlink identity across custom `PATH` prefixes.
 /// - Dynamically loads embedded `Sparkle.framework` (`SPUStandardUpdaterController`) when present.
 /// - Never fabricates `"EdDSA appcast verified"` strings on dev/local builds.
 @MainActor
 public final class UpdateManager: NSObject {
     public nonisolated static let githubLatestURL = URL(string: "https://api.github.com/repos/xiaolai/amirror/releases/latest")!
     public nonisolated static let homebrewCaskURL = URL(string: "https://raw.githubusercontent.com/xiaolai/homebrew-tap/HEAD/Casks/amirror.rb")!
-    public static let defaultBundleName = "amirror.app"
+    public static let defaultBundleName = "aMirror.app"
 
     private let bundleURL: URL
     private let environment: [String: String]
@@ -132,7 +132,7 @@ public final class UpdateManager: NSObject {
         return rooms
     }
 
-    /// Compares installed `CFBundleShortVersionString` against `<caskroom>/amirror/<version>/amirror.app`
+    /// Compares installed `CFBundleShortVersionString` against `<caskroom>/amirror/<version>/aMirror.app` (or legacy `amirror.app`)
     /// symlink target identity (rejecting stale or unrelated Caskroom entries).
     public static func owningCaskrooms(bundleURL: URL, environment: [String: String]) -> Set<URL> {
         guard bundleURL.isFileURL else { return [] }
@@ -143,7 +143,7 @@ public final class UpdateManager: NSObject {
             return []
         }
         let fm = FileManager.default
-        let candidates = [defaultBundleName, resolved.lastPathComponent]
+        let candidates = [defaultBundleName, "amirror.app", resolved.lastPathComponent]
         return candidateCaskrooms(bundleURL: bundleURL, environment: environment).filter { room in
             let versionDir = room
                 .appendingPathComponent("amirror", isDirectory: true)
