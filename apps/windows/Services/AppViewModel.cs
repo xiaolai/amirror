@@ -607,6 +607,37 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 // Expected on stop.
             }
+            catch (Exception ex)
+            {
+                _videoChannel?.Writer.TryComplete(ex);
+                var core = _core;
+                if (core is not null)
+                {
+                    try
+                    {
+                        core.SetVideoCallback(null);
+                        core.SetStatusCallback(null);
+                        core.StopMirrorSession();
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup after decode worker fault.
+                    }
+                }
+                AudioBridge.Stop();
+                EnqueueUi(() =>
+                {
+                    IsMirrorSessionActive = false;
+                    MirrorConnected = false;
+                    LatestDecodedFrame = null;
+                    AudioStatus = AudioBridge.StatusSummary;
+                    HasScanError = true;
+                    StatusMessage = $"Video decode error: {ex.Message}";
+                    MirrorStageTitle = "Video Decode Error";
+                    MirrorStageDetail = ex.Message;
+                    UpdateBannerState();
+                });
+            }
         }, ct);
     }
 

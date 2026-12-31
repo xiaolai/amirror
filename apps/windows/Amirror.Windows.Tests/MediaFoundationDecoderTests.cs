@@ -4,6 +4,17 @@ using Xunit;
 
 namespace Amirror.Windows.Tests;
 
+internal sealed class WindowsOnlyFactAttribute : FactAttribute
+{
+    public WindowsOnlyFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = "Media Foundation COM MFT tests require a Windows host.";
+        }
+    }
+}
+
 public sealed class MediaFoundationDecoderTests
 {
     private static string FixturePath(string fileName) =>
@@ -35,14 +46,9 @@ public sealed class MediaFoundationDecoderTests
         Assert.Equal(255, dst[7]);
     }
 
-    [Fact]
+    [WindowsOnlyFact]
     public void RealH264Idr_DecodesNonZeroBgraPixels_OnWindowsMediaFoundation()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var path = FixturePath("test_idr_320x240.h264");
         Assert.True(File.Exists(path), $"Missing H.264 fixture at {path}");
         var annexB = File.ReadAllBytes(path);
@@ -82,14 +88,45 @@ public sealed class MediaFoundationDecoderTests
         Assert.True(distinctLuma.Count > 10, $"Expected varied test pattern luma values, got {distinctLuma.Count}");
     }
 
-    [Fact]
-    public void RealH264_640x360_And_ResolutionReset_DecodeCleanly()
+    [WindowsOnlyFact]
+    public void RealH264_RepeatedDecode_25Iterations_NoDoubleReleaseCrash()
     {
-        if (!OperatingSystem.IsWindows())
+        var path = FixturePath("test_idr_320x240.h264");
+        Assert.True(File.Exists(path), $"Missing H.264 fixture at {path}");
+        var annexB = File.ReadAllBytes(path);
+
+        using var decoder = new MediaFoundationDecoder();
+        var decodedTotal = 0;
+        for (var iter = 0; iter < 25; iter++)
         {
-            return;
+            if (iter == 12)
+            {
+                decoder.Reset();
+            }
+            var frames = decoder.DecodePacket(
+                annexB,
+                VideoCodec.H264,
+                320,
+                240,
+                ColorMatrix.Bt709,
+                ColorRange.Limited,
+                ptsUs: (ulong)(iter * 33_333),
+                isConfig: false,
+                drainAfterInput: true);
+            Assert.True(frames.Count >= 1, $"Iteration {iter} decoded 0 frames: {decoder.DecoderStatus}");
+            var f = frames[0];
+            Assert.Equal(320u, f.Width);
+            Assert.Equal(240u, f.Height);
+            Assert.Contains(f.BgraPixels, b => b != 0 && b != 255);
+            decodedTotal += frames.Count;
         }
 
+        Assert.True(decodedTotal >= 25, $"Expected >=25 decoded frames across stress loop, got {decodedTotal}");
+    }
+
+    [WindowsOnlyFact]
+    public void RealH264_640x360_And_ResolutionReset_DecodeCleanly()
+    {
         var pathSmall = FixturePath("test_smpte_320x240.h264");
         var pathLarge = FixturePath("test_frame_640x360.h264");
         Assert.True(File.Exists(pathSmall) && File.Exists(pathLarge));
@@ -126,43 +163,35 @@ public sealed class MediaFoundationDecoderTests
         Assert.Contains(largeFrames[0].BgraPixels, b => b != 0 && b != 255);
     }
 
-    [Fact]
-    public void CodecProbe_And_HevcGracefulHandling_WorkOnWindows()
+    [WindowsOnlyFact]
+    public void CodecProbe_And_HevcDecode_WorkOnWindows()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var probe = MediaFoundationDecoder.ProbeCodecs();
         Assert.True(probe.H264Available, $"Inbox H.264 MFT must be available: {probe.Summary}");
 
         var hevcPath = FixturePath("test_idr_320x240.hevc");
-        if (probe.HevcAvailable && File.Exists(hevcPath))
+        Assert.True(File.Exists(hevcPath), $"Missing HEVC fixture at {hevcPath}");
+        if (!probe.HevcAvailable)
         {
-            using var decoder = new MediaFoundationDecoder();
-            var frames = decoder.DecodePacket(
-                File.ReadAllBytes(hevcPath),
-                VideoCodec.Hevc,
-                320,
-                240,
-                ColorMatrix.Bt709,
-                ColorRange.Limited,
-                0,
-                isConfig: false,
-                drainAfterInput: true);
-            // If HEVC extension is codec-gated or decoder requires licensing/additional packets, fail softly only if status explicitly records why; otherwise assert pixels.
-            if (frames.Count > 0)
-            {
-                Assert.Equal(320u, frames[0].Width);
-                Assert.Equal(240u, frames[0].Height);
-                Assert.Contains(frames[0].BgraPixels, b => b != 0 && b != 255);
-            }
-            else
-            {
-                Assert.False(string.IsNullOrWhiteSpace(decoder.DecoderStatus));
-            }
+            Assert.Contains("HEVC unavailable", probe.Summary, StringComparison.OrdinalIgnoreCase);
+            return;
         }
+
+        using var decoder = new MediaFoundationDecoder();
+        var frames = decoder.DecodePacket(
+            File.ReadAllBytes(hevcPath),
+            VideoCodec.Hevc,
+            320,
+            240,
+            ColorMatrix.Bt709,
+            ColorRange.Limited,
+            0,
+            isConfig: false,
+            drainAfterInput: true);
+        Assert.True(frames.Count >= 1, $"HEVC MFT reported available but decoded 0 frames: {decoder.DecoderStatus}");
+        Assert.Equal(320u, frames[0].Width);
+        Assert.Equal(240u, frames[0].Height);
+        Assert.Contains(frames[0].BgraPixels, b => b != 0 && b != 255);
     }
 
     [Fact]

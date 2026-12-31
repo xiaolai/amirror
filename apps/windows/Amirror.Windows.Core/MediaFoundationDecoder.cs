@@ -491,52 +491,34 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             };
 
             var hr = ProcessOutput(_transform, 0, 1, &output, out _);
-            if (output.PEvents != IntPtr.Zero)
-            {
-                ReleaseCom(ref output.PEvents);
-            }
-
-            if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
-            {
-                ReleaseCom(ref allocatedSample);
-                if (output.PSample != IntPtr.Zero)
-                {
-                    ReleaseCom(ref output.PSample);
-                }
-                if (NegotiateOutputType(out var err) < 0)
-                {
-                    DecoderStatus = err;
-                    return;
-                }
-                continue;
-            }
-
-            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
-            {
-                ReleaseCom(ref allocatedSample);
-                if (output.PSample != IntPtr.Zero)
-                {
-                    ReleaseCom(ref output.PSample);
-                }
-                return;
-            }
-
-            if (hr < 0)
-            {
-                ReleaseCom(ref allocatedSample);
-                if (output.PSample != IntPtr.Zero)
-                {
-                    ReleaseCom(ref output.PSample);
-                }
-                DecoderStatus = $"ProcessOutput failed (0x{hr:X8})";
-                return;
-            }
-
-            var resultSample = output.PSample != IntPtr.Zero ? output.PSample : allocatedSample;
+            var mftSample = output.PSample;
+            var events = output.PEvents;
             try
             {
-                if (resultSample != IntPtr.Zero &&
-                    TryExtractBgraFrame(resultSample, codec, colorMatrix, colorRange, fallbackPtsUs, out var frame))
+                if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
+                {
+                    if (NegotiateOutputType(out var err) < 0)
+                    {
+                        DecoderStatus = err;
+                        return;
+                    }
+                    continue;
+                }
+
+                if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
+                {
+                    return;
+                }
+
+                if (hr < 0)
+                {
+                    DecoderStatus = $"ProcessOutput failed (0x{hr:X8})";
+                    return;
+                }
+
+                var sampleToRead = mftSample != IntPtr.Zero ? mftSample : allocatedSample;
+                if (sampleToRead != IntPtr.Zero &&
+                    TryExtractBgraFrame(sampleToRead, codec, colorMatrix, colorRange, fallbackPtsUs, out var frame))
                 {
                     frames.Add(frame!);
                     DecoderStatus = $"{codec} decoded {frame!.Width}x{frame.Height} ({FourCcLabel(_outputSubtype)})";
@@ -544,11 +526,16 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             }
             finally
             {
-                if (resultSample != IntPtr.Zero)
+                if (events != IntPtr.Zero)
                 {
-                    ReleaseCom(ref resultSample);
+                    ReleaseCom(ref events);
                 }
-                if (allocatedSample != IntPtr.Zero && allocatedSample != resultSample)
+                // Release each distinct COM sample pointer exactly once across every branch.
+                if (mftSample != IntPtr.Zero && mftSample != allocatedSample)
+                {
+                    ReleaseCom(ref mftSample);
+                }
+                if (allocatedSample != IntPtr.Zero)
                 {
                     ReleaseCom(ref allocatedSample);
                 }
