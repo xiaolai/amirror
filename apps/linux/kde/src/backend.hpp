@@ -74,6 +74,7 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY prefsChanged)
     Q_PROPERTY(bool notificationRepliesEnabled READ notificationRepliesEnabled WRITE setNotificationRepliesEnabled NOTIFY prefsChanged)
     Q_PROPERTY(bool keepRunningInTray READ keepRunningInTray WRITE setKeepRunningInTray NOTIFY prefsChanged)
+    Q_PROPERTY(bool trayAvailable READ trayAvailable CONSTANT)
 
     Q_PROPERTY(QString waylandClipboardNotice READ waylandClipboardNotice CONSTANT)
     Q_PROPERTY(QString waylandShortcutsNotice READ waylandShortcutsNotice CONSTANT)
@@ -131,6 +132,9 @@ public:
     void setNotificationRepliesEnabled(bool on);
     bool keepRunningInTray() const { return keepRunningInTray_; }
     void setKeepRunningInTray(bool on);
+    bool trayAvailable() const;
+    Q_INVOKABLE bool shouldHideToTrayOnClose(bool quitRequested) const;
+    static bool shouldHideToTrayOnClose(bool keepRunningInTray, bool trayAvailable, bool quitRequested);
 
     QString waylandClipboardNotice() const;
     QString waylandShortcutsNotice() const;
@@ -145,6 +149,7 @@ public:
     Q_INVOKABLE QString startMirrorRequested();
     Q_INVOKABLE void stopMirroring();
     Q_INVOKABLE void sendText(const QString& text);
+    Q_INVOKABLE void sendClipboardImage();
     Q_INVOKABLE void transferFile(const QString& localPathOrUrl);
     Q_INVOKABLE void sendPointerInput(int action, int frameW, int frameH, double nx, double ny);
     Q_INVOKABLE void sendScrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
@@ -175,7 +180,14 @@ public:
         bool isSensitive,
         bool isImage
     ) const;
+    bool validateClipboardImageViaKernel(const QByteArray& pngBytes, QString* outError) const;
     static bool isMimeListSensitive(const QStringList& mimeTypes);
+    static bool isSafeAdbSerial(const QString& serial);
+    static bool isValidSha256Hex(const QString& hex);
+    static bool validatePngPayload(const QByteArray& png, QString* outError);
+    static QByteArray encodeImageToPng(const QImage& img, QString* outError);
+    static QString locateAdbExecutable();
+    static QString findImageClipboardHelperApk();
     Q_INVOKABLE uint32_t readAudioSilenceFrames(uint32_t frames) const;
     Q_INVOKABLE int32_t startAudioHookForTest();
     Q_INVOKABLE void stopAudioHookForTest();
@@ -216,6 +228,8 @@ private:
     QString linuxExtPrefsPath() const;
     bool saveDirectHidPref(const QString& hardwareSerial, bool directHid);
     bool loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const;
+    bool saveGlobalPrefs();
+    void loadGlobalPrefs();
     void probeDeviceMetaAsync(const QString& serial, bool needHwSerial);
     void persistCurrentProfile();
     void loadSelectedProfile();

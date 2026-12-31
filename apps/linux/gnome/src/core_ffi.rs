@@ -438,19 +438,71 @@ impl CoreKernel {
         screen_locked: bool,
         sensitive: bool,
     ) -> Result<bool, String> {
+        self.check_clipboard_privacy_with_kind(sync_mode, types, screen_locked, sensitive, false)
+    }
+
+    pub fn check_clipboard_privacy_with_kind(
+        &self,
+        sync_mode: &str,
+        types: &[&str],
+        screen_locked: bool,
+        sensitive: bool,
+        is_image: bool,
+    ) -> Result<bool, String> {
         let cmd = serde_json::json!({
             "op": "clip_privacy_check",
             "mode": sync_mode,
             "types": types,
             "is_screen_locked": screen_locked,
             "is_sensitive": sensitive,
-            "is_image": false,
+            "is_image": is_image,
         });
         let resp = self.dispatch(&cmd)?;
         Ok(resp
             .get("allowed")
             .and_then(|v| v.as_bool())
             .unwrap_or(false))
+    }
+
+    pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
+        let cmd = crate::clipboard_image::build_clip_image_validate_request(png_b64);
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Invalid PNG clipboard payload.")
+                .to_string())
+        }
+    }
+
+    pub fn push_clipboard_image(
+        &self,
+        adb_path: &Path,
+        serial: &str,
+        hw_serial: Option<&str>,
+        apk_sha256: &str,
+        png_b64: &str,
+    ) -> Result<(), String> {
+        let cmd = crate::clipboard_image::build_clip_push_image_request(
+            adb_path,
+            serial,
+            hw_serial,
+            apk_sha256,
+            png_b64,
+        )?;
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UploadProvider error")
+                .to_string())
+        }
     }
 
     pub fn set_video_callback(

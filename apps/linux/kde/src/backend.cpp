@@ -7,9 +7,11 @@
 #include "spina_tokens.generated.hpp"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QByteArray>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -22,6 +24,7 @@
 #include <QPointer>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSystemTrayIcon>
 #include <QThread>
 #include <QUrl>
 #include <cstring>
@@ -136,6 +139,194 @@ bool AmirrorBackend::saveDirectHidPref(const QString& hardwareSerial, bool direc
     return wf.commit();
 }
 
+bool AmirrorBackend::saveGlobalPrefs() {
+    const QString path = linuxExtPrefsPath();
+    if (path.isEmpty()) {
+        return false;
+    }
+    QJsonObject root;
+    QFile rf(path);
+    if (rf.open(QIODevice::ReadOnly)) {
+        const auto doc = QJsonDocument::fromJson(rf.readAll());
+        if (doc.isObject()) {
+            root = doc.object();
+        }
+    }
+    // Use ":global" (contains ':') so it can never collide with a valid hardware ro.serialno.
+    root.insert(
+        QStringLiteral(":global"),
+        QJsonObject{{QStringLiteral("keep_running_in_tray"), keepRunningInTray_}}
+    );
+    QDir().mkpath(QFileInfo(path).dir().absolutePath());
+    QSaveFile wf(path);
+    if (!wf.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return wf.commit();
+}
+
+void AmirrorBackend::loadGlobalPrefs() {
+    const QString path = linuxExtPrefsPath();
+    if (path.isEmpty()) {
+        return;
+    }
+    QFile rf(path);
+    if (!rf.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const auto doc = QJsonDocument::fromJson(rf.readAll());
+    if (!doc.isObject()) {
+        return;
+    }
+    const auto obj = doc.object().value(QStringLiteral(":global")).toObject();
+    if (obj.contains(QStringLiteral("keep_running_in_tray"))) {
+        keepRunningInTray_ = obj.value(QStringLiteral("keep_running_in_tray")).toBool(keepRunningInTray_);
+    }
+}
+
+bool AmirrorBackend::isSafeAdbSerial(const QString& serial) {
+    if (serial.isEmpty() || serial.size() > 256 || serial.startsWith(QLatin1Char('-'))) {
+        return false;
+    }
+    if (serial.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    for (QChar ch : serial) {
+        const ushort u = ch.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
+                        (u >= '0' && u <= '9') || u == '.' || u == '_' || u == ':' || u == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AmirrorBackend::isValidSha256Hex(const QString& hex) {
+    if (hex.size() != 64) {
+        return false;
+    }
+    for (QChar ch : hex) {
+        const ushort u = ch.unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AmirrorBackend::validatePngPayload(const QByteArray& png, QString* outError) {
+    static constexpr unsigned char kPngSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    static constexpr qsizetype kMaxImageBytes = 8 * 1024 * 1024;
+    static constexpr uint32_t kMaxDim = 4096;
+    static constexpr uint64_t kMaxPixels = 12000000;
+
+    if (png.isEmpty()) {
+        if (outError) *outError = QStringLiteral("Clipboard image is empty.");
+        return false;
+    }
+    if (png.size() > kMaxImageBytes) {
+        if (outError) *outError = QStringLiteral("Clipboard image exceeds 8 MiB UploadProvider limit.");
+        return false;
+    }
+    if (png.size() < 33 || std::memcmp(png.constData(), kPngSig, 8) != 0) {
+        if (outError) *outError = QStringLiteral("Clipboard payload is not a valid PNG image.");
+        return false;
+    }
+    const auto be32 = [](const unsigned char* p) -> uint32_t {
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    };
+    const auto* raw = reinterpret_cast<const unsigned char*>(png.constData());
+    if (be32(raw + 8) != 13 || std::memcmp(raw + 12, "IHDR", 4) != 0) {
+        if (outError) *outError = QStringLiteral("Invalid PNG header (missing 13-byte IHDR).");
+        return false;
+    }
+    const uint32_t w = be32(raw + 16);
+    const uint32_t h = be32(raw + 20);
+    if (w == 0 || h == 0) {
+        if (outError) *outError = QStringLiteral("PNG image dimensions must be non-zero.");
+        return false;
+    }
+    if (w > kMaxDim || h > kMaxDim || uint64_t(w) * uint64_t(h) > kMaxPixels) {
+        if (outError) *outError = QStringLiteral("PNG image exceeds UploadProvider dimension limits.");
+        return false;
+    }
+    return true;
+}
+
+QByteArray AmirrorBackend::encodeImageToPng(const QImage& img, QString* outError) {
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0) {
+        if (outError) *outError = QStringLiteral("Copy an image to the clipboard first.");
+        return {};
+    }
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    if (!buf.open(QIODevice::WriteOnly) || !img.save(&buf, "PNG")) {
+        if (outError) *outError = QStringLiteral("Could not convert clipboard image to PNG.");
+        return {};
+    }
+    buf.close();
+    if (!validatePngPayload(bytes, outError)) {
+        return {};
+    }
+    return bytes;
+}
+
+QString AmirrorBackend::locateAdbExecutable() {
+    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("adb"));
+    if (!fromPath.isEmpty()) {
+        return fromPath;
+    }
+    QStringList candidates = {
+        QStringLiteral("/usr/bin/adb"),
+        QStringLiteral("/usr/local/bin/adb"),
+    };
+    const QString home = qEnvironmentVariable("ANDROID_HOME");
+    if (!home.isEmpty()) {
+        candidates.append(QDir(home).filePath(QStringLiteral("platform-tools/adb")));
+    }
+    const QString sdkRoot = qEnvironmentVariable("ANDROID_SDK_ROOT");
+    if (!sdkRoot.isEmpty()) {
+        candidates.append(QDir(sdkRoot).filePath(QStringLiteral("platform-tools/adb")));
+    }
+    for (const auto& path : candidates) {
+        const QFileInfo fi(path);
+        if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+            return fi.absoluteFilePath();
+        }
+    }
+    return {};
+}
+
+QString AmirrorBackend::findImageClipboardHelperApk() {
+    const auto isSafeFile = [](const QString& p) -> bool {
+        if (p.isEmpty()) return false;
+        for (QChar ch : p) {
+            if (ch.unicode() < 0x20 || ch.unicode() == 0x7f) return false;
+        }
+        const QFileInfo fi(p);
+        return fi.isAbsolute() && fi.exists() && fi.isFile();
+    };
+    const QString envPath = qEnvironmentVariable("AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH");
+    if (isSafeFile(envPath)) {
+        return QFileInfo(envPath).absoluteFilePath();
+    }
+    const QString exeDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        QDir(exeDir).filePath(QStringLiteral("ImageClipboardHelper.apk")),
+        QDir(exeDir).filePath(QStringLiteral("../share/amirror/ImageClipboardHelper.apk")),
+        QStringLiteral("/usr/share/amirror/ImageClipboardHelper.apk"),
+        QStringLiteral("/usr/local/share/amirror/ImageClipboardHelper.apk"),
+    };
+    for (const auto& path : candidates) {
+        if (isSafeFile(path)) {
+            return QFileInfo(path).absoluteFilePath();
+        }
+    }
+    return {};
+}
+
 bool AmirrorBackend::loadDirectHidPref(const QString& hardwareSerial, bool* outDirectHid) const {
     const QString path = linuxExtPrefsPath();
     if (path.isEmpty() || !isValidHardwareSerial(hardwareSerial)) {
@@ -184,6 +375,7 @@ AmirrorBackend::AmirrorBackend(bool demoMode, const QString& profilePathOverride
       demoMode_(demoMode),
       profilePath_(profilePathOverride.isEmpty() ? defaultProfilePath() : profilePathOverride) {
     coreReady_ = openKernel(profilePath_);
+    loadGlobalPrefs();
     if (!coreReady_) {
         statusText_ = QStringLiteral("Core kernel failed to initialize");
     }
@@ -537,7 +729,22 @@ void AmirrorBackend::setKeepRunningInTray(bool on) {
         return;
     }
     keepRunningInTray_ = on;
+    if (!suppressPersist_) {
+        (void)saveGlobalPrefs();
+    }
     emit prefsChanged();
+}
+
+bool AmirrorBackend::trayAvailable() const {
+    return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+bool AmirrorBackend::shouldHideToTrayOnClose(bool quitRequested) const {
+    return shouldHideToTrayOnClose(keepRunningInTray_, trayAvailable(), quitRequested);
+}
+
+bool AmirrorBackend::shouldHideToTrayOnClose(bool keepRunningInTray, bool trayAvailable, bool quitRequested) {
+    return keepRunningInTray && trayAvailable && !quitRequested;
 }
 
 QString AmirrorBackend::waylandClipboardNotice() const {
@@ -958,8 +1165,9 @@ void AmirrorBackend::setAllTogglesOn() {
     autoReconnect_ = true;
     keepPhoneScreenAwake_ = true;
     directHidMode_ = true;
+    keepRunningInTray_ = true;
     suppressPersist_ = false;
-    // Notifications, inline replies, and background tray remain PHASE-2 (disabled).
+    // Notifications and inline replies remain PHASE-2 (disabled).
     emit prefsChanged();
 }
 
@@ -1508,6 +1716,174 @@ void AmirrorBackend::sendText(const QString& text) {
                 } else {
                     emit self->notificationRequested(QStringLiteral("Send Text failed: %1").arg(err));
                 }
+            },
+            Qt::QueuedConnection
+        );
+    }));
+}
+
+bool AmirrorBackend::validateClipboardImageViaKernel(const QByteArray& pngBytes, QString* outError) const {
+    if (!kernel_) {
+        if (outError) *outError = QStringLiteral("Core library unavailable.");
+        return false;
+    }
+    const QJsonObject cmd{
+        {QStringLiteral("op"), QStringLiteral("clip_image_validate")},
+        {QStringLiteral("png_b64"), QString::fromLatin1(pngBytes.toBase64())},
+    };
+    const auto resp = QJsonDocument::fromJson(
+        dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))
+    ).object();
+    if (resp.value(QStringLiteral("ok")).toBool(false)) {
+        return true;
+    }
+    if (outError) {
+        *outError = resp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid PNG clipboard payload."));
+    }
+    return false;
+}
+
+void AmirrorBackend::sendClipboardImage() {
+    const auto* e = deviceModel_.entryAt(selectedIndex_);
+    if (!e || !e->online) {
+        const QString msg = QStringLiteral("Connect an online Android device first.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    if (clipboardSyncMode_ != QStringLiteral("textAndImages")) {
+        const QString msg = QStringLiteral("Select Text & Images mode in Settings first.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    if (!isSafeAdbSerial(e->serial)) {
+        const QString msg = QStringLiteral("Refusing unsafe Android device serial.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    if (!kernel_) {
+        const QString msg = QStringLiteral("Core library unavailable.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    auto* cb = QApplication::clipboard();
+    if (!cb) {
+        emit notificationRequested(QStringLiteral("Clipboard unavailable."));
+        return;
+    }
+    const QMimeData* mime = cb->mimeData();
+    const QStringList formats = mime ? mime->formats() : QStringList{};
+    bool isSensitive = isMimeListSensitive(formats);
+    if (mime && mime->hasFormat(QStringLiteral("x-kde-passwordManagerHint"))) {
+        const QByteArray hint = mime->data(QStringLiteral("x-kde-passwordManagerHint")).toLower();
+        if (hint.isEmpty() || hint == "secret" || hint == "true" || hint == "1") {
+            isSensitive = true;
+        }
+    }
+    if (isSensitive || !checkKernelClipboardPrivacyWithMeta(clipboardSyncMode_, formats, false, isSensitive, true)) {
+        const QString msg = QStringLiteral("Blocked by clipboard privacy policy.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        const QString msg = QStringLiteral("adb unavailable on this system.");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    const QString helperApk = findImageClipboardHelperApk();
+    if (helperApk.isEmpty()) {
+        const QString msg = QStringLiteral("ImageClipboardHelper.apk is not installed (set AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH).");
+        statusText_ = msg;
+        emit statusTextChanged();
+        emit notificationRequested(msg);
+        return;
+    }
+    const QImage img = cb->image();
+    QString err;
+    const QByteArray pngBytes = encodeImageToPng(img, &err);
+    if (pngBytes.isEmpty()) {
+        statusText_ = err;
+        emit statusTextChanged();
+        emit notificationRequested(err);
+        return;
+    }
+    const QString serial = e->serial;
+    const QString hwSerial = isSafeAdbSerial(e->hardwareSerial) ? e->hardwareSerial : QString();
+    const QString displayName = e->displayName;
+    const QString pngB64 = QString::fromLatin1(pngBytes.toBase64());
+    statusText_ = QStringLiteral("Sending clipboard image to %1...").arg(displayName);
+    emit statusTextChanged();
+    emit notificationRequested(statusText_);
+
+    auto owner = kernel_;
+    auto alive = alive_;
+    QPointer<AmirrorBackend> self(this);
+    spawnTrackedThread(std::thread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64]() {
+        QString failMsg;
+        bool ok = false;
+
+        QFile apkFile(helperApk);
+        if (!apkFile.open(QIODevice::ReadOnly)) {
+            failMsg = QStringLiteral("Could not read ImageClipboardHelper.apk.");
+        } else {
+            const QByteArray apkBytes = apkFile.readAll();
+            const QString apkSha = QString::fromLatin1(
+                QCryptographicHash::hash(apkBytes, QCryptographicHash::Sha256).toHex()
+            );
+            const QJsonObject vCmd{
+                {QStringLiteral("op"), QStringLiteral("clip_image_validate")},
+                {QStringLiteral("png_b64"), pngB64},
+            };
+            const auto vResp = QJsonDocument::fromJson(
+                dispatchWithOwner(owner, QJsonDocument(vCmd).toJson(QJsonDocument::Compact))
+            ).object();
+            if (!vResp.value(QStringLiteral("ok")).toBool(false)) {
+                failMsg = vResp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid PNG clipboard payload."));
+            } else {
+                QJsonObject req{
+                    {QStringLiteral("op"), QStringLiteral("clip_push_image")},
+                    {QStringLiteral("adb_path"), adbPath},
+                    {QStringLiteral("port"), 5037},
+                    {QStringLiteral("serial"), serial},
+                    {QStringLiteral("apk_sha256"), apkSha},
+                    {QStringLiteral("png_b64"), pngB64},
+                };
+                if (!hwSerial.isEmpty()) {
+                    req.insert(QStringLiteral("hw_serial"), hwSerial);
+                }
+                const auto pResp = QJsonDocument::fromJson(
+                    dispatchWithOwner(owner, QJsonDocument(req).toJson(QJsonDocument::Compact))
+                ).object();
+                ok = pResp.value(QStringLiteral("ok")).toBool(false);
+                if (!ok) {
+                    failMsg = pResp.value(QStringLiteral("error")).toString(QStringLiteral("UploadProvider error"));
+                }
+            }
+        }
+
+        if (!alive->load(std::memory_order_acquire) || !self) return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, alive, ok, displayName, failMsg]() {
+                if (!alive->load(std::memory_order_acquire) || !self) return;
+                const QString msg = ok
+                    ? QStringLiteral("Sent clipboard image to %1").arg(displayName)
+                    : QStringLiteral("Image clipboard failed: %1").arg(failMsg);
+                self->statusText_ = msg;
+                emit self->statusTextChanged();
+                emit self->notificationRequested(msg);
             },
             Qt::QueuedConnection
         );

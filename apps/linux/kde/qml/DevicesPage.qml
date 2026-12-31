@@ -469,12 +469,16 @@ Kirigami.ScrollablePage {
                         }
                     }
 
-                    RowLayout {
+                    GridLayout {
+                        readonly property bool isCompact: devicesPage.availableWidth < Kirigami.Units.gridUnit * 38
                         Layout.alignment: Qt.AlignHCenter
-                        spacing: Kirigami.Units.mediumSpacing
+                        columns: isCompact ? 2 : 4
+                        columnSpacing: Kirigami.Units.mediumSpacing
+                        rowSpacing: Kirigami.Units.smallSpacing
 
                         Controls.Button {
                             id: startMirrorBtn
+                            Layout.alignment: Qt.AlignHCenter
                             text: amirrorBackend.mirrorActive ? "Stop Mirroring" : "Start Mirroring"
                             icon.name: amirrorBackend.mirrorActive ? "media-playback-stop" : "media-playback-start"
                             enabled: amirrorBackend.selectedOnline || amirrorBackend.mirrorActive
@@ -509,6 +513,7 @@ Kirigami.ScrollablePage {
 
                         Controls.Button {
                             id: transferFilesBtn
+                            Layout.alignment: Qt.AlignHCenter
                             text: "Transfer Files"
                             icon.name: "document-send"
                             enabled: amirrorBackend.selectedOnline
@@ -542,6 +547,7 @@ Kirigami.ScrollablePage {
 
                         Controls.Button {
                             id: sendTextBtn
+                            Layout.alignment: Qt.AlignHCenter
                             text: "Send Text"
                             icon.name: "edit-paste"
                             enabled: amirrorBackend.selectedOnline
@@ -568,6 +574,40 @@ Kirigami.ScrollablePage {
                                 }
                                 Controls.Label {
                                     text: sendTextBtn.text
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                            }
+                        }
+
+                        Controls.Button {
+                            id: sendImageBtn
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "Send Image"
+                            icon.name: "image-x-generic"
+                            enabled: amirrorBackend.selectedOnline
+                            leftPadding: Kirigami.Units.largeSpacing
+                            rightPadding: Kirigami.Units.largeSpacing
+                            topPadding: Kirigami.Units.smallSpacing
+                            bottomPadding: Kirigami.Units.smallSpacing
+                            onClicked: amirrorBackend.sendClipboardImage()
+                            Accessible.name: "Send Image Clipboard"
+                            background: Rectangle {
+                                radius: Kirigami.Units.cornerRadius
+                                opacity: sendImageBtn.enabled ? 1.0 : 0.45
+                                color: amirrorBackend.darkScheme ? SpinaTokens.darkSurfaceElevated : SpinaTokens.lightSurface
+                                border.width: 1
+                                border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
+                            }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    source: "image-x-generic"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                                Controls.Label {
+                                    text: sendImageBtn.text
                                     color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                                 }
                             }

@@ -15,9 +15,10 @@ cargo build --release -p amirror-ffi
 
 core_so="$PWD/target/release/libamirror_core.so"
 [[ -f "$core_so" ]] || { echo "Missing $core_so" >&2; exit 1; }
-ldd "$core_so" | grep -q "libopus" || {
+core_ldd="$(ldd "$core_so")"
+grep -q "libopus" <<<"$core_ldd" || {
   echo "FAIL: libamirror_core.so does not link dynamic libopus" >&2
-  ldd "$core_so" >&2
+  printf '%s\n' "$core_ldd" >&2
   exit 1
 }
 
@@ -25,9 +26,10 @@ echo "==> [GNOME] Building & testing zero-toolkit launcher (amirror)"
 cargo test --manifest-path apps/linux/launcher/Cargo.toml
 cargo build --release --manifest-path apps/linux/launcher/Cargo.toml
 launcher_bin="$PWD/apps/linux/launcher/target/release/amirror"
-if ldd "$launcher_bin" | grep -qiE "libgtk|libadwaita|libQt|libKF6"; then
+launcher_ldd="$(ldd "$launcher_bin")"
+if grep -qiE "libgtk|libadwaita|libQt|libKF6" <<<"$launcher_ldd"; then
   echo "FAIL: zero-toolkit launcher linked a GUI toolkit!" >&2
-  ldd "$launcher_bin" >&2
+  printf '%s\n' "$launcher_ldd" >&2
   exit 1
 fi
 
@@ -38,19 +40,20 @@ AMIRROR_CORE_LIB_DIR="$PWD/target/release" \
   cargo build --release --manifest-path apps/linux/gnome/Cargo.toml
 
 gtk_bin="$PWD/apps/linux/gnome/target/release/amirror-gtk"
-ldd "$gtk_bin" | grep -q "libamirror_core.so" || {
+gtk_ldd="$(ldd "$gtk_bin")"
+grep -q "libamirror_core.so" <<<"$gtk_ldd" || {
   echo "FAIL: amirror-gtk missing libamirror_core.so link" >&2
-  ldd "$gtk_bin" >&2
+  printf '%s\n' "$gtk_ldd" >&2
   exit 1
 }
-ldd "$gtk_bin" | grep -q "libpipewire" || {
+grep -q "libpipewire" <<<"$gtk_ldd" || {
   echo "FAIL: amirror-gtk missing libpipewire link" >&2
-  ldd "$gtk_bin" >&2
+  printf '%s\n' "$gtk_ldd" >&2
   exit 1
 }
-ldd "$gtk_bin" | grep -qE "libavcodec\.so\.6[3-9]" || {
+grep -qE "libavcodec\.so\.6[3-9]" <<<"$gtk_ldd" || {
   echo "FAIL: amirror-gtk missing FFmpeg 9 libavcodec.so.63+ link" >&2
-  ldd "$gtk_bin" >&2
+  printf '%s\n' "$gtk_ldd" >&2
   exit 1
 }
 

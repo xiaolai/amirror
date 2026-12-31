@@ -1,6 +1,10 @@
 //! Native GNOME Hub & Mirror window (`AdwApplicationWindow` + `AdwOverlaySplitView`
 //! + `AdwBreakpoint` + `AdwHeaderBar` + `AdwToastOverlay` + `AdwStatusPage`).
 
+use crate::clipboard_image::{
+    base64_encode, find_image_clipboard_helper_apk, is_safe_adb_serial, is_sensitive_mime_types,
+    locate_adb_path, sha256_hex, validate_png_payload,
+};
 use crate::core_ffi::{
     find_scrcpy_server_jar, pipewire_audio_available, pipewire_audio_running,
     pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
@@ -36,6 +40,7 @@ thread_local! {
     static BATTERY_HANDLER: RefCell<Option<MainUiCb<(String, Option<String>, Option<BatteryInfo>)>>> = const { RefCell::new(None) };
     static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
+    static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
 }
 
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -175,7 +180,7 @@ pub fn build_main_window(
         .expect("valid breakpoint condition");
     let breakpoint = adw::Breakpoint::new(condition);
     breakpoint.add_setter(&split_view, "collapsed", Some(&true.to_value()));
-    window.add_breakpoint(breakpoint);
+    window.add_breakpoint(breakpoint.clone());
 
     // Sidebar pane
     let sidebar_toolbar = adw::ToolbarView::new();
@@ -271,6 +276,7 @@ pub fn build_main_window(
 
     let menu = gtk::gio::Menu::new();
     menu.append(Some("Send Text (Focused Window)"), Some("win.send-text"));
+    menu.append(Some("Send Image Clipboard"), Some("win.send-image"));
     menu.append(Some("Transfer File..."), Some("win.transfer-file"));
     menu.append(Some("Preferences"), Some("win.preferences"));
     menu.append(Some("About amirror"), Some("win.about"));
@@ -405,11 +411,15 @@ pub fn build_main_window(
     });
     detail_body.append(&video_stage.root);
 
-    let actions_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(ds_tokens::SPACE_SM)
+    let actions_box = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(false)
+        .column_spacing(ds_tokens::SPACE_SM as u32)
+        .row_spacing(ds_tokens::SPACE_SM as u32)
+        .max_children_per_line(4)
         .halign(gtk::Align::Center)
         .build();
+    breakpoint.add_setter(&actions_box, "max-children-per-line", Some(&2u32.to_value()));
 
     let start_btn = gtk::Button::builder().label("Start Mirroring").build();
     start_btn.add_css_class("pill");
@@ -421,9 +431,14 @@ pub fn build_main_window(
     let clip_btn = gtk::Button::builder().label("Send Text").build();
     clip_btn.add_css_class("pill");
 
-    actions_box.append(&start_btn);
-    actions_box.append(&files_btn);
-    actions_box.append(&clip_btn);
+    let send_img_btn = gtk::Button::builder().label("Send Image").build();
+    send_img_btn.add_css_class("pill");
+    send_img_btn.set_tooltip_text(Some("Push clipboard image to Android via UploadProvider"));
+
+    actions_box.insert(&start_btn, -1);
+    actions_box.insert(&files_btn, -1);
+    actions_box.insert(&clip_btn, -1);
+    actions_box.insert(&send_img_btn, -1);
     detail_body.append(&actions_box);
 
     let status_label = gtk::Label::builder()
@@ -575,7 +590,22 @@ pub fn build_main_window(
 
     // Send/transfer action refs updated dynamically inside render_detail
     let send_text_action = gtk::gio::SimpleAction::new("send-text", None);
+    let send_image_action = gtk::gio::SimpleAction::new("send-image", None);
     let transfer_action = gtk::gio::SimpleAction::new("transfer-file", None);
+    let active_prefs_dialog: Rc<RefCell<Option<gtk::glib::WeakRef<adw::PreferencesDialog>>>> =
+        Rc::new(RefCell::new(None));
+    let show_toast: Rc<dyn Fn(&str)> = {
+        let overlay = toast_overlay.clone();
+        let active_prefs = Rc::clone(&active_prefs_dialog);
+        Rc::new(move |msg: &str| {
+            let toast = adw::Toast::new(msg);
+            if let Some(dlg) = active_prefs.borrow().as_ref().and_then(|w| w.upgrade()) {
+                dlg.add_toast(toast);
+            } else {
+                overlay.add_toast(toast);
+            }
+        })
+    };
 
     let render_detail: Rc<dyn Fn()> = {
         let state = Rc::clone(&state);
@@ -587,9 +617,11 @@ pub fn build_main_window(
         let start_btn = start_btn.clone();
         let files_btn = files_btn.clone();
         let clip_btn = clip_btn.clone();
+        let send_img_btn = send_img_btn.clone();
         let send_file_btn = send_file_btn.clone();
         let status_label = status_label.clone();
         let send_text_action = send_text_action.clone();
+        let send_image_action = send_image_action.clone();
         let transfer_action = transfer_action.clone();
 
         Rc::new(move || {
@@ -652,6 +684,8 @@ pub fn build_main_window(
                 transfer_action.set_enabled(device.online);
                 clip_btn.set_sensitive(device.online);
                 send_text_action.set_enabled(device.online);
+                send_img_btn.set_sensitive(device.online);
+                send_image_action.set_enabled(device.online);
 
                 status_label.set_label(&format!("{} • Serial {}", st.status_line, device.serial));
             } else {
@@ -660,7 +694,9 @@ pub fn build_main_window(
                 window_title.set_subtitle("No device selected");
                 empty_status.set_description(Some(&st.status_line));
                 send_file_btn.set_sensitive(false);
+                send_img_btn.set_sensitive(false);
                 send_text_action.set_enabled(false);
+                send_image_action.set_enabled(false);
                 transfer_action.set_enabled(false);
             }
         })
@@ -1021,13 +1057,7 @@ pub fn build_main_window(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            let is_sensitive = mime_types.iter().any(|t| {
-                let low = t.to_ascii_lowercase();
-                low.contains("passwordmanager")
-                    || low.contains("concealed")
-                    || low.contains("sensitive")
-                    || low.contains("password")
-            });
+            let is_sensitive = is_sensitive_mime_types(&mime_types);
             let decision = evaluate_clipboard_policy(
                 detect_display_server(),
                 &mode,
@@ -1168,6 +1198,131 @@ pub fn build_main_window(
     }
     window.add_action(&send_text_action);
 
+    // Send Image Clipboard action (matches macOS AppState+Phase3 UploadProvider protocol)
+    {
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let show_toast = Rc::clone(&show_toast);
+        send_image_action.connect_activate(move |_, _| {
+            let (device, sync_mode) = {
+                let st = state.borrow();
+                let dev = st.selected_index.and_then(|i| st.devices.get(i)).cloned();
+                let mode = st.prefs.borrow().clipboard_sync_mode.clone();
+                (dev, mode)
+            };
+            let Some(device) = device.filter(|d| d.online) else {
+                show_toast("Connect an online Android device first.");
+                return;
+            };
+            if sync_mode != "textAndImages" {
+                show_toast("Select Text & Images mode in Settings first.");
+                return;
+            }
+            if !is_safe_adb_serial(&device.serial) {
+                show_toast("Refusing unsafe Android device serial.");
+                return;
+            }
+            let Some(ref k) = kernel else {
+                show_toast("Core library unavailable.");
+                return;
+            };
+            let Some(display) = gtk::gdk::Display::default() else {
+                show_toast("Display clipboard unavailable.");
+                return;
+            };
+            let mime_types: Vec<String> = display
+                .clipboard()
+                .formats()
+                .mime_types()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let is_sensitive = is_sensitive_mime_types(&mime_types);
+            let type_refs: Vec<&str> = mime_types.iter().map(String::as_str).collect();
+            let effective_types: &[&str] = if type_refs.is_empty() {
+                &["image/png"]
+            } else {
+                &type_refs
+            };
+            if is_sensitive
+                || !k
+                    .check_clipboard_privacy_with_kind(
+                        &sync_mode,
+                        effective_types,
+                        false,
+                        is_sensitive,
+                        true,
+                    )
+                    .unwrap_or(false)
+            {
+                show_toast("Blocked by clipboard privacy policy.");
+                return;
+            }
+            let Some(adb_path) = locate_adb_path() else {
+                show_toast("adb unavailable on this system.");
+                return;
+            };
+            let Some(helper_apk) = find_image_clipboard_helper_apk() else {
+                show_toast(
+                    "ImageClipboardHelper.apk is not installed (set AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH).",
+                );
+                return;
+            };
+
+            let k_bg = Arc::clone(k);
+            let serial = device.serial.clone();
+            let hw_serial = device.hardware_serial.clone();
+            let display_name = device.display_name.clone();
+            let show_toast_cb = Rc::clone(&show_toast);
+            display
+                .clipboard()
+                .read_texture_async(gtk::gio::Cancellable::NONE, move |res| {
+                    let Ok(Some(texture)) = res else {
+                        show_toast_cb("Copy an image to the clipboard first.");
+                        return;
+                    };
+                    let png_glib = texture.save_to_png_bytes();
+                    let png_bytes = png_glib.as_ref();
+                    if let Err(err) = validate_png_payload(png_bytes) {
+                        show_toast_cb(&err);
+                        return;
+                    }
+                    let png_b64 = base64_encode(png_bytes);
+                    show_toast_cb(&format!("Sending clipboard image to {display_name}..."));
+                    let k_worker = Arc::clone(&k_bg);
+                    let adb_worker = adb_path.clone();
+                    let apk_worker = helper_apk.clone();
+                    let ser_worker = serial.clone();
+                    let hw_worker = hw_serial.clone();
+                    let name_worker = display_name.clone();
+                    std::thread::spawn(move || {
+                        let outcome = (|| -> Result<String, String> {
+                            let apk_bytes = std::fs::read(&apk_worker)
+                                .map_err(|e| format!("Could not read helper APK: {e}"))?;
+                            let apk_sha = sha256_hex(&apk_bytes);
+                            k_worker.validate_clipboard_image(&png_b64)?;
+                            k_worker.push_clipboard_image(
+                                &adb_worker,
+                                &ser_worker,
+                                hw_worker.as_deref(),
+                                &apk_sha,
+                                &png_b64,
+                            )?;
+                            Ok(name_worker)
+                        })();
+                        gtk::glib::idle_add_once(move || {
+                            IMAGE_HANDLER.with(|slot| {
+                                if let Some(cb) = slot.borrow().as_ref() {
+                                    cb(outcome);
+                                }
+                            });
+                        });
+                    });
+                });
+        });
+    }
+    window.add_action(&send_image_action);
+
     // Transfer Files action
     {
         let win_weak = window.downgrade();
@@ -1222,15 +1377,36 @@ pub fn build_main_window(
         let state = Rc::clone(&state);
         let render_detail = Rc::clone(&render_detail);
         let persist = Rc::clone(&persist_current_profile);
+        let active_prefs = Rc::clone(&active_prefs_dialog);
         prefs_action.connect_activate(move |_, _| {
             if let Some(win) = win_weak.upgrade() {
-                let prefs = Rc::clone(&state.borrow().prefs);
+                let (prefs, can_send_image) = {
+                    let st = state.borrow();
+                    let online = st
+                        .selected_index
+                        .and_then(|i| st.devices.get(i))
+                        .map(|d| d.online)
+                        .unwrap_or(false);
+                    (Rc::clone(&st.prefs), online)
+                };
                 let render = Rc::clone(&render_detail);
                 let persist = Rc::clone(&persist);
-                present_preferences_dialog(&win, prefs, move || {
-                    persist();
-                    render();
-                });
+                let win_img = win.clone();
+                let dlg = present_preferences_dialog(
+                    &win,
+                    prefs,
+                    can_send_image,
+                    move || {
+                        persist();
+                        render();
+                    },
+                    move || {
+                        let _ = WidgetExt::activate_action(&win_img, "win.send-image", None);
+                    },
+                );
+                let weak = gtk::glib::WeakRef::new();
+                weak.set(Some(&dlg));
+                *active_prefs.borrow_mut() = Some(weak);
             }
         });
     }
@@ -1422,6 +1598,16 @@ pub fn build_main_window(
         });
     }
 
+    {
+        let show_toast = Rc::clone(&show_toast);
+        IMAGE_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |res| match res {
+                Ok(name) => show_toast(&format!("Sent clipboard image to {name}")),
+                Err(err) => show_toast(&format!("Image clipboard failed: {err}")),
+            }));
+        });
+    }
+
     let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
     {
         let overlay = toast_overlay.clone();
@@ -1476,6 +1662,12 @@ pub fn build_main_window(
             let _ = WidgetExt::activate_action(&win, "win.send-text", None);
         }
     });
+    send_img_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.send-image", None);
+        }
+    });
 
     // Clean teardown on window close
     {
@@ -1486,6 +1678,7 @@ pub fn build_main_window(
             BATTERY_HANDLER.with(|s| *s.borrow_mut() = None);
             PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
             TEXT_HANDLER.with(|s| *s.borrow_mut() = None);
+            IMAGE_HANDLER.with(|s| *s.borrow_mut() = None);
             gtk::glib::Propagation::Proceed
         });
     }
@@ -1506,13 +1699,33 @@ pub fn build_main_window(
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_enable_animations(false);
         }
-        let prefs = Rc::clone(&state.borrow().prefs);
+        let (prefs, can_send_image) = {
+            let st = state.borrow();
+            let online = st
+                .selected_index
+                .and_then(|i| st.devices.get(i))
+                .map(|d| d.online)
+                .unwrap_or(false);
+            (Rc::clone(&st.prefs), online)
+        };
         let render = Rc::clone(&render_detail);
         let persist = Rc::clone(&persist_current_profile);
-        present_preferences_dialog(&window, prefs, move || {
-            persist();
-            render();
-        });
+        let win_img = window.clone();
+        let dlg = present_preferences_dialog(
+            &window,
+            prefs,
+            can_send_image,
+            move || {
+                persist();
+                render();
+            },
+            move || {
+                let _ = WidgetExt::activate_action(&win_img, "win.send-image", None);
+            },
+        );
+        let weak = gtk::glib::WeakRef::new();
+        weak.set(Some(&dlg));
+        *active_prefs_dialog.borrow_mut() = Some(weak);
     }
 }
 

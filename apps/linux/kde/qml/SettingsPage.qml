@@ -134,6 +134,27 @@ Kirigami.ScrollablePage {
             onActivated: amirrorBackend.clipboardSyncMode = values[currentIndex]
         }
 
+        RowLayout {
+            Kirigami.FormData.label: "Image clipboard:"
+            spacing: Kirigami.Units.mediumSpacing
+
+            Controls.Button {
+                text: "Send Image"
+                icon.name: "image-x-generic"
+                enabled: amirrorBackend.selectedOnline
+                Accessible.name: "Send clipboard image to Android"
+                onClicked: amirrorBackend.sendClipboardImage()
+            }
+
+            Controls.Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                wrapMode: Text.WordWrap
+                color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                text: "Uses UploadProvider when adb and ImageClipboardHelper.apk are installed."
+            }
+        }
+
         Controls.Label {
             Layout.fillWidth: true
             Layout.maximumWidth: Kirigami.Units.gridUnit * 28
@@ -185,9 +206,13 @@ Kirigami.ScrollablePage {
 
         Controls.Switch {
             Kirigami.FormData.label: "Keep running in background:"
-            text: "PHASE-2: Background tray persistence not yet wired on Linux"
-            enabled: false
-            checked: false
+            text: amirrorBackend.trayAvailable
+                ? "Hide window to the system tray on close instead of quitting"
+                : "System tray unavailable on this session; closing quits normally"
+            enabled: true
+            checked: amirrorBackend.keepRunningInTray
+            Accessible.name: "Keep running in background"
+            onToggled: amirrorBackend.keepRunningInTray = checked
         }
 
         Controls.Label {
