@@ -114,26 +114,6 @@ public enum WirelessAdbHelper {
     }
 
     /// Parses `wlan0` IPv4 from `ip -f inet addr show wlan0`, falling back to `ip route`.
-    public static func parseWlanIPv4(ipAddrOutput: String, ipRouteOutput: String = "") -> String? {
-        for rawLine in ipAddrOutput.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let range = line.range(of: "inet ") else { continue }
-            let rest = line[range.upperBound...]
-            let token = rest.prefix { $0 != "/" && !$0.isWhitespace }
-            if let ip = validateIPv4(String(token)) {
-                return ip
-            }
-        }
-        for rawLine in ipRouteOutput.split(whereSeparator: \.isNewline) {
-            let tokens = rawLine.split(whereSeparator: \.isWhitespace).map(String.init)
-            if let idx = tokens.firstIndex(of: "src"), idx + 1 < tokens.count,
-               let ip = validateIPv4(tokens[idx + 1]) {
-                return ip
-            }
-        }
-        return nil
-    }
-
     public static func friendlyErrorMessage(_ raw: String) -> String {
         let lower = raw.lowercased()
         if lower.contains("failed to authenticate")
@@ -339,15 +319,15 @@ public struct DeviceBatteryInfo: Equatable, Sendable {
         }
     }
 
-    public init?(from core: AmirrorCoreClient.AdbBatteryInfo) {
+    public init?(from core: AmirrorDeviceBatteryInfo) {
         guard let level = core.level else { return nil }
         self.init(
-            level: level,
+            level: Int(level),
             scale: 100,
             acPowered: false,
             usbPowered: false,
             wirelessPowered: core.wirelessPowered,
-            statusCode: core.status,
+            statusCode: core.status.map(Int.init),
             isCharging: core.charging
         )
     }

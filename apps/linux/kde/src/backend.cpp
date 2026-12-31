@@ -108,6 +108,46 @@ QJsonObject dispatchJsonObject(const std::shared_ptr<KernelOwner>& owner, const 
     return doc.isObject() ? doc.object() : QJsonObject{};
 }
 
+QVector<DeviceEntry> rowsFromProtocolJson(const QJsonArray& devices) {
+    QVector<DeviceEntry> out;
+    out.reserve(devices.size());
+    for (const auto& item : devices) {
+        if (!item.isObject()) {
+            continue;
+        }
+        const QJsonObject obj = item.toObject();
+        const QString serial = obj.value(QStringLiteral("serial")).toString();
+        if (serial.isEmpty()) {
+            continue;
+        }
+        int batteryLevel = -1;
+        bool batteryCharging = false;
+        const auto batVal = obj.value(QStringLiteral("battery"));
+        if (batVal.isObject()) {
+            const auto batObj = batVal.toObject();
+            const auto lvlVal = batObj.value(QStringLiteral("level"));
+            if (lvlVal.isDouble()) {
+                const int lvl = lvlVal.toInt(-1);
+                if (lvl >= 0 && lvl <= 100) {
+                    batteryLevel = lvl;
+                    batteryCharging = batObj.value(QStringLiteral("charging")).toBool(false);
+                }
+            }
+        }
+        out.push_back(DeviceEntry{
+            .serial = serial,
+            .hardwareSerial = obj.value(QStringLiteral("hardware_serial")).toString(),
+            .displayName = obj.value(QStringLiteral("display_name")).toString(serial),
+            .transportLabel = obj.value(QStringLiteral("transport_label")).toString(QStringLiteral("Offline")),
+            .online = obj.value(QStringLiteral("online")).toBool(false),
+            .resolution = obj.value(QStringLiteral("resolution")).toString(QStringLiteral("offline")),
+            .batteryLevel = batteryLevel,
+            .batteryCharging = batteryCharging,
+        });
+    }
+    return out;
+}
+
 QVector<DeviceEntry> dispatchAdbParseDevices(
     const std::shared_ptr<KernelOwner>& owner,
     const QString& stdoutText
@@ -119,7 +159,7 @@ QVector<DeviceEntry> dispatchAdbParseDevices(
     if (!resp.value(QStringLiteral("ok")).toBool(false)) {
         return {};
     }
-    return DeviceModel::fromCoreJsonArray(resp.value(QStringLiteral("devices")).toArray());
+    return rowsFromProtocolJson(resp.value(QStringLiteral("devices")).toArray());
 }
 
 bool dispatchAdbDevicesList(
@@ -152,7 +192,7 @@ bool dispatchAdbDevicesList(
         return false;
     }
     if (outRows) {
-        *outRows = DeviceModel::fromCoreJsonArray(resp.value(QStringLiteral("devices")).toArray());
+        *outRows = rowsFromProtocolJson(resp.value(QStringLiteral("devices")).toArray());
     }
     return true;
 }
@@ -412,7 +452,7 @@ void AmirrorBackend::migrateLegacyLinuxPrefsIfNeeded() {
     bool globalWritten = false;
     for (auto it = legacyRoot.constBegin(); it != legacyRoot.constEnd(); ++it) {
         const QString serial = it.key();
-        if (serial == QStringLiteral(":global") || !isValidHardwareSerial(serial) || !it.value().isObject()) {
+        if (serial == QStringLiteral(":global") || serial.isEmpty() || !it.value().isObject()) {
             continue;
         }
         const QJsonObject entry = it.value().toObject();
@@ -433,7 +473,11 @@ void AmirrorBackend::migrateLegacyLinuxPrefsIfNeeded() {
             entry.value(QStringLiteral("direct_hid_mode")).toBool()
         );
         const bool passGlobal = globalChanged && !globalWritten;
-        const bool ok = prefsSetViaCore(passGlobal ? &curGlobal : nullptr, serial, &prof, nullptr);
+        QString err;
+        const bool ok = prefsSetViaCore(passGlobal ? &curGlobal : nullptr, serial, &prof, &err);
+        if (!ok && err.contains(QStringLiteral("ro.serialno"))) {
+            continue;
+        }
         allOk = allOk && ok;
         if (ok && passGlobal) {
             globalWritten = true;
@@ -650,14 +694,25 @@ AmirrorBackend::AmirrorBackend(bool demoMode, const QString& profilePathOverride
     if (coreReady_) {
         migrateLegacyLinuxPrefsIfNeeded();
         loadGlobalPrefs();
+        if (!demoMode_) {
+            startDeviceTracking();
+        } else {
+            refreshDevices();
+        }
     } else {
         statusText_ = QStringLiteral("Core kernel failed to initialize");
+        if (demoMode_) {
+            refreshDevices();
+        }
     }
-    refreshDevices();
 }
 
 AmirrorBackend::~AmirrorBackend() {
     alive_->store(false, std::memory_order_release);
+    stopDeviceTracking();
+    if (sessionId_ > 0) {
+        amirror_set_effect_wakeup(sessionId_, nullptr, nullptr);
+    }
     stopMirrorThreads(/*asyncTeardown=*/false);
     if (activeWorker_) {
         activeWorker_->wait();
@@ -951,11 +1006,167 @@ bool AmirrorBackend::parseAdbExecResponse(const QByteArray& raw, QString* outTex
     return true;
 }
 
+void AmirrorBackend::onEffectWakeupCallback(uint64_t, uint64_t, void* userData) {
+    auto* self = static_cast<AmirrorBackend*>(userData);
+    if (!self) return;
+    // Doorbell semantics: never drop strictly on rev <= last_seen_rev.
+    if (!self->wakeupPending_.exchange(true, std::memory_order_acq_rel)) {
+        auto alive = self->alive_;
+        QPointer<AmirrorBackend> qp(self);
+        QMetaObject::invokeMethod(self, [qp, alive]() {
+            if (!alive->load(std::memory_order_acquire) || !qp) return;
+            qp->drainCoreSnapshotDoorbell();
+        }, Qt::QueuedConnection);
+    }
+}
+
+void AmirrorBackend::startDeviceTracking() {
+    if (!kernel_ || trackingActive_ || demoMode_) {
+        return;
+    }
+    const QString adbPath = locateAdbExecutable();
+    if (adbPath.isEmpty()) {
+        refreshDevices();
+        return;
+    }
+    trackingActive_ = true;
+    amirror_set_effect_wakeup(sessionId_, &AmirrorBackend::onEffectWakeupCallback, this);
+    const QJsonObject cmd{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStartTracking)},
+        {QStringLiteral("adb_path"), adbPath},
+        {QStringLiteral("port"), 5037},
+        {QStringLiteral("battery_poll_secs"), 30},
+    };
+    (void)dispatchJsonObject(kernel_, cmd);
+    drainCoreSnapshotDoorbell();
+}
+
+void AmirrorBackend::stopDeviceTracking() {
+    if (trackingActive_ && kernel_) {
+        trackingActive_ = false;
+        const QJsonObject cmd{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStopTracking)},
+        };
+        (void)dispatchJsonObject(kernel_, cmd);
+    }
+    if (sessionId_ > 0) {
+        amirror_set_effect_wakeup(sessionId_, nullptr, nullptr);
+    }
+}
+
+void AmirrorBackend::drainCoreSnapshotDoorbell() {
+    wakeupPending_.store(false, std::memory_order_release);
+    if (!kernel_ || !alive_->load(std::memory_order_acquire)) {
+        return;
+    }
+    const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)},
+        {QStringLiteral("mask"), static_cast<qint64>(amirror::protocol::dirty_mask::kDevices)},
+        {QStringLiteral("clear"), true},
+    });
+    if (!resp.value(QStringLiteral("ok")).toBool(false)) {
+        return;
+    }
+    const QJsonObject slice = resp.value(QStringLiteral("slices")).toObject().value(QStringLiteral("devices")).toObject();
+    if (!slice.isEmpty()) {
+        applyDevicesSlice(slice, slice.value(QStringLiteral("scan_error")).toString().isEmpty());
+    }
+}
+
+void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
+    const QString scanErr = slice.value(QStringLiteral("scan_error")).toString();
+    if (!ok || !scanErr.isEmpty()) {
+        applyingCoreSlice_ = true;
+        deviceModel_.setDevices({});
+        selectedIndex_ = -1;
+        applyingCoreSlice_ = false;
+        statusText_ = scanErr.isEmpty() ? QStringLiteral("Device scan failed.") : scanErr;
+        emit selectedIndexChanged();
+        emit selectedDeviceChanged();
+        emit statusTextChanged();
+        return;
+    }
+
+    const QString prevSelSerial = [&]() -> QString {
+        const auto* e = deviceModel_.entryAt(selectedIndex_);
+        return e ? e->serial : QString();
+    }();
+    const QString prevSelHw = [&]() -> QString {
+        const auto* e = deviceModel_.entryAt(selectedIndex_);
+        return e ? e->hardwareSerial : QString();
+    }();
+
+    QVector<DeviceEntry> rows = rowsFromProtocolJson(slice.value(QStringLiteral("devices")).toArray());
+    const int count = static_cast<int>(rows.size());
+    int onlineCount = 0;
+    bool hasUnauthorized = false;
+    for (const auto& r : rows) {
+        if (r.online) {
+            ++onlineCount;
+        } else if (r.transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) {
+            hasUnauthorized = true;
+        }
+    }
+
+    int nextIdx = -1;
+    if (count > 0) {
+        if (pendingInitialSelect_ >= 0) {
+            nextIdx = (pendingInitialSelect_ < count) ? pendingInitialSelect_ : 0;
+            pendingInitialSelect_ = -1;
+        } else {
+            const QString sliceSel = slice.value(QStringLiteral("selected_serial")).toString();
+            const QString target = !sliceSel.isEmpty() ? sliceSel : prevSelSerial;
+            nextIdx = 0;
+            if (!target.isEmpty()) {
+                for (int i = 0; i < count; ++i) {
+                    if (rows[i].serial == target) {
+                        nextIdx = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    applyingCoreSlice_ = true;
+    deviceModel_.setDevices(std::move(rows));
+    selectedIndex_ = nextIdx;
+    applyingCoreSlice_ = false;
+    loadSelectedProfile();
+
+    const auto* nextDev = deviceModel_.entryAt(selectedIndex_);
+    if (nextDev && nextDev->serial == prevSelSerial && !nextDev->hardwareSerial.isEmpty() && nextDev->hardwareSerial != prevSelHw) {
+        if (mirrorActive_ && activeSessionSerial_ == nextDev->serial && sessionConnected_ && sessionId_ > 0) {
+            activeSessionClipboardSyncMode_ = clipboardSyncMode_;
+            amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(clipboardSyncMode_), 0);
+        }
+    }
+
+    statusText_ = (onlineCount == 0 && hasUnauthorized)
+        ? trKey(QStringLiteral("status_unauthorized_hint"))
+        : QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+    emit selectedIndexChanged();
+    emit selectedDeviceChanged();
+    emit statusTextChanged();
+}
+
 void AmirrorBackend::setSelectedIndex(int idx) {
     if (idx < -1 || idx >= deviceModel_.rowCount() || idx == selectedIndex_) {
         return;
     }
     selectedIndex_ = idx;
+    if (!applyingCoreSlice_ && kernel_) {
+        const auto* e = deviceModel_.entryAt(selectedIndex_);
+        QJsonObject cmd{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceSelect)},
+        };
+        if (e) {
+            cmd.insert(QStringLiteral("serial"), e->serial);
+        } else {
+            cmd.insert(QStringLiteral("serial"), QJsonValue::Null);
+        }
+        (void)dispatchJsonObject(kernel_, cmd);
+    }
     loadSelectedProfile();
     emit selectedIndexChanged();
     emit selectedDeviceChanged();
@@ -1189,7 +1400,7 @@ int AmirrorBackend::i18nKeyCount() const {
 }
 
 bool AmirrorBackend::saveProfileForSerial(const QString& hardwareSerial) {
-    if (!kernel_ || !isValidHardwareSerial(hardwareSerial)) {
+    if (!kernel_ || hardwareSerial.isEmpty()) {
         return false;
     }
     QJsonObject profilesObj;
@@ -1214,7 +1425,7 @@ bool AmirrorBackend::saveProfileForSerial(const QString& hardwareSerial) {
 }
 
 bool AmirrorBackend::loadProfileForSerial(const QString& hardwareSerial) {
-    if (!kernel_ || !isValidHardwareSerial(hardwareSerial)) {
+    if (!kernel_ || hardwareSerial.isEmpty()) {
         return false;
     }
     QJsonObject profilesObj;
@@ -1245,7 +1456,7 @@ void AmirrorBackend::persistCurrentProfile() {
         return;
     }
     const QString key = !e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial;
-    if (isValidHardwareSerial(key)) {
+    if (!key.isEmpty()) {
         (void)saveProfileForSerial(key);
     }
 }
@@ -1257,7 +1468,7 @@ void AmirrorBackend::loadSelectedProfile() {
     const auto* e = deviceModel_.entryAt(selectedIndex_);
     const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
     const QString key = e ? (!e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial) : QString();
-    if (!isValidHardwareSerial(key) || !loadProfileForSerial(key)) {
+    if (key.isEmpty() || !loadProfileForSerial(key)) {
         // Fail closed when switching to an unresolved Wi-Fi ip:port/emulator device
         // or when profile load fails so UI and active session never diverge.
         suppressPersist_ = true;
@@ -1366,102 +1577,6 @@ void AmirrorBackend::qualityPresetParams(int* outMaxSize, int* outBitRate) const
     }
 }
 
-void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSerial) {
-    if (!kernel_ || serial.isEmpty()) {
-        return;
-    }
-    const QString adbPath = locateAdbExecutable();
-    if (adbPath.isEmpty()) {
-        return;
-    }
-    auto owner = kernel_;
-    auto alive = alive_;
-    QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread([self, owner, alive, adbPath, serial, needHwSerial]() {
-        QString hwSerial;
-        if (needHwSerial) {
-            const QJsonObject hwCmd{
-                {QStringLiteral("op"), QStringLiteral("adb_exec")},
-                {QStringLiteral("adb_path"), adbPath},
-                {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("shell"), QStringLiteral("getprop"), QStringLiteral("ro.serialno")}},
-                {QStringLiteral("timeout_ms"), 2000},
-            };
-            QString hwOut;
-            if (AmirrorBackend::parseAdbExecResponse(
-                    dispatchWithOwner(owner, QJsonDocument(hwCmd).toJson(QJsonDocument::Compact)),
-                    &hwOut,
-                    nullptr)) {
-                const QString trimmed = hwOut.trimmed();
-                if (isValidHardwareSerial(trimmed)) {
-                    hwSerial = trimmed;
-                }
-            }
-        }
-        const QJsonObject batCmd{
-            {QStringLiteral("op"), QStringLiteral("adb_exec")},
-            {QStringLiteral("adb_path"), adbPath},
-            {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("shell"), QStringLiteral("dumpsys"), QStringLiteral("battery")}},
-            {QStringLiteral("timeout_ms"), 2500},
-        };
-        QString batOut;
-        BatteryStatus bat{};
-        if (AmirrorBackend::parseAdbExecResponse(
-                dispatchWithOwner(owner, QJsonDocument(batCmd).toJson(QJsonDocument::Compact)),
-                &batOut,
-                nullptr)) {
-            bat = dispatchAdbParseBattery(owner, batOut);
-        }
-        if (!alive->load(std::memory_order_acquire) || !self) {
-            return;
-        }
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, alive, serial, hwSerial, bat]() {
-                if (!alive->load(std::memory_order_acquire) || !self) {
-                    return;
-                }
-                if (self->deviceModel_.updateDeviceMeta(serial, hwSerial, bat.valid ? bat.level : -1, bat.charging)) {
-                    if (!hwSerial.isEmpty()) {
-                        const auto* sel = self->deviceModel_.entryAt(self->selectedIndex_);
-                        const bool matchesSelected = sel && sel->serial == serial;
-                        if (matchesSelected) {
-                            self->loadSelectedProfile();
-                        }
-                        if (self->mirrorActive_ && self->activeSessionSerial_ == serial) {
-                            QString resolvedMode = QStringLiteral("off");
-                            if (matchesSelected) {
-                                resolvedMode = self->clipboardSyncMode_;
-                            } else if (self->kernel_) {
-                                QJsonObject profilesObj;
-                                if (self->prefsGetViaCore(nullptr, &profilesObj, nullptr)) {
-                                    if (profilesObj.contains(hwSerial)) {
-                                        resolvedMode = profilesObj.value(hwSerial)
-                                            .toObject()
-                                            .value(QStringLiteral("mirror_clipboard_sync_mode"))
-                                            .toString(self->defaultClipboardSyncMode_);
-                                    } else {
-                                        resolvedMode = self->defaultClipboardSyncMode_;
-                                    }
-                                }
-                            }
-                            self->activeSessionClipboardSyncMode_ = resolvedMode;
-                            if (self->sessionConnected_ && self->sessionId_ > 0) {
-                                amirror_session_set_clipboard_privacy(
-                                    self->sessionId_,
-                                    clipboardModeToU32(resolvedMode),
-                                    0
-                                );
-                            }
-                        }
-                    }
-                    emit self->selectedDeviceChanged();
-                }
-            },
-            Qt::QueuedConnection
-        );
-    });
-}
-
 void AmirrorBackend::refreshDevices() {
     if (demoMode_) {
         deviceModel_.setDevices(DeviceModel::demoDevices());
@@ -1496,7 +1611,7 @@ void AmirrorBackend::refreshDevices() {
     if (adbPath.isEmpty()) {
         deviceModel_.setDevices({});
         selectedIndex_ = -1;
-        statusText_ = QStringLiteral("adb was not found on PATH or standard SDK locations.");
+        statusText_ = QStringLiteral("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app.");
         emit selectedIndexChanged();
         emit selectedDeviceChanged();
         emit statusTextChanged();
@@ -1512,77 +1627,26 @@ void AmirrorBackend::refreshDevices() {
     QPointer<AmirrorBackend> self(this);
 
     activeWorker_ = QThread::create([self, owner, alive, adbPath]() {
-        QVector<DeviceEntry> rows;
-        QString errText;
-        const bool ok = dispatchAdbDevicesList(owner, adbPath, 4000, false, false, &rows, &errText);
+        const QJsonObject resp = dispatchJsonObject(owner, QJsonObject{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceRefresh)},
+            {QStringLiteral("adb_path"), adbPath},
+            {QStringLiteral("port"), 5037},
+            {QStringLiteral("timeout_ms"), 4000},
+            {QStringLiteral("enrich_serial"), false},
+            {QStringLiteral("enrich_battery"), false},
+        });
         if (!alive->load(std::memory_order_acquire) || !self) {
             return;
         }
+        const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, alive, ok, rows = std::move(rows), errText]() mutable {
+            [self, alive, ok, resp]() {
                 if (!alive->load(std::memory_order_acquire) || !self) {
                     return;
                 }
                 self->refreshInFlight_ = false;
-                if (!ok) {
-                    self->deviceModel_.setDevices({});
-                    self->selectedIndex_ = -1;
-                    self->statusText_ = QStringLiteral("ADB refresh failed: %1").arg(errText);
-                    emit self->selectedIndexChanged();
-                    emit self->selectedDeviceChanged();
-                    emit self->statusTextChanged();
-                    emit self->notificationRequested(QStringLiteral("ADB refresh failed."));
-                    return;
-                }
-                QHash<QString, QString> prevHwSerials;
-                for (int i = 0; i < self->deviceModel_.rowCount(); ++i) {
-                    if (const auto* existing = self->deviceModel_.entryAt(i)) {
-                        if (!existing->hardwareSerial.isEmpty()) {
-                            prevHwSerials.insert(existing->serial, existing->hardwareSerial);
-                        }
-                    }
-                }
-                for (auto& r : rows) {
-                    if (r.hardwareSerial.isEmpty() && r.online && prevHwSerials.contains(r.serial)) {
-                        r.hardwareSerial = prevHwSerials.value(r.serial);
-                    }
-                }
-                const int count = static_cast<int>(rows.size());
-                int onlineCount = 0;
-                bool hasUnauthorized = false;
-                for (const auto& r : rows) {
-                    if (r.online) {
-                        ++onlineCount;
-                    } else if (r.transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) {
-                        hasUnauthorized = true;
-                    }
-                }
-                int nextIdx = -1;
-                if (count > 0) {
-                    const int preferred = (self->pendingInitialSelect_ >= 0) ? self->pendingInitialSelect_ : self->selectedIndex_;
-                    self->pendingInitialSelect_ = -1;
-                    nextIdx = (preferred >= 0 && preferred < count) ? preferred : 0;
-                }
-                QVector<std::pair<QString, bool>> probes;
-                for (const auto& r : rows) {
-                    if (r.online) {
-                        probes.push_back({r.serial, r.hardwareSerial.isEmpty()});
-                    }
-                }
-                self->deviceModel_.setDevices(std::move(rows));
-                self->selectedIndex_ = nextIdx;
-                self->loadSelectedProfile();
-                self->statusText_ = (onlineCount == 0 && hasUnauthorized)
-                    ? self->trKey(QStringLiteral("status_unauthorized_hint"))
-                    : QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
-                emit self->selectedIndexChanged();
-                emit self->selectedDeviceChanged();
-                emit self->statusTextChanged();
-                emit self->notificationRequested(QStringLiteral("Found %1 device(s).").arg(count));
-                for (const auto& p : probes) {
-                    self->probeDeviceMetaAsync(p.first, p.second);
-                }
+                self->applyDevicesSlice(resp, ok);
             },
             Qt::QueuedConnection
         );

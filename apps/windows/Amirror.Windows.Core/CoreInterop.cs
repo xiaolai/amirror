@@ -181,6 +181,9 @@ public static partial class CoreInterop
     public static partial int amirror_set_status_callback(ulong sessionId, IntPtr cb, IntPtr userData);
 
     [LibraryImport(NativeLibraryName)]
+    public static partial int amirror_set_effect_wakeup(ulong sessionId, IntPtr cb, IntPtr userData);
+
+    [LibraryImport(NativeLibraryName)]
     public static partial int amirror_send_input(in AmirrorInputEvent evt);
 
     [LibraryImport(NativeLibraryName)]
@@ -264,30 +267,12 @@ public sealed record StatusEventPayload(
     int Code,
     string Message);
 
-public sealed record CoreAdbBatteryInfo(
-    [property: JsonPropertyName("level")] int? Level,
-    [property: JsonPropertyName("charging")] bool Charging,
-    [property: JsonPropertyName("status")] int? Status,
-    [property: JsonPropertyName("wireless_powered")] bool WirelessPowered);
-
-public sealed record CoreAdbDeviceRow(
-    [property: JsonPropertyName("serial")] string Serial,
-    [property: JsonPropertyName("state")] string State,
-    [property: JsonPropertyName("online")] bool Online,
-    [property: JsonPropertyName("unauthorized")] bool Unauthorized,
-    [property: JsonPropertyName("model")] string? Model,
-    [property: JsonPropertyName("product")] string? Product,
-    [property: JsonPropertyName("transport_id")] string? TransportId,
-    [property: JsonPropertyName("display_name")] string DisplayName,
-    [property: JsonPropertyName("is_wifi")] bool IsWifi,
-    [property: JsonPropertyName("hardware_serial")] string? HardwareSerial = null,
-    [property: JsonPropertyName("battery")] CoreAdbBatteryInfo? Battery = null);
-
-public sealed record CoreAdbDevicesListResult(
-    bool Ok,
-    IReadOnlyList<CoreAdbDeviceRow> Devices,
-    int ExitCode,
-    string Stderr);
+public enum WirelessAdbConnectStatus
+{
+    Connected,
+    Unauthorized,
+    Failed,
+}
 
 public sealed record CoreWifiConnectResult(
     bool Ok,
@@ -453,6 +438,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
 {
     private static readonly ConcurrentDictionary<ulong, Action<VideoPacketPayload>> VideoCallbacks = new();
     private static readonly ConcurrentDictionary<ulong, Action<StatusEventPayload>> StatusCallbacks = new();
+    private static readonly ConcurrentDictionary<ulong, Action<ulong, ulong>> EffectWakeupCallbacks = new();
     private static readonly JsonSerializerOptions CoreJsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -547,6 +533,57 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
             // Never unwind managed exceptions across native Rust FFI callback boundary.
         }
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void NativeEffectWakeupTrampoline(ulong stateRev, ulong dirtyMask, IntPtr userData)
+    {
+        if (!EffectWakeupCallbacks.TryGetValue((ulong)userData, out var handler)) return;
+        try { handler(stateRev, dirtyMask); } catch { /* Never unwind across native FFI boundary. */ }
+    }
+
+    public int SetEffectWakeup(Action<ulong, ulong>? callback)
+    {
+        if (SessionId == 0) return -4;
+        if (callback is null)
+        {
+            var rc = CoreInterop.amirror_set_effect_wakeup(SessionId, IntPtr.Zero, IntPtr.Zero);
+            if (rc == 0) EffectWakeupCallbacks.TryRemove(SessionId, out _);
+            return rc;
+        }
+        EffectWakeupCallbacks[SessionId] = callback;
+        delegate* unmanaged[Cdecl]<ulong, ulong, IntPtr, void> fn = &NativeEffectWakeupTrampoline;
+        return CoreInterop.amirror_set_effect_wakeup(SessionId, (IntPtr)fn, (IntPtr)SessionId);
+    }
+
+    public (bool Ok, ulong StateRev, ulong DirtyMask, AmirrorDevicesSlice? Devices) SnapshotDevicesSlice(bool clear = true)
+    {
+        using var doc = JsonDocument.Parse(DispatchJson(new { op = AmirrorDispatchOps.SnapshotSlice, mask = (ulong)AmirrorDirtyMask.Devices, clear }));
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        var rev = root.TryGetProperty("state_rev", out var revEl) ? revEl.GetUInt64() : 0UL;
+        var mask = root.TryGetProperty("dirty_mask", out var mEl) ? mEl.GetUInt64() : 0UL;
+        AmirrorDevicesSlice? slice = root.TryGetProperty("slices", out var slicesEl) && slicesEl.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<AmirrorDevicesSlice>(devEl.GetRawText(), CoreJsonOptions)
+            : null;
+        return (ok, rev, mask, slice);
+    }
+
+    public (bool Ok, AmirrorDevicesSlice? Slice) DeviceRefresh(string adbPath, int timeoutMs = 5000, bool enrichSerial = false, bool enrichBattery = false, int port = 5037)
+    {
+        var raw = DispatchJson(new { op = AmirrorDispatchOps.DeviceRefresh, adb_path = adbPath, port, timeout_ms = timeoutMs, enrich_serial = enrichSerial, enrich_battery = enrichBattery });
+        using var doc = JsonDocument.Parse(raw);
+        return (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean(), JsonSerializer.Deserialize<AmirrorDevicesSlice>(raw, CoreJsonOptions));
+    }
+
+    public void DeviceStartTracking(string adbPath, int port = 5037, ulong batteryPollSecs = 30) =>
+        _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceStartTracking, adb_path = adbPath, port, battery_poll_secs = batteryPollSecs });
+
+    public void DeviceStopTracking() => _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceStopTracking });
+
+    public void DeviceSelect(string? serial) => _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceSelect, serial });
+
+    public static AndroidDeviceRow ToDeviceRow(AmirrorDeviceSnapshotRow row) =>
+        new(row.Serial, row.Serial, row.DisplayName, row.TransportLabel, row.Online, row.Resolution, row.HardwareSerial);
 
     public int SetVideoCallback(Action<VideoPacketPayload>? callback)
     {
@@ -929,7 +966,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         }
     }
 
-    public IReadOnlyList<CoreAdbDeviceRow> ParseAdbDevices(string stdout)
+    public IReadOnlyList<AmirrorDeviceSnapshotRow> ParseAdbDevices(string stdout)
     {
         var raw = DispatchJson(new { op = "adb_parse_devices", stdout });
         using var doc = JsonDocument.Parse(raw);
@@ -938,40 +975,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         {
             return [];
         }
-        return JsonSerializer.Deserialize<List<CoreAdbDeviceRow>>(devs.GetRawText(), CoreJsonOptions) ?? [];
-    }
-
-    public CoreAdbDevicesListResult ListAdbDevices(
-        string adbPath,
-        int timeoutMs = 5000,
-        bool enrichBattery = false,
-        bool enrichSerial = false,
-        int port = 5037)
-    {
-        var raw = DispatchJson(new
-        {
-            op = "adb_devices_list",
-            adb_path = adbPath,
-            port,
-            timeout_ms = timeoutMs,
-            enrich_battery = enrichBattery,
-            enrich_serial = enrichSerial,
-        });
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        var exitCode = root.TryGetProperty("exit_code", out var ecEl) && ecEl.ValueKind == JsonValueKind.Number
-            ? ecEl.GetInt32()
-            : -1;
-        var stderr = root.TryGetProperty("stderr", out var seEl) && seEl.ValueKind == JsonValueKind.String
-            ? seEl.GetString() ?? string.Empty
-            : string.Empty;
-        IReadOnlyList<CoreAdbDeviceRow> devices = [];
-        if (root.TryGetProperty("devices", out var devs) && devs.ValueKind == JsonValueKind.Array)
-        {
-            devices = JsonSerializer.Deserialize<List<CoreAdbDeviceRow>>(devs.GetRawText(), CoreJsonOptions) ?? [];
-        }
-        return new CoreAdbDevicesListResult(ok, devices, exitCode, stderr);
+        return JsonSerializer.Deserialize<List<AmirrorDeviceSnapshotRow>>(devs.GetRawText(), CoreJsonOptions) ?? [];
     }
 
     public (bool Ok, string Endpoint, string? Error) ValidateWifiAdbEndpoint(string input, int defaultPort = 5555)
@@ -1229,6 +1233,7 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         {
             return;
         }
+        SetEffectWakeup(null);
         _rwLock.EnterWriteLock();
         try
         {

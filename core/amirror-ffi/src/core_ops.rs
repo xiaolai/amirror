@@ -101,7 +101,10 @@ fn req_f64(raw: &Value, key: &str) -> Result<f64, i32> {
 
 fn handle_adb_parse_devices(raw: &Value) -> Result<Value, i32> {
     let stdout = raw.get("stdout").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
-    let devices = parse_adb_devices(stdout);
+    let devices: Vec<_> = parse_adb_devices(stdout)
+        .iter()
+        .map(|row| amirror_core::snapshot_row_from_adb(row, None, None))
+        .collect();
     Ok(json!({ "ok": true, "devices": devices }))
 }
 
@@ -153,67 +156,61 @@ fn handle_adb_devices_list(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
     let rows = parse_adb_devices(&stdout);
     let mut devices = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut obj = serde_json::to_value(&row).map_err(|_| ERR_PANIC)?;
-        if let Some(map) = obj.as_object_mut() {
-            if enrich_serial {
-                let hw_serial = if row.online {
-                    let mut sreq = AdbRequest::new(
-                        adb_path.clone(),
-                        port,
-                        vec![
-                            "-s".to_string(),
-                            row.serial.clone(),
-                            "shell".to_string(),
-                            "getprop".to_string(),
-                            "ro.serialno".to_string(),
-                        ],
-                    );
-                    sreq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
-                    sreq.max_output_bytes = 4 * 1024;
-                    let sresp = h.adb.exec_blocking(&sreq);
-                    if sresp.success() {
-                        let candidate = sresp.stdout_lossy().trim().to_string();
-                        if is_valid_hardware_serial(&candidate) {
-                            Some(candidate)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                map.insert("hardware_serial".to_string(), json!(hw_serial));
+        let hw_serial = if enrich_serial && row.online {
+            let mut sreq = AdbRequest::new(
+                adb_path.clone(),
+                port,
+                vec![
+                    "-s".to_string(),
+                    row.serial.clone(),
+                    "shell".to_string(),
+                    "getprop".to_string(),
+                    "ro.serialno".to_string(),
+                ],
+            );
+            sreq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+            sreq.max_output_bytes = 4 * 1024;
+            let sresp = h.adb.exec_blocking(&sreq);
+            if sresp.success() {
+                let candidate = sresp.stdout_lossy().trim().to_string();
+                is_valid_hardware_serial(&candidate).then_some(candidate)
+            } else {
+                None
             }
-            if enrich_battery {
-                let battery = if row.online {
-                    let mut breq = AdbRequest::new(
-                        adb_path.clone(),
-                        port,
-                        vec![
-                            "-s".to_string(),
-                            row.serial.clone(),
-                            "shell".to_string(),
-                            "dumpsys".to_string(),
-                            "battery".to_string(),
-                        ],
-                    );
-                    breq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
-                    breq.max_output_bytes = 64 * 1024;
-                    let bresp = h.adb.exec_blocking(&breq);
-                    if bresp.success() {
-                        Some(parse_battery_dumpsys(&bresp.stdout_lossy()))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                map.insert("battery".to_string(), json!(battery));
+        } else {
+            None
+        };
+        let battery = if enrich_battery && row.online {
+            let mut breq = AdbRequest::new(
+                adb_path.clone(),
+                port,
+                vec![
+                    "-s".to_string(),
+                    row.serial.clone(),
+                    "shell".to_string(),
+                    "dumpsys".to_string(),
+                    "battery".to_string(),
+                ],
+            );
+            breq.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+            breq.max_output_bytes = 64 * 1024;
+            let bresp = h.adb.exec_blocking(&breq);
+            if bresp.success() {
+                let parsed = parse_battery_dumpsys(&bresp.stdout_lossy());
+                parsed.level.map(|_| amirror_core::protocol::DeviceBatteryInfo {
+                    level: parsed.level,
+                    charging: parsed.charging,
+                    status: parsed.status,
+                    wireless_powered: parsed.wireless_powered,
+                })
+            } else {
+                None
             }
-        }
-        devices.push(obj);
+        } else {
+            None
+        };
+        let snap = amirror_core::snapshot_row_from_adb(&row, hw_serial, battery);
+        devices.push(serde_json::to_value(snap).map_err(|_| ERR_PANIC)?);
     }
 
     Ok(json!({
@@ -957,7 +954,7 @@ fn handle_geometry_pinch_points(raw: &Value) -> Result<Value, i32> {
 }
 
 fn handle_prefs_get(h: &SpinaKernelHandle) -> Result<Value, i32> {
-    let hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+    let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
     match hub.profiles.snapshot() {
         Ok((global, profiles)) => Ok(json!({
             "ok": true,
@@ -1003,7 +1000,7 @@ fn handle_prefs_set(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
         }));
     }
 
-    let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
+    let mut hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
     match hub.profiles.update_atomic(global, device) {
         Ok((committed_global, committed_profile)) => {
             let mut out = json!({

@@ -16,7 +16,7 @@ pub mod phase3_dispatch;
 pub use media_input::amirror_session_set_clipboard_privacy;
 
 use amirror_adb::{AdbClient, AdbRequest, DEFAULT_MAX_OUTPUT_BYTES};
-use amirror_core::{defaults, protocol, DeviceHubState, HubCommand, TrackWakeupHooks};
+use amirror_core::{defaults, protocol, AppController, HubCommand};
 use core_rt::{SpscAudioRing, DEFAULT_STEREO_SAMPLES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -69,23 +69,14 @@ pub struct SpinaKernelHandle {
     audio_slot: usize,
     audio_ring: Arc<SpscAudioRing<DEFAULT_STEREO_SAMPLES>>,
     adb: Arc<AdbClient>,
-    hub: Mutex<DeviceHubState>,
-    state_rev: Arc<AtomicU64>,
-    dirty_mask: Arc<AtomicU64>,
+    pub(crate) controller: AppController,
 }
 
 impl SpinaKernelHandle {
     /// Advances `state_rev`, ORs `bits` into `dirty_mask`, and wakes any registered
     /// effect-wakeup callback strictly outside all mutexes.
     pub(crate) fn bump_state(&self, bits: u64) -> (u64, u64) {
-        let rev = self.state_rev.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let mask = if bits != 0 {
-            self.dirty_mask.fetch_or(bits, Ordering::AcqRel) | bits
-        } else {
-            self.dirty_mask.load(Ordering::Acquire)
-        };
-        media_callbacks::emit_effect_wakeup(self.session_id, rev, mask);
-        (rev, mask)
+        self.controller.bump_state(bits)
     }
 }
 
@@ -346,9 +337,15 @@ fn mutation_dirty_bits(op: &str, val: &serde_json::Value) -> u64 {
                 0
             }
         }
-        "track_reset" | "track_step" | "track_stream_start" | "track_stream_stop" => {
-            protocol::DIRTY_DEVICES
-        }
+        "track_reset"
+        | "track_step"
+        | "track_stream_start"
+        | "track_stream_stop"
+        | "device_refresh"
+        | "device_start_tracking"
+        | "device_stop_tracking"
+        | "device_select"
+        | "device_enable_wifi" => 0,
         "profile_set" => protocol::DIRTY_PREFS,
         "send_clipboard_text"
         | "clip_suppress_echo"
@@ -373,45 +370,30 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
     };
 
     let (prev_dirty, cleared_mask) = if clear && req_mask != 0 {
-        let prev = h.dirty_mask.fetch_and(!req_mask, Ordering::AcqRel);
-        (prev, prev & req_mask)
+        h.controller.clear_dirty_bits(req_mask)
     } else {
-        (h.dirty_mask.load(Ordering::Acquire), 0)
+        (h.controller.dirty_mask(), 0)
     };
 
-    let (drained, unrelayed, epoch, suppress, prev_device_count, pending_effects, prefs_snap) = {
-        let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
-        let drained = hub.drain_track_notifications();
-        let unrelayed = !hub.is_track_relayed();
-        let prefs_snap = if (req_mask & protocol::DIRTY_PREFS) != 0 {
-            Some(hub.profiles.snapshot())
-        } else {
-            None
-        };
-        (
-            drained,
-            unrelayed,
-            hub.adb_server_epoch,
-            hub.suppress_auto_mirror != 0,
-            hub.prev_device_count,
-            hub.effect_count(),
-            prefs_snap,
-        )
+    let prefs_snap = if (req_mask & protocol::DIRTY_PREFS) != 0 {
+        let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
+        Some(hub.profiles.snapshot())
+    } else {
+        None
     };
 
-    let (state_rev, current_dirty) = if drained > 0 && unrelayed {
-        let bits = if clear && (req_mask & protocol::DIRTY_DEVICES) != 0 {
-            0
-        } else {
-            protocol::DIRTY_DEVICES
-        };
-        h.bump_state(bits)
+    let dev_slice = if (req_mask & protocol::DIRTY_DEVICES) != 0 {
+        Some(h.controller.devices_slice())
     } else {
-        (
-            h.state_rev.load(Ordering::Acquire),
-            h.dirty_mask.load(Ordering::Acquire),
-        )
+        None
     };
+
+    let (epoch, suppress) = match dev_slice.as_ref() {
+        Some(ds) => (ds.adb_server_epoch, ds.suppress_auto_mirror),
+        None => h.controller.device_header_state(),
+    };
+    let state_rev = h.controller.state_rev();
+    let current_dirty = h.controller.dirty_mask();
 
     let mut slices = serde_json::Map::new();
     slices.insert(
@@ -426,15 +408,10 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
             "suppress_auto_mirror": suppress,
         }),
     );
-    if (req_mask & protocol::DIRTY_DEVICES) != 0 {
+    if let Some(ds) = dev_slice {
         slices.insert(
             "devices".to_string(),
-            serde_json::json!({
-                "adb_server_epoch": epoch,
-                "suppress_auto_mirror": suppress,
-                "prev_device_count": prev_device_count,
-                "pending_effects": pending_effects,
-            }),
+            serde_json::to_value(ds).map_err(|_| ERR_PANIC)?,
         );
     }
     if (req_mask & protocol::DIRTY_SESSIONS) != 0 {
@@ -550,29 +527,17 @@ pub unsafe extern "C" fn spina_kernel_open(
         let Some((audio_slot, audio_ring)) = media::claim_rt_audio_slot(session_id) else {
             return media::ERR_RESOURCE_EXHAUSTED;
         };
-        let Ok(mut hub_state) = DeviceHubState::new(session_id, profile_path) else {
+        let Ok(controller) = AppController::new(
+            session_id,
+            profile_path,
+            Arc::new(move |rev, mask| {
+                media_callbacks::emit_effect_wakeup(session_id, rev, mask);
+            }),
+        ) else {
             media::release_rt_audio_slot(audio_slot, session_id);
             return ERR_PANIC;
         };
-        let state_rev = Arc::new(AtomicU64::new(0));
-        let dirty_mask = Arc::new(AtomicU64::new(0));
-        let rev_hook = Arc::clone(&state_rev);
-        let mask_hook = Arc::clone(&dirty_mask);
-        hub_state.set_wakeup_hooks(TrackWakeupHooks {
-            mark_dirty: Arc::new(move |bits| {
-                let rev = rev_hook.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-                let mask = if bits != 0 {
-                    mask_hook.fetch_or(bits, Ordering::AcqRel) | bits
-                } else {
-                    mask_hook.load(Ordering::Acquire)
-                };
-                (rev, mask)
-            }),
-            notify_wakeup: Arc::new(move |rev, mask| {
-                media_callbacks::emit_effect_wakeup(session_id, rev, mask);
-            }),
-        });
-        let adb = Arc::clone(&hub_state.adb);
+        let adb = Arc::clone(&controller.adb);
         if let Ok(mut areg) = adb_registry().lock() {
             areg.insert(session_id, Arc::clone(&adb));
         } else {
@@ -584,9 +549,7 @@ pub unsafe extern "C" fn spina_kernel_open(
             audio_slot,
             audio_ring,
             adb,
-            hub: Mutex::new(hub_state),
-            state_rev,
-            dirty_mask,
+            controller,
         });
         let snap = snapshot_value(session_id, 0, false, 0, 0).to_string();
         *out_handle = Box::into_raw(handle);
@@ -721,6 +684,126 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
                 Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
             }
         }
+        "device_refresh" => {
+            let adb_path = raw
+                .get("adb_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("adb"));
+            let port = match raw.get("port") {
+                None | Some(serde_json::Value::Null) => 5037u16,
+                Some(v) => v.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or(ERR_INVALID_ARG)?,
+            };
+            let timeout_ms = raw
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
+                .unwrap_or(5_000)
+                .clamp(500, 120_000);
+            let enrich_serial = raw.get("enrich_serial").and_then(|v| v.as_bool()).unwrap_or(false);
+            let enrich_battery = raw.get("enrich_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+            let (ok, slice) = h.controller.device_refresh(
+                adb_path,
+                port,
+                Duration::from_millis(timeout_ms),
+                enrich_serial,
+                enrich_battery,
+            );
+            let mut val = serde_json::to_value(slice).map_err(|_| ERR_PANIC)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".to_string(), serde_json::json!(ok));
+            }
+            Ok(val)
+        }
+        "device_start_tracking" => {
+            let adb_path = raw
+                .get("adb_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(ERR_INVALID_ARG)?;
+            let port = match raw.get("port") {
+                None | Some(serde_json::Value::Null) => 5037u16,
+                Some(v) => v.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or(ERR_INVALID_ARG)?,
+            };
+            let battery_poll_secs = raw
+                .get("battery_poll_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30);
+            let slice = h.controller.device_start_tracking(PathBuf::from(adb_path), port, battery_poll_secs);
+            Ok(serde_json::json!({
+                "ok": true,
+                "tracking_active": slice.tracking_active,
+                "adb_server_epoch": slice.adb_server_epoch,
+                "suppress_auto_mirror": slice.suppress_auto_mirror,
+            }))
+        }
+        "device_stop_tracking" => {
+            let slice = h.controller.device_stop_tracking();
+            Ok(serde_json::json!({
+                "ok": true,
+                "tracking_active": slice.tracking_active,
+            }))
+        }
+        "device_select" => {
+            let serial = match raw.get("serial") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or(ERR_INVALID_ARG)?.to_string()),
+            };
+            let (selected_serial, changed) = h.controller.device_select(serial);
+            Ok(serde_json::json!({
+                "ok": true,
+                "selected_serial": selected_serial,
+                "changed": changed,
+            }))
+        }
+        "device_enable_wifi" => {
+            let adb_path = raw
+                .get("adb_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("adb"));
+            let port = match raw.get("port") {
+                None | Some(serde_json::Value::Null) => 5037u16,
+                Some(v) => v.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or(ERR_INVALID_ARG)?,
+            };
+            let usb_serial = raw.get("usb_serial").and_then(|v| v.as_str()).ok_or(ERR_INVALID_ARG)?;
+            let tcp_port = match raw.get("tcp_port") {
+                None | Some(serde_json::Value::Null) => 5555u16,
+                Some(v) => v.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or(ERR_INVALID_ARG)?,
+            };
+            let retry_delays_ms = raw.get("retry_delays_ms").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|x| x.as_u64()).collect::<Vec<_>>()
+            });
+            let res = h.controller.device_enable_wifi(adb_path, port, usb_serial, tcp_port, retry_delays_ms);
+            serde_json::to_value(res).map_err(|_| ERR_PANIC)
+        }
+        "launch_route_eval" => {
+            let initial_view = raw.get("initial_view").and_then(|v| v.as_str());
+            let is_reopen = raw.get("is_reopen").and_then(|v| v.as_bool()).unwrap_or(false);
+            let suppress_override = raw.get("suppress_auto_mirror").and_then(|v| v.as_bool());
+            let override_devices: Option<Vec<protocol::DeviceSnapshotRow>> = match raw.get("devices") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| ERR_INVALID_ARG)?),
+            };
+            let (route, distinct_count) = h.controller.launch_route_eval(
+                initial_view,
+                is_reopen,
+                suppress_override,
+                override_devices.as_deref(),
+            );
+            Ok(serde_json::json!({
+                "ok": true,
+                "kind": route.kind,
+                "serial": route.serial,
+                "suppressed": route.suppressed,
+                "distinct_count": distinct_count,
+            }))
+        }
         _ => {
             if let Some(res) = core_ops::dispatch_core_op(h, op, &raw) {
                 res
@@ -730,8 +813,7 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
                 res
             } else {
                 let cmd: HubCommand = serde_json::from_value(raw).map_err(|_| ERR_INVALID_ARG)?;
-                let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
-                Ok(hub.apply(cmd))
+                h.controller.apply_hub_command(cmd).map_err(|_| ERR_PANIC)
             }
         }
     };
@@ -797,26 +879,9 @@ pub unsafe extern "C" fn spina_kernel_snapshot(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let (drained, unrelayed, epoch, suppress) = match h.hub.lock() {
-            Ok(mut hub) => {
-                let drained = hub.drain_track_notifications();
-                (
-                    drained,
-                    !hub.is_track_relayed(),
-                    hub.adb_server_epoch,
-                    hub.suppress_auto_mirror != 0,
-                )
-            }
-            Err(_) => return ERR_PANIC,
-        };
-        let (state_rev, dirty_mask) = if drained > 0 && unrelayed {
-            h.bump_state(protocol::DIRTY_DEVICES)
-        } else {
-            (
-                h.state_rev.load(Ordering::Acquire),
-                h.dirty_mask.load(Ordering::Acquire),
-            )
-        };
+        let (epoch, suppress) = h.controller.device_header_state();
+        let state_rev = h.controller.state_rev();
+        let dirty_mask = h.controller.dirty_mask();
         set_out_buf(
             out_buf,
             snapshot_value(h.session_id, epoch, suppress, state_rev, dirty_mask)
@@ -843,16 +908,7 @@ pub unsafe extern "C" fn spina_kernel_poll_effects(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let (drained, unrelayed, effects) = match h.hub.lock() {
-            Ok(mut hub) => {
-                let (drained, effects) = hub.poll_effects_with_drain(max_items as usize);
-                (drained, !hub.is_track_relayed(), effects)
-            }
-            Err(_) => return ERR_PANIC,
-        };
-        if drained > 0 && unrelayed {
-            h.bump_state(protocol::DIRTY_DEVICES);
-        }
+        let effects = h.controller.poll_effects(max_items as usize);
         let encoded = serde_json::to_vec(&effects).unwrap_or_else(|_| b"[]".to_vec());
         set_out_buf(out_buf, encoded);
         OK
@@ -871,14 +927,10 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
             return;
         }
         let boxed = Box::from_raw(handle);
-        if let Ok(mut hub) = boxed.hub.lock() {
-            hub.stop_track_relay();
-        }
-        boxed.adb.stop_track_devices();
+        boxed.controller.shutdown();
         clip_agent_ops::stop_agents_for_handle(boxed.session_id);
         phase3_cast_ops::stop_cast_listeners_for_handle(boxed.session_id);
         media::cleanup_session_media(boxed.session_id);
-        boxed.adb.shutdown_all();
         media::release_rt_audio_slot(boxed.audio_slot, boxed.session_id);
         if let Ok(mut areg) = adb_registry().lock() {
             areg.remove(&boxed.session_id);
@@ -1487,6 +1539,70 @@ mod tests {
             assert!((out[259 * 2] - 1.0).abs() < 1e-5, "expected clamped gain 2.0 -> 1.0, got {}", out[259 * 2]);
 
             spina_kernel_close(handle);
+        }
+    }
+
+    #[test]
+    fn devices_slice_and_two_handle_isolation_work() {
+        let mut h1: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut h2: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut buf = SpinaBuf::empty();
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut h1, &mut buf), OK);
+            spina_buf_free(buf);
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut h2, &mut buf), OK);
+            spina_buf_free(buf);
+
+            let sel1 = br#"{"op":"device_select","serial":"SER-ONE"}"#;
+            assert_eq!(spina_kernel_dispatch(h1, sel1.as_ptr(), sel1.len(), &mut buf), OK);
+            assert!(take_string(buf).contains("\"changed\":true"));
+
+            let sel2 = br#"{"op":"device_select","serial":"SER-TWO"}"#;
+            assert_eq!(spina_kernel_dispatch(h2, sel2.as_ptr(), sel2.len(), &mut buf), OK);
+            assert!(take_string(buf).contains("\"changed\":true"));
+
+            let slice_cmd = serde_json::json!({
+                "op": "snapshot_slice",
+                "mask": protocol::DIRTY_DEVICES,
+                "clear": true
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h1, slice_cmd.as_ptr(), slice_cmd.len(), &mut buf), OK);
+            let s1: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(s1["slices"]["devices"]["selected_serial"], "SER-ONE");
+            assert_eq!(s1["slices"]["devices"]["tracking_active"], false);
+            assert_eq!(s1["slices"]["devices"]["launch_route"]["kind"], "stay_in_tray");
+
+            assert_eq!(spina_kernel_dispatch(h2, slice_cmd.as_ptr(), slice_cmd.len(), &mut buf), OK);
+            let s2: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(s2["slices"]["devices"]["selected_serial"], "SER-TWO");
+
+            let route_cmd = serde_json::json!({
+                "op": "launch_route_eval",
+                "devices": [
+                    {
+                        "serial": "192.0.2.10:5555", "state": "device", "online": true, "unauthorized": false,
+                        "model": "Pixel", "product": null, "transport_id": null, "display_name": "Pixel",
+                        "is_wifi": true, "is_emulator": false, "transport_label": "Wi-Fi", "resolution": "Auto",
+                        "hardware_serial": "HW-PIXEL", "battery": null
+                    },
+                    {
+                        "serial": "USB-PIXEL", "state": "device", "online": true, "unauthorized": false,
+                        "model": "Pixel", "product": null, "transport_id": null, "display_name": "Pixel",
+                        "is_wifi": false, "is_emulator": false, "transport_label": "USB", "resolution": "Auto",
+                        "hardware_serial": "HW-PIXEL", "battery": null
+                    }
+                ]
+            })
+            .to_string();
+            assert_eq!(spina_kernel_dispatch(h1, route_cmd.as_ptr(), route_cmd.len(), &mut buf), OK);
+            let r: serde_json::Value = serde_json::from_str(&take_string(buf)).unwrap();
+            assert_eq!(r["kind"], "mirror_device");
+            assert_eq!(r["serial"], "USB-PIXEL");
+            assert_eq!(r["distinct_count"], 1);
+
+            spina_kernel_close(h1);
+            spina_kernel_close(h2);
         }
     }
 }

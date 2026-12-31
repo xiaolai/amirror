@@ -54,7 +54,7 @@ private slots:
         QCOMPARE(rows.size(), 5);
         QCOMPARE(rows[0].displayName, QStringLiteral("Pixel 10a"));
         QCOMPARE(rows[0].transportLabel, QStringLiteral("USB"));
-        QCOMPARE(rows[0].resolution, QStringLiteral("Unknown"));
+        QCOMPARE(rows[0].resolution, QStringLiteral("Auto"));
         QCOMPARE(rows[0].hardwareSerial, QStringLiteral("4B190DLHN00214"));
         QVERIFY(rows[0].online);
         QCOMPARE(rows[1].transportLabel, QStringLiteral("Wi-Fi"));
@@ -291,9 +291,7 @@ private slots:
     }
 
     void persistenceRoundTripAndPipewireLifecycle() {
-        QVERIFY(amirror::kde::isValidHardwareSerial(QStringLiteral("4B190DLHN00214")));
-        QVERIFY(!amirror::kde::isValidHardwareSerial(QStringLiteral("203.0.113.10:5555")));
-        QVERIFY(!amirror::kde::isValidHardwareSerial(QStringLiteral("emulator-5554")));
+        // Hardware serial validation is enforced in Rust core (amirror_core::is_valid_hardware_serial).
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

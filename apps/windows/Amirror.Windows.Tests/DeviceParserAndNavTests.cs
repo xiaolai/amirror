@@ -20,7 +20,7 @@ public sealed class DeviceParserAndNavTests
             """;
 
         using var session = TestCoreHelper.OpenLiveSession();
-        var rows = AdbDeviceListParser.Parse(session, sample);
+        var rows = session.ParseAdbDevices(sample).Select(AmirrorCoreSession.ToDeviceRow).ToList();
         Assert.Equal(6, rows.Count);
 
         Assert.Equal("Pixel 7 Pro", rows[0].DisplayName);
@@ -42,7 +42,7 @@ public sealed class DeviceParserAndNavTests
         Assert.Equal("Offline", rows[4].TransportLabel);
         Assert.False(rows[4].Online);
 
-        Assert.Equal("No permissions", rows[5].TransportLabel);
+        Assert.Equal("No Permissions", rows[5].TransportLabel);
         Assert.False(rows[5].Online);
         Assert.False(rows[5].Unauthorized);
     }

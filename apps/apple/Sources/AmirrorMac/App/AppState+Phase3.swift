@@ -408,6 +408,7 @@ extension AppState {
         let apkSha = SHA256.hash(data: apkData).map { String(format: "%02x", $0) }.joined()
         let b64 = pngData.base64EncodedString()
         clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
+        let hw = resolvedHardwareSerials[serial]
         Task.detached { [weak self] in
             // Validate PNG structure via 3A Rust validator before invoking ADB.
             guard let vData = try? client.dispatchJSON(["op": "clip_image_validate", "png_b64": b64]),
@@ -416,7 +417,6 @@ extension AppState {
                 await MainActor.run { self?.clipboardStatusMessage = "Invalid PNG clipboard payload." }
                 return
             }
-            let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: serial)
             var req: [String: Any] = [
                 "op": "clip_push_image",
                 "adb_path": adbPath,

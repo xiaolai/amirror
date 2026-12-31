@@ -155,6 +155,14 @@ impl Drop for DeviceHubState {
 impl DeviceHubState {
     pub fn new(session_id: u64, profile_path: Option<PathBuf>) -> Result<Self, String> {
         let adb = Arc::new(AdbClient::new()?);
+        Self::new_with_adb(session_id, adb, profile_path)
+    }
+
+    pub fn new_with_adb(
+        session_id: u64,
+        adb: Arc<AdbClient>,
+        profile_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let profiles = match profile_path {
             Some(p) => ProfileStore::open(p)?,
             None => ProfileStore::in_memory(),

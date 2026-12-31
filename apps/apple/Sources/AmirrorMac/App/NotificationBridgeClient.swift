@@ -157,7 +157,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
            let digest = Self.sha256Hex(of: apk),
            let catalog = cachedCatalog[dev.serial] {
             let sid = sessionId
-            let hw = AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
+            let hw = state.resolvedHardwareSerials[dev.serial]
             Task.detached {
                 _ = try? client.dispatchJSON([
                     "op": "notify_pause",
@@ -292,8 +292,8 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         }
         let expectedGen = pollGeneration
 
+        let hw = state.resolvedHardwareSerials[dev.serial]
         let outcome: Result<(NotificationCatalogSnapshot, [PolledNotificationEvent]), AmirrorMessageError> = await Task.detached {
-            let hw = AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
             let allowedApps = savedAllowedApps
             let catalog: NotificationCatalogSnapshot
             if let existingCatalog {
@@ -376,9 +376,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         case let .success((catalog, events)):
             cachedCatalog[dev.serial] = catalog
             state.notificationStatusSummary = "Polling active (15s lease, mirror closed)"
-            let hw = await Task.detached {
-                AppState.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial)
-            }.value
+            let hw = state.resolvedHardwareSerials[dev.serial]
             guard Self.shouldAcceptPollResult(
                 expectedGeneration: expectedGen,
                 currentGeneration: pollGeneration,

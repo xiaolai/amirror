@@ -105,23 +105,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertFalse(loopbackRejected.ok)
     }
 
-    func testWlanIPv4ParserAndFriendlyErrors() {
-        let ipAddr = """
-        14: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
-            inet 192.0.2.42/24 brd 192.0.2.255 scope global dynamic wlan0
-               valid_lft 3500sec preferred_lft 3500sec
-        """
-        XCTAssertEqual(WirelessAdbHelper.parseWlanIPv4(ipAddrOutput: ipAddr), "192.0.2.42")
-
-        let loopbackOnly = "    inet 127.0.0.1/8 scope host lo"
-        let routeFallback = "192.0.2.0/24 dev wlan0 proto kernel scope link src 192.0.2.88"
-        XCTAssertEqual(
-            WirelessAdbHelper.parseWlanIPv4(ipAddrOutput: loopbackOnly, ipRouteOutput: routeFallback),
-            "192.0.2.88"
-        )
-        XCTAssertNil(WirelessAdbHelper.parseWlanIPv4(ipAddrOutput: loopbackOnly, ipRouteOutput: ""))
-        XCTAssertNil(WirelessAdbHelper.parseWlanIPv4(ipAddrOutput: "inet 999.0.2.1/24"))
-
+    func testFriendlyWifiErrors() {
         XCTAssertTrue(WirelessAdbHelper.friendlyErrorMessage("error: connection refused").localizedCaseInsensitiveContains("unlock"))
         XCTAssertTrue(WirelessAdbHelper.friendlyErrorMessage("Failed to authenticate").localizedCaseInsensitiveContains("6-digit"))
         XCTAssertTrue(WirelessAdbHelper.friendlyErrorMessage("No route to host").localizedCaseInsensitiveContains("unreachable"))
@@ -468,46 +452,7 @@ final class WaveBContinuityTests: XCTestCase {
             [1_000_000_000, 1_500_000_000, 2_000_000_000]
         )
 
-        final class Box: @unchecked Sendable {
-            var sleeps: [UInt64] = []
-            var calls = 0
-        }
-        let box1 = Box()
-        let okThird = await AppState.connectWithRetry(
-            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
-            sleep: { box1.sleeps.append($0) }
-        ) {
-            box1.calls += 1
-            return box1.calls < 3
-                ? .failure(AmirrorMessageError("refused \(box1.calls)"))
-                : .success("192.0.2.42:5555")
-        }
-        XCTAssertEqual(okThird, .success("192.0.2.42:5555"))
-        XCTAssertEqual(box1.calls, 3)
-        XCTAssertEqual(box1.sleeps, [1_000_000_000, 1_500_000_000, 2_000_000_000])
-
-        let box2 = Box()
-        let okFirst = await AppState.connectWithRetry(
-            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
-            sleep: { box2.sleeps.append($0) }
-        ) {
-            box2.calls += 1
-            return .success("192.0.2.42:5555")
-        }
-        XCTAssertEqual(okFirst, .success("192.0.2.42:5555"))
-        XCTAssertEqual(box2.calls, 1)
-        XCTAssertEqual(box2.sleeps, [1_000_000_000])
-
-        let box3 = Box()
-        let failAll = await AppState.connectWithRetry(
-            delaysNanoseconds: MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
-            sleep: { box3.sleeps.append($0) }
-        ) {
-            box3.calls += 1
-            return .failure(AmirrorMessageError("fail \(box3.calls)"))
-        }
-        XCTAssertEqual(failAll, .failure(AmirrorMessageError("fail 3")))
-        XCTAssertEqual(box3.calls, 3)
+        XCTAssertEqual(MirrorMetrics.usbTcpipRetryDelaysNanoseconds, [1_000_000_000, 1_500_000_000, 2_000_000_000])
     }
 
     func testResetProfileMatchesAllWindowsSharingHardwareSerial() {
@@ -571,11 +516,11 @@ final class WaveBContinuityTests: XCTestCase {
         """)
         defer { try? FileManager.default.removeItem(at: stub.dir) }
 
-        let listed = try client.listAdbDevices(adbPath: stub.script.path)
-        XCTAssertTrue(listed.ok)
-        XCTAssertEqual(listed.devices.count, 2)
-        XCTAssertEqual(listed.devices[0].displayName, "Pixel 10a")
-        XCTAssertEqual(listed.devices[1].state, "no permissions")
+        let (refreshedOk, refreshedSlice) = try client.deviceRefresh(adbPath: stub.script.path)
+        XCTAssertTrue(refreshedOk)
+        XCTAssertEqual(refreshedSlice.devices.count, 2)
+        XCTAssertEqual(refreshedSlice.devices[0].displayName, "Pixel 10a")
+        XCTAssertEqual(refreshedSlice.devices[1].state, "no permissions")
 
         let connected = try client.wifiConnect(adbPath: stub.script.path, endpoint: "192.0.2.42")
         XCTAssertTrue(connected.ok)

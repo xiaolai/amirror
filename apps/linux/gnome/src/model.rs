@@ -21,17 +21,13 @@ impl BatteryInfo {
     }
 }
 
-/// Converts a `battery` object returned by Rust core (`adb_parse_battery` or `adb_devices_list`)
-/// into the thin GTK DTO. Returns `None` if `level` is absent or out of range.
+#[cfg(test)]
 pub fn battery_info_from_core_json(v: &serde_json::Value) -> Option<BatteryInfo> {
-    let level = v.get("level")?.as_i64()?;
-    if !(0..=100).contains(&level) {
-        return None;
-    }
-    let charging = v.get("charging").and_then(|c| c.as_bool()).unwrap_or(false);
+    let b = crate::protocol::DeviceBatteryInfo::from_json(v)?;
+    let level = b.level?;
     Some(BatteryInfo {
-        level: level as i32,
-        charging,
+        level: i32::from(level),
+        charging: b.charging,
     })
 }
 
@@ -71,38 +67,25 @@ impl DeviceRow {
     }
 
     pub fn profile_key(&self) -> Option<&str> {
-        if let Some(hw) = self.hardware_serial.as_deref() {
-            if is_valid_hardware_serial(hw) {
-                return Some(hw);
-            }
-        }
-        if is_valid_hardware_serial(&self.serial) {
-            Some(self.serial.as_str())
-        } else {
-            None
-        }
+        self.hardware_serial.as_deref().filter(|s| !s.is_empty())
     }
-}
 
-/// Validates that `serial` is a stable hardware `ro.serialno` (never transient `ip:port`).
-pub fn is_valid_hardware_serial(serial: &str) -> bool {
-    let trimmed = serial.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return false;
+    pub fn from_protocol(row: &crate::protocol::DeviceSnapshotRow) -> Self {
+        Self {
+            serial: row.serial.clone(),
+            hardware_serial: row.hardware_serial.clone(),
+            display_name: row.display_name.clone(),
+            transport_label: row.transport_label.clone(),
+            online: row.online,
+            resolution: row.resolution.clone(),
+            battery: row.battery.and_then(|b| {
+                Some(BatteryInfo {
+                    level: i32::from(b.level?),
+                    charging: b.charging,
+                })
+            }),
+        }
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "null" | "unknown" | "0000000000000000") {
-        return false;
-    }
-    if lower.starts_with("emulator-") {
-        return false;
-    }
-    if trimmed.contains(':') || trimmed.contains("._adb") || trimmed.contains('\0') {
-        return false;
-    }
-    trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,59 +263,6 @@ impl AppPreferences {
             _ => (1920, 8_000_000),
         }
     }
-}
-
-/// Converts a device row returned by Rust core (`adb_parse_devices` or `adb_devices_list`)
-/// into the thin GTK DTO.
-pub fn device_row_from_core_json(v: &serde_json::Value) -> Option<DeviceRow> {
-    let serial = v.get("serial")?.as_str()?.to_string();
-    let state = v.get("state").and_then(|s| s.as_str()).unwrap_or("offline");
-    let online = v.get("online").and_then(|b| b.as_bool()).unwrap_or(false);
-    let display_name = v
-        .get("display_name")
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&serial)
-        .to_string();
-    let is_wifi = v.get("is_wifi").and_then(|b| b.as_bool()).unwrap_or(false);
-    let is_emulator = serial.starts_with("emulator-");
-    let transport_label = if online {
-        if is_emulator {
-            "Emulator".to_string()
-        } else if is_wifi {
-            "Wi-Fi".to_string()
-        } else {
-            "USB".to_string()
-        }
-    } else if state == "no permissions" {
-        "No Permissions".to_string()
-    } else {
-        let mut chars = state.chars();
-        match chars.next() {
-            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-            None => "Offline".to_string(),
-        }
-    };
-    let hardware_serial = v
-        .get("hardware_serial")
-        .and_then(|s| s.as_str())
-        .filter(|s| is_valid_hardware_serial(s))
-        .map(ToString::to_string)
-        .or_else(|| is_valid_hardware_serial(&serial).then(|| serial.clone()));
-    let battery = v.get("battery").and_then(battery_info_from_core_json);
-    Some(DeviceRow {
-        serial,
-        hardware_serial,
-        display_name,
-        transport_label,
-        online,
-        resolution: if online {
-            "Unknown".to_string()
-        } else {
-            state.to_string()
-        },
-        battery,
-    })
 }
 
 /// Deterministic preview devices used only when explicitly launched with `--demo`

@@ -173,29 +173,6 @@ inline int mapQtModifiersToAndroidMeta(Qt::KeyboardModifiers mods) {
     return meta;
 }
 
-inline bool isValidHardwareSerial(const QString& serial) {
-    const QString trimmed = serial.trimmed();
-    if (trimmed.isEmpty() || trimmed.size() > 128) {
-        return false;
-    }
-    const QString lower = trimmed.toLower();
-    if (lower == QStringLiteral("null") ||
-        lower == QStringLiteral("unknown") ||
-        lower == QStringLiteral("0000000000000000")) {
-        return false;
-    }
-    if (lower.startsWith(QStringLiteral("emulator-"))) {
-        return false;
-    }
-    if (trimmed.contains(QLatin1Char(':')) ||
-        trimmed.contains(QStringLiteral("._adb")) ||
-        trimmed.contains(QLatin1Char('\0'))) {
-        return false;
-    }
-    static const QRegularExpression kValidRe(QStringLiteral("^[A-Za-z0-9_-]+$"));
-    return kValidRe.match(trimmed).hasMatch();
-}
-
 struct BatteryStatus {
     bool valid = false;
     int level = -1;

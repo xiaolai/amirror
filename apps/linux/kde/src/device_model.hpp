@@ -41,9 +41,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setDevices(QVector<DeviceEntry> entries);
-    bool updateDeviceMeta(const QString& serial, const QString& hwSerial, int batteryLevel, bool batteryCharging);
     const DeviceEntry* entryAt(int row) const;
-    static QVector<DeviceEntry> fromCoreJsonArray(const QJsonArray& devices);
     static QVector<DeviceEntry> demoDevices();
 
 signals:

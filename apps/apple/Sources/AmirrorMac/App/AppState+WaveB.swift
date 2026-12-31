@@ -434,84 +434,39 @@ extension AppState {
         return outcome
     }
 
-    public static func connectWithRetry(
-        delaysNanoseconds: [UInt64] = MirrorMetrics.usbTcpipRetryDelaysNanoseconds,
-        sleep: @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
-        connect: () async -> Result<String, AmirrorMessageError>
-    ) async -> Result<String, AmirrorMessageError> {
-        let attempts = max(1, delaysNanoseconds.count)
-        var lastError = AmirrorMessageError("Wireless ADB connection failed.")
-        for idx in 0..<attempts {
-            await sleep(delaysNanoseconds[idx])
-            let result = await connect()
-            switch result {
-            case .success:
-                return result
-            case let .failure(err):
-                lastError = err
-            }
-        }
-        return .failure(lastError)
-    }
-
     public func enableWirelessAdb(usbSerial: String, alias: String? = nil) async -> Result<String, AmirrorMessageError> {
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
         }
-        let ipAndHw: Result<(ip: String, hwSerial: String?), AmirrorMessageError> = await Task.detached {
-            do {
-                let wlanRes = try client.adbExec(
+        let delaysMs = MirrorMetrics.usbTcpipRetryDelaysNanoseconds.map { $0 / 1_000_000 }
+        let res: AmirrorCoreClient.DeviceEnableWifiResult
+        do {
+            res = try await Task.detached {
+                try client.deviceEnableWifi(
                     adbPath: adbPath,
-                    args: ["-s", usbSerial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"],
-                    timeoutMs: 5_000,
-                    maxBytes: 32 * 1024
+                    usbSerial: usbSerial,
+                    port: 5037,
+                    tcpPort: UInt16(MirrorMetrics.usbTcpipPort),
+                    retryDelaysMs: delaysMs
                 )
-                let wlanOut = String(decoding: wlanRes.stdout, as: UTF8.self)
-                var ip = WirelessAdbHelper.parseWlanIPv4(ipAddrOutput: wlanOut)
-                if ip == nil {
-                    let routeRes = try client.adbExec(
-                        adbPath: adbPath,
-                        args: ["-s", usbSerial, "shell", "ip", "route"],
-                        timeoutMs: 5_000,
-                        maxBytes: 32 * 1024
-                    )
-                    ip = WirelessAdbHelper.parseWlanIPv4(
-                        ipAddrOutput: wlanOut,
-                        ipRouteOutput: String(decoding: routeRes.stdout, as: UTF8.self)
-                    )
-                }
-                guard let resolvedIP = ip else {
-                    return .failure(AmirrorMessageError("Could not find a Wi-Fi IPv4 address on wlan0. Connect the phone to Wi-Fi and try again."))
-                }
-                let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: usbSerial)
-                let tcpRes = try client.wifiTcpip(
-                    adbPath: adbPath,
-                    serial: usbSerial,
-                    port: UInt16(MirrorMetrics.usbTcpipPort),
-                    timeoutMs: 8_000
-                )
-                guard tcpRes.ok else {
-                    return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(tcpRes.message)))
-                }
-                return .success((resolvedIP, hw))
-            } catch {
-                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(error.localizedDescription)))
-            }
-        }.value
-
-        switch ipAndHw {
-        case let .failure(err):
-            return .failure(err)
-        case let .success((ip, hw)):
-            let hostPort = "\(ip):\(MirrorMetrics.usbTcpipPort)"
-            let connectRes = await Self.connectWithRetry {
-                await connectWirelessAdb(hostPort: hostPort)
-            }
-            if case .success = connectRes, let alias, !alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                saveWirelessEndpoint(alias: alias, hostPort: hostPort, hardwareSerial: hw)
-            }
-            return connectRes
+            }.value
+        } catch {
+            return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(error.localizedDescription)))
         }
+        guard res.ok, let endpoint = res.endpoint else {
+            let msg = res.status == "unauthorized"
+                ? res.message
+                : WirelessAdbHelper.friendlyErrorMessage(res.message)
+            return .failure(AmirrorMessageError(msg))
+        }
+        if let alias, !alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveWirelessEndpoint(alias: alias, hostPort: endpoint, hardwareSerial: res.hardwareSerial)
+        } else {
+            mirrorGlobalPrefsToCore(lastEndpoint: endpoint)
+        }
+        refreshDevices()
+        statusMessage = "Connected to \(endpoint)"
+        return .success(endpoint)
     }
 
     // MARK: - Device Battery HUD
@@ -553,55 +508,6 @@ extension AppState {
             )
         }
         deviceBatteryInfo = sample
-    }
-
-    public func startBatteryPolling() {
-        guard !Self.isPreviewDevicesEnabled, batteryPollTask == nil else { return }
-        batteryPollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                self?.pollBatteryLevelsOnce()
-                try? await Task.sleep(for: .seconds(MirrorMetrics.batteryPollIntervalSeconds))
-            }
-        }
-    }
-
-    public func stopBatteryPolling() {
-        batteryPollTask?.cancel()
-        batteryPollTask = nil
-    }
-
-    public func pollBatteryLevelsOnce() {
-        guard !Self.isPreviewDevicesEnabled,
-              let client = coreClient,
-              let adbPath = Self.locateAdbPath() else { return }
-        let onlineSerials = devices.filter(\.online).map(\.serial)
-        guard !onlineSerials.isEmpty else {
-            if !deviceBatteryInfo.isEmpty { deviceBatteryInfo = [:] }
-            return
-        }
-        Task.detached { [weak self] in
-            var next: [String: DeviceBatteryInfo] = [:]
-            for serial in onlineSerials {
-                guard let res = try? client.adbExec(
-                    adbPath: adbPath,
-                    args: ["-s", serial, "shell", "dumpsys", "battery"],
-                    timeoutMs: 3_000,
-                    maxBytes: 32 * 1024
-                ), res.ok, res.status == 0, !res.stdoutTruncated else {
-                    continue
-                }
-                let text = String(decoding: res.stdout, as: UTF8.self)
-                if let parsed = DeviceBatteryInfo.parse(dumpsysOutput: text, client: client) {
-                    next[serial] = parsed
-                }
-            }
-            await MainActor.run {
-                guard let self else { return }
-                if self.deviceBatteryInfo != next {
-                    self.deviceBatteryInfo = next
-                }
-            }
-        }
     }
 
     // MARK: - One-Click URL Handoff (`⇧⌘U`)

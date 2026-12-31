@@ -46,6 +46,12 @@
     { "op": "cast_trust_forget", "namespace": "cast", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Forget a Cast trust binding" },
     { "op": "cast_trust_list", "namespace": "cast", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "List Cast trust bindings" },
     { "op": "cast_handoff_step", "namespace": "cast", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Advance Cast/ADB ownership handoff FSM" },
-    { "op": "cast_control_check", "namespace": "cast", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Check Helper Cast control permission" }
+    { "op": "cast_control_check", "namespace": "cast", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Check Helper Cast control permission" },
+    { "op": "device_refresh", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Refresh ADB devices through DeviceCoordinator" },
+    { "op": "device_start_tracking", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Start live adb track-devices stream" },
+    { "op": "device_stop_tracking", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Stop live adb track-devices stream" },
+    { "op": "device_select", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Select active device serial in DeviceCoordinator" },
+    { "op": "device_enable_wifi", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Switch USB device to Wi-Fi ADB with bounded retry" },
+    { "op": "launch_route_eval", "namespace": "devices", "owner": "core", "required_platforms": ["macos", "windows", "linux"], "description": "Evaluate LaunchRoutingPolicy with USB>Wi-Fi dedup" }
   ]
 }

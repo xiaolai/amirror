@@ -36,6 +36,50 @@
       { "name": "suppress_auto_mirror", "type": "bool" }
     ]
   },
+  "snapshot_slices": {
+    "devices": {
+      "battery_fields": [
+        { "name": "level", "type": "u8?" },
+        { "name": "charging", "type": "bool" },
+        { "name": "status", "type": "i32?" },
+        { "name": "wireless_powered", "type": "bool" }
+      ],
+      "row_fields": [
+        { "name": "serial", "type": "string" },
+        { "name": "state", "type": "string" },
+        { "name": "online", "type": "bool" },
+        { "name": "unauthorized", "type": "bool" },
+        { "name": "model", "type": "string?" },
+        { "name": "product", "type": "string?" },
+        { "name": "transport_id", "type": "string?" },
+        { "name": "display_name", "type": "string" },
+        { "name": "is_wifi", "type": "bool" },
+        { "name": "is_emulator", "type": "bool" },
+        { "name": "transport_label", "type": "string" },
+        { "name": "resolution", "type": "string" },
+        { "name": "hardware_serial", "type": "string?" },
+        { "name": "battery", "type": "DeviceBatteryInfo?" }
+      ],
+      "launch_route_kinds": ["stay_in_tray", "mirror_device", "show_hub"],
+      "launch_route_fields": [
+        { "name": "kind", "type": "string" },
+        { "name": "serial", "type": "string?" },
+        { "name": "suppressed", "type": "bool" }
+      ],
+      "fields": [
+        { "name": "devices", "type": "DeviceSnapshotRow[]" },
+        { "name": "selected_serial", "type": "string?" },
+        { "name": "adb_server_epoch", "type": "u64" },
+        { "name": "suppress_auto_mirror", "type": "bool" },
+        { "name": "launch_route", "type": "LaunchRoute" },
+        { "name": "scan_error", "type": "string?" },
+        { "name": "tracking_active", "type": "bool" },
+        { "name": "has_scanned", "type": "bool" },
+        { "name": "prev_device_count", "type": "u64" },
+        { "name": "pending_effects", "type": "u64" }
+      ]
+    }
+  },
   "dispatch_ops": [
     {
       "op": "snapshot_slice",
@@ -441,6 +485,60 @@
       "request_fields": { "is_jpeg_mode": "bool?", "hmac_ok": "bool?", "tls_pinned": "bool?", "controls_active": "bool?", "screen_locked": "bool?" },
       "response_fields": { "ok": "bool", "allowed": "bool" },
       "description": "Evaluate whether Helper Cast control injection is allowed"
+    },
+    {
+      "op": "device_refresh",
+      "namespace": "devices",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "timeout_ms": "u64?", "enrich_battery": "bool?", "enrich_serial": "bool?" },
+      "response_fields": { "ok": "bool", "devices": "array", "selected_serial": "string?", "launch_route": "object", "scan_error": "string?", "adb_server_epoch": "u64", "suppress_auto_mirror": "bool", "tracking_active": "bool" },
+      "description": "Run an immediate ADB scan outside locks, enrich optionally, update DeviceCoordinator, and bump DIRTY_DEVICES"
+    },
+    {
+      "op": "device_start_tracking",
+      "namespace": "devices",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "battery_poll_secs": "u64?" },
+      "response_fields": { "ok": "bool", "tracking_active": "bool", "adb_server_epoch": "u64", "suppress_auto_mirror": "bool" },
+      "description": "Start live adb track-devices stream with background ro.serialno and battery enrichment"
+    },
+    {
+      "op": "device_stop_tracking",
+      "namespace": "devices",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": {},
+      "response_fields": { "ok": "bool", "tracking_active": "bool" },
+      "description": "Stop live adb track-devices stream and background enrichment cleanly"
+    },
+    {
+      "op": "device_select",
+      "namespace": "devices",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "serial": "string?" },
+      "response_fields": { "ok": "bool", "selected_serial": "string?", "changed": "bool" },
+      "description": "Select the active device serial inside DeviceCoordinator"
+    },
+    {
+      "op": "device_enable_wifi",
+      "namespace": "devices",
+      "mutates": true,
+      "dirty_mask": ["DEVICES"],
+      "request_fields": { "adb_path": "string?", "port": "u16?", "usb_serial": "string", "tcp_port": "u16?", "retry_delays_ms": "array?" },
+      "response_fields": { "ok": "bool", "status": "string", "endpoint": "string?", "hardware_serial": "string?", "attempts": "u64", "message": "string" },
+      "description": "Resolve wlan0 RFC1918 IP, switch USB device to TCP/IP, and run bounded connect_with_retry"
+    },
+    {
+      "op": "launch_route_eval",
+      "namespace": "devices",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "initial_view": "string?", "is_reopen": "bool?", "suppress_auto_mirror": "bool?", "devices": "array?" },
+      "response_fields": { "ok": "bool", "kind": "string", "serial": "string?", "suppressed": "bool", "distinct_count": "u64" },
+      "description": "Evaluate LaunchRoutingPolicy (0->tray, 1->auto-mirror, 2+->hub) with USB>Wi-Fi dedup and suppress_auto_mirror"
     }
   ]
 }

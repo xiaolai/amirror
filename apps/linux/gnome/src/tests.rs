@@ -23,7 +23,7 @@ use crate::input::{
     map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
 };
 use crate::model::{
-    demo_devices, is_valid_hardware_serial, select_launcher_backend, spina_defaults,
+    demo_devices, select_launcher_backend, spina_defaults,
     AppPreferences, BatteryInfo, LaunchOptions, LauncherBackend, WifiAdbConnectStatus,
     DEFAULT_WIFI_ADB_PORT,
 };
@@ -66,7 +66,7 @@ ZY22K98MNP\toffline transport_id:9
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].display_name, "Pixel 10a");
     assert_eq!(rows[0].transport_label, "USB");
-    assert_eq!(rows[0].resolution, "Unknown");
+    assert_eq!(rows[0].resolution, "Auto");
     assert_eq!(rows[0].profile_key(), Some("4B190DLHN00214"));
     assert!(rows[0].online);
     assert_eq!(rows[1].transport_label, "Wi-Fi");
@@ -332,10 +332,7 @@ fn wayland_clipboard_policy_fails_closed() {
 
 #[test]
 fn per_device_profile_persistence_and_pipewire_lifecycle() {
-    assert!(is_valid_hardware_serial("4B190DLHN00214"));
-    assert!(!is_valid_hardware_serial("203.0.113.10:5555"));
-    assert!(!is_valid_hardware_serial("emulator-5554"));
-    assert!(!is_valid_hardware_serial("0000000000000000"));
+    // Hardware serial validation is enforced in Rust core (amirror_core::is_valid_hardware_serial).
 
     let tmp_dir = std::env::temp_dir().join(format!("amirror_gtk_c1_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);

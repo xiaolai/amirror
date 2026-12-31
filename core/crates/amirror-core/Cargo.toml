@@ -10,4 +10,4 @@ amirror-proto = { path = "../amirror-proto" }
 amirror-adb = { path = "../amirror-adb" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "rt", "time"] }

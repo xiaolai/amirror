@@ -50,14 +50,14 @@
     },
     "protocol": {
       "entry": "scripts/gen-protocol.mjs",
-      "entry_sha256": "c8b58426b50032abf09620dd67495abb75fc0fa6802f5e96dc89575f7774c6fd",
-      "inputs_sha256": "8ccb8b5a063a441f4836dada02cb748a9f080b47bdb892b3b3707b817f0c98ed",
+      "entry_sha256": "d7c41e298eab3a2288bcd0682d3a6cbc1aae047ab658a9a39006b76632791641",
+      "inputs_sha256": "f3bfa07900ce9e33bcb83e3a348ae1fc20a6e9fa7972028bcc518261988dd1fc",
       "outputs": {
-        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "b4eb2f7616b3bdb86c710b902f6d3fc11cd95a45d8b6d89deaef1a7d47cf69f0",
-        "apps/linux/gnome/src/generated/protocol.rs": "051bbd66ad84c645f74b539001f9f0ff0b276b2dcf7366e2ad06cb07782ca5eb",
-        "apps/linux/kde/generated/amirror_protocol.hpp": "af522ddbc308ccda2f426b57895391951445fb58646844cc0f33fdfc9b2790de",
-        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "066109fb99af16abc97d0ba61bdd9189ea481ce10e6e12f3c6ed85d361fcd2b1",
-        "core/crates/amirror-core/src/generated_protocol.rs": "952df34243fcc07447e785346c59f373a5c349964c5674189201f144a983c706"
+        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "600f0000a4552f1f2b612dec729bcb01d481e84b1ecaaac8800810bf5870e9a9",
+        "apps/linux/gnome/src/generated/protocol.rs": "5de86310a847c1a21f42055e17ab318a91e9376f0e7c2c1f64102ed342211aad",
+        "apps/linux/kde/generated/amirror_protocol.hpp": "3a91e457ba83aa0bcc7e89a9b4a56e735cc43611f1a41d678fa086dad6cf244e",
+        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "fac2dd2f03a202a9505bfad11d5ecbc9639ea0645df6479c4804221d33333d54",
+        "core/crates/amirror-core/src/generated_protocol.rs": "47e842773450a3bf38aed044190ad8f9eba60df2f49ba298aecbd806a55b199a"
       }
     }
   },

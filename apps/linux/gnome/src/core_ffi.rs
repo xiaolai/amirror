@@ -1,16 +1,14 @@
 //! Safe Rust wrappers around `libamirror_core.so` (`spina_kernel.h` + `amirror_media.h`)
 //! and the native `libpipewire-0.3` RT playback hook.
 
-use crate::model::{
-    battery_info_from_core_json, device_row_from_core_json, is_valid_hardware_serial,
-    wifi_connect_status_from_str, BatteryInfo, DeviceRow, WifiAdbConnectStatus,
-    DEFAULT_WIFI_ADB_PORT,
-};
+#[cfg(test)]
+use crate::model::{battery_info_from_core_json, BatteryInfo, DeviceRow};
+use crate::model::{wifi_connect_status_from_str, WifiAdbConnectStatus, DEFAULT_WIFI_ADB_PORT};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 #[repr(C)]
 pub struct SpinaKernelHandle {
@@ -95,6 +93,7 @@ pub type AmirrorVideoCallback =
     Option<unsafe extern "C" fn(*const AmirrorVideoPacket, *mut c_void)>;
 pub type AmirrorStatusCallback =
     Option<unsafe extern "C" fn(u64, u32, i32, *const u8, usize, *mut c_void)>;
+pub type AmirrorEffectWakeup = Option<unsafe extern "C" fn(u64, u64, *mut c_void)>;
 
 extern "C" {
     fn spina_kernel_abi_version() -> u32;
@@ -126,6 +125,11 @@ extern "C" {
     fn amirror_set_status_callback(
         session_id: u64,
         cb: AmirrorStatusCallback,
+        user_data: *mut c_void,
+    ) -> i32;
+    fn amirror_set_effect_wakeup(
+        session_id: u64,
+        cb: AmirrorEffectWakeup,
         user_data: *mut c_void,
     ) -> i32;
     fn amirror_send_input(evt: *const AmirrorInputEvent) -> i32;
@@ -268,11 +272,24 @@ fn dispatch_on_handle(
     serde_json::from_str(&text).map_err(|e| format!("parse dispatch response: {e}"))
 }
 
+struct WakeupCtx {
+    handler: Box<dyn Fn(u64, u64) + Send + Sync>,
+}
+
+unsafe extern "C" fn effect_wakeup_trampoline(rev: u64, mask: u64, user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = &*(user_data as *const WakeupCtx);
+    (ctx.handler)(rev, mask);
+}
+
 pub struct CoreKernel {
     handle: *mut SpinaKernelHandle,
     // Shared read lock allows blocking adb_exec (e.g. 60s push) concurrently with UI profile/privacy
     // calls; exclusive write lock is taken strictly inside Drop before spina_kernel_close.
     op_lock: RwLock<()>,
+    wakeup_ctx: Mutex<Option<usize>>,
     pub session_id: u64,
     pub abi_version: u32,
     #[allow(dead_code)]
@@ -302,10 +319,113 @@ impl CoreKernel {
         Ok(Self {
             handle,
             op_lock: RwLock::new(()),
+            wakeup_ctx: Mutex::new(None),
             session_id,
             abi_version,
             media_abi_version,
         })
+    }
+
+    pub fn set_effect_wakeup<F>(&self, handler: F) -> Result<(), i32>
+    where
+        F: Fn(u64, u64) + Send + Sync + 'static,
+    {
+        let boxed = Box::new(WakeupCtx {
+            handler: Box::new(handler),
+        });
+        let raw_ptr = Box::into_raw(boxed);
+        let rc = unsafe {
+            amirror_set_effect_wakeup(
+                self.session_id,
+                Some(effect_wakeup_trampoline),
+                raw_ptr as *mut c_void,
+            )
+        };
+        if rc != 0 {
+            unsafe { drop(Box::from_raw(raw_ptr)); }
+            return Err(rc);
+        }
+        let prev = self
+            .wakeup_ctx
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.replace(raw_ptr as usize));
+        if let Some(old_addr) = prev {
+            unsafe { drop(Box::from_raw(old_addr as *mut WakeupCtx)); }
+        }
+        Ok(())
+    }
+
+    pub fn clear_effect_wakeup(&self) {
+        let rc = unsafe { amirror_set_effect_wakeup(self.session_id, None, ptr::null_mut()) };
+        if rc == 0 {
+            let prev = self
+                .wakeup_ctx
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take());
+            if let Some(old_addr) = prev {
+                unsafe { drop(Box::from_raw(old_addr as *mut WakeupCtx)); }
+            }
+        }
+    }
+
+    pub fn snapshot_devices_slice(&self, clear: bool) -> Result<crate::protocol::DevicesSlice, String> {
+        let cmd = serde_json::json!({
+            "op": crate::protocol::ops::SNAPSHOT_SLICE,
+            "mask": crate::protocol::DIRTY_DEVICES,
+            "clear": clear,
+        });
+        let resp = self.dispatch(&cmd)?;
+        let dev = resp
+            .get("slices")
+            .and_then(|s| s.get("devices"))
+            .ok_or_else(|| "missing devices slice".to_string())?;
+        crate::protocol::DevicesSlice::from_json(dev)
+            .ok_or_else(|| "invalid devices slice".to_string())
+    }
+
+    pub fn device_refresh(&self, timeout_ms: u64) -> Result<crate::protocol::DevicesSlice, String> {
+        let adb_path = crate::clipboard_image::locate_adb_path()
+            .ok_or_else(|| "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app.".to_string())?;
+        let cmd = serde_json::json!({
+            "op": crate::protocol::ops::DEVICE_REFRESH,
+            "adb_path": adb_path.to_string_lossy(),
+            "port": 5037,
+            "timeout_ms": timeout_ms,
+            "enrich_serial": false,
+            "enrich_battery": false,
+        });
+        let resp = self.dispatch(&cmd)?;
+        crate::protocol::DevicesSlice::from_json(&resp)
+            .ok_or_else(|| "invalid device_refresh response".to_string())
+    }
+
+    pub fn device_start_tracking(&self, adb_path: &Path, port: u16, battery_poll_secs: u64) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "op": crate::protocol::ops::DEVICE_START_TRACKING,
+            "adb_path": adb_path.to_string_lossy(),
+            "port": port,
+            "battery_poll_secs": battery_poll_secs,
+        });
+        let _ = self.dispatch(&cmd)?;
+        Ok(())
+    }
+
+    pub fn device_stop_tracking(&self) -> Result<(), String> {
+        let cmd = serde_json::json!({ "op": crate::protocol::ops::DEVICE_STOP_TRACKING });
+        let _ = self.dispatch(&cmd)?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn device_select(&self, serial: Option<&str>) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "op": crate::protocol::ops::DEVICE_SELECT,
+            "serial": serial,
+        });
+        let _ = self.dispatch(&cmd)?;
+        Ok(())
     }
 
     pub fn dispatch(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -362,22 +482,13 @@ impl CoreKernel {
             .and_then(|v| v.as_array())
             .ok_or_else(|| "missing devices array".to_string())?
             .iter()
-            .filter_map(device_row_from_core_json)
+            .filter_map(crate::protocol::DeviceSnapshotRow::from_json)
+            .map(|r| DeviceRow::from_protocol(&r))
             .collect();
         Ok(rows)
     }
 
-    pub fn adb_devices_list(
-        &self,
-        timeout_ms: u64,
-        enrich_battery: bool,
-        enrich_serial: bool,
-    ) -> Result<Vec<DeviceRow>, String> {
-        let adb_path = crate::clipboard_image::locate_adb_path()
-            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
-        self.adb_devices_list_with_path(&adb_path, timeout_ms, enrich_battery, enrich_serial)
-    }
-
+    #[cfg(test)]
     pub fn adb_devices_list_with_path(
         &self,
         adb_path: &Path,
@@ -410,11 +521,13 @@ impl CoreKernel {
             .and_then(|v| v.as_array())
             .ok_or_else(|| "missing devices array".to_string())?
             .iter()
-            .filter_map(device_row_from_core_json)
+            .filter_map(crate::protocol::DeviceSnapshotRow::from_json)
+            .map(|r| DeviceRow::from_protocol(&r))
             .collect();
         Ok(rows)
     }
 
+    #[cfg(test)]
     pub fn adb_parse_battery(&self, stdout: &str) -> Result<Option<BatteryInfo>, String> {
         let cmd = serde_json::json!({
             "op": "adb_parse_battery",
@@ -627,21 +740,6 @@ impl CoreKernel {
         let merged = merge(existing);
         self.prefs_set(None, Some((serial, &merged)))?;
         Ok(())
-    }
-
-    pub fn query_battery(&self, serial: &str) -> Option<BatteryInfo> {
-        let out = self
-            .adb_exec(&["-s", serial, "shell", "dumpsys", "battery"], 2500)
-            .ok()?;
-        self.adb_parse_battery(&out).ok().flatten()
-    }
-
-    pub fn query_hardware_serial(&self, serial: &str) -> Option<String> {
-        let out = self
-            .adb_exec(&["-s", serial, "shell", "getprop", "ro.serialno"], 2000)
-            .ok()?;
-        let trimmed = out.trim();
-        is_valid_hardware_serial(trimmed).then(|| trimmed.to_string())
     }
 
     pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
@@ -906,6 +1004,7 @@ impl CoreKernel {
 impl Drop for CoreKernel {
     fn drop(&mut self) {
         pipewire_audio_stop();
+        self.clear_effect_wakeup();
         let _guard = self.op_lock.write();
         if !self.handle.is_null() {
             unsafe {

@@ -122,8 +122,8 @@ extension AppState {
             return
         }
         castAdvertiseIP = lanIP
-        if let dev = selectedDevice, dev.online, let adbPath = Self.locateAdbPath() {
-            castPendingBindSerial = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: dev.serial) ?? dev.serial
+        if let dev = selectedDevice, dev.online {
+            castPendingBindSerial = resolvedHardwareSerials[dev.serial] ?? dev.serial
         } else {
             castPendingBindSerial = nil
         }

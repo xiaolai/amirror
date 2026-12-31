@@ -281,16 +281,20 @@ private:
         size_t msgLen,
         void* userData
     );
+    static void onEffectWakeupCallback(uint64_t stateRev, uint64_t dirtyMask, void* userData);
 
     bool openKernel(const QString& profilePath);
     void closeKernel();
+    void startDeviceTracking();
+    void stopDeviceTracking();
+    void drainCoreSnapshotDoorbell();
+    void applyDevicesSlice(const QJsonObject& slice, bool ok);
     void spawnTrackedThread(std::function<void()> worker);
     void joinAllBgThreads();
     void migrateLegacyLinuxPrefsIfNeeded();
     QJsonObject defaultProfileJson() const;
     bool saveGlobalPrefs();
     void loadGlobalPrefs();
-    void probeDeviceMetaAsync(const QString& serial, bool needHwSerial);
     void persistCurrentProfile();
     void loadSelectedProfile();
     void stopMirrorThreads(bool asyncTeardown);
@@ -313,6 +317,9 @@ private:
     bool activeSessionAutoReconnect_ = false;
     bool refreshInFlight_ = false;
     bool suppressPersist_ = false;
+    bool trackingActive_ = false;
+    bool applyingCoreSlice_ = false;
+    std::atomic<bool> wakeupPending_{false};
     int selectedIndex_ = -1;
     int pendingInitialSelect_ = -1;
     QString profilePath_;

@@ -41,24 +41,23 @@ public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
         self.online = online
         self.resolution = resolution
     }
-}
 
-/// Maps and parses `adb devices -l` output via Rust core `adb_parse_devices`.
-public enum AdbDeviceListParser {
-    public static func row(from core: AmirrorCoreClient.AdbDeviceRow) -> AndroidDeviceRow {
-        let transport = core.online ? (core.isWifi ? "Wi-Fi" : "USB") : core.state.capitalized
-        return AndroidDeviceRow(
+    public init(from core: AmirrorDeviceSnapshotRow) {
+        self.init(
             id: core.serial,
             serial: core.serial,
             displayName: core.displayName,
-            transportLabel: transport,
+            transportLabel: core.transportLabel,
             online: core.online,
-            resolution: core.online ? "Auto" : core.state
+            resolution: core.resolution
         )
     }
+}
 
+/// Parses `adb devices -l` output via Rust core `adb_parse_devices`.
+public enum AdbDeviceListParser {
     public static func parse(_ output: String, client: AmirrorCoreClient) throws -> [AndroidDeviceRow] {
-        try client.parseAdbDevices(stdout: output).map(row(from:))
+        try client.parseAdbDevices(stdout: output).map(AndroidDeviceRow.init(from:))
     }
 }
 

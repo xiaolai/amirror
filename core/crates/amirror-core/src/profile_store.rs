@@ -100,7 +100,7 @@ pub fn is_valid_hardware_serial(serial: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "null" | "unknown" | "0000000000000000") {
+    if matches!(lower.as_str(), "null" | "unknown" | "0000000000000000") || lower.starts_with("emulator-") {
         return false;
     }
     if trimmed.contains(':') || trimmed.contains("._adb") || trimmed.contains('\0') {

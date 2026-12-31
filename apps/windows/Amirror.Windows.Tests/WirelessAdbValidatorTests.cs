@@ -19,10 +19,10 @@ public sealed class WirelessAdbValidatorTests
     public void TryNormalizeEndpoint_AcceptsValidInputs(string input, int defaultPort, string expected)
     {
         using var session = TestCoreHelper.OpenLiveSession();
-        var ok = WirelessAdbValidator.TryNormalizeEndpoint(session, input, defaultPort, out var endpoint, out var error);
+        var (ok, endpoint, error) = session.ValidateWifiAdbEndpoint(input, defaultPort);
         Assert.True(ok, error);
         Assert.Equal(expected, endpoint);
-        Assert.Equal(string.Empty, error);
+        Assert.Null(error);
     }
 
     [Theory]
@@ -61,7 +61,7 @@ public sealed class WirelessAdbValidatorTests
     public void TryNormalizeEndpoint_RejectsUnsafeOrInvalidInputs(string input, int defaultPort)
     {
         using var session = TestCoreHelper.OpenLiveSession();
-        var ok = WirelessAdbValidator.TryNormalizeEndpoint(session, input, defaultPort, out var endpoint, out var error);
+        var (ok, endpoint, error) = session.ValidateWifiAdbEndpoint(input, defaultPort);
         Assert.False(ok);
         Assert.Equal(string.Empty, endpoint);
         Assert.False(string.IsNullOrWhiteSpace(error));
@@ -76,7 +76,7 @@ public sealed class WirelessAdbValidatorTests
     public void TryValidatePairingCode_AcceptsSixDigitsWithSpacesOrHyphens(string input, string expected)
     {
         using var session = TestCoreHelper.OpenLiveSession();
-        var ok = WirelessAdbValidator.TryValidatePairingCode(session, input, out var code, out var error);
+        var (ok, code, error) = session.ValidatePairingCode(input);
         Assert.True(ok, error);
         Assert.Equal(expected, code);
     }
@@ -92,7 +92,7 @@ public sealed class WirelessAdbValidatorTests
     public void TryValidatePairingCode_RejectsInvalidCodes(string input)
     {
         using var session = TestCoreHelper.OpenLiveSession();
-        var ok = WirelessAdbValidator.TryValidatePairingCode(session, input, out var code, out var error);
+        var (ok, code, error) = session.ValidatePairingCode(input);
         Assert.False(ok);
         Assert.Equal(string.Empty, code);
         Assert.False(string.IsNullOrWhiteSpace(error));
@@ -125,9 +125,10 @@ public sealed class WirelessAdbValidatorTests
     public void AndroidDeviceRow_UnauthorizedFlagMatchesState()
     {
         using var session = TestCoreHelper.OpenLiveSession();
-        var rows = AdbDeviceListParser.Parse(
-            session,
-            "List of devices attached\nDEF987\tunauthorized transport_id:9\nABC123\tdevice model:Pixel_10a\n");
+        var rows = session.ParseAdbDevices(
+            "List of devices attached\nDEF987\tunauthorized transport_id:9\nABC123\tdevice model:Pixel_10a\n")
+            .Select(AmirrorCoreSession.ToDeviceRow)
+            .ToList();
         Assert.True(rows[0].Unauthorized);
         Assert.False(rows[1].Unauthorized);
     }

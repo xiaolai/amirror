@@ -6,6 +6,7 @@ using Amirror.Windows.Controls;
 using Amirror.Windows.Core;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Dispatching;
+using Spina.Generated;
 
 namespace Amirror.Windows.Services;
 
@@ -35,6 +36,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private static string SessionKeyFor(AndroidDeviceRow d) => DeviceProfileTracker.SessionKeyFor(d);
     private bool _loadingPrefs;
     private bool _suppressPrefsPersist;
+    private bool _applyingCoreSlice;
+    private bool _trackingActive;
+    private int _wakeupPending;
     private bool _disposed;
     private CoreGlobalPrefs _cachedGlobalPrefs = new(SavedWifiEndpoints: []);
     private readonly Dictionary<string, CoreDeviceProfile> _cachedProfiles = new(StringComparer.Ordinal);
@@ -183,6 +187,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(options.PreviewAdbDevicesFile) && File.Exists(options.PreviewAdbDevicesFile))
         {
             LoadPreviewFixture(options.PreviewAdbDevicesFile);
+        }
+        else if (CoreAvailable && _core is { } coreForTrack && LocateAdbPath() is { } adbForTrack)
+        {
+            StartDeviceTracking(coreForTrack, adbForTrack);
         }
         else
         {
@@ -527,6 +535,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDeviceChanged(AndroidDeviceRow? value)
     {
+        if (!_applyingCoreSlice && _core is { } core && !_disposed)
+        {
+            try { core.DeviceSelect(value?.Serial); } catch { }
+        }
         var profileToApply = _profileTracker.ResolveSelection(
             value?.HardwareSerial,
             _cachedProfiles,
@@ -687,7 +699,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         var content = File.ReadAllText(fixturePath, Encoding.UTF8);
-        var parsed = AdbDeviceListParser.Parse(_core, content);
+        var parsed = _core.ParseAdbDevices(content).Select(AmirrorCoreSession.ToDeviceRow).ToList();
         HasScanError = false;
         IsPreviewFixtureMode = true;
         ReplaceDevices(parsed);
@@ -1233,39 +1245,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var res = await Task.Run(() => core.ListAdbDevices(adbPath, timeoutMs: 5000, enrichBattery: false, enrichSerial: true));
+            var (ok, slice) = await Task.Run(() => core.DeviceRefresh(adbPath, timeoutMs: 5000, enrichSerial: true, enrichBattery: false));
             if (gen != Volatile.Read(ref _scanGeneration))
             {
                 return;
             }
-            if (!res.Ok)
+            if (slice is not null)
             {
-                var err = res.Stderr.Trim();
-                var message = string.IsNullOrWhiteSpace(err) ? $"adb devices exited {res.ExitCode}" : err;
-                HasScanError = true;
-                ReplaceDevices([]);
-                StatusMessage = message;
-                DeviceBannerMessage = $"ADB scan failed: {message}";
-                UpdateBannerState();
-                return;
+                ApplyDevicesSlice(slice, ok);
             }
-
-            HasScanError = false;
-            var parsed = res.Devices.Select(AdbDeviceListParser.ToDeviceRow).ToList();
-            ReplaceDevices(parsed);
-            var online = parsed.Count(d => d.Online);
-            var hasUnauthorized = parsed.Any(d => d.Unauthorized);
-            StatusMessage = online > 0
-                ? $"{online} {(online == 1 ? "device" : "devices")} ready"
-                : hasUnauthorized
-                    ? "Device detected (unauthorized)"
-                    : SpinaStrings.Get("status_no_device");
-            DeviceBannerMessage = online > 0
-                ? "Select a device and click Start Mirror to stream over Media Foundation + D3D11."
-                : hasUnauthorized
-                    ? SpinaStrings.Get("status_unauthorized_hint")
-                    : "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB.";
-            UpdateBannerState();
         }
         catch (Exception ex)
         {
@@ -1281,16 +1269,76 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void ReplaceDevices(IReadOnlyList<AndroidDeviceRow> rows)
+    private void StartDeviceTracking(AmirrorCoreSession core, string adbPath)
+    {
+        if (_trackingActive || _disposed) return;
+        _trackingActive = true;
+        // Doorbell semantics: never drop strictly on rev <= last_seen_rev.
+        core.SetEffectWakeup((_, _) => { if (Interlocked.Exchange(ref _wakeupPending, 1) == 0) EnqueueUi(DrainCoreSnapshotDoorbell); });
+        try
+        {
+            core.DeviceStartTracking(adbPath, port: 5037, batteryPollSecs: 30);
+            DrainCoreSnapshotDoorbell();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"device_start_tracking failed: {ex.Message}");
+            _ = RefreshDevicesAsync();
+        }
+    }
+
+    private void DrainCoreSnapshotDoorbell()
+    {
+        Volatile.Write(ref _wakeupPending, 0);
+        if (_disposed || _core is not { } core) return;
+        try
+        {
+            var (ok, _, _, slice) = core.SnapshotDevicesSlice(clear: true);
+            if (ok && slice is not null) ApplyDevicesSlice(slice, slice.ScanError is null);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"snapshot_slice failed: {ex.Message}"); }
+    }
+
+    private void ApplyDevicesSlice(AmirrorDevicesSlice slice, bool ok)
+    {
+        IsPreviewFixtureMode = false;
+        _applyingCoreSlice = true;
+        try
+        {
+            if (!ok || !string.IsNullOrWhiteSpace(slice.ScanError))
+            {
+                var msg = string.IsNullOrWhiteSpace(slice.ScanError) ? "Device scan failed." : slice.ScanError;
+                HasScanError = true;
+                ReplaceDevices([]);
+                StatusMessage = msg;
+                DeviceBannerMessage = msg;
+                UpdateBannerState();
+                return;
+            }
+            HasScanError = false;
+            var parsed = slice.Devices.Select(AmirrorCoreSession.ToDeviceRow).ToList();
+            ReplaceDevices(parsed, slice.SelectedSerial);
+            var online = parsed.Count(d => d.Online);
+            var hasUnauth = parsed.Any(d => d.Unauthorized);
+            StatusMessage = online > 0 ? $"{online} {(online == 1 ? "device" : "devices")} ready"
+                : hasUnauth ? "Device detected (unauthorized)" : SpinaStrings.Get("status_no_device");
+            DeviceBannerMessage = online > 0 ? "Select a device and click Start Mirror to stream over Media Foundation + D3D11."
+                : hasUnauth ? SpinaStrings.Get("status_unauthorized_hint") : "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB.";
+            UpdateBannerState();
+        }
+        finally { _applyingCoreSlice = false; }
+    }
+
+    private void ReplaceDevices(IReadOnlyList<AndroidDeviceRow> rows, string? preferredSerial = null)
     {
         _allDevices.Clear();
         _allDevices.AddRange(rows);
-        ApplyDeviceFilter();
+        ApplyDeviceFilter(preferredSerial);
     }
 
-    private void ApplyDeviceFilter()
+    private void ApplyDeviceFilter(string? preferredSerial = null)
     {
-        var previousSerial = SelectedDevice?.Serial;
+        var previousSerial = preferredSerial ?? SelectedDevice?.Serial;
         var q = SearchQuery.Trim();
         var filtered = string.IsNullOrEmpty(q)
             ? _allDevices
@@ -1317,9 +1365,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return (WirelessAdbConnectStatus.Failed, "Core library unavailable.");
         }
 
-        if (!WirelessAdbValidator.TryNormalizeEndpoint(core, hostInput, WirelessAdbValidator.DefaultConnectPort, out var endpoint, out var validationError))
+        var (epOk, endpoint, validationError) = core.ValidateWifiAdbEndpoint(hostInput, 5555);
+        if (!epOk)
         {
-            return (WirelessAdbConnectStatus.Failed, validationError);
+            return (WirelessAdbConnectStatus.Failed, validationError ?? "Invalid endpoint.");
         }
 
         var adbPath = LocateAdbPath();
@@ -1330,7 +1379,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var res = await Task.Run(() => core.WifiConnect(adbPath, endpoint, WirelessAdbValidator.DefaultConnectPort, timeoutMs: 10_000));
+            var res = await Task.Run(() => core.WifiConnect(adbPath, endpoint, defaultPort: 5555, timeoutMs: 10_000));
             var detail = string.IsNullOrWhiteSpace(res.Message) ? $"adb connect exited {res.ExitCode}" : res.Message;
 
             LastWifiAdbEndpoint = string.IsNullOrWhiteSpace(res.Endpoint) ? endpoint : res.Endpoint;
@@ -1357,14 +1406,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return (false, "Core library unavailable.");
         }
 
-        if (!WirelessAdbValidator.TryNormalizeEndpoint(core, pairEndpointInput, defaultPort: 0, out var pairEndpoint, out var endpointError))
+        var (epOk, pairEndpoint, endpointError) = core.ValidateWifiAdbEndpoint(pairEndpointInput, defaultPort: 0);
+        if (!epOk)
         {
-            return (false, endpointError);
+            return (false, endpointError ?? "Invalid endpoint.");
         }
 
-        if (!WirelessAdbValidator.TryValidatePairingCode(core, pairingCodeInput, out var code, out var codeError))
+        var (codeOk, code, codeError) = core.ValidatePairingCode(pairingCodeInput);
+        if (!codeOk)
         {
-            return (false, codeError);
+            return (false, codeError ?? "Invalid pairing code.");
         }
 
         var adbPath = LocateAdbPath();
@@ -1626,6 +1677,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        if (_trackingActive)
+        {
+            _trackingActive = false;
+            try { _core?.DeviceStopTracking(); } catch { }
+        }
+        _core?.SetEffectWakeup(null);
         _queuePollCts?.Cancel();
         StopDecodeWorker();
         AudioBridge.Dispose();

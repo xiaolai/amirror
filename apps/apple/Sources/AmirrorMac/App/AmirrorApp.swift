@@ -65,10 +65,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag, let state = AppDelegateState.shared.state else { return true }
-        switch LaunchRoutingPolicy.decideReopen(
-            devices: state.devices,
-            hardwareSerials: state.resolvedHardwareSerials
-        ) {
+        switch state.decideReopenRoute() {
         case let .mirrorDevice(device):
             state.selectedDeviceId = device.id
             state.showOrStartMirroring(device)

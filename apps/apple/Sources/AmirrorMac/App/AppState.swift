@@ -5,6 +5,12 @@ import Foundation
 import Observation
 import SpinaGenerated
 
+public enum LaunchRouteDecision: Equatable, Sendable {
+    case stayInTray
+    case mirrorDevice(AndroidDeviceRow)
+    case showHub
+}
+
 public enum ClipboardAgentStatus: Equatable, Sendable {
     case bundledIdle
     case starting
@@ -50,6 +56,9 @@ public final class AppState {
     public var selectedDeviceId: String? {
         didSet {
             syncMenuBar()
+            if !isApplyingCoreSlice, oldValue != selectedDeviceId, let client = coreClient {
+                try? client.deviceSelect(serial: selectedDeviceId)
+            }
             loadEffectiveSettingsForSelectedDevice()
             loadNotificationAllowedAppsForSelectedDevice()
             notificationClient?.syncPollingState()
@@ -113,13 +122,21 @@ public final class AppState {
     let deviceProfileStore: DeviceProfileStore
     var lastWifiAdbEndpoint: String?
     var isLoadingDeviceProfile = false
+    private final class DoorbellFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending = false
+        func arm() -> Bool { lock.lock(); defer { lock.unlock() }; if pending { return false }; pending = true; return true }
+        func clear() { lock.lock(); pending = false; lock.unlock() }
+    }
+
     private var isRefreshing = false
+    private var isApplyingCoreSlice = false
+    private var isTrackingActive = false
+    private let doorbell = DoorbellFlag()
     private var hasCompletedLaunchRouting = false
     public var onOpenHubWindow: (() -> Void)?
     public var onWindowVisibilityChanged: (() -> Void)?
     var pendingStartTokens: [String: UUID] = [:]
-    private var trackerTask: Task<Void, Never>?
-    var batteryPollTask: Task<Void, Never>?
     var filePollTask: Task<Void, Never>?
     var castPollTask: Task<Void, Never>?
     var audioVolumeCheckTasks: [String: Task<Void, Never>] = [:]
@@ -730,11 +747,57 @@ public final class AppState {
             return nil
         }
         hasCompletedLaunchRouting = true
-        return LaunchRoutingPolicy.decide(
-            devices: devices,
-            initialViewEnv: initialViewEnv,
-            hardwareSerials: resolvedHardwareSerials
-        )
+        return evaluateLaunchRoute(initialViewEnv: initialViewEnv, isReopen: false)
+    }
+
+    public func decideReopenRoute() -> LaunchRouteDecision {
+        evaluateLaunchRoute(initialViewEnv: nil, isReopen: true)
+    }
+
+    private func evaluateLaunchRoute(initialViewEnv: String?, isReopen: Bool) -> LaunchRouteDecision {
+        if let client = coreClient {
+            let coreRows: [AmirrorDeviceSnapshotRow]? = devices.isEmpty ? nil : devices.map {
+                AmirrorDeviceSnapshotRow(
+                    serial: $0.serial,
+                    state: $0.online ? "device" : $0.resolution,
+                    online: $0.online,
+                    unauthorized: !$0.online && $0.transportLabel.caseInsensitiveCompare("Unauthorized") == .orderedSame,
+                    model: nil,
+                    product: nil,
+                    transportId: nil,
+                    displayName: $0.displayName,
+                    isWifi: $0.transportLabel == "Wi-Fi" || $0.serial.contains(":") || $0.serial.contains("_adb-tls-connect"),
+                    isEmulator: $0.isEmulator,
+                    transportLabel: $0.transportLabel,
+                    resolution: $0.resolution,
+                    hardwareSerial: resolvedHardwareSerials[$0.serial],
+                    battery: nil
+                )
+            }
+            if let res = try? client.evaluateLaunchRoute(
+                initialView: initialViewEnv,
+                isReopen: isReopen,
+                devices: coreRows
+            ) {
+                switch res.kind {
+                case AmirrorLaunchRoute.mirrorDevice:
+                    if let serial = res.serial, let dev = devices.first(where: { $0.serial == serial }) {
+                        return .mirrorDevice(dev)
+                    }
+                    return .showHub
+                case AmirrorLaunchRoute.showHub:
+                    return .showHub
+                default:
+                    return .stayInTray
+                }
+            }
+        }
+        if !isReopen, let route = initialViewEnv, !route.isEmpty {
+            return route == "mirror_cast" ? .stayInTray : .showHub
+        }
+        let online = devices.filter(\.online)
+        if online.count == 1 { return .mirrorDevice(online[0]) }
+        return isReopen || online.count >= 2 ? .showHub : .stayInTray
     }
 
     private func completeLaunchRoutingIfNeeded(
@@ -928,31 +991,15 @@ public final class AppState {
         }
         isRefreshing = true
         Task.detached { [weak self] in
-            let outcome: Result<([AndroidDeviceRow], [String: String]), Error>
+            let outcome: Result<(Bool, AmirrorDevicesSlice), Error>
             do {
-                let res = try client.listAdbDevices(
+                let res = try client.deviceRefresh(
                     adbPath: adbPath,
                     timeoutMs: 5_000,
-                    enrichBattery: false,
-                    enrichSerial: false
+                    enrichSerial: false,
+                    enrichBattery: false
                 )
-                if res.ok {
-                    let rows = res.devices.map(AdbDeviceListParser.row(from:))
-                    var hwMap: [String: String] = [:]
-                    let onlineRows = rows.filter(\.online)
-                    if onlineRows.count >= 2 {
-                        for row in onlineRows {
-                            if let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: row.serial) {
-                                hwMap[row.serial] = hw
-                            }
-                        }
-                    }
-                    outcome = .success((rows, hwMap))
-                } else {
-                    let errText = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let msg = errText.isEmpty ? "adb devices exited \(res.exitCode)" : errText
-                    outcome = .failure(NSError(domain: "local.adbmirror.adb", code: Int(res.exitCode), userInfo: [NSLocalizedDescriptionKey: msg]))
-                }
+                outcome = .success((res.ok, res.slice))
             } catch {
                 outcome = .failure(error)
             }
@@ -960,55 +1007,88 @@ public final class AppState {
                 guard let self else { return }
                 self.isRefreshing = false
                 switch outcome {
-                case let .success((rows, hwMap)):
-                    let prevScanErr = self.scanErrorMessage
-                    self.scanErrorMessage = nil
-                    self.resolvedHardwareSerials = hwMap
-                    self.devices = rows
-                    if let sel = self.selectedDeviceId, !rows.contains(where: { $0.id == sel }) {
-                        self.selectedDeviceId = rows.first?.id
-                    } else if self.selectedDeviceId == nil {
-                        self.selectedDeviceId = rows.first?.id
-                    }
-                    let onlineCount = rows.filter(\.online).count
-                    self.statusMessage = onlineCount == 0
-                        ? "No Android device connected"
-                        : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
-                    if prevScanErr != nil && self.noticeBannerMessage == prevScanErr {
-                        self.noticeBannerMessage = nil
-                    }
-                    self.followFoldablePostureChanges(adbPath: adbPath, rows: rows)
-                    self.completeLaunchRoutingIfNeeded(scanSucceeded: true)
+                case let .success((ok, slice)):
+                    self.applyDevicesSlice(slice, adbPath: adbPath, scanSucceeded: ok)
                 case let .failure(err):
-                    let friendly = Self.friendlyDeviceScanError(err)
-                    self.scanErrorMessage = friendly
-                    self.statusMessage = friendly
+                    let msg = err.localizedDescription
+                    self.scanErrorMessage = msg
+                    self.statusMessage = msg
                     self.completeLaunchRoutingIfNeeded(scanSucceeded: false)
                 }
             }
         }
     }
 
-    public static func friendlyDeviceScanError(_ error: Error) -> String {
-        friendlyDeviceScanMessage(error.localizedDescription)
+    private nonisolated func scheduleDoorbellDrain() {
+        guard doorbell.arm() else { return }
+        Task { @MainActor [weak self] in
+            self?.drainCoreSnapshotDoorbell()
+        }
     }
 
-    public static func friendlyDeviceScanMessage(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        if lower.contains("5037")
-            || lower.contains("connection refused")
-            || lower.contains("cannot connect to daemon")
-            || lower.contains("cannot start server")
-            || lower.contains("failed to check server version")
-            || lower.contains("protocol fault") {
-            return "ADB daemon is not running. Connect an Android device via USB or run 'adb start-server', then click Refresh."
+    private func drainCoreSnapshotDoorbell() {
+        doorbell.clear()
+        guard let client = coreClient else { return }
+        guard let snap = try? client.snapshotDevicesSlice(clear: true) else { return }
+        applyDevicesSlice(snap.devices, adbPath: Self.locateAdbPath(), scanSucceeded: snap.devices.hasScanned && snap.devices.scanError == nil)
+    }
+
+    private func applyDevicesSlice(_ slice: AmirrorDevicesSlice, adbPath: String?, scanSucceeded: Bool) {
+        let prevScanErr = scanErrorMessage
+        let rows = slice.devices.map(AndroidDeviceRow.init(from:))
+        var hwMap: [String: String] = [:]
+        var batMap: [String: DeviceBatteryInfo] = [:]
+        for d in slice.devices {
+            if let hw = d.hardwareSerial, !hw.isEmpty {
+                hwMap[d.serial] = hw
+            }
+            if let b = d.battery, let lvl = b.level {
+                batMap[d.serial] = DeviceBatteryInfo(
+                    level: Int(lvl),
+                    scale: 100,
+                    acPowered: false,
+                    usbPowered: false,
+                    wirelessPowered: b.wirelessPowered,
+                    statusCode: b.status.map(Int.init),
+                    isCharging: b.charging
+                )
+            }
         }
-        if lower.contains("no such file")
-            || lower.contains("not found")
-            || lower.contains("executable") {
-            return "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."
+        isApplyingCoreSlice = true
+        resolvedHardwareSerials = hwMap
+        devices = rows
+        if deviceBatteryInfo != batMap {
+            deviceBatteryInfo = batMap
         }
-        return "Device scan failed. Check USB debugging or restart ADB, then click Refresh."
+        if let sel = slice.selectedSerial, rows.contains(where: { $0.id == sel }) {
+            selectedDeviceId = sel
+        } else if let cur = selectedDeviceId, !rows.contains(where: { $0.id == cur }) {
+            selectedDeviceId = rows.first?.id
+        } else if selectedDeviceId == nil {
+            selectedDeviceId = rows.first?.id
+        }
+        isApplyingCoreSlice = false
+
+        if let err = slice.scanError, !err.isEmpty {
+            scanErrorMessage = err
+            statusMessage = err
+            completeLaunchRoutingIfNeeded(scanSucceeded: false)
+            return
+        }
+        scanErrorMessage = nil
+        if prevScanErr != nil && noticeBannerMessage == prevScanErr {
+            noticeBannerMessage = nil
+        }
+        let onlineCount = rows.filter(\.online).count
+        statusMessage = onlineCount == 0
+            ? "No Android device connected"
+            : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
+        if let adbPath {
+            followFoldablePostureChanges(adbPath: adbPath, rows: rows)
+        }
+        if slice.hasScanned || scanSucceeded {
+            completeLaunchRoutingIfNeeded(scanSucceeded: scanSucceeded)
+        }
     }
 
     public func startTrackingDevices() {
@@ -1016,20 +1096,26 @@ public final class AppState {
             refreshDevices()
             return
         }
-        guard trackerTask == nil else { return }
-        trackerTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                self?.refreshDevices()
-                try? await Task.sleep(for: .seconds(3))
-            }
+        guard !isTrackingActive, let client = coreClient else { return }
+        guard let adbPath = Self.locateAdbPath() else {
+            refreshDevices()
+            return
         }
-        startBatteryPolling()
+        isTrackingActive = true
+        client.setEffectWakeup { [weak self] _, _ in
+            // Treat wakeup strictly as a doorbell: never drop on rev <= last_seen_rev.
+            self?.scheduleDoorbellDrain()
+        }
+        try? client.deviceStartTracking(adbPath: adbPath, port: 5037, batteryPollSecs: 30)
+        drainCoreSnapshotDoorbell()
     }
 
     public func stopTrackingDevices() {
-        trackerTask?.cancel()
-        trackerTask = nil
-        stopBatteryPolling()
+        if isTrackingActive {
+            isTrackingActive = false
+            try? coreClient?.deviceStopTracking()
+        }
+        coreClient?.setEffectWakeup(nil)
     }
 
     private func followFoldablePostureChanges(adbPath: String, rows: [AndroidDeviceRow]) {
@@ -1060,22 +1146,6 @@ public final class AppState {
         case "HighDetail": (2560, 16_000_000)
         default: (1920, 8_000_000)
         }
-    }
-
-    public nonisolated static func resolveHardwareSerial(
-        client: AmirrorCoreClient,
-        adbPath: String,
-        serial: String
-    ) -> String? {
-        let res = try? client.adbExec(
-            adbPath: adbPath,
-            args: ["-s", serial, "shell", "getprop", "ro.serialno"],
-            timeoutMs: 2_000,
-            maxBytes: 1024
-        )
-        guard let res, res.ok, res.status == 0, !res.stdoutTruncated else { return nil }
-        let hw = String(decoding: res.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return hw.isEmpty || hw.contains(":") ? nil : hw
     }
 
     public nonisolated static func resolveActiveDisplayId(
@@ -1387,13 +1457,12 @@ public final class AppState {
         statusMessage = newDisplay != nil
             ? "Opening \(startApp ?? "app") in virtual display…"
             : "Preparing \(device.displayName)…"
+        let knownHardwareId = resolvedHardwareSerials[device.serial]
         Task.detached { [weak self] in
             let displayId = resolvedDisplayId ?? (newDisplay != nil ? 0 : (Self.resolveActiveDisplayId(
                 client: client, adbPath: adbPath, serial: device.serial
             ) ?? 0))
-            let hardwareId = Self.resolveHardwareSerial(
-                client: client, adbPath: adbPath, serial: device.serial
-            )
+            let hardwareId = knownHardwareId
             await MainActor.run {
                 guard let self else { return }
                 if replaceExisting {

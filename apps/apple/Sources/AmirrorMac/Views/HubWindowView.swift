@@ -242,21 +242,15 @@ struct HubWindowView: View {
                 guard press.modifiers.isDisjoint(with: modifiers), !orderedDevices.isEmpty else {
                     return .ignored
                 }
-                let direction: HubGridDirection = switch press.key {
-                case .leftArrow: .left
-                case .rightArrow: .right
-                case .upArrow: .up
-                case .downArrow: .down
-                default: .right
+                let step: Int = (press.key == .leftArrow || press.key == .upArrow) ? -1 : 1
+                let next: String
+                if let cur = state.selectedDeviceId, let idx = orderedDevices.firstIndex(where: { $0.id == cur }) {
+                    next = orderedDevices[max(0, min(orderedDevices.count - 1, idx + step))].id
+                } else {
+                    next = orderedDevices[0].id
                 }
-                if let next = LaunchRoutingPolicy.nextSelectedDeviceId(
-                    current: state.selectedDeviceId,
-                    devices: orderedDevices,
-                    direction: direction
-                ) {
-                    state.selectedDeviceId = next
-                    proxy.scrollTo(next, anchor: .center)
-                }
+                state.selectedDeviceId = next
+                proxy.scrollTo(next, anchor: .center)
                 return .handled
             }
             .onKeyPress(.return, phases: .down) { press in

@@ -1,4 +1,5 @@
 @testable import AmirrorMac
+import AmirrorCoreFFI
 import Foundation
 import XCTest
 
@@ -19,14 +20,6 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         online: true,
         resolution: "Auto"
     )
-    private let tablet = AndroidDeviceRow(
-        id: "TABLET01",
-        serial: "TABLET01",
-        displayName: "Pixel Tablet",
-        transportLabel: "Wi-Fi",
-        online: true,
-        resolution: "Auto"
-    )
     private let offlineDevice = AndroidDeviceRow(
         id: "OFFLINE01",
         serial: "OFFLINE01",
@@ -35,77 +28,35 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         online: false,
         resolution: "offline"
     )
-    private let unauthorizedDevice = AndroidDeviceRow(
-        id: "UNAUTH01",
-        serial: "UNAUTH01",
-        displayName: "Locked Phone",
-        transportLabel: "Unauthorized",
-        online: false,
-        resolution: "unauthorized"
-    )
 
-    func testDecideZeroDevicesStaysInTray() {
-        XCTAssertEqual(LaunchRoutingPolicy.decide(devices: [], initialViewEnv: nil), .stayInTray)
-        XCTAssertEqual(LaunchRoutingPolicy.decide(devices: [], initialViewEnv: ""), .stayInTray)
-    }
-
-    func testDecideOnlyOfflineOrUnauthorizedStaysInTray() {
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [offlineDevice, unauthorizedDevice], initialViewEnv: nil),
-            .stayInTray
-        )
-    }
-
-    func testDecideOneOnlineDeviceMirrorsDirectly() {
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel], initialViewEnv: nil),
-            .mirrorDevice(pixel)
-        )
-    }
-
-    func testDecideOneOnlineAndOneOfflineMirrorsOnlineDevice() {
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [offlineDevice, pixel, unauthorizedDevice], initialViewEnv: nil),
-            .mirrorDevice(pixel)
-        )
-    }
-
-    func testDecideTwoOrMoreOnlineDevicesShowsHub() {
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, galaxy], initialViewEnv: nil),
-            .showHub
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, offlineDevice, galaxy], initialViewEnv: nil),
-            .showHub
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, galaxy, tablet], initialViewEnv: nil),
-            .showHub
-        )
-    }
-
-    func testDecideInitialViewEnvOverrides() {
-        for route in ["hub_no_inspector", "apps", "files", "cast"] {
-            XCTAssertEqual(LaunchRoutingPolicy.decide(devices: [], initialViewEnv: route), .showHub)
-            XCTAssertEqual(LaunchRoutingPolicy.decide(devices: [pixel], initialViewEnv: route), .showHub)
+    private func makeCoreClient() throws -> AmirrorCoreClient {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
         }
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, galaxy], initialViewEnv: "mirror_cast"),
-            .stayInTray
-        )
+        return try AmirrorCoreClient(libraryPath: env)
     }
 
-    func testDecideReopenAlwaysGivesFeedback() {
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: []), .showHub)
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [offlineDevice, unauthorizedDevice]), .showHub)
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel]), .mirrorDevice(pixel))
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [offlineDevice, pixel]), .mirrorDevice(pixel))
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel, galaxy]), .showHub)
-        XCTAssertEqual(LaunchRoutingPolicy.decideReopen(devices: [pixel, galaxy, tablet]), .showHub)
+    private func snapRow(_ row: AndroidDeviceRow, hw: String? = nil) throws -> AmirrorDeviceSnapshotRow {
+        let isWifi = row.transportLabel == "Wi-Fi" || row.serial.contains(":")
+        let dict: [String: Any] = [
+            "serial": row.serial,
+            "state": row.online ? "device" : row.resolution,
+            "online": row.online,
+            "unauthorized": false,
+            "display_name": row.displayName,
+            "is_wifi": isWifi,
+            "is_emulator": row.isEmulator,
+            "transport_label": row.transportLabel,
+            "resolution": row.resolution,
+            "hardware_serial": hw as Any,
+        ].compactMapValues { $0 is NSNull ? nil : $0 }
+        let data = try JSONSerialization.data(withJSONObject: dict)
+        return try JSONDecoder().decode(AmirrorDeviceSnapshotRow.self, from: data)
     }
 
-    func testDeduplicatesSamePhoneUsbAndWifiPreferringUsb() {
+    func testCoreLaunchRouteAndUsbOverWifiDedup() throws {
+        let client = try makeCoreClient()
         let pixelUsb = AndroidDeviceRow(
             id: "PIXELUSB01",
             serial: "PIXELUSB01",
@@ -114,64 +65,31 @@ final class LaunchRoutingPolicyTests: XCTestCase {
             online: true,
             resolution: "Auto"
         )
-        let hwMap = [
-            pixelUsb.serial: "HW-PIXEL-10A",
-            pixel.serial: "HW-PIXEL-10A",
-            galaxy.serial: "HW-GALAXY-S25",
-        ]
+        let rWifi = try snapRow(pixel, hw: "HW-PIXEL")
+        let rUsb = try snapRow(pixelUsb, hw: "HW-PIXEL")
+        let rGalaxy = try snapRow(galaxy, hw: "HW-GALAXY")
+        let rOffline = try snapRow(offlineDevice)
 
-        // USB-first order
-        XCTAssertEqual(
-            LaunchRoutingPolicy.distinctConnectableDevices([pixelUsb, pixel], hardwareSerials: hwMap),
-            [pixelUsb]
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixelUsb, pixel], initialViewEnv: nil, hardwareSerials: hwMap),
-            .mirrorDevice(pixelUsb)
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decideReopen(devices: [pixelUsb, pixel], hardwareSerials: hwMap),
-            .mirrorDevice(pixelUsb)
-        )
+        XCTAssertEqual(try client.evaluateLaunchRoute(devices: []).kind, AmirrorLaunchRoute.stayInTray)
+        XCTAssertEqual(try client.evaluateLaunchRoute(devices: [rOffline]).kind, AmirrorLaunchRoute.stayInTray)
 
-        // Wi-Fi-first order still prefers USB
-        XCTAssertEqual(
-            LaunchRoutingPolicy.distinctConnectableDevices([pixel, pixelUsb], hardwareSerials: hwMap),
-            [pixelUsb]
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, pixelUsb], initialViewEnv: nil, hardwareSerials: hwMap),
-            .mirrorDevice(pixelUsb)
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decideReopen(devices: [pixel, pixelUsb], hardwareSerials: hwMap),
-            .mirrorDevice(pixelUsb)
-        )
+        let one = try client.evaluateLaunchRoute(devices: [rWifi, rUsb])
+        XCTAssertEqual(one.kind, AmirrorLaunchRoute.mirrorDevice)
+        XCTAssertEqual(one.serial, pixelUsb.serial)
+        XCTAssertEqual(one.distinctCount, 1)
 
-        // Two distinct physical phones still open Hub
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decide(devices: [pixel, pixelUsb, galaxy], initialViewEnv: nil, hardwareSerials: hwMap),
-            .showHub
-        )
-        XCTAssertEqual(
-            LaunchRoutingPolicy.decideReopen(devices: [pixel, pixelUsb, galaxy], hardwareSerials: hwMap),
-            .showHub
-        )
-    }
+        let suppressed = try client.evaluateLaunchRoute(suppressAutoMirror: true, devices: [rUsb])
+        XCTAssertEqual(suppressed.kind, AmirrorLaunchRoute.showHub)
+        XCTAssertTrue(suppressed.suppressed)
 
-    func testNextSelectedDeviceIdKeyboardNavigationAndClamping() {
-        let list = [pixel, galaxy, tablet]
-        XCTAssertNil(LaunchRoutingPolicy.nextSelectedDeviceId(current: nil, devices: [], direction: .right))
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: nil, devices: list, direction: .right), pixel.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: "missing", devices: list, direction: .down), pixel.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .left), pixel.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .up), pixel.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: pixel.id, devices: list, direction: .right), galaxy.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: galaxy.id, devices: list, direction: .down), tablet.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .right), tablet.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .down), tablet.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: tablet.id, devices: list, direction: .left), galaxy.id)
-        XCTAssertEqual(LaunchRoutingPolicy.nextSelectedDeviceId(current: galaxy.id, devices: list, direction: .up), pixel.id)
+        let two = try client.evaluateLaunchRoute(devices: [rWifi, rUsb, rGalaxy])
+        XCTAssertEqual(two.kind, AmirrorLaunchRoute.showHub)
+        XCTAssertEqual(two.distinctCount, 2)
+
+        XCTAssertEqual(try client.evaluateLaunchRoute(initialView: "files", devices: [rUsb]).kind, AmirrorLaunchRoute.showHub)
+        XCTAssertEqual(try client.evaluateLaunchRoute(initialView: "mirror_cast", devices: [rUsb, rGalaxy]).kind, AmirrorLaunchRoute.stayInTray)
+        XCTAssertEqual(try client.evaluateLaunchRoute(isReopen: true, devices: []).kind, AmirrorLaunchRoute.showHub)
+        XCTAssertEqual(try client.evaluateLaunchRoute(isReopen: true, devices: [rWifi, rUsb]).serial, pixelUsb.serial)
     }
 
     @MainActor

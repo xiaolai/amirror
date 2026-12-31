@@ -136,69 +136,6 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public var errorDescription: String? { message }
     }
 
-    public struct AdbBatteryInfo: Equatable, Sendable, Decodable {
-        public let level: Int?
-        public let charging: Bool
-        public let status: Int?
-        public let wirelessPowered: Bool
-
-        private enum CodingKeys: String, CodingKey {
-            case level
-            case charging
-            case status
-            case wirelessPowered = "wireless_powered"
-        }
-
-        public init(level: Int?, charging: Bool, status: Int? = nil, wirelessPowered: Bool = false) {
-            self.level = level
-            self.charging = charging
-            self.status = status
-            self.wirelessPowered = wirelessPowered
-        }
-    }
-
-    public struct AdbDeviceRow: Equatable, Sendable, Decodable {
-        public let serial: String
-        public let state: String
-        public let online: Bool
-        public let unauthorized: Bool
-        public let model: String?
-        public let product: String?
-        public let transportId: String?
-        public let displayName: String
-        public let isWifi: Bool
-        public let hardwareSerial: String?
-        public let battery: AdbBatteryInfo?
-
-        private enum CodingKeys: String, CodingKey {
-            case serial
-            case state
-            case online
-            case unauthorized
-            case model
-            case product
-            case transportId = "transport_id"
-            case displayName = "display_name"
-            case isWifi = "is_wifi"
-            case hardwareSerial = "hardware_serial"
-            case battery
-        }
-    }
-
-    public struct AdbDevicesListResult: Equatable, Sendable, Decodable {
-        public let ok: Bool
-        public let devices: [AdbDeviceRow]
-        public let exitCode: Int32
-        public let stderr: String
-
-        private enum CodingKeys: String, CodingKey {
-            case ok
-            case devices
-            case exitCode = "exit_code"
-            case stderr
-        }
-    }
-
     public enum WifiConnectStatus: String, Sendable, Decodable {
         case connected
         case unauthorized
@@ -614,6 +551,52 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         }
     }
 
+    public struct DeviceEnableWifiResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let status: String
+        public let endpoint: String?
+        public let hardwareSerial: String?
+        public let attempts: UInt64
+        public let message: String
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, status, endpoint, attempts, message
+            case hardwareSerial = "hardware_serial"
+        }
+    }
+
+    public struct LaunchRouteEvalResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let kind: String
+        public let serial: String?
+        public let suppressed: Bool
+        public let distinctCount: Int
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, kind, serial, suppressed
+            case distinctCount = "distinct_count"
+        }
+    }
+
+    public struct SnapshotDevicesSliceResult: Sendable {
+        public let stateRev: UInt64
+        public let dirtyMask: UInt64
+        public let devices: AmirrorDevicesSlice
+    }
+
+    private final class EffectWakeupBox: @unchecked Sendable {
+        let handler: @Sendable (UInt64, UInt64) -> Void
+        init(_ handler: @escaping @Sendable (UInt64, UInt64) -> Void) {
+            self.handler = handler
+        }
+    }
+
+    private static let effectWakeupTrampoline: amirror_effect_wakeup_t = { rev, mask, userData in
+        guard let userData else { return }
+        let box = Unmanaged<EffectWakeupBox>.fromOpaque(userData).takeUnretainedValue()
+        box.handler(rev, mask)
+    }
+
     private typealias AbiVersionFn = @convention(c) () -> UInt32
     private typealias OpenFn = @convention(c) (
         UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<SpinaBuf>?
@@ -628,6 +611,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private typealias AudioReadFn = @convention(c) (UInt64, UnsafeMutablePointer<Float>?, UInt32) -> UInt32
     private typealias SetVideoCbFn = @convention(c) (UInt64, amirror_video_callback_t?, UnsafeMutableRawPointer?) -> Int32
     private typealias SetStatusCbFn = @convention(c) (UInt64, amirror_status_callback_t?, UnsafeMutableRawPointer?) -> Int32
+    private typealias SetEffectWakeupFn = @convention(c) (UInt64, amirror_effect_wakeup_t?, UnsafeMutableRawPointer?) -> Int32
     private typealias SendInputFn = @convention(c) (UnsafePointer<amirror_input_event_t>?) -> Int32
     private typealias SessionStartFn = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias SessionStopFn = @convention(c) (UInt64) -> Int32
@@ -654,6 +638,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     private let fnAudioRead: AudioReadFn
     private let fnSetVideoCb: SetVideoCbFn
     private let fnSetStatusCb: SetStatusCbFn
+    private let fnSetEffectWakeup: SetEffectWakeupFn
+    private var effectWakeupBox: EffectWakeupBox?
     private let fnSendInput: SendInputFn
     private let fnSessionStart: SessionStartFn
     private let fnSessionStop: SessionStopFn
@@ -746,6 +732,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         self.fnAudioRead = try sym("amirror_audio_read", as: AudioReadFn.self)
         self.fnSetVideoCb = try sym("amirror_set_video_callback", as: SetVideoCbFn.self)
         self.fnSetStatusCb = try sym("amirror_set_status_callback", as: SetStatusCbFn.self)
+        self.fnSetEffectWakeup = try sym("amirror_set_effect_wakeup", as: SetEffectWakeupFn.self)
         self.fnSendInput = try sym("amirror_send_input", as: SendInputFn.self)
         self.fnSessionStart = try sym("amirror_session_start", as: SessionStartFn.self)
         self.fnSessionStop = try sym("amirror_session_stop", as: SessionStopFn.self)
@@ -799,11 +786,159 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     }
 
     deinit {
+        if sessionId != 0 {
+            let old = effectWakeupBox
+            _ = fnSetEffectWakeup(sessionId, nil, nil)
+            effectWakeupBox = nil
+            withExtendedLifetime(old) {}
+        }
         if let h = handle {
             handle = nil
             fnClose(h)
         }
         closeDylib()
+    }
+
+    @discardableResult
+    public func setEffectWakeup(_ handler: (@Sendable (UInt64, UInt64) -> Void)?) -> Int32 {
+        guard sessionId != 0 else { return -3 }
+        let old = effectWakeupBox
+        guard let handler else {
+            let rc = fnSetEffectWakeup(sessionId, nil, nil)
+            if rc == 0 {
+                effectWakeupBox = nil
+                withExtendedLifetime(old) {}
+            }
+            return rc
+        }
+        let next = EffectWakeupBox(handler)
+        let ptr = Unmanaged.passUnretained(next).toOpaque()
+        let rc = fnSetEffectWakeup(sessionId, Self.effectWakeupTrampoline, ptr)
+        if rc == 0 {
+            effectWakeupBox = next
+            withExtendedLifetime(old) {}
+        }
+        return rc
+    }
+
+    public func snapshotDevicesSlice(clear: Bool = true) throws -> SnapshotDevicesSliceResult {
+        struct RawSlice: Decodable {
+            let devices: AmirrorDevicesSlice
+        }
+        struct Response: Decodable {
+            let ok: Bool
+            let stateRev: UInt64
+            let dirtyMask: UInt64
+            let slices: RawSlice
+            private enum CodingKeys: String, CodingKey {
+                case ok, slices
+                case stateRev = "state_rev"
+                case dirtyMask = "dirty_mask"
+            }
+        }
+        let data = try dispatchJSON([
+            "op": AmirrorDispatchOp.snapshotSlice,
+            "mask": AmirrorDirtyMask.devices.rawValue,
+            "clear": clear,
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        guard decoded.ok else { throw AmirrorCoreError.invalidResponse }
+        return SnapshotDevicesSliceResult(
+            stateRev: decoded.stateRev,
+            dirtyMask: decoded.dirtyMask,
+            devices: decoded.slices.devices
+        )
+    }
+
+    public func deviceRefresh(
+        adbPath: String,
+        port: UInt16 = 5037,
+        timeoutMs: UInt64 = 5_000,
+        enrichSerial: Bool = false,
+        enrichBattery: Bool = false
+    ) throws -> (ok: Bool, slice: AmirrorDevicesSlice) {
+        let data = try dispatchJSON([
+            "op": AmirrorDispatchOp.deviceRefresh,
+            "adb_path": adbPath,
+            "port": Int(port),
+            "timeout_ms": timeoutMs,
+            "enrich_serial": enrichSerial,
+            "enrich_battery": enrichBattery,
+        ])
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let ok = obj?["ok"] as? Bool ?? false
+        let slice = try JSONDecoder().decode(AmirrorDevicesSlice.self, from: data)
+        return (ok, slice)
+    }
+
+    public func deviceStartTracking(
+        adbPath: String,
+        port: UInt16 = 5037,
+        batteryPollSecs: UInt64 = 30
+    ) throws {
+        _ = try dispatchJSON([
+            "op": AmirrorDispatchOp.deviceStartTracking,
+            "adb_path": adbPath,
+            "port": Int(port),
+            "battery_poll_secs": batteryPollSecs,
+        ])
+    }
+
+    public func deviceStopTracking() throws {
+        _ = try dispatchJSON(["op": AmirrorDispatchOp.deviceStopTracking])
+    }
+
+    public func deviceSelect(serial: String?) throws {
+        var payload: [String: Any] = ["op": AmirrorDispatchOp.deviceSelect]
+        if let serial {
+            payload["serial"] = serial
+        }
+        _ = try dispatchJSON(payload)
+    }
+
+    public func deviceEnableWifi(
+        adbPath: String,
+        usbSerial: String,
+        port: UInt16 = 5037,
+        tcpPort: UInt16 = 5_555,
+        retryDelaysMs: [UInt64]? = nil
+    ) throws -> DeviceEnableWifiResult {
+        var payload: [String: Any] = [
+            "op": AmirrorDispatchOp.deviceEnableWifi,
+            "adb_path": adbPath,
+            "port": Int(port),
+            "usb_serial": usbSerial,
+            "tcp_port": Int(tcpPort),
+        ]
+        if let retryDelaysMs {
+            payload["retry_delays_ms"] = retryDelaysMs
+        }
+        let data = try dispatchJSON(payload)
+        return try JSONDecoder().decode(DeviceEnableWifiResult.self, from: data)
+    }
+
+    public func evaluateLaunchRoute(
+        initialView: String? = nil,
+        isReopen: Bool = false,
+        suppressAutoMirror: Bool? = nil,
+        devices: [AmirrorDeviceSnapshotRow]? = nil
+    ) throws -> LaunchRouteEvalResult {
+        var payload: [String: Any] = [
+            "op": AmirrorDispatchOp.launchRouteEval,
+            "is_reopen": isReopen,
+        ]
+        if let initialView {
+            payload["initial_view"] = initialView
+        }
+        if let suppressAutoMirror {
+            payload["suppress_auto_mirror"] = suppressAutoMirror
+        }
+        if let devices {
+            let enc = try JSONEncoder().encode(devices)
+            payload["devices"] = try JSONSerialization.jsonObject(with: enc)
+        }
+        let data = try dispatchJSON(payload)
+        return try JSONDecoder().decode(LaunchRouteEvalResult.self, from: data)
     }
 
     public func allocMirrorSession() -> UInt64 {
@@ -967,69 +1102,34 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         )
     }
 
-    public func parseAdbDevices(stdout: String) throws -> [AdbDeviceRow] {
+    public func parseAdbDevices(stdout: String) throws -> [AmirrorDeviceSnapshotRow] {
         struct Response: Decodable {
             let ok: Bool
-            let devices: [AdbDeviceRow]?
-            let error: String?
+            let devices: [AmirrorDeviceSnapshotRow]?
         }
-        let respData = try dispatchJSON([
-            "op": "adb_parse_devices",
-            "stdout": stdout,
-        ])
+        let respData = try dispatchJSON(["op": "adb_parse_devices", "stdout": stdout])
         let decoded = try JSONDecoder().decode(Response.self, from: respData)
-        guard decoded.ok, let devices = decoded.devices else {
-            throw AmirrorCoreError.invalidResponse
-        }
+        guard decoded.ok, let devices = decoded.devices else { throw AmirrorCoreError.invalidResponse }
         return devices
     }
 
-    public func listAdbDevices(
-        adbPath: String,
-        timeoutMs: UInt64 = 5_000,
-        enrichBattery: Bool = false,
-        enrichSerial: Bool = false
-    ) throws -> AdbDevicesListResult {
-        let respData = try dispatchJSON([
-            "op": "adb_devices_list",
-            "adb_path": adbPath,
-            "port": 5037,
-            "timeout_ms": timeoutMs,
-            "enrich_battery": enrichBattery,
-            "enrich_serial": enrichSerial,
-        ])
-        return try JSONDecoder().decode(AdbDevicesListResult.self, from: respData)
-    }
-
-    public func parseBatteryDumpsys(stdout: String) throws -> AdbBatteryInfo? {
+    public func parseBatteryDumpsys(stdout: String) throws -> AmirrorDeviceBatteryInfo? {
         struct Response: Decodable {
             let ok: Bool
-            let level: Int?
+            let level: UInt8?
             let charging: Bool
-            let status: Int?
+            let status: Int32?
             let wirelessPowered: Bool
-
             private enum CodingKeys: String, CodingKey {
-                case ok
-                case level
-                case charging
-                case status
+                case ok, level, charging, status
                 case wirelessPowered = "wireless_powered"
             }
         }
-        let respData = try dispatchJSON([
-            "op": "adb_parse_battery",
-            "stdout": stdout,
-        ])
+        let respData = try dispatchJSON(["op": "adb_parse_battery", "stdout": stdout])
         let decoded = try JSONDecoder().decode(Response.self, from: respData)
         guard decoded.ok else { throw AmirrorCoreError.invalidResponse }
         guard let level = decoded.level else { return nil }
-        return AdbBatteryInfo(
-            level: level,
-            charging: decoded.charging,
-            status: decoded.status,
-            wirelessPowered: decoded.wirelessPowered
-        )
+        return AmirrorDeviceBatteryInfo(level: level, charging: decoded.charging, status: decoded.status, wirelessPowered: decoded.wirelessPowered)
     }
 
     public func validateWifiAdbEndpoint(
