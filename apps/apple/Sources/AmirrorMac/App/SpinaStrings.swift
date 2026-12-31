@@ -30,12 +30,16 @@ public enum SpinaStrings {
         return localizations["en"] ?? key
     }
 
+    private final class BundleFinder {}
+
+    private static let resourceBundleName = "AmirrorMac_SpinaGenerated.bundle"
+
     private static func locateCatalogURL() -> URL? {
         if let direct = Bundle.main.url(forResource: "Localizable", withExtension: "xcstrings") {
             return direct
         }
         if let resourceURL = Bundle.main.resourceURL {
-            let bundled = resourceURL.appendingPathComponent("AmirrorMac_AmirrorMac.bundle")
+            let bundled = resourceURL.appendingPathComponent(resourceBundleName)
             if let bundle = Bundle(url: bundled),
                let url = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
                 return url
@@ -45,7 +49,18 @@ public enum SpinaStrings {
                 return loose
             }
         }
-        return Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings")
+        let siblingDirs = [
+            Bundle.main.bundleURL.deletingLastPathComponent(),
+            Bundle(for: BundleFinder.self).bundleURL.deletingLastPathComponent(),
+        ]
+        for dir in siblingDirs {
+            let candidate = dir.appendingPathComponent(resourceBundleName)
+            if let bundle = Bundle(url: candidate),
+               let url = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
+                return url
+            }
+        }
+        return nil
     }
 
     private static func loadCatalog() -> [String: [String: String]] {

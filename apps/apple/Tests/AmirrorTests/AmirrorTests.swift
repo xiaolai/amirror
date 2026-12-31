@@ -4,14 +4,17 @@ import AppKit
 import CAmirrorCore
 import Carbon.HIToolbox
 import CoreVideo
+import SpinaGenerated
 import XCTest
 
 final class AmirrorMacTests: XCTestCase {
     func testAbiConstantsMatchHeaders() {
         XCTAssertEqual(SPINA_KERNEL_ABI_VERSION, 1)
         XCTAssertEqual(AMIRROR_MEDIA_ABI_VERSION, 1)
+        XCTAssertEqual(UInt32(SPINA_KERNEL_ABI_VERSION), SpinaKernelBridge.expectedAbiVersion)
         XCTAssertEqual(SpinaDefaults.maxClipboardBytes, 262_130)
         XCTAssertTrue(SpinaKernelBridge.verifyAbiVersion(1))
+        XCTAssertFalse(SpinaKernelBridge.verifyAbiVersion(0))
     }
 
     func testMenuCommandsPreserveReconnectOnCommandR() {

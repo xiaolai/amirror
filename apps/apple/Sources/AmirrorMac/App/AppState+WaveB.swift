@@ -1,6 +1,7 @@
 import AmirrorCoreFFI
 import AppKit
 import Foundation
+import SpinaGenerated
 
 extension AppState {
     // MARK: - Per-Device Settings Profiles (`ro.serialno`)

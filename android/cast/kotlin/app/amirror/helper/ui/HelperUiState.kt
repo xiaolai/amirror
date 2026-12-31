@@ -1,5 +1,8 @@
 package app.amirror.helper.ui
 
+import com.spina.amirror.generated.SpinaDefaults
+import com.spina.amirror.generated.SpinaKernelBridge
+
 enum class HelperSessionMode {
     IDLE,
     CONNECTING,
@@ -48,6 +51,10 @@ data class HelperUiState(
 
     companion object {
         const val PAIRING_LIFETIME_SECONDS = 120
+        const val EXPECTED_KERNEL_ABI_VERSION: Int = SpinaKernelBridge.EXPECTED_ABI_VERSION
+        const val MEDIA_ABI_VERSION: Long = SpinaDefaults.MEDIA_ABI_VERSION
+        const val MAX_CLIPBOARD_BYTES: Long = SpinaDefaults.MAX_CLIPBOARD_BYTES
+        const val DEFAULT_VIDEO_QUALITY: String = SpinaDefaults.MIRROR_VIDEO_QUALITY
 
         fun remainingPairingSeconds(scannedAtMs: Long, nowMs: Long): Int {
             if (scannedAtMs <= 0L) return 0

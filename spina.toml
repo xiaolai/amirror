@@ -25,21 +25,21 @@ contract = "contracts/adaptive.json"
 compact_height_max = 480
 
 [renderers.macos]
-consumption_check = "warn"
+consumption_check = "enforce"
 i18n_helpers = ["SpinaStrings.tr"]
 test_cmd = "bash scripts/verify-apple.sh"
 
 [renderers.android]
-consumption_check = "warn"
+consumption_check = "enforce"
 test_cmd = "bash android/build-helpers.sh --verify"
 
 [renderers.windows]
-consumption_check = "warn"
+consumption_check = "enforce"
 i18n_helpers = ["SpinaStrings.Get"]
 test_cmd = "pwsh -File scripts/verify-windows.ps1"
 
 [renderers.linux]
-consumption_check = "warn"
+consumption_check = "enforce"
 test_cmd = "bash scripts/verify-linux-gnome.sh && bash scripts/verify-linux-kde.sh"
 
 [evidence]

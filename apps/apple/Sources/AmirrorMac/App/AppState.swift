@@ -3,6 +3,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import Observation
+import SpinaGenerated
 
 public enum ClipboardAgentStatus: Equatable, Sendable {
     case bundledIdle

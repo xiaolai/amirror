@@ -42,7 +42,7 @@ android {
             manifest.srcFile("AndroidManifest.xml")
             res.setSrcDirs(listOf("res"))
             java.setSrcDirs(listOf("src", "kotlin"))
-            kotlin.setSrcDirs(listOf("kotlin"))
+            kotlin.setSrcDirs(listOf("kotlin", "../generated"))
         }
         getByName("test") {
             java.setSrcDirs(listOf("unitTest"))

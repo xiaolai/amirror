@@ -1,6 +1,7 @@
 import CAmirrorCore
 import Darwin
 import Foundation
+import SpinaGenerated
 
 public enum ColorMatrixTag: UInt8, Sendable, Equatable {
     case bt601 = 0
@@ -509,6 +510,11 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         let fnMediaAbi = try sym("amirror_media_abi_version", as: AbiVersionFn.self)
         let kAbi = fnKernelAbi()
         let mAbi = fnMediaAbi()
+        let expectedKernelAbi = SpinaKernelBridge.expectedAbiVersion
+        guard SpinaKernelBridge.verifyAbiVersion(kAbi) else {
+            dlclose(rawDylib)
+            throw AmirrorCoreError.abiMismatch(expected: expectedKernelAbi, actual: kAbi)
+        }
         guard kAbi == UInt32(SPINA_KERNEL_ABI_VERSION) else {
             dlclose(rawDylib)
             throw AmirrorCoreError.abiMismatch(expected: UInt32(SPINA_KERNEL_ABI_VERSION), actual: kAbi)

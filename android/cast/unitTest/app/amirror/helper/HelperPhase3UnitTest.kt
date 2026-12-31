@@ -116,4 +116,12 @@ class HelperPhase3UnitTest {
         assertEquals(VideoTransportMode.H264_HARDWARE, VideoTransportMode.fromWireName("h264"))
         assertEquals(VideoTransportMode.ADAPTIVE_JPEG, VideoTransportMode.fromWireName("jpeg"))
     }
+
+    @Test
+    fun spinaContractConstantsMatchHelperLimits() {
+        assertEquals(1, HelperUiState.EXPECTED_KERNEL_ABI_VERSION)
+        assertEquals(1L, HelperUiState.MEDIA_ABI_VERSION)
+        assertEquals(ClipboardPacket.MAX_TEXT_BYTES.toLong(), HelperUiState.MAX_CLIPBOARD_BYTES)
+        assertEquals("Balanced", HelperUiState.DEFAULT_VIDEO_QUALITY)
+    }
 }

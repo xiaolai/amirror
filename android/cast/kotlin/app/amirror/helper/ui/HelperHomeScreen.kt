@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.window.core.layout.WindowSizeClass
 import app.amirror.helper.R
+import app.amirror.helper.ui.theme.AmirrorSpacing
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -142,13 +143,13 @@ fun HelperHomeScreen(
                         .widthIn(max = 1040.dp)
                         .fillMaxWidth()
                         .verticalScroll(scrollState)
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        .padding(horizontal = AmirrorSpacing.xxl, vertical = AmirrorSpacing.lg),
+                    horizontalArrangement = Arrangement.spacedBy(AmirrorSpacing.xl),
                     verticalAlignment = Alignment.Top,
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(AmirrorSpacing.lg),
                     ) {
                         PrimaryActionColumn(
                             state = state,
@@ -165,7 +166,7 @@ fun HelperHomeScreen(
                     }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(AmirrorSpacing.lg),
                     ) {
                         SecondaryDetailsColumn(
                             state = state,
@@ -182,8 +183,8 @@ fun HelperHomeScreen(
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
                         .verticalScroll(scrollState)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .padding(horizontal = AmirrorSpacing.xl, vertical = AmirrorSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(AmirrorSpacing.lg),
                 ) {
                     PrimaryActionColumn(
                         state = state,

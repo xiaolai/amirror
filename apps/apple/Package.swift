@@ -17,8 +17,23 @@ let package = Package(
             publicHeadersPath: "include"
         ),
         .target(
+            name: "SpinaGenerated",
+            path: "Generated",
+            sources: [
+                "SpinaDefaults.generated.swift",
+                "SpinaKernelBridge.generated.swift",
+                "SpinaTokens.generated.swift",
+            ],
+            resources: [
+                .copy("Localizable.xcstrings"),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
             name: "AmirrorCoreFFI",
-            dependencies: ["CAmirrorCore"],
+            dependencies: ["CAmirrorCore", "SpinaGenerated"],
             path: "Sources/AmirrorCoreFFI",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
@@ -26,24 +41,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "AmirrorMac",
-            dependencies: ["AmirrorCoreFFI", "CAmirrorCore"],
-            path: ".",
-            exclude: [
-                "Package.swift",
-                "Resources",
-                "Sources/CAmirrorCore",
-                "Sources/AmirrorCoreFFI",
-                "Tests",
-            ],
-            sources: [
-                "Sources/AmirrorMac",
-                "Generated/SpinaDefaults.generated.swift",
-                "Generated/SpinaKernelBridge.generated.swift",
-                "Generated/SpinaTokens.generated.swift",
-            ],
-            resources: [
-                .copy("Generated/Localizable.xcstrings"),
-            ],
+            dependencies: ["AmirrorCoreFFI", "CAmirrorCore", "SpinaGenerated"],
+            path: "Sources/AmirrorMac",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ],
@@ -64,7 +63,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AmirrorTests",
-            dependencies: ["AmirrorMac", "AmirrorCoreFFI", "CAmirrorCore"],
+            dependencies: ["AmirrorMac", "AmirrorCoreFFI", "CAmirrorCore", "SpinaGenerated"],
             path: "Tests/AmirrorTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
