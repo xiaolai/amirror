@@ -14,6 +14,7 @@ public partial class App : Application
 
     public static AppViewModel ViewModel { get; } = new();
     public static NotificationBridge Notifications { get; } = new();
+    public static IntPtr MainWindowHandle { get; private set; }
     public static LaunchOptions LaunchOptions { get; private set; } =
         NavigationState.ParseLaunchArgs([]);
 
@@ -57,6 +58,7 @@ public partial class App : Application
         ViewModel.Initialize(LaunchOptions);
 
         var window = new MainWindow(ViewModel, LaunchOptions);
+        MainWindowHandle = WinRT.Interop.WindowNative.GetWindowHandle(window);
         List<LaunchOptions> buffered;
         lock (_activationLock)
         {

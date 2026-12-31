@@ -47,17 +47,21 @@
                 </ComboBox>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Forward device audio" Description="Unavailable in this Windows build (Opus disabled / WASAPI playback pending)">
+            <controls:SettingsCard Header="Forward device audio (Raw PCM -> WASAPI)" Description="Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Opus codec is UNSUPPORTED in this Windows build (--no-default-features).">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE767;" />
                 </controls:SettingsCard.HeaderIcon>
-                <ToggleSwitch
-                    IsOn="False"
-                    IsEnabled="False"
-                    OnContent="On"
-                    OffContent="Off"
-                    AutomationProperties.AutomationId="AudioToggle"
-                    AutomationProperties.Name="Forward device audio (unavailable in this Windows build)" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
+                    <Border Style="{StaticResource BadgePillStyle}" VerticalAlignment="Center" Padding="{StaticResource DSPaddingXs}">
+                        <TextBlock Text="Opus: UNSUPPORTED" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Border>
+                    <ToggleSwitch
+                        IsOn="{x:Bind ViewModel.AudioEnabled, Mode=TwoWay}"
+                        OnContent="On"
+                        OffContent="Off"
+                        AutomationProperties.AutomationId="AudioToggle"
+                        AutomationProperties.Name="Forward device audio via WASAPI raw PCM" />
+                </StackPanel>
             </controls:SettingsCard>
 
             <controls:SettingsCard Header="Reconnect automatically" Description="Retry dropped ADB or Wi-Fi Cast connections with backoff.">
@@ -105,7 +109,7 @@
                 Title="ClipboardAgent Not Active"
                 Message="{x:Bind ViewModel.ClipboardStatus, Mode=OneWay}" />
 
-            <controls:SettingsCard Header="Default sync mode" Description="Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.">
+            <controls:SettingsCard Header="Default sync mode" Description="Win32 AddClipboardFormatListener active. Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE77F;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -173,17 +177,16 @@
                 </Border>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Keep running in background" Description="PHASE-2: System-tray hide/restore lifecycle is not implemented yet.">
+            <controls:SettingsCard Header="Keep running in background" Description="Hide to the Win32 Shell_NotifyIconW system tray icon when closing the window.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7E8;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.KeepRunningInTray, Mode=TwoWay}"
-                    IsEnabled="False"
                     OnContent="On"
                     OffContent="Off"
                     AutomationProperties.AutomationId="TrayToggle"
-                    AutomationProperties.Name="Keep running in background (PHASE-2)" />
+                    AutomationProperties.Name="Keep running in background" />
             </controls:SettingsCard>
         </StackPanel>
     </ScrollViewer>

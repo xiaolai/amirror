@@ -5,8 +5,16 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>ARM64;x64;AnyCPU</Platforms>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Services\WasapiAudioBridge.cs" Link="WasapiAudioBridge.cs" />
+    <None Include="Fixtures\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />

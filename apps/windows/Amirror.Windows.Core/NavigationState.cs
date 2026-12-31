@@ -9,7 +9,8 @@ public sealed record LaunchOptions(
     double? WindowDipHeight,
     string? ScreenshotOutputPath,
     int ScreenshotDelayMs,
-    string? PreviewAdbDevicesFile);
+    string? PreviewAdbDevicesFile,
+    string? PreviewH264File = null);
 
 /// <summary>
 /// Manages navigation history, Inspector toggle, search filter, and deterministic CLI launch flags.
@@ -60,6 +61,7 @@ public sealed class NavigationState
         string? screenshotPath = null;
         var delayMs = 900;
         string? previewDevicesFile = null;
+        string? previewH264File = null;
 
         for (var i = 0; i < args.Count; i++)
         {
@@ -103,9 +105,13 @@ public sealed class NavigationState
             {
                 previewDevicesFile = args[++i];
             }
+            else if (string.Equals(arg, "--preview-h264-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
+            {
+                previewH264File = args[++i];
+            }
         }
 
-        return new LaunchOptions(section, inspector, theme, enableToggles, width, height, screenshotPath, delayMs, previewDevicesFile);
+        return new LaunchOptions(section, inspector, theme, enableToggles, width, height, screenshotPath, delayMs, previewDevicesFile, previewH264File);
     }
 
     public static NavSection ParseSection(string? raw) => raw?.Trim().ToLowerInvariant() switch

@@ -1,23 +1,37 @@
 using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
+using Amirror.Windows.Controls;
 using Amirror.Windows.Core;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Dispatching;
 
 namespace Amirror.Windows.Services;
 
 public sealed partial class AppViewModel : ObservableObject, IDisposable
 {
     private AmirrorCoreSession? _core;
+    private MediaFoundationDecoder? _decoder;
+    private MirrorSurface? _mirrorSurface;
+    private DispatcherQueue? _dispatcher;
+    private Channel<VideoPacketPayload>? _videoChannel;
+    private CancellationTokenSource? _decodeCts;
+    private Task? _decodeTask;
+    private CancellationTokenSource? _queuePollCts;
     private readonly List<AndroidDeviceRow> _allDevices = [];
     private bool _hasLoadedRemoteFiles;
     private long _scanGeneration;
     private long _filesScanGeneration;
+    private bool _firstDecodedNotified;
+    private bool _previewStreamActive;
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
     public WasapiAudioBridge AudioBridge { get; } = new();
     public ClipboardPrivacyBridge ClipboardBridge { get; } = new();
+    public DecodedVideoFrame? LatestDecodedFrame { get; private set; }
+    public AmirrorCoreSession? CoreSession => _core;
 
     public ObservableCollection<AndroidDeviceRow> Devices { get; } = [];
     public ObservableCollection<LaunchableApp> Apps { get; } = [];
@@ -29,6 +43,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private string _coreStatus = "Initializing...";
     [ObservableProperty] private bool _coreAvailable;
+    [ObservableProperty] private string _codecStatus = "Probing Media Foundation...";
     [ObservableProperty] private string _statusMessage = "No Android device connected";
     [ObservableProperty] private string _deviceBannerMessage = "Connect an Android device via USB or Wi-Fi ADB to begin mirroring.";
     [ObservableProperty] private bool _isPreviewFixtureMode;
@@ -45,11 +60,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _filesStatus = "Ready — connect an online Android device to browse /sdcard.";
     [ObservableProperty] private string _clipboardStatus = ClipboardPrivacyPolicy.AgentAbsentWarning;
     [ObservableProperty] private string _updateStatus = "Managed via WinGet / App Installer (manifest template — code signing pending).";
-    [ObservableProperty] private string _audioStatus = "Raw PCM fallback (Opus disabled in Windows core build)";
-    [ObservableProperty] private string _notificationStatus = "Ready";
+    [ObservableProperty] private string _audioStatus = "Raw 48 kHz stereo PCM via WASAPI (Opus UNSUPPORTED in Windows core build)";
+    [ObservableProperty] private string _notificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
     [ObservableProperty] private string _mirrorStageTitle = "No Device Attached";
-    [ObservableProperty] private string _mirrorStageDetail = "D3D11VA SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
+    [ObservableProperty] private string _mirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
     [ObservableProperty] private bool _mirrorConnected;
+    [ObservableProperty] private bool _isMirrorSessionActive;
+    [ObservableProperty] private bool _hasAdbExecutable;
 
     // Bindable settings properties synced to Settings model
     [ObservableProperty] private string _videoQuality = "Balanced";
@@ -67,8 +84,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string ClipboardDisplayLabel => ClipboardPrivacyPolicy.DisplayLabel(ClipboardSyncMode);
     public string DeviceCountLabel => Devices.Count == 1 ? "1 device" : $"{Devices.Count} devices";
     public bool HasSelectedOnlineDevice => SelectedDevice?.Online == true;
+    public bool CanStartMirror => HasSelectedOnlineDevice && CoreAvailable && !IsMirrorSessionActive;
+    public bool CanStopMirror => IsMirrorSessionActive;
+    public bool CanPushFiles => HasSelectedOnlineDevice && HasAdbExecutable && CoreAvailable;
     public bool ShowClipboardAgentWarning => !ClipboardBridge.IsAgentActive && ClipboardSyncMode != "off";
     public string AudioBridgeSummary => AudioBridge.StatusSummary;
+    public string MirrorActionLabel => IsMirrorSessionActive ? "Stop Mirror" : "Start Mirror";
     public Microsoft.UI.Xaml.Visibility EmptyFilesVisibility =>
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
@@ -76,10 +97,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string FilesEmptyTitle => _hasLoadedRemoteFiles ? "Folder is empty" : "No remote directory loaded";
     public string FilesEmptyDetail => _hasLoadedRemoteFiles
         ? "No entries were returned for this /sdcard folder."
-        : "Select an online Android device (with adb.exe) and press Refresh.";
+        : HasAdbExecutable
+            ? "Select an online Android device and press Refresh."
+            : "adb.exe is not installed on this Windows host. Transfers fail closed until Android Platform-Tools is available.";
 
-    public void Initialize(LaunchOptions options)
+    public void Initialize(LaunchOptions options, DispatcherQueue? dispatcher = null)
     {
+        _dispatcher = dispatcher ?? DispatcherQueue.GetForCurrentThread();
         RemoteFiles.CollectionChanged += (_, _) => OnPropertyChanged(nameof(EmptyFilesVisibility));
         TransferQueue.CollectionChanged += (_, _) => OnPropertyChanged(nameof(EmptyQueueVisibility));
         LoadStaticCatalogs();
@@ -93,13 +117,22 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AutoReconnect = true;
             KeepScreenAwake = true;
             DirectHidKeyMode = true;
+            KeepRunningInTray = true;
+            AudioEnabled = true;
         }
+
+        HasAdbExecutable = LocateAdbPath() is not null;
+        OnPropertyChanged(nameof(CanPushFiles));
+        OnPropertyChanged(nameof(FilesEmptyDetail));
 
         CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg);
         CoreStatus = msg;
         AudioStatus = AudioBridge.StatusSummary;
         NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
+
+        var codecProbe = MediaFoundationDecoder.ProbeCodecs();
+        CodecStatus = codecProbe.Summary;
 
         if (!string.IsNullOrWhiteSpace(options.PreviewAdbDevicesFile) && File.Exists(options.PreviewAdbDevicesFile))
         {
@@ -108,6 +141,32 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         else
         {
             _ = RefreshDevicesAsync();
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.PreviewH264File) && File.Exists(options.PreviewH264File))
+        {
+            _ = DecodeAndPresentPreviewH264Async(options.PreviewH264File);
+        }
+        else if (!HasAdbExecutable)
+        {
+            FilesStatus = "Fail-closed: adb.exe not found on PATH or beside app. Install Android Platform-Tools to browse or transfer files.";
+        }
+    }
+
+    public void AttachMirrorSurface(MirrorSurface surface)
+    {
+        _mirrorSurface = surface;
+        if (LatestDecodedFrame is { } frame)
+        {
+            surface.PresentDecodedFrame(frame);
+        }
+    }
+
+    public void DetachMirrorSurface(MirrorSurface surface)
+    {
+        if (ReferenceEquals(_mirrorSurface, surface))
+        {
+            _mirrorSurface = null;
         }
     }
 
@@ -124,10 +183,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
         Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
         Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
-        Shortcuts.Add(new("Ctrl+1", "Devices Hub", "Navigation"));
-        Shortcuts.Add(new("Ctrl+2", "Apps Launcher", "Navigation"));
-        Shortcuts.Add(new("Ctrl+3", "Files Transfer", "Navigation"));
-        Shortcuts.Add(new("Ctrl+4", "Settings", "Navigation"));
+        Shortcuts.Add(new("Ctrl+1..4", "Devices / Apps / Files / Settings", "Navigation"));
+        Shortcuts.Add(new("Right-click", "Android Back", "Mirror Surface"));
+        Shortcuts.Add(new("Middle-click", "Android Home", "Mirror Surface"));
         Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
     }
 
@@ -148,7 +206,20 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnVideoQualityChanged(string value) => Settings.VideoQuality = value;
     partial void OnTargetFpsChanged(int value) => Settings.TargetFps = value;
-    partial void OnAudioEnabledChanged(bool value) => Settings.AudioEnabled = value;
+    partial void OnAudioEnabledChanged(bool value)
+    {
+        Settings.AudioEnabled = value;
+        if (!value)
+        {
+            AudioBridge.Stop();
+            AudioStatus = AudioBridge.StatusSummary;
+        }
+        else if (IsMirrorSessionActive)
+        {
+            AudioBridge.Start(_core);
+            AudioStatus = AudioBridge.StatusSummary;
+        }
+    }
     partial void OnAutoReconnectChanged(bool value) => Settings.AutoReconnect = value;
     partial void OnKeepScreenAwakeChanged(bool value) => Settings.KeepScreenAwake = value;
     partial void OnDirectHidKeyModeChanged(bool value) => Settings.DirectHidKeyMode = value;
@@ -156,6 +227,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     partial void OnNotificationRepliesEnabledChanged(bool value) => Settings.NotificationRepliesEnabled = value;
     partial void OnNotificationAllowedAppsChanged(string value) => Settings.NotificationAllowedApps = value;
     partial void OnKeepRunningInTrayChanged(bool value) => Settings.KeepRunningInTray = value;
+
+    partial void OnIsMirrorSessionActiveChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanStartMirror));
+        OnPropertyChanged(nameof(CanStopMirror));
+        OnPropertyChanged(nameof(MirrorActionLabel));
+    }
 
     partial void OnClipboardSyncModeChanged(string value)
     {
@@ -182,31 +260,49 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _hasLoadedRemoteFiles = false;
         OnPropertyChanged(nameof(FilesEmptyTitle));
         OnPropertyChanged(nameof(FilesEmptyDetail));
-        FilesStatus = value?.Online == true
-            ? $"Ready to browse /sdcard on {value.DisplayName}. Press Refresh."
-            : "Ready — connect an online Android device to browse /sdcard.";
         OnPropertyChanged(nameof(HasSelectedOnlineDevice));
-        if (value is null)
+        OnPropertyChanged(nameof(CanStartMirror));
+        OnPropertyChanged(nameof(CanPushFiles));
+        FilesStatus = !HasAdbExecutable
+            ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
+            : value?.Online == true
+                ? $"Ready to browse /sdcard on {value.DisplayName}. Press Refresh."
+                : "Ready — connect an online Android device to browse /sdcard.";
+
+        if (!_previewStreamActive && !IsMirrorSessionActive)
         {
-            MirrorStageTitle = "No Device Attached";
-            MirrorStageDetail = "D3D11VA SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
-        }
-        else if (!value.Online)
-        {
-            MirrorStageTitle = $"{value.DisplayName} ({value.TransportLabel})";
-            MirrorStageDetail = "Device is not authorized/online. Resolve ADB prompt on the handset and press Refresh.";
-        }
-        else
-        {
-            MirrorStageTitle = $"{value.DisplayName} — Ready";
-            MirrorStageDetail = "SwapChainPanel initialized (H.264/HEVC). Hardware D3D11VA NV12 decode completes in live session Phase 2.";
+            if (value is null)
+            {
+                MirrorStageTitle = "No Device Attached";
+                MirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
+            }
+            else if (!value.Online)
+            {
+                MirrorStageTitle = $"{value.DisplayName} ({value.TransportLabel})";
+                MirrorStageDetail = "Device is not authorized/online. Resolve ADB prompt on the handset and press Refresh.";
+            }
+            else
+            {
+                MirrorStageTitle = $"{value.DisplayName} — Ready";
+                MirrorStageDetail = "Click Start Mirror to begin Media Foundation H.264/HEVC + D3D11 live mirroring.";
+            }
         }
         UpdateBannerState();
     }
 
     private void UpdateBannerState()
     {
-        if (IsPreviewFixtureMode)
+        if (_previewStreamActive)
+        {
+            BannerTitle = "Decoded H.264 Preview";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
+        }
+        else if (IsMirrorSessionActive)
+        {
+            BannerTitle = "Mirroring Active";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
+        }
+        else if (IsPreviewFixtureMode)
         {
             BannerTitle = "Preview Fixture";
             BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
@@ -266,6 +362,24 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         return null;
     }
 
+    public string? LocateScrcpyServerJar()
+    {
+        var env = Environment.GetEnvironmentVariable("SCRCPY_SERVER_PATH");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
+        {
+            return env;
+        }
+
+        var localJar = Path.Combine(AppContext.BaseDirectory, "scrcpy-server");
+        if (File.Exists(localJar))
+        {
+            return localJar;
+        }
+
+        var localJarExt = Path.Combine(AppContext.BaseDirectory, "scrcpy-server.jar");
+        return File.Exists(localJarExt) ? localJarExt : null;
+    }
+
     private void LoadPreviewFixture(string fixturePath)
     {
         var content = File.ReadAllText(fixturePath, Encoding.UTF8);
@@ -276,6 +390,363 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         DeviceBannerMessage = "Layout preview fixture loaded via --preview-adb-devices-file (no live hardware device attached).";
         StatusMessage = $"{parsed.Count} preview fixture rows loaded";
         UpdateBannerState();
+    }
+
+    public async Task DecodeAndPresentPreviewH264Async(string h264Path)
+    {
+        try
+        {
+            var annexB = await File.ReadAllBytesAsync(h264Path);
+            var frames = await Task.Run(() =>
+            {
+                _decoder ??= new MediaFoundationDecoder();
+                return _decoder.DecodePacket(
+                    annexB,
+                    VideoCodec.H264,
+                    0,
+                    0,
+                    ColorMatrix.Bt709,
+                    ColorRange.Limited,
+                    0,
+                    isConfig: false,
+                    drainAfterInput: true);
+            });
+
+            if (frames.Count == 0)
+            {
+                var status = _decoder?.DecoderStatus ?? "no frame emitted";
+                EnqueueUi(() =>
+                {
+                    MirrorStageTitle = "H.264 Decode Failed";
+                    MirrorStageDetail = $"Media Foundation returned 0 frames: {status}";
+                });
+                return;
+            }
+
+            var frame = frames[0];
+            LatestDecodedFrame = frame;
+            _previewStreamActive = true;
+            EnqueueUi(() =>
+            {
+                MirrorConnected = true;
+                StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height} via Media Foundation";
+                DeviceBannerMessage = $"Real H.264 Annex-B file decoded by inbox Media Foundation MFT and uploaded via D3D11 CPU-upload ID3D11Texture2D ({frame.Width}x{frame.Height}).";
+                _mirrorSurface?.PresentDecodedFrame(frame);
+                UpdateBannerState();
+            });
+        }
+        catch (Exception ex)
+        {
+            EnqueueUi(() =>
+            {
+                MirrorStageTitle = "H.264 Decode Error";
+                MirrorStageDetail = ex.Message;
+            });
+        }
+    }
+
+    public async Task StartOrStopMirrorAsync()
+    {
+        if (IsMirrorSessionActive)
+        {
+            await StopMirrorAsync();
+        }
+        else
+        {
+            await StartMirrorAsync();
+        }
+    }
+
+    public async Task StartMirrorAsync()
+    {
+        var core = _core;
+        var dev = SelectedDevice;
+        if (core is null || dev is null || !dev.Online)
+        {
+            StatusMessage = "Select an online Android device before starting mirroring.";
+            return;
+        }
+
+        var adbPath = LocateAdbPath();
+        if (adbPath is null)
+        {
+            StatusMessage = "Fail-closed: adb.exe not found.";
+            DeviceBannerMessage = "Install Android Platform-Tools or set ADB env var before starting a live session.";
+            UpdateBannerState();
+            return;
+        }
+
+        var serverJar = LocateScrcpyServerJar();
+        if (serverJar is null)
+        {
+            StatusMessage = "Fail-closed: scrcpy-server payload not found.";
+            DeviceBannerMessage = "Place scrcpy-server alongside Amirror.Windows.exe (or set SCRCPY_SERVER_PATH) to start live mirroring.";
+            UpdateBannerState();
+            return;
+        }
+
+        _previewStreamActive = false;
+        _firstDecodedNotified = false;
+        EnsureDecodeWorkerStarted();
+
+        core.SetVideoCallback(OnNativeVideoPacket);
+        core.SetStatusCallback(OnNativeStatusEvent);
+
+        var (maxSize, bitRate) = Settings.QualityPreset();
+        var cfg = new
+        {
+            adb_path = adbPath,
+            port = 5037,
+            serial = dev.Serial,
+            server_jar_path = serverJar,
+            video_codec = "h264",
+            max_size = maxSize,
+            max_fps = TargetFps,
+            video_bit_rate = bitRate,
+            audio_enabled = AudioEnabled,
+            clipboard_autosync = false, // Privacy-safe default until ClipboardAgent verified
+            stay_awake = KeepScreenAwake,
+            auto_reconnect = AutoReconnect,
+        };
+
+        var rc = await Task.Run(() => core.StartMirrorSession(cfg));
+        if (rc != 0)
+        {
+            StopDecodeWorker();
+            StatusMessage = $"Session start failed (code {rc})";
+            DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
+            HasScanError = true;
+            UpdateBannerState();
+            return;
+        }
+
+        IsMirrorSessionActive = true;
+        MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
+        MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
+        if (AudioEnabled)
+        {
+            AudioBridge.Start(core);
+            AudioStatus = AudioBridge.StatusSummary;
+        }
+        UpdateBannerState();
+    }
+
+    public async Task StopMirrorAsync()
+    {
+        AudioBridge.Stop();
+        AudioStatus = AudioBridge.StatusSummary;
+        StopDecodeWorker();
+        var core = _core;
+        if (core is not null)
+        {
+            core.SetVideoCallback(null);
+            core.SetStatusCallback(null);
+            await Task.Run(core.StopMirrorSession);
+        }
+        IsMirrorSessionActive = false;
+        MirrorConnected = false;
+        _previewStreamActive = false;
+        LatestDecodedFrame = null;
+        MirrorStageTitle = SelectedDevice is null ? "No Device Attached" : $"{SelectedDevice.DisplayName} — Stopped";
+        MirrorStageDetail = "Mirror session stopped cleanly.";
+        UpdateBannerState();
+    }
+
+    private void EnsureDecodeWorkerStarted()
+    {
+        StopDecodeWorker();
+        _decoder ??= new MediaFoundationDecoder();
+        _videoChannel = Channel.CreateBounded<VideoPacketPayload>(new BoundedChannelOptions(24)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropOldest,
+        });
+        _decodeCts = new CancellationTokenSource();
+        var ct = _decodeCts.Token;
+        var reader = _videoChannel.Reader;
+        _decodeTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var pkt in reader.ReadAllAsync(ct))
+                {
+                    if (_decoder is null || pkt.Codec == VideoCodec.Jpeg)
+                    {
+                        continue;
+                    }
+
+                    var isConfig = (pkt.Flags & VideoFlags.Config) != 0;
+                    var frames = _decoder.DecodePacket(
+                        pkt.Data,
+                        pkt.Codec,
+                        pkt.Width,
+                        pkt.Height,
+                        pkt.ColorMatrix,
+                        pkt.ColorRange,
+                        pkt.PtsUs,
+                        isConfig);
+
+                    foreach (var frame in frames)
+                    {
+                        if (!_firstDecodedNotified)
+                        {
+                            _firstDecodedNotified = true;
+                            _core?.NotifyFrameDecoded();
+                        }
+                        LatestDecodedFrame = frame;
+                        EnqueueUi(() =>
+                        {
+                            MirrorConnected = true;
+                            _mirrorSurface?.PresentDecodedFrame(frame);
+                        });
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on stop.
+            }
+        }, ct);
+    }
+
+    private void StopDecodeWorker()
+    {
+        _videoChannel?.Writer.TryComplete();
+        var cts = _decodeCts;
+        _decodeCts = null;
+        if (cts is not null)
+        {
+            cts.Cancel();
+            try
+            {
+                _decodeTask?.Wait(TimeSpan.FromMilliseconds(300));
+            }
+            catch
+            {
+                // Ignore teardown races.
+            }
+            cts.Dispose();
+        }
+        _decodeTask = null;
+        _videoChannel = null;
+    }
+
+    private void OnNativeVideoPacket(VideoPacketPayload packet)
+    {
+        _videoChannel?.Writer.TryWrite(packet);
+    }
+
+    private void OnNativeStatusEvent(StatusEventPayload evt)
+    {
+        EnqueueUi(() =>
+        {
+            switch (evt.Kind)
+            {
+                case StatusEvent.Connecting:
+                    StatusMessage = "Connecting to Android device...";
+                    break;
+                case StatusEvent.Connected:
+                    StatusMessage = "Connected — awaiting first decoded frame";
+                    break;
+                case StatusEvent.Reconnecting:
+                    StatusMessage = $"Reconnecting ({evt.Message})...";
+                    break;
+                case StatusEvent.AudioUnsupported:
+                    AudioStatus = "Audio unavailable on device (raw PCM fallback active; Opus UNSUPPORTED)";
+                    break;
+                case StatusEvent.Undecodable:
+                    StatusMessage = $"Undecodable video packet: {evt.Message}";
+                    break;
+                case StatusEvent.Disconnected:
+                    IsMirrorSessionActive = false;
+                    MirrorConnected = false;
+                    StatusMessage = string.IsNullOrWhiteSpace(evt.Message) ? "Disconnected" : $"Disconnected: {evt.Message}";
+                    UpdateBannerState();
+                    break;
+                case StatusEvent.TeardownError:
+                case StatusEvent.NoData:
+                    StatusMessage = $"{evt.Kind}: {evt.Message}";
+                    break;
+            }
+        });
+    }
+
+    public void SendPointerEvent(
+        MirrorMouseButton button,
+        uint touchAction,
+        double surfaceX,
+        double surfaceY,
+        double surfaceW,
+        double surfaceH,
+        uint videoW,
+        uint videoH)
+    {
+        var core = _core;
+        if (core is null || !IsMirrorSessionActive) return;
+
+        var evt = InputMapping.MapMouseEvent(
+            core.SessionId, button, touchAction, surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
+        if (evt is { } e)
+        {
+            core.SendInput(e);
+        }
+    }
+
+    public void SendScrollEvent(
+        double surfaceX,
+        double surfaceY,
+        double surfaceW,
+        double surfaceH,
+        uint videoW,
+        uint videoH,
+        double deltaX,
+        double deltaY)
+    {
+        var core = _core;
+        if (core is null || !IsMirrorSessionActive) return;
+
+        var norm = InputMapping.NormalizePointer(surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
+        var evt = InputMapping.CreateScrollEvent(core.SessionId, videoW, videoH, deltaX, deltaY);
+        var pointBytes = InputMapping.EncodeScrollPointBytes(videoW, videoH, norm.X, norm.Y);
+        core.SendInput(evt, pointBytes);
+    }
+
+    public void SendKeyEvent(int androidKeycode, uint keyAction, uint metaState = 0)
+    {
+        var core = _core;
+        if (core is null || !IsMirrorSessionActive || androidKeycode <= 0) return;
+
+        var evt = new AmirrorInputEvent
+        {
+            SessionId = core.SessionId,
+            Kind = (uint)InputKind.Keycode,
+            Action = keyAction,
+            Arg0 = androidKeycode,
+            Arg1 = (int)metaState,
+        };
+        core.SendInput(evt);
+    }
+
+    public void SendDisplayAction(uint action)
+    {
+        var core = _core;
+        if (core is null || !IsMirrorSessionActive) return;
+
+        var evt = new AmirrorInputEvent
+        {
+            SessionId = core.SessionId,
+            Kind = (uint)InputKind.DisplayAction,
+            Action = action,
+        };
+        core.SendInput(evt);
+    }
+
+    public void SendTextCommit(string text)
+    {
+        var core = _core;
+        if (core is null || !IsMirrorSessionActive || string.IsNullOrEmpty(text)) return;
+        core.InjectText(text);
     }
 
     public async Task RefreshDevicesAsync()
@@ -294,6 +765,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         var adbPath = LocateAdbPath();
+        HasAdbExecutable = adbPath is not null;
+        OnPropertyChanged(nameof(CanPushFiles));
+        OnPropertyChanged(nameof(FilesEmptyDetail));
         if (adbPath is null)
         {
             HasScanError = false;
@@ -331,7 +805,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             StatusMessage = online == 0 ? "No Android device connected" : $"{online} {(online == 1 ? "device" : "devices")} ready";
             DeviceBannerMessage = online == 0
                 ? "No online Android device detected. Enable USB debugging or pair via Wi-Fi Cast."
-                : "Select a device to inspect capabilities, browse files, or open the mirror stage.";
+                : "Select a device and click Start Mirror to stream over Media Foundation + D3D11.";
             UpdateBannerState();
         }
         catch (Exception ex)
@@ -416,7 +890,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _hasLoadedRemoteFiles = false;
             OnPropertyChanged(nameof(FilesEmptyTitle));
             OnPropertyChanged(nameof(FilesEmptyDetail));
-            FilesStatus = "Connect an online Android device (with adb.exe) to browse /sdcard.";
+            FilesStatus = adb is null
+                ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
+                : "Connect an online Android device to browse /sdcard.";
             return;
         }
 
@@ -481,9 +957,145 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
+    public async Task QueuePushFileAsync(string localPath)
+    {
+        var core = _core;
+        var dev = SelectedDevice;
+        var adb = LocateAdbPath();
+        if (core is null || dev is null || !dev.Online || adb is null)
+        {
+            FilesStatus = adb is null
+                ? "Push blocked (fail-closed): adb.exe is not installed on this host."
+                : "Push blocked: connect an online Android device first.";
+            return;
+        }
+
+        var folderRel = string.Join('/', RemoteFolderSegments.Skip(1));
+        var (ok, id, err) = await Task.Run(() => core.QueueFilePush(adb, dev.Serial, folderRel, localPath));
+        if (!ok)
+        {
+            FilesStatus = $"Push enqueue failed: {err ?? "unknown error"}";
+            return;
+        }
+        FilesStatus = $"Queued push {Path.GetFileName(localPath)} (job {id})";
+        StartTransferQueuePolling();
+        await RefreshTransferQueueAsync();
+    }
+
+    public async Task QueuePullFileAsync(string remoteName, string destPath)
+    {
+        var core = _core;
+        var dev = SelectedDevice;
+        var adb = LocateAdbPath();
+        if (core is null || dev is null || !dev.Online || adb is null)
+        {
+            FilesStatus = adb is null
+                ? "Pull blocked (fail-closed): adb.exe is not installed on this host."
+                : "Pull blocked: connect an online Android device first.";
+            return;
+        }
+
+        var folderRel = string.Join('/', RemoteFolderSegments.Skip(1));
+        var (ok, id, err) = await Task.Run(() => core.QueueFilePull(adb, dev.Serial, folderRel, remoteName, destPath));
+        if (!ok)
+        {
+            FilesStatus = $"Pull enqueue failed: {err ?? "unknown error"}";
+            return;
+        }
+        FilesStatus = $"Queued pull {remoteName} (job {id})";
+        StartTransferQueuePolling();
+        await RefreshTransferQueueAsync();
+    }
+
+    public async Task CancelTransferAsync(string transferId)
+    {
+        if (_core is null || string.IsNullOrWhiteSpace(transferId)) return;
+        await Task.Run(() => _core.CancelFileTransfer(transferId));
+        await RefreshTransferQueueAsync();
+    }
+
+    public async Task<bool> RefreshTransferQueueAsync()
+    {
+        var core = _core;
+        if (core is null) return false;
+        var items = await Task.Run(core.GetFilesQueueSnapshot);
+        var hasActive = items.Any(i => i.State is "queued" or "running");
+        EnqueueUi(() =>
+        {
+            TransferQueue.Clear();
+            foreach (var item in items)
+            {
+                TransferQueue.Add(new FileTransferRow(
+                    item.Id,
+                    item.Direction,
+                    item.Name,
+                    item.RemoteFolder,
+                    item.LocalPath,
+                    item.TotalBytes,
+                    item.TransferredBytes,
+                    item.State,
+                    item.FailureReason));
+            }
+        });
+        return hasActive;
+    }
+
+    private void StartTransferQueuePolling()
+    {
+        if (_queuePollCts is not null) return;
+        _queuePollCts = new CancellationTokenSource();
+        var ct = _queuePollCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var hasActive = await RefreshTransferQueueAsync();
+                    if (!hasActive)
+                    {
+                        break;
+                    }
+                    await Task.Delay(500, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on teardown.
+            }
+            finally
+            {
+                _queuePollCts?.Dispose();
+                _queuePollCts = null;
+            }
+        }, ct);
+    }
+
+    private void EnqueueUi(Action action)
+    {
+        if (_dispatcher is null)
+        {
+            action();
+            return;
+        }
+        if (_dispatcher.HasThreadAccess)
+        {
+            action();
+        }
+        else
+        {
+            _dispatcher.TryEnqueue(() => action());
+        }
+    }
+
     public void Dispose()
     {
-        AudioBridge.Stop();
+        _queuePollCts?.Cancel();
+        StopDecodeWorker();
+        AudioBridge.Dispose();
+        ClipboardBridge.Dispose();
+        _decoder?.Dispose();
+        _decoder = null;
         _core?.Dispose();
         _core = null;
     }

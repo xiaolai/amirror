@@ -1,6 +1,10 @@
 using Amirror.Windows.Core;
+using Amirror.Windows.Services;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace Amirror.Windows.Controls;
 
@@ -12,7 +16,7 @@ public sealed partial class MirrorSurface : UserControl
 
     public static readonly DependencyProperty StageDetailProperty =
         DependencyProperty.Register(nameof(StageDetail), typeof(string), typeof(MirrorSurface),
-            new PropertyMetadata("D3D11VA SwapChainPanel ready. Connect an Android device over USB or Wi-Fi ADB."));
+            new PropertyMetadata("Media Foundation + D3D11 SwapChainPanel ready. Connect an Android device over USB or Wi-Fi ADB."));
 
     public static readonly DependencyProperty HasLiveStreamProperty =
         DependencyProperty.Register(nameof(HasLiveStream), typeof(bool), typeof(MirrorSurface),
@@ -41,9 +45,38 @@ public sealed partial class MirrorSurface : UserControl
     public uint LastWidth { get; private set; }
     public uint LastHeight { get; private set; }
 
+    public AppViewModel? ViewModel { get; set; }
+    private readonly D3D11VideoPresenter _presenter = new();
+    private bool _leftButtonDown;
+    private uint _activePointerId;
+
+    public string PresenterStatus => _presenter.StatusSummary;
+
     public MirrorSurface()
     {
         InitializeComponent();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _presenter.Attach(VideoSwapChainPanel, out _);
+        UpdateSwapChainPanelLayout();
+        if (ViewModel is not null)
+        {
+            ViewModel.AttachMirrorSurface(this);
+            if (ViewModel.LatestDecodedFrame is { } frame)
+            {
+                PresentDecodedFrame(frame);
+            }
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        ViewModel?.DetachMirrorSurface(this);
+        _presenter.Dispose();
     }
 
     public void ApplyPacketMetadata(in AmirrorVideoPacket packet)
@@ -52,13 +85,226 @@ public sealed partial class MirrorSurface : UserControl
         LastHeight = packet.Height;
         LastColorMatrix = (ColorMatrix)packet.ColorMatrix;
         LastColorRange = (ColorRange)packet.ColorRange;
+        UpdateSwapChainPanelLayout();
+    }
+
+    public bool PresentDecodedFrame(DecodedVideoFrame frame)
+    {
+        LastWidth = frame.Width;
+        LastHeight = frame.Height;
+        LastColorMatrix = frame.ColorMatrix;
+        LastColorRange = frame.ColorRange;
+        UpdateSwapChainPanelLayout();
+
+        var ok = _presenter.PresentBgra(frame, out var err);
+        if (ok)
+        {
+            EmptyOverlay.Visibility = Visibility.Collapsed;
+            LiveStreamBadge.Visibility = Visibility.Visible;
+            var backend = _presenter.UsingWarpFallback ? "WARP" : "D3D11";
+            LiveStreamBadgeText.Text = $"{frame.Codec} {frame.Width}x{frame.Height} · {backend} CPU-upload";
+        }
+        else if (!string.IsNullOrWhiteSpace(err))
+        {
+            LiveStreamBadge.Visibility = Visibility.Visible;
+            LiveStreamBadgeText.Text = err;
+        }
+        return ok;
+    }
+
+    private void OnStageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateSwapChainPanelLayout();
+    }
+
+    private void UpdateSwapChainPanelLayout()
+    {
+        var w = StageContainer.ActualWidth;
+        var h = StageContainer.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        var fit = InputMapping.ComputeAspectFitRect(w, h, LastWidth, LastHeight);
+        if (fit.IsValid)
+        {
+            var panelW = Math.Max(1, Math.Round(fit.Width));
+            var panelH = Math.Max(1, Math.Round(fit.Height));
+            VideoSwapChainPanel.Width = panelW;
+            VideoSwapChainPanel.Height = panelH;
+            _presenter.UpdateDisplayTransform(panelW, panelH);
+        }
+    }
+
+    private void OnSurfacePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        Focus(FocusState.Pointer);
+        if (ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
+
+        var pt = e.GetCurrentPoint(StageContainer);
+        var props = pt.Properties;
+        MirrorMouseButton button;
+        if (props.IsRightButtonPressed)
+        {
+            button = MirrorMouseButton.Right;
+        }
+        else if (props.IsMiddleButtonPressed)
+        {
+            button = MirrorMouseButton.Middle;
+        }
+        else if (props.IsLeftButtonPressed)
+        {
+            button = MirrorMouseButton.Left;
+            _leftButtonDown = true;
+            _activePointerId = pt.PointerId;
+            StageContainer.CapturePointer(e.Pointer);
+        }
+        else
+        {
+            return;
+        }
+
+        ViewModel.SendPointerEvent(
+            button,
+            InputMapping.TouchActionDown,
+            pt.Position.X,
+            pt.Position.Y,
+            StageContainer.ActualWidth,
+            StageContainer.ActualHeight,
+            LastWidth,
+            LastHeight);
+        e.Handled = true;
+    }
+
+    private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_leftButtonDown || ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
+        var pt = e.GetCurrentPoint(StageContainer);
+        if (pt.PointerId != _activePointerId) return;
+
+        ViewModel.SendPointerEvent(
+            MirrorMouseButton.Left,
+            InputMapping.TouchActionMove,
+            pt.Position.X,
+            pt.Position.Y,
+            StageContainer.ActualWidth,
+            StageContainer.ActualHeight,
+            LastWidth,
+            LastHeight);
+        e.Handled = true;
+    }
+
+    private void OnSurfacePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_leftButtonDown || ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
+        var pt = e.GetCurrentPoint(StageContainer);
+        if (pt.PointerId != _activePointerId) return;
+
+        _leftButtonDown = false;
+        StageContainer.ReleasePointerCapture(e.Pointer);
+        ViewModel.SendPointerEvent(
+            MirrorMouseButton.Left,
+            InputMapping.TouchActionUp,
+            pt.Position.X,
+            pt.Position.Y,
+            StageContainer.ActualWidth,
+            StageContainer.ActualHeight,
+            LastWidth,
+            LastHeight);
+        e.Handled = true;
+    }
+
+    private void OnSurfacePointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_leftButtonDown && ViewModel is not null && LastWidth > 0 && LastHeight > 0)
+        {
+            var pt = e.GetCurrentPoint(StageContainer);
+            ViewModel.SendPointerEvent(
+                MirrorMouseButton.Left,
+                InputMapping.TouchActionUp,
+                pt.Position.X,
+                pt.Position.Y,
+                StageContainer.ActualWidth,
+                StageContainer.ActualHeight,
+                LastWidth,
+                LastHeight);
+        }
+        _leftButtonDown = false;
+    }
+
+    private void OnSurfacePointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
+        var pt = e.GetCurrentPoint(StageContainer);
+        var props = pt.Properties;
+        var deltaY = props.IsHorizontalMouseWheel ? 0 : props.MouseWheelDelta;
+        var deltaX = props.IsHorizontalMouseWheel ? props.MouseWheelDelta : 0;
+        ViewModel.SendScrollEvent(
+            pt.Position.X,
+            pt.Position.Y,
+            StageContainer.ActualWidth,
+            StageContainer.ActualHeight,
+            LastWidth,
+            LastHeight,
+            deltaX,
+            deltaY);
+        e.Handled = true;
+    }
+
+    private void OnSurfaceKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var vk = (int)e.Key;
+        var keycode = InputMapping.MapVirtualKeyToAndroidKeycode(vk);
+        if (keycode == 0) return;
+
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        // Only send printable keys as keycodes when modifiers are held; plain text goes through CharacterReceived (TSF/Unicode safe).
+        var isPrintable = vk is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
+        if (!isPrintable || ctrl || alt)
+        {
+            ViewModel.SendKeyEvent(keycode, InputMapping.KeyActionDown, InputMapping.PackMetaState(shift, ctrl, alt));
+            e.Handled = true;
+        }
+    }
+
+    private void OnSurfaceKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var vk = (int)e.Key;
+        var keycode = InputMapping.MapVirtualKeyToAndroidKeycode(vk);
+        if (keycode == 0) return;
+
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var isPrintable = vk is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
+        if (!isPrintable || ctrl || alt)
+        {
+            ViewModel.SendKeyEvent(keycode, InputMapping.KeyActionUp, InputMapping.PackMetaState(shift, ctrl, alt));
+            e.Handled = true;
+        }
+    }
+
+    private void OnSurfaceCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
+    {
+        if (ViewModel is null) return;
+        var ch = args.Character;
+        if (ch < 0x20 || ch == 0x7F) return;
+        ViewModel.SendTextCommit(ch.ToString());
+        args.Handled = true;
     }
 
     private static void OnHasLiveStreamChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is MirrorSurface surface)
         {
-            surface.EmptyOverlay.Visibility = (bool)e.NewValue ? Visibility.Collapsed : Visibility.Visible;
+            var live = (bool)e.NewValue;
+            surface.EmptyOverlay.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+            if (!live)
+            {
+                surface.LiveStreamBadge.Visibility = Visibility.Collapsed;
+            }
         }
     }
 }

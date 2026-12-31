@@ -12,7 +12,10 @@ public sealed partial class MainWindow : Window
 {
     public AppViewModel ViewModel { get; }
     private readonly LaunchOptions _launchOptions;
+    private readonly HwndMessageHook _hwndHook = new();
+    private readonly TrayIconBridge _trayIcon;
     private bool _suppressNavEvent;
+    private bool _exitingExplicitly;
 
     public MainWindow(AppViewModel viewModel, LaunchOptions launchOptions)
     {
@@ -30,15 +33,75 @@ public sealed partial class MainWindow : Window
         var dipH = launchOptions.WindowDipHeight ?? 780;
         DisplayInterop.SizeWindowInDips(this, dipW, dipH);
 
+        _trayIcon = new TrayIconBridge(
+            onShow: () => DispatcherQueue.TryEnqueue(() =>
+            {
+                AppWindow.Show();
+                Activate();
+            }),
+            onQuit: () => DispatcherQueue.TryEnqueue(() =>
+            {
+                _exitingExplicitly = true;
+                Close();
+            }));
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (hwnd != IntPtr.Zero)
+        {
+            _hwndHook.Attach(hwnd, HandleWin32Message);
+            ViewModel.ClipboardBridge.AttachListener(hwnd);
+            if (string.IsNullOrWhiteSpace(launchOptions.ScreenshotOutputPath))
+            {
+                _trayIcon.Attach(hwnd, "amirror");
+                _trayIcon.UpdateStatus(ViewModel.StatusMessage);
+            }
+        }
+
+        ViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AppViewModel.StatusMessage))
+            {
+                _trayIcon.UpdateStatus(ViewModel.StatusMessage);
+            }
+        };
+
+        AppWindow.Closing += (_, args) =>
+        {
+            if (!_exitingExplicitly &&
+                string.IsNullOrWhiteSpace(_launchOptions.ScreenshotOutputPath) &&
+                ViewModel.KeepRunningInTray &&
+                _trayIcon.IsActive)
+            {
+                args.Cancel = true;
+                AppWindow.Hide();
+            }
+        };
+
         InspectorPanel.Visibility = ViewModel.IsInspectorOpen ? Visibility.Visible : Visibility.Collapsed;
         NavigateTo(launchOptions.InitialSection, recordHistory: false);
 
-        Closed += (_, _) => _ = Task.Run(ViewModel.Dispose);
+        Closed += (_, _) =>
+        {
+            _trayIcon.Dispose();
+            ViewModel.ClipboardBridge.DetachListener();
+            _hwndHook.Dispose();
+            _ = Task.Run(ViewModel.Dispose);
+        };
 
         if (!string.IsNullOrWhiteSpace(launchOptions.ScreenshotOutputPath))
         {
             ScheduleScreenshotAndExit(launchOptions.ScreenshotOutputPath, launchOptions.ScreenshotDelayMs);
         }
+    }
+
+    private bool HandleWin32Message(uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == ClipboardPrivacyBridge.WM_CLIPBOARDUPDATE)
+        {
+            _ = ViewModel.ClipboardBridge.OnClipboardUpdateAsync(ViewModel.CoreSession, ViewModel.ClipboardSyncMode);
+            return true;
+        }
+        return _trayIcon.HandleWindowMessage(msg, lParam);
     }
 
     private void ApplyRequestedTheme(string? themeOverride, string? screenshotOutputPath = null)

@@ -2,18 +2,51 @@
 <UserControl
     x:Class="Amirror.Windows.Controls.MirrorSurface"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="True"
+    KeyDown="OnSurfaceKeyDown"
+    KeyUp="OnSurfaceKeyUp"
+    CharacterReceived="OnSurfaceCharacterReceived">
     <Border
         Style="{StaticResource SectionCardStyle}"
         Background="{ThemeResource LayerFillColorAltBrush}"
         MinHeight="{StaticResource DSStageMinHeight}"
         Padding="{StaticResource DSPaddingMd}">
-        <Grid>
-            <!-- Real SwapChainPanel reserved for D3D11VA NV12 presentation -->
+        <Grid
+            x:Name="StageContainer"
+            SizeChanged="OnStageSizeChanged"
+            Background="Transparent"
+            PointerPressed="OnSurfacePointerPressed"
+            PointerMoved="OnSurfacePointerMoved"
+            PointerReleased="OnSurfacePointerReleased"
+            PointerCanceled="OnSurfacePointerCanceled"
+            PointerCaptureLost="OnSurfacePointerCanceled"
+            PointerWheelChanged="OnSurfacePointerWheelChanged"
+            AutomationProperties.AutomationId="MirrorStageContainer"
+            AutomationProperties.Name="Interactive mirror surface">
+            <!-- Real D3D11/DXGI SwapChainPanel sized to aspect-fit video bounds -->
             <SwapChainPanel
                 x:Name="VideoSwapChainPanel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                IsHitTestVisible="False"
                 AutomationProperties.AutomationId="MirrorSwapChainPanel"
                 AutomationProperties.Name="Mirror video presentation surface" />
+
+            <!-- Honest live stream telemetry badge (only visible when real decoded frames are active) -->
+            <Border
+                x:Name="LiveStreamBadge"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="{StaticResource DSPaddingXs}"
+                Style="{StaticResource BadgePillStyle}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <TextBlock
+                    x:Name="LiveStreamBadgeText"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+            </Border>
 
             <!-- Honest empty/connecting overlay (never renders fake frames) -->
             <StackPanel
@@ -43,7 +76,7 @@
                     TextWrapping="Wrap" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource DSSpaceSm}" Margin="{StaticResource DSMarginTopSm}">
                     <Border Style="{StaticResource BadgePillStyle}">
-                        <TextBlock Text="Awaiting Stream (H.264 / HEVC)" Style="{StaticResource CaptionTextBlockStyle}" />
+                        <TextBlock Text="Media Foundation (H.264 / HEVC)" Style="{StaticResource CaptionTextBlockStyle}" />
                     </Border>
                     <Border Style="{StaticResource BadgePillStyle}">
                         <TextBlock Text="AV1: PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

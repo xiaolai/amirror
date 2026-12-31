@@ -10,6 +10,7 @@ public sealed class CapabilityMatrixTests
     {
         Assert.NotEmpty(CapabilityCatalog.Entries);
         Assert.False(CapabilityCatalog.OpusAudioCompiledIn);
+        Assert.True(CapabilityCatalog.RawPcmAudioSupported);
         Assert.False(CapabilityCatalog.Av1DecodeSupported);
         Assert.False(CapabilityCatalog.VirtualFilePromiseSupported);
         Assert.False(CapabilityCatalog.AutoUpdaterEnabled);
@@ -22,6 +23,12 @@ public sealed class CapabilityMatrixTests
             Assert.False(string.IsNullOrWhiteSpace(entry.Detail));
         }
 
+        var video = CapabilityCatalog.Entries.Single(e => e.Id == "video.d3d11_mf");
+        Assert.Equal(CapabilitySupportStatus.Supported, video.Status);
+
+        var rawAudio = CapabilityCatalog.Entries.Single(e => e.Id == "audio.wasapi_raw");
+        Assert.Equal(CapabilitySupportStatus.Supported, rawAudio.Status);
+
         var audio = CapabilityCatalog.Entries.Single(e => e.Id == "audio.opus_wasapi");
         Assert.Equal(CapabilitySupportStatus.UnsupportedFailClosed, audio.Status);
         Assert.Contains("no-default-features", audio.Detail, StringComparison.OrdinalIgnoreCase);
@@ -29,8 +36,14 @@ public sealed class CapabilityMatrixTests
         var av1 = CapabilityCatalog.Entries.Single(e => e.Id == "video.av1");
         Assert.Equal(CapabilitySupportStatus.Phase2, av1.Status);
 
+        var filesQueue = CapabilityCatalog.Entries.Single(e => e.Id == "files.queue");
+        Assert.Equal(CapabilitySupportStatus.Supported, filesQueue.Status);
+
         var promise = CapabilityCatalog.Entries.Single(e => e.Id == "files.file_promise");
         Assert.Equal(CapabilitySupportStatus.Phase2, promise.Status);
+
+        var tray = CapabilityCatalog.Entries.Single(e => e.Id == "tray.shell_notify_icon");
+        Assert.Equal(CapabilitySupportStatus.Supported, tray.Status);
     }
 
     [Fact]
