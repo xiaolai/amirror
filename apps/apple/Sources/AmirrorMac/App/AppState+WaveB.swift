@@ -118,9 +118,126 @@ extension AppState {
         }
     }
 
+    // MARK: - ProfileStore Bridge & One-Time UserDefaults Migration
+
+    private func makeCoreDeviceProfile(from legacy: DeviceProfile) -> AmirrorCoreClient.CoreDeviceProfile {
+        let globalQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
+        let globalFps = defaults.object(forKey: Keys.targetFps) != nil
+            ? defaults.integer(forKey: Keys.targetFps)
+            : SpinaDefaults.mirrorFps
+        let globalAudio = defaults.object(forKey: Keys.audioEnabled) != nil
+            ? defaults.bool(forKey: Keys.audioEnabled)
+            : SpinaDefaults.mirrorAudioEnabled
+        let globalAutoReconnect = defaults.object(forKey: Keys.autoReconnect) != nil
+            ? defaults.bool(forKey: Keys.autoReconnect)
+            : SpinaDefaults.mirrorAutoReconnect
+        let globalKeepAwake = defaults.object(forKey: Keys.keepScreenAwake) != nil
+            ? defaults.bool(forKey: Keys.keepScreenAwake)
+            : SpinaDefaults.mirrorKeepPhoneScreenAwake
+        let globalClipboardMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
+        let clipMode = legacy.clipboardAutoSyncEnabled == false ? "off" : globalClipboardMode
+        return AmirrorCoreClient.CoreDeviceProfile(
+            mirrorVideoQuality: legacy.videoQuality ?? globalQuality,
+            mirrorFps: legacy.targetFps ?? globalFps,
+            mirrorAudioEnabled: legacy.audioEnabled ?? globalAudio,
+            mirrorDisplayId: SpinaDefaults.mirrorDisplayId,
+            mirrorAutoReconnect: globalAutoReconnect,
+            mirrorClipboardSyncMode: clipMode,
+            mirrorKeepPhoneScreenAwake: globalKeepAwake,
+            mirrorVideoCodec: legacy.videoCodec.map(Self.normalizeVideoCodec),
+            mirrorAudioSource: legacy.audioSource.map { AudioSourcePreset.normalize($0).rawValue },
+            mirrorAudioDup: legacy.audioSource.map { AudioSourcePreset.normalize($0).audioDup },
+            mirrorDirectHidMode: legacy.directHidKeyMode,
+            mirrorAutoScreenOff: legacy.autoTurnScreenOff,
+            mirrorPowerOffOnClose: legacy.powerOffOnClose
+        )
+    }
+
+    func updateDeviceProfile(forKey key: String, _ mutate: (inout DeviceProfile) -> Void) {
+        deviceProfileStore.update(forKey: key, mutate)
+        mirrorDeviceProfileToCore(key: key)
+    }
+
+    func mirrorGlobalPrefsToCore(lastEndpoint: String? = nil) {
+        guard let client = coreClient, client.profilePath != nil else { return }
+        if let lastEndpoint {
+            lastWifiAdbEndpoint = lastEndpoint
+        }
+        let global = AmirrorCoreClient.CoreGlobalPrefs(
+            keepRunningInTray: keepRunningInTray,
+            lastWifiAdbEndpoint: lastWifiAdbEndpoint,
+            savedWifiEndpoints: wirelessEndpoints.map {
+                AmirrorCoreClient.CoreSavedWifiEndpoint(alias: $0.alias, endpoint: $0.hostPort)
+            }
+        )
+        _ = try? client.setPrefs(global: global)
+    }
+
+    func mirrorDeviceProfileToCore(key: String) {
+        guard let client = coreClient, client.profilePath != nil else { return }
+        let entry = deviceProfileStore.profile(forKey: key) ?? DeviceProfile()
+        _ = try? client.setPrefs(serial: key, profile: makeCoreDeviceProfile(from: entry))
+    }
+
+    /// One-time additive migration from `UserDefaults` into Rust `ProfileStore` (`profiles.json`).
+    /// Keeps `UserDefaults` untouched as a rollback backup and marks migrated only after `prefs_set` succeeds.
+    func migrateUserDefaultsToProfileStoreIfNeeded() {
+        guard let client = coreClient, let path = client.profilePath else { return }
+        let fileExists = FileManager.default.fileExists(atPath: path)
+        let alreadyMigrated = defaults.bool(forKey: Keys.profileStoreMigratedKey)
+        if alreadyMigrated && fileExists {
+            lastWifiAdbEndpoint = try? client.getPrefs().global.lastWifiAdbEndpoint
+            return
+        }
+        let existing: AmirrorCoreClient.CorePrefsSnapshot?
+        if fileExists {
+            guard let loaded = try? client.getPrefs() else { return }
+            existing = loaded
+        } else {
+            existing = nil
+        }
+
+        var mergedEndpoints = existing?.global.savedWifiEndpoints ?? []
+        for ep in wirelessEndpoints where !mergedEndpoints.contains(where: { $0.endpoint == ep.hostPort }) {
+            mergedEndpoints.append(
+                AmirrorCoreClient.CoreSavedWifiEndpoint(alias: ep.alias, endpoint: ep.hostPort)
+            )
+        }
+        let keepTray: Bool? = existing?.global.keepRunningInTray
+            ?? (defaults.object(forKey: Keys.keepRunningInTray) != nil
+                ? defaults.bool(forKey: Keys.keepRunningInTray)
+                : nil)
+        let mergedGlobal = AmirrorCoreClient.CoreGlobalPrefs(
+            keepRunningInTray: keepTray,
+            lastWifiAdbEndpoint: existing?.global.lastWifiAdbEndpoint,
+            savedWifiEndpoints: mergedEndpoints
+        )
+        do {
+            let globalRes = try client.setPrefs(global: mergedGlobal)
+            guard globalRes.ok else { return }
+            lastWifiAdbEndpoint = globalRes.global?.lastWifiAdbEndpoint ?? mergedGlobal.lastWifiAdbEndpoint
+
+            for (key, legacy) in deviceProfileStore.allProfiles {
+                if existing?.profiles[key] != nil { continue }
+                let res = try client.setPrefs(serial: key, profile: makeCoreDeviceProfile(from: legacy))
+                if !res.ok {
+                    // Legacy entries may be keyed by transient `ip:port`; skip those without aborting migration.
+                    if res.error?.contains("ro.serialno") == true {
+                        continue
+                    }
+                    return
+                }
+            }
+            defaults.set(true, forKey: Keys.profileStoreMigratedKey)
+        } catch {
+            return
+        }
+    }
+
     public func resetSelectedDeviceProfile() {
         guard let key = activeDeviceProfileKey, let serial = selectedDevice?.serial else { return }
         deviceProfileStore.removeProfile(forKey: key)
+        mirrorDeviceProfileToCore(key: key)
         loadEffectiveSettingsForSelectedDevice()
         let windowSummaries = mirrorWindows.map {
             (sessionId: $0.key, serial: $0.value.deviceSerial, isCastMode: $0.value.isCastMode)
@@ -146,7 +263,8 @@ extension AppState {
     }
 
     public func saveWirelessEndpoint(alias: String, hostPort: String, hardwareSerial: String? = nil) {
-        guard let normalized = WirelessAdbHelper.validateHostPort(hostPort) else { return }
+        guard let client = coreClient,
+              let normalized = WirelessAdbHelper.validateHostPort(hostPort, client: client) else { return }
         let label = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayAlias = label.isEmpty ? normalized : label
         if let idx = wirelessEndpoints.firstIndex(where: { $0.hostPort == normalized }) {
@@ -160,23 +278,45 @@ extension AppState {
             )
         }
         SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
+        mirrorGlobalPrefsToCore()
     }
 
     public func deleteWirelessEndpoint(id: UUID) {
         wirelessEndpoints.removeAll { $0.id == id }
         SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
+        mirrorGlobalPrefsToCore()
     }
 
     public func pairWirelessAdb(hostPort: String, code: String) async -> Result<String, AmirrorMessageError> {
-        guard let validHostPort = WirelessAdbHelper.validateHostPort(hostPort) else {
+        guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
+            return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
+        }
+        guard let validHostPort = WirelessAdbHelper.validateHostPort(hostPort, client: client) else {
             return .failure(AmirrorMessageError("Enter a valid host:port (for example, 192.0.2.42:37123)."))
         }
-        guard let validCode = WirelessAdbHelper.validatePairingCode(code) else {
+        guard let validCode = WirelessAdbHelper.validatePairingCode(code, client: client) else {
             return .failure(AmirrorMessageError("Enter a valid 6-digit pairing code."))
         }
-        return await runAdbPair(hostPort: validHostPort, passwordOrCode: validCode)
+        return await Task.detached {
+            do {
+                let res = try client.wifiPair(
+                    adbPath: adbPath,
+                    endpoint: validHostPort,
+                    code: validCode,
+                    timeoutMs: 15_000
+                )
+                if res.ok {
+                    return .success("Paired with \(res.endpoint)")
+                }
+                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(res.message)))
+            } catch {
+                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(error.localizedDescription)))
+            }
+        }.value
     }
 
+    /// QR pairing uses a 16-hex-character password rather than a 6-digit code, so keep `adbExec`
+    /// here while manual 6-digit pairing routes through `client.wifiPair`.
     public func runAdbPair(hostPort: String, passwordOrCode: String) async -> Result<String, AmirrorMessageError> {
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
@@ -202,38 +342,40 @@ extension AppState {
     }
 
     public func connectWirelessAdb(hostPort: String, saveAlias: String? = nil) async -> Result<String, AmirrorMessageError> {
-        guard let validHostPort = WirelessAdbHelper.validateHostPort(hostPort) else {
-            return .failure(AmirrorMessageError("Enter a valid host:port (for example, 192.0.2.42:5555)."))
-        }
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
         }
+        guard let validHostPort = WirelessAdbHelper.validateHostPort(hostPort, client: client) else {
+            return .failure(AmirrorMessageError("Enter a valid host:port (for example, 192.0.2.42:5555)."))
+        }
         let outcome: Result<String, AmirrorMessageError> = await Task.detached {
             do {
-                let res = try client.adbExec(
+                let res = try client.wifiConnect(
                     adbPath: adbPath,
-                    args: ["connect", validHostPort],
-                    timeoutMs: 10_000,
-                    maxBytes: 64 * 1024
+                    endpoint: validHostPort,
+                    defaultPort: 5555,
+                    timeoutMs: 10_000
                 )
-                let combined = (String(decoding: res.stdout, as: UTF8.self) + "\n" + String(decoding: res.stderr, as: UTF8.self))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let lower = combined.lowercased()
-                if res.ok, res.status == 0,
-                   (lower.contains("connected to ") || lower.contains("already connected to ")) && !lower.contains("failed") && !lower.contains("cannot") {
-                    return .success(validHostPort)
+                if res.ok, res.status == .connected {
+                    return .success(res.endpoint)
                 }
-                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(res.error ?? combined)))
+                let message = res.status == .unauthorized
+                    ? res.message
+                    : WirelessAdbHelper.friendlyErrorMessage(res.message)
+                return .failure(AmirrorMessageError(message))
             } catch {
                 return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(error.localizedDescription)))
             }
         }.value
-        if case .success = outcome {
+        if case let .success(connectedEndpoint) = outcome {
             if let alias = saveAlias, !alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                saveWirelessEndpoint(alias: alias, hostPort: validHostPort)
+                lastWifiAdbEndpoint = connectedEndpoint
+                saveWirelessEndpoint(alias: alias, hostPort: connectedEndpoint)
+            } else {
+                mirrorGlobalPrefsToCore(lastEndpoint: connectedEndpoint)
             }
             refreshDevices()
-            statusMessage = "Connected to \(validHostPort)"
+            statusMessage = "Connected to \(connectedEndpoint)"
         }
         return outcome
     }
@@ -288,15 +430,14 @@ extension AppState {
                     return .failure(AmirrorMessageError("Could not find a Wi-Fi IPv4 address on wlan0. Connect the phone to Wi-Fi and try again."))
                 }
                 let hw = Self.resolveHardwareSerial(client: client, adbPath: adbPath, serial: usbSerial)
-                let tcpRes = try client.adbExec(
+                let tcpRes = try client.wifiTcpip(
                     adbPath: adbPath,
-                    args: ["-s", usbSerial, "tcpip", String(MirrorMetrics.usbTcpipPort)],
-                    timeoutMs: 8_000,
-                    maxBytes: 16 * 1024
+                    serial: usbSerial,
+                    port: UInt16(MirrorMetrics.usbTcpipPort),
+                    timeoutMs: 8_000
                 )
-                guard tcpRes.ok, tcpRes.status == 0 else {
-                    let err = String(decoding: tcpRes.stderr, as: UTF8.self)
-                    return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(tcpRes.error ?? err)))
+                guard tcpRes.ok else {
+                    return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(tcpRes.message)))
                 }
                 return .success((resolvedIP, hw))
             } catch {
@@ -396,7 +537,7 @@ extension AppState {
                     continue
                 }
                 let text = String(decoding: res.stdout, as: UTF8.self)
-                if let parsed = DeviceBatteryInfo.parse(dumpsysOutput: text) {
+                if let parsed = DeviceBatteryInfo.parse(dumpsysOutput: text, client: client) {
                     next[serial] = parsed
                 }
             }
@@ -438,39 +579,34 @@ extension AppState {
         )
         alert.accessoryView = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let raw = field.stringValue
-        guard let url = UrlHandoffHelper.validate(raw) else {
-            statusMessage = "Invalid URL: only http:// and https:// links with a host are allowed."
-            return
-        }
-        openUrlOnPhone(url, serial: serial)
+        openUrlOnPhone(rawURL: field.stringValue, serial: serial)
     }
 
     public func openUrlOnPhone(_ url: URL, serial: String) {
-        guard let validated = UrlHandoffHelper.validate(url.absoluteString) else {
-            statusMessage = "Invalid URL: only http:// and https:// links with a host are allowed."
-            return
-        }
+        openUrlOnPhone(rawURL: url.absoluteString, serial: serial)
+    }
+
+    public func openUrlOnPhone(rawURL: String, serial: String) {
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             statusMessage = "Cannot open URL: adb executable unavailable."
             return
         }
-        let args = UrlHandoffHelper.buildAdbArgs(serial: serial, url: validated)
-        statusMessage = "Opening \(validated.host ?? "URL") on phone…"
+        let hostHint = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "URL"
+        statusMessage = "Opening \(hostHint) on phone…"
         Task.detached { [weak self] in
             do {
-                let res = try client.adbExec(
+                let res = try client.openUrlOnPhone(
                     adbPath: adbPath,
-                    args: args,
-                    timeoutMs: 8_000,
-                    maxBytes: 32 * 1024
+                    serial: serial,
+                    url: rawURL,
+                    timeoutMs: 8_000
                 )
-                let stderr = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 await MainActor.run {
-                    if res.ok, res.status == 0 {
-                        self?.statusMessage = "Opened \(validated.host ?? validated.absoluteString) on phone"
+                    if res.ok {
+                        let host = URLComponents(string: res.url)?.host ?? res.url
+                        self?.statusMessage = "Opened \(host) on phone"
                     } else {
-                        self?.statusMessage = "Open URL failed: \(res.error ?? (stderr.isEmpty ? "exit \(res.status ?? -1)" : stderr))"
+                        self?.statusMessage = "Open URL failed: \(res.message)"
                     }
                 }
             } catch {

@@ -43,41 +43,22 @@ public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Parses `adb devices -l` output into structured `AndroidDeviceRow` items.
+/// Maps and parses `adb devices -l` output via Rust core `adb_parse_devices`.
 public enum AdbDeviceListParser {
-    public static func parse(_ output: String) -> [AndroidDeviceRow] {
-        var rows: [AndroidDeviceRow] = []
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty || line.hasPrefix("List of devices") || line.hasPrefix("*") {
-                continue
-            }
-            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard parts.count >= 2 else { continue }
-            let serial = parts[0]
-            let state = parts[1]
-            let online = state == "device"
-            var model = serial
-            for token in parts.dropFirst(2) {
-                if let val = token.split(separator: ":", maxSplits: 1).dropFirst().first,
-                   token.hasPrefix("model:") {
-                    model = String(val).replacingOccurrences(of: "_", with: " ")
-                }
-            }
-            let isWifi = serial.contains(":") || serial.contains("_adb-tls-connect")
-            let transport = online ? (isWifi ? "Wi-Fi" : "USB") : state.capitalized
-            rows.append(
-                AndroidDeviceRow(
-                    id: serial,
-                    serial: serial,
-                    displayName: model,
-                    transportLabel: transport,
-                    online: online,
-                    resolution: online ? "Auto" : state
-                )
-            )
-        }
-        return rows
+    public static func row(from core: AmirrorCoreClient.AdbDeviceRow) -> AndroidDeviceRow {
+        let transport = core.online ? (core.isWifi ? "Wi-Fi" : "USB") : core.state.capitalized
+        return AndroidDeviceRow(
+            id: core.serial,
+            serial: core.serial,
+            displayName: core.displayName,
+            transportLabel: transport,
+            online: core.online,
+            resolution: core.online ? "Auto" : core.state
+        )
+    }
+
+    public static func parse(_ output: String, client: AmirrorCoreClient) throws -> [AndroidDeviceRow] {
+        try client.parseAdbDevices(stdout: output).map(row(from:))
     }
 }
 

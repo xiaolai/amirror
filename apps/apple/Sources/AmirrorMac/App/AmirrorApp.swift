@@ -20,7 +20,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
             MenuBarRepair.apply(to: menu, hasActiveMirror: false)
         }
         let state = AppDelegateState.shared.state ?? {
-            let created = AppState()
+            let created = AppState(profilePath: AppState.defaultProfilePath())
             AppDelegateState.shared.state = created
             return created
         }()
@@ -141,7 +141,7 @@ struct AmirrorApp: App {
     private let state: AppState
 
     init() {
-        let shared = AppState()
+        let shared = AppState(profilePath: AppState.defaultProfilePath())
         AppDelegateState.shared.state = shared
         self.state = shared
         Task { @MainActor in
