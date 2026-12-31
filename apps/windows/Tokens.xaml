@@ -43,8 +43,8 @@
     <Thickness x:Key="DSPagePadding">24,20,24,20</Thickness>
     <Thickness x:Key="DSPagePaddingCompact">24,16,24,16</Thickness>
     <Thickness x:Key="DSTableHeaderPadding">16,10,16,10</Thickness>
-    <Thickness x:Key="DSTableRowPadding">4,10,4,10</Thickness>
-    <Thickness x:Key="DSTableRowPaddingCompact">4,8,4,8</Thickness>
+    <Thickness x:Key="DSTableRowPadding">4,6,4,6</Thickness>
+    <Thickness x:Key="DSTableRowPaddingCompact">4,6,4,6</Thickness>
     <Thickness x:Key="DSDevicesHeaderPadding">28,10,16,10</Thickness>
     <Thickness x:Key="DSDevicesRowPadding">12,8,0,8</Thickness>
     <Thickness x:Key="DSMarginTopSm">0,8,0,0</Thickness>
@@ -65,10 +65,10 @@
     <x:Double x:Key="DSInspectorWidth">272</x:Double>
     <x:Double x:Key="DSInputWidthWide">280</x:Double>
     <x:Double x:Key="DSDialogMinWidth">420</x:Double>
-    <x:Double x:Key="DSStageEmptyMaxWidth">460</x:Double>
+    <x:Double x:Key="DSStageEmptyMaxWidth">540</x:Double>
     <x:Double x:Key="DSSettingsMaxWidth">900</x:Double>
 
     <!-- Grid row heights -->
     <GridLength x:Key="DSTransferQueueHeight">180</GridLength>
-    <GridLength x:Key="DSShortcutsSectionHeight">240</GridLength>
+    <GridLength x:Key="DSShortcutsSectionHeight">185</GridLength>
 </ResourceDictionary>

@@ -22,6 +22,10 @@ public sealed partial class MirrorSurface : UserControl
         DependencyProperty.Register(nameof(HasLiveStream), typeof(bool), typeof(MirrorSurface),
             new PropertyMetadata(false, OnHasLiveStreamChanged));
 
+    public static readonly DependencyProperty OpusBadgeTextProperty =
+        DependencyProperty.Register(nameof(OpusBadgeText), typeof(string), typeof(MirrorSurface),
+            new PropertyMetadata("Opus: UNSUPPORTED"));
+
     public string StageTitle
     {
         get => (string)GetValue(StageTitleProperty);
@@ -38,6 +42,12 @@ public sealed partial class MirrorSurface : UserControl
     {
         get => (bool)GetValue(HasLiveStreamProperty);
         set => SetValue(HasLiveStreamProperty, value);
+    }
+
+    public string OpusBadgeText
+    {
+        get => (string)GetValue(OpusBadgeTextProperty);
+        set => SetValue(OpusBadgeTextProperty, value);
     }
 
     public ColorMatrix LastColorMatrix { get; private set; } = ColorMatrix.Bt709;

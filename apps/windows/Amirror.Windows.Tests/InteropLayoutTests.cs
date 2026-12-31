@@ -119,10 +119,14 @@ public sealed class InteropLayoutTests
             Assert.NotNull(session);
             Assert.Equal(1u, session!.KernelAbiVersion);
             Assert.Equal(1u, session.MediaAbiVersion);
+            Assert.True(session.OpusSupported, $"Expected live amirror_core.dll built with audio-opus (status={status}, codec={session.AudioCodec}).");
+            Assert.Equal("opus", session.AudioCodec);
             var ping = session.DispatchJson(new { op = "ping" });
             Assert.Contains("\"ok\":true", ping);
             var snap = session.SnapshotJson();
             Assert.Contains("\"media_abi_version\":1", snap);
+            Assert.Contains("\"opus_supported\":true", snap);
+            Assert.Contains("\"audio_codec\":\"opus\"", snap);
         }
     }
 }

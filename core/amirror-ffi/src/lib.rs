@@ -245,9 +245,16 @@ mod b64 {
 }
 
 fn snapshot_value(session_id: u64, epoch: u64, suppress: bool) -> serde_json::Value {
+    let audio_codec = amirror_scrcpy::active_audio_codec().as_str();
+    let opus_supported = matches!(
+        amirror_scrcpy::opus_support_status(),
+        amirror_scrcpy::AudioStatus::Supported
+    );
     serde_json::json!({
         "abi_version": SPINA_KERNEL_ABI_VERSION,
         "media_abi_version": defaults::DEFAULT_MEDIA_ABI_VERSION,
+        "audio_codec": audio_codec,
+        "opus_supported": opus_supported,
         "session_id": session_id,
         "adb_server_epoch": epoch,
         "suppress_auto_mirror": suppress,
@@ -698,6 +705,13 @@ mod tests {
             assert!(open_json.contains("\"mirror_fps\":60"));
             assert!(open_json.contains("\"mirror_window_zoom\":null"));
             assert!(open_json.contains("\"max_clipboard_bytes\":262130"));
+            if cfg!(feature = "audio-opus") {
+                assert!(open_json.contains("\"audio_codec\":\"opus\""));
+                assert!(open_json.contains("\"opus_supported\":true"));
+            } else {
+                assert!(open_json.contains("\"audio_codec\":\"raw\""));
+                assert!(open_json.contains("\"opus_supported\":false"));
+            }
 
             let session_id = (*handle).session_id;
             let pushed = (*handle).audio_ring.write_interleaved(&[0.25, -0.25, 0.5, -0.5]);

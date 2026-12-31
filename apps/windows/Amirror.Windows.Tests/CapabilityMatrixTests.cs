@@ -9,7 +9,7 @@ public sealed class CapabilityMatrixTests
     public void CapabilityCatalog_DeclaresHonestWindowsStates()
     {
         Assert.NotEmpty(CapabilityCatalog.Entries);
-        Assert.False(CapabilityCatalog.OpusAudioCompiledIn);
+        Assert.True(CapabilityCatalog.OpusAudioCompiledIn);
         Assert.True(CapabilityCatalog.RawPcmAudioSupported);
         Assert.False(CapabilityCatalog.Av1DecodeSupported);
         Assert.False(CapabilityCatalog.VirtualFilePromiseSupported);
@@ -30,8 +30,15 @@ public sealed class CapabilityMatrixTests
         Assert.Equal(CapabilitySupportStatus.Supported, rawAudio.Status);
 
         var audio = CapabilityCatalog.Entries.Single(e => e.Id == "audio.opus_wasapi");
-        Assert.Equal(CapabilitySupportStatus.UnsupportedFailClosed, audio.Status);
-        Assert.Contains("no-default-features", audio.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(CapabilitySupportStatus.Supported, audio.Status);
+        Assert.Equal("SUPPORTED", audio.StatusText);
+        Assert.Contains("opus.lib", audio.Detail, StringComparison.OrdinalIgnoreCase);
+
+        var fallbackEntries = CapabilityCatalog.GetEntries(opusSupported: false);
+        var fallbackAudio = fallbackEntries.Single(e => e.Id == "audio.opus_wasapi");
+        Assert.Equal(CapabilitySupportStatus.UnsupportedFailClosed, fallbackAudio.Status);
+        Assert.Equal("UNSUPPORTED", fallbackAudio.StatusText);
+        Assert.Contains("no-default-features", fallbackAudio.Detail, StringComparison.OrdinalIgnoreCase);
 
         var av1 = CapabilityCatalog.Entries.Single(e => e.Id == "video.av1");
         Assert.Equal(CapabilitySupportStatus.Phase2, av1.Status);

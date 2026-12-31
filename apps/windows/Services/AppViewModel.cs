@@ -65,7 +65,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _filesStatus = "Ready — connect an online Android device to browse /sdcard.";
     [ObservableProperty] private string _clipboardStatus = ClipboardPrivacyPolicy.AgentAbsentWarning;
     [ObservableProperty] private string _updateStatus = "Managed via WinGet / App Installer (manifest template — code signing pending).";
-    [ObservableProperty] private string _audioStatus = "Raw 48 kHz stereo PCM via WASAPI (Opus UNSUPPORTED in Windows core build)";
+    [ObservableProperty] private string _audioStatus = "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)";
+    [ObservableProperty] private bool _opusSupported;
+    [ObservableProperty] private string _audioCardHeader = "Forward device audio (Raw PCM \u2192 WASAPI)";
+    [ObservableProperty] private string _audioCardDescription = "Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Probing amirror_core.dll Opus support...";
+    [ObservableProperty] private string _opusBadgeText = "Opus: UNSUPPORTED";
+    [ObservableProperty] private string _audioToggleA11yName = "Forward device audio via WASAPI";
     [ObservableProperty] private string _notificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
     [ObservableProperty] private string _mirrorStageTitle = "No Device Attached";
     [ObservableProperty] private string _mirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
@@ -136,7 +141,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         CoreAvailable = AmirrorCoreSession.TryOpen(out _core, out var msg);
         CoreStatus = msg;
         AudioBridge.StatusChanged += summary => EnqueueUi(() => AudioStatus = summary);
-        AudioStatus = AudioBridge.StatusSummary;
+        ApplyAudioCodecStatus(CoreAvailable && _core?.OpusSupported == true);
         NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
 
@@ -179,10 +184,37 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void ApplyAudioCodecStatus(bool opusSupported)
+    {
+        OpusSupported = opusSupported;
+        AudioBridge.SetCodecSupport(opusSupported);
+        Capabilities.Clear();
+        foreach (var cap in CapabilityCatalog.GetEntries(opusSupported))
+        {
+            Capabilities.Add(cap);
+        }
+
+        if (opusSupported)
+        {
+            AudioCardHeader = "Forward device audio (Opus 48 kHz \u2192 WASAPI)";
+            AudioCardDescription = "Decodes 48 kHz stereo Opus via static BSD-3 opus.lib in amirror_core.dll and renders float32 PCM via WASAPI (automatic raw-PCM fallback if rebuilt without audio-opus).";
+            OpusBadgeText = "Opus: SUPPORTED";
+            AudioToggleA11yName = "Forward device audio via Opus and WASAPI";
+        }
+        else
+        {
+            AudioCardHeader = "Forward device audio (Raw PCM \u2192 WASAPI)";
+            AudioCardDescription = "Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Loaded amirror_core.dll does not include audio-opus.";
+            OpusBadgeText = "Opus: UNSUPPORTED";
+            AudioToggleA11yName = "Forward device audio via WASAPI raw PCM";
+        }
+        AudioStatus = AudioBridge.StatusSummary;
+    }
+
     private void LoadStaticCatalogs()
     {
         Capabilities.Clear();
-        foreach (var cap in CapabilityCatalog.Entries)
+        foreach (var cap in CapabilityCatalog.GetEntries(opusSupported: false))
         {
             Capabilities.Add(cap);
         }

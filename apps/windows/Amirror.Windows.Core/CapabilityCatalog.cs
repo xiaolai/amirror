@@ -19,13 +19,15 @@ public sealed record CapabilityEntry(
 /// </summary>
 public static class CapabilityCatalog
 {
-    public const bool OpusAudioCompiledIn = false;
+    public const bool OpusAudioCompiledIn = true;
     public const bool RawPcmAudioSupported = true;
     public const bool Av1DecodeSupported = false;
     public const bool VirtualFilePromiseSupported = false;
     public const bool AutoUpdaterEnabled = false;
 
-    public static IReadOnlyList<CapabilityEntry> Entries { get; } =
+    public static IReadOnlyList<CapabilityEntry> Entries { get; } = GetEntries(OpusAudioCompiledIn);
+
+    public static IReadOnlyList<CapabilityEntry> GetEntries(bool opusSupported) =>
     [
         new(
             "core.cabi_bytes",
@@ -45,18 +47,32 @@ public static class CapabilityCatalog
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
             "Fixture-verified pure C# Media Foundation MFT decode (msmpeg2vdec H.264 + runtime-probed HEVCVideoExtension, via drainAfterInput) and VirtIO-safe CPU-upload ID3D11Texture2D SwapChainPanel. Live Android scrcpy-server streaming is HARDWARE-PENDING (adb.exe absent on windows_gui)."),
-        new(
-            "audio.wasapi_raw",
-            "Audio (Raw 48kHz PCM -> WASAPI)",
-            CapabilitySupportStatus.Supported,
-            "SUPPORTED",
-            "WASAPI shared-mode IAudioClient/IAudioRenderClient consuming raw 48 kHz stereo float32 PCM from amirror_audio_read (audio_codec=raw); live speaker playback is HARDWARE-PENDING."),
-        new(
-            "audio.opus_wasapi",
-            "Audio Codec (Opus)",
-            CapabilitySupportStatus.UnsupportedFailClosed,
-            "UNSUPPORTED",
-            "Windows MSVC cross-build compiles with --no-default-features (no opus.dll / libopus.a bundled); Opus disabled fail-closed in favor of raw PCM."),
+        opusSupported
+            ? new(
+                "audio.wasapi_raw",
+                "Audio (48kHz Stereo PCM \u2192 WASAPI)",
+                CapabilitySupportStatus.Supported,
+                "SUPPORTED",
+                "WASAPI shared-mode IAudioClient/IAudioRenderClient consuming 48 kHz stereo float32 PCM from amirror_audio_read (Opus primary, automatic raw-PCM fallback); live speaker playback is HARDWARE-PENDING.")
+            : new(
+                "audio.wasapi_raw",
+                "Audio (Raw 48kHz PCM \u2192 WASAPI)",
+                CapabilitySupportStatus.Supported,
+                "SUPPORTED",
+                "WASAPI shared-mode IAudioClient/IAudioRenderClient consuming raw 48 kHz stereo float32 PCM from amirror_audio_read (audio_codec=raw); live speaker playback is HARDWARE-PENDING."),
+        opusSupported
+            ? new(
+                "audio.opus_wasapi",
+                "Audio Codec (Opus 48kHz Stereo)",
+                CapabilitySupportStatus.Supported,
+                "SUPPORTED",
+                "Static BSD-3 opus 1.6.1 (opus.lib, +crt-static) linked into amirror_core.dll (audio-opus ON); decodes 48 kHz stereo Opus packets to WASAPI float32 PCM (raw-PCM fallback remains available via --no-default-features). Live speaker playback is HARDWARE-PENDING.")
+            : new(
+                "audio.opus_wasapi",
+                "Audio Codec (Opus)",
+                CapabilitySupportStatus.UnsupportedFailClosed,
+                "UNSUPPORTED",
+                "Loaded amirror_core.dll was built with --no-default-features or is unavailable; Opus disabled fail-closed in favor of raw PCM."),
         new(
             "video.av1",
             "AV1 Hardware Decode",

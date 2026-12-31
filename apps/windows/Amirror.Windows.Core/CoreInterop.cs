@@ -280,13 +280,23 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public uint KernelAbiVersion { get; }
     public uint MediaAbiVersion { get; }
     public ulong SessionId { get; }
+    public bool OpusSupported { get; }
+    public string AudioCodec { get; }
 
-    private AmirrorCoreSession(IntPtr handle, uint kernelAbi, uint mediaAbi, ulong sessionId)
+    private AmirrorCoreSession(
+        IntPtr handle,
+        uint kernelAbi,
+        uint mediaAbi,
+        ulong sessionId,
+        bool opusSupported,
+        string audioCodec)
     {
         _handle = handle;
         KernelAbiVersion = kernelAbi;
         MediaAbiVersion = mediaAbi;
         SessionId = sessionId;
+        OpusSupported = opusSupported;
+        AudioCodec = audioCodec;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -585,6 +595,8 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
             }
 
             ulong sid = 0;
+            var opusSupported = false;
+            var audioCodec = "raw";
             if (!string.IsNullOrEmpty(openJson))
             {
                 using var doc = JsonDocument.Parse(openJson);
@@ -592,10 +604,22 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 {
                     sid = sidProp.GetUInt64();
                 }
+                if (doc.RootElement.TryGetProperty("opus_supported", out var opusProp) &&
+                    opusProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    opusSupported = opusProp.GetBoolean();
+                }
+                if (doc.RootElement.TryGetProperty("audio_codec", out var codecProp) &&
+                    codecProp.ValueKind == JsonValueKind.String)
+                {
+                    audioCodec = codecProp.GetString() ?? (opusSupported ? "opus" : "raw");
+                }
             }
 
-            session = new AmirrorCoreSession(handle, kAbi, mAbi, sid);
-            statusMessage = $"Core ABI v{kAbi} / Media v{mAbi}";
+            session = new AmirrorCoreSession(handle, kAbi, mAbi, sid, opusSupported, audioCodec);
+            statusMessage = opusSupported
+                ? $"Core ABI v{kAbi} / Media v{mAbi} (Opus ON)"
+                : $"Core ABI v{kAbi} / Media v{mAbi} (Raw PCM)";
             return true;
         }
         catch (DllNotFoundException)

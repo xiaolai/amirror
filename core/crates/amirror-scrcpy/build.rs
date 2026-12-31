@@ -26,14 +26,35 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rerun-if-env-changed=AMIRROR_OPUS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=OPUS_LIB_DIR");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = Vec::new();
 
+    if let Ok(explicit) = std::env::var("AMIRROR_OPUS_LIB_DIR") {
+        push_unique_dir(&mut dirs, PathBuf::from(explicit));
+    }
     if let Ok(explicit) = std::env::var("OPUS_LIB_DIR") {
         push_unique_dir(&mut dirs, PathBuf::from(explicit));
+    }
+
+    if target_os == "windows" && target_env == "msvc" {
+        if let Some(static_dir) = dirs.iter().find(|d| d.join("opus.lib").is_file()) {
+            let archive = static_dir.join("opus.lib");
+            println!("cargo:rerun-if-changed={}", archive.display());
+            println!("cargo:rustc-link-search=native={}", static_dir.display());
+            println!("cargo:rustc-link-lib=static=opus");
+            return;
+        }
+        panic!(
+            "audio-opus feature enabled on Windows MSVC ({target_arch}), but no static opus.lib \
+             was found in AMIRROR_OPUS_LIB_DIR / OPUS_LIB_DIR. Set AMIRROR_OPUS_LIB_DIR to a \
+             directory containing matching +crt-static opus.lib, or build with --no-default-features \
+             to use audio_codec=raw fallback."
+        );
     }
 
     if let Ok(out) = Command::new("pkg-config")

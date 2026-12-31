@@ -289,12 +289,19 @@ public sealed class MediaFoundationDecoderTests
         bridge.StatusChanged += events.Add;
 
         Assert.Equal(AudioBridgeState.Idle, bridge.State);
+        Assert.False(bridge.OpusSupported);
         Assert.Contains("Opus UNSUPPORTED", bridge.StatusSummary, StringComparison.OrdinalIgnoreCase);
         Assert.False(bridge.Start(null));
         Assert.NotEqual(AudioBridgeState.RawPcmActive, bridge.State);
+        Assert.NotEqual(AudioBridgeState.OpusActive, bridge.State);
         Assert.False(bridge.IsRunning);
         Assert.NotEmpty(events);
         Assert.Contains("Opus UNSUPPORTED", events[^1], StringComparison.OrdinalIgnoreCase);
+
+        bridge.SetCodecSupport(true);
+        Assert.True(bridge.OpusSupported);
+        Assert.Contains("Opus 48 kHz stereo", bridge.StatusSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Opus 48 kHz stereo", events[^1], StringComparison.OrdinalIgnoreCase);
 
         var buf = new float[16];
         Array.Fill(buf, 0.5f);

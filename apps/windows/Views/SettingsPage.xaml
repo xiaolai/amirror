@@ -47,20 +47,24 @@
                 </ComboBox>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Forward device audio (Raw PCM -> WASAPI)" Description="Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Opus codec is UNSUPPORTED in this Windows build (--no-default-features).">
+            <controls:SettingsCard Header="{x:Bind ViewModel.AudioCardHeader, Mode=OneWay}" Description="{x:Bind ViewModel.AudioCardDescription, Mode=OneWay}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE767;" />
                 </controls:SettingsCard.HeaderIcon>
                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                     <Border Style="{StaticResource BadgePillStyle}" VerticalAlignment="Center" Padding="{StaticResource DSPaddingXs}">
-                        <TextBlock Text="Opus: UNSUPPORTED" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Text="{x:Bind ViewModel.OpusBadgeText, Mode=OneWay}"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            AutomationProperties.AutomationId="OpusStatusBadge" />
                     </Border>
                     <ToggleSwitch
                         IsOn="{x:Bind ViewModel.AudioEnabled, Mode=TwoWay}"
                         OnContent="On"
                         OffContent="Off"
                         AutomationProperties.AutomationId="AudioToggle"
-                        AutomationProperties.Name="Forward device audio via WASAPI raw PCM" />
+                        AutomationProperties.Name="{x:Bind ViewModel.AudioToggleA11yName, Mode=OneWay}" />
                 </StackPanel>
             </controls:SettingsCard>
 

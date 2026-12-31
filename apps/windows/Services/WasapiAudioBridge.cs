@@ -7,6 +7,7 @@ public enum AudioBridgeState
 {
     Idle,
     Starting,
+    OpusActive,
     RawPcmActive,
     Unavailable,
     Stopped,
@@ -14,8 +15,9 @@ public enum AudioBridgeState
 
 /// <summary>
 /// Real WASAPI shared-mode audio renderer (`IMMDeviceEnumerator` -> `IAudioClient` -> `IAudioRenderClient`)
-/// consuming raw 48 kHz stereo float32 PCM from `core-rt` SPSC ring (`amirror_audio_read`, `audio_codec=raw`).
-/// Opus remains explicitly UNSUPPORTED in the Windows MSVC cross-build (`--no-default-features`).
+/// consuming 48 kHz stereo float32 PCM from `core-rt` SPSC ring (`amirror_audio_read`).
+/// Reports Opus `SUPPORTED` when the loaded `amirror_core.dll` is built with `audio-opus` (static BSD-3 `opus.lib`),
+/// and fails closed to the raw-PCM label when built with `--no-default-features`.
 /// </summary>
 public sealed unsafe class WasapiAudioBridge : IDisposable
 {
@@ -61,22 +63,52 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
     private Task? _renderTask;
-    private string _detail = "Raw 48 kHz stereo PCM via WASAPI (Opus UNSUPPORTED in Windows core build)";
+    private string _detail = "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)";
     private long _generation;
+    private bool _opusSupported;
 
     public AudioBridgeState State { get; private set; } = AudioBridgeState.Idle;
+    public bool OpusSupported => _opusSupported;
     public bool IsRunning => _renderTask is { IsCompleted: false };
     public long FramesWritten { get; private set; }
     public event Action<string>? StatusChanged;
 
-    public string StatusSummary => State switch
+    public void SetCodecSupport(bool opusSupported)
     {
-        AudioBridgeState.Starting => "Starting WASAPI raw PCM stream (48 kHz stereo; Opus UNSUPPORTED)...",
-        AudioBridgeState.RawPcmActive => "WASAPI Raw PCM active (48 kHz stereo; Opus UNSUPPORTED)",
-        AudioBridgeState.Unavailable => _detail,
-        AudioBridgeState.Stopped => "Stopped (Opus UNSUPPORTED; raw PCM ready)",
-        _ => "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)",
-    };
+        string summary;
+        lock (_gate)
+        {
+            _opusSupported = opusSupported;
+            if (State == AudioBridgeState.Idle)
+            {
+                _detail = opusSupported
+                    ? "Opus 48 kHz stereo \u2192 WASAPI ready (raw PCM fallback)"
+                    : "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)";
+            }
+            summary = StatusSummary;
+        }
+        StatusChanged?.Invoke(summary);
+    }
+
+    public string StatusSummary => _opusSupported
+        ? State switch
+        {
+            AudioBridgeState.Starting => "Starting WASAPI audio stream (Opus 48 kHz stereo)...",
+            AudioBridgeState.OpusActive => "WASAPI audio active (Opus 48 kHz stereo)",
+            AudioBridgeState.RawPcmActive => "WASAPI Raw PCM active (48 kHz stereo)",
+            AudioBridgeState.Unavailable => _detail,
+            AudioBridgeState.Stopped => "Stopped (Opus 48 kHz stereo ready)",
+            _ => "Opus 48 kHz stereo \u2192 WASAPI ready (raw PCM fallback)",
+        }
+        : State switch
+        {
+            AudioBridgeState.Starting => "Starting WASAPI raw PCM stream (48 kHz stereo; Opus UNSUPPORTED)...",
+            AudioBridgeState.OpusActive => "WASAPI audio active (48 kHz stereo; Opus UNSUPPORTED)",
+            AudioBridgeState.RawPcmActive => "WASAPI Raw PCM active (48 kHz stereo; Opus UNSUPPORTED)",
+            AudioBridgeState.Unavailable => _detail,
+            AudioBridgeState.Stopped => "Stopped (Opus UNSUPPORTED; raw PCM ready)",
+            _ => "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)",
+        };
 
     private void SetState(AudioBridgeState state, string? detail = null, long? expectedGen = null)
     {
@@ -116,6 +148,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
                 return false;
             }
 
+            _opusSupported = core.OpusSupported;
             _cts = new CancellationTokenSource();
             var ct = _cts.Token;
             var myGen = ++_generation;
@@ -233,7 +266,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
                 }
             }
 
-            SetState(AudioBridgeState.RawPcmActive, expectedGen: myGen);
+            SetState(_opusSupported ? AudioBridgeState.OpusActive : AudioBridgeState.RawPcmActive, expectedGen: myGen);
 
             var scratch = new float[bufferFrames * Channels];
             while (!ct.IsCancellationRequested)
@@ -326,7 +359,7 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
             cts.Dispose();
         }
         _renderTask = null;
-        if (State is AudioBridgeState.RawPcmActive or AudioBridgeState.Starting)
+        if (State is AudioBridgeState.OpusActive or AudioBridgeState.RawPcmActive or AudioBridgeState.Starting)
         {
             State = AudioBridgeState.Stopped;
             StatusChanged?.Invoke(StatusSummary);

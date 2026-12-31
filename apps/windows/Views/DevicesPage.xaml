@@ -19,7 +19,8 @@
                 <TextBlock
                     Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                     Style="{StaticResource BodyTextBlockStyle}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
@@ -127,6 +128,7 @@
             Grid.Row="3"
             StageTitle="{x:Bind ViewModel.MirrorStageTitle, Mode=OneWay}"
             StageDetail="{x:Bind ViewModel.MirrorStageDetail, Mode=OneWay}"
+            OpusBadgeText="{x:Bind ViewModel.OpusBadgeText, Mode=OneWay}"
             HasLiveStream="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" />
     </Grid>
 </Page>
