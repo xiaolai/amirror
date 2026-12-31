@@ -85,25 +85,52 @@ struct MenuBarPanelView: View {
                     .accessibilityLabel(SpinaStrings.tr("action_refresh"))
                 }
 
-                HStack(spacing: AppleDesignTokens.space12) {
-                    Button("Settings…") {
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Button {
                         state.openSettingsWindow()
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .frame(
+                                width: AppleDesignTokens.iconButtonTarget,
+                                height: AppleDesignTokens.iconButtonTarget
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help("\(SpinaStrings.tr("nav_settings"))… (⌘,)")
+                    .accessibilityLabel(SpinaStrings.tr("nav_settings"))
 
-                    Button("Updates") {
+                    Button {
                         state.checkForUpdates()
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .frame(
+                                width: AppleDesignTokens.iconButtonTarget,
+                                height: AppleDesignTokens.iconButtonTarget
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help("Check for Updates…")
+                    .accessibilityLabel("Check for Updates")
 
                     Spacer(minLength: 0)
 
-                    Button("Quit") {
+                    Button {
                         NSApp.terminate(nil)
+                    } label: {
+                        Image(systemName: "power")
+                            .foregroundStyle(Color.red)
+                            .frame(
+                                width: AppleDesignTokens.iconButtonTarget,
+                                height: AppleDesignTokens.iconButtonTarget
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help("Quit aMirror (⌘Q)")
+                    .accessibilityLabel("Quit aMirror")
                 }
-                .font(.callout)
             }
         }
         .padding(AppleDesignTokens.space12)
