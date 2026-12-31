@@ -434,25 +434,25 @@ pub fn validate_pairing_code(input: &str) -> Result<String, String> {
 }
 
 /// Validates an Android 11+ Wireless Debugging pairing code (6-digit manual code),
-/// or when `allow_qr_password == true`, also accepts an 8..=64-char ASCII alphanumeric/hex
-/// QR pairing password with strictly no whitespace or control characters.
+/// or when `allow_qr_password == true`, accepts only a 6-digit manual code OR an exact
+/// 16-character ASCII hex QR pairing password (strictly no whitespace or control chars).
 pub fn validate_pairing_code_opts(input: &str, allow_qr_password: bool) -> Result<String, String> {
     if !allow_qr_password {
         return validate_pairing_code(input);
     }
     if input.is_empty() {
-        return Err("Enter the 6-digit pairing code or QR pairing password.".to_string());
+        return Err("Enter the 6-digit pairing code or 16-hex QR pairing password.".to_string());
     }
     if input.chars().any(|c| c.is_control()) {
         return Err("Pairing code must not contain control characters.".to_string());
     }
-    if (8..=64).contains(&input.len()) && input.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if input.len() == 16 && input.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(input.to_string());
     }
     if let Ok(code) = validate_pairing_code(input) {
         return Ok(code);
     }
-    Err("Pairing code must be 6 digits or an 8–64 character alphanumeric QR password.".to_string())
+    Err("Pairing code must be 6 digits or an exact 16-character hex QR password.".to_string())
 }
 
 /// Classifies `adb connect` output (`adb connect` often exits `0` on auth or socket errors).
@@ -824,6 +824,7 @@ malformed_only_one_token
             "[::1]:5555",
             "[::]:5555",
             "[::ffff:127.0.0.1]:5555",
+            "[::ffff:7f00:1]:5555",
             "0.0.0.0:5555",
         ] {
             assert!(
@@ -844,21 +845,21 @@ malformed_only_one_token
             "a1b2c3d4e5f60718"
         );
         assert_eq!(
+            validate_pairing_code_opts("A1B2C3D4E5F60718", true).unwrap(),
+            "A1B2C3D4E5F60718"
+        );
+        assert_eq!(
             validate_pairing_code_opts("123 456", true).unwrap(),
             "123456"
-        );
-        assert_eq!(
-            validate_pairing_code_opts("AbCd1234", true).unwrap(),
-            "AbCd1234"
-        );
-        assert_eq!(
-            validate_pairing_code_opts(&"f".repeat(64), true).unwrap().len(),
-            64
         );
         assert!(validate_pairing_code_opts("a1b2c3d4e5f60718", false).is_err());
         for bad_qr in [
             "",
             "1234567",
+            "AbCd1234",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "g1b2c3d4e5f60718",
             "a1b2c3d4 e5f60718",
             " a1b2c3d4e5f60718",
             "a1b2c3d4e5f60718 ",
@@ -866,6 +867,7 @@ malformed_only_one_token
             "123456\n",
             "a1b2c3d4;id",
             "a1b2c3d4-e5f6",
+            &"f".repeat(64),
             &"f".repeat(65),
         ] {
             assert!(

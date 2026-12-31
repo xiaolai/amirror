@@ -244,12 +244,12 @@ impl ProfileStore {
     }
 
     /// Atomically updates `global` and/or a single `ro.serialno` device profile in one locked
-    /// reload + write + rename transaction.
+    /// reload + write + rename transaction, returning the exact committed `(GlobalPrefs, Option<DeviceProfile>)`.
     pub fn update_atomic(
         &mut self,
         global: Option<GlobalPrefs>,
         device: Option<(&str, DeviceProfile)>,
-    ) -> Result<(), String> {
+    ) -> Result<(GlobalPrefs, Option<DeviceProfile>), String> {
         if let Some((serial, _)) = &device {
             if !is_valid_hardware_serial(serial) {
                 return Err("profile key must be a valid hardware ro.serialno".to_string());
@@ -257,27 +257,29 @@ impl ProfileStore {
         }
         if let Some(path) = self.path.clone() {
             let device_owned = device.map(|(s, p)| (s.trim().to_string(), p));
-            let (next_global, next_profiles) = with_file_lock(&path, true, || {
+            let (next_global, next_profiles, committed_device) = with_file_lock(&path, true, || {
                 let (cur_global, mut cur_profiles) = read_profile_file(&path)?;
                 let next_global = global.unwrap_or(cur_global);
-                if let Some((key, profile)) = device_owned {
-                    cur_profiles.insert(key, profile);
-                }
+                let committed_device = device_owned.map(|(key, profile)| {
+                    cur_profiles.insert(key, profile.clone());
+                    profile
+                });
                 persist_state_unlocked(&path, &next_global, &cur_profiles)?;
-                Ok((next_global, cur_profiles))
+                Ok((next_global, cur_profiles, committed_device))
             })?;
-            self.global = next_global;
+            self.global = next_global.clone();
             self.profiles = next_profiles;
-            return Ok(());
+            return Ok((next_global, committed_device));
         }
         let next_global = global.unwrap_or_else(|| self.global.clone());
         let mut next_profiles = self.profiles.clone();
-        if let Some((serial, profile)) = device {
-            next_profiles.insert(serial.trim().to_string(), profile);
-        }
-        self.global = next_global;
+        let committed_device = device.map(|(serial, profile)| {
+            next_profiles.insert(serial.trim().to_string(), profile.clone());
+            profile
+        });
+        self.global = next_global.clone();
         self.profiles = next_profiles;
-        Ok(())
+        Ok((next_global, committed_device))
     }
 
     /// Returns a consistent `(GlobalPrefs, profiles)` snapshot, reloading from disk under

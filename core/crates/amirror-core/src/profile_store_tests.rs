@@ -94,9 +94,11 @@ fn extended_fields_and_global_prefs_round_trip() {
         mirror_window_volume: Some(0.75),
         ..Default::default()
     };
-    store
+    let (committed_g, committed_p) = store
         .update_atomic(Some(global.clone()), Some(("R3CR5678EXT", profile.clone())))
         .expect("atomic update");
+    assert_eq!(committed_g, global);
+    assert_eq!(committed_p.as_ref(), Some(&profile));
 
     let reloaded = ProfileStore::open(&path).expect("reload");
     assert_eq!(reloaded.get_global_prefs(), global);

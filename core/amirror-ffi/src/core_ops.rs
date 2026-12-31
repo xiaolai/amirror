@@ -362,9 +362,13 @@ fn handle_adb_wifi_pair(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32
         .get("allow_qr_password")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let reject_loopback = raw
+        .get("reject_loopback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let timeout = opt_timeout(raw, DEFAULT_PAIR_TIMEOUT_MS);
 
-    let endpoint = match normalize_wifi_adb_endpoint_opts(raw_endpoint, 0, false) {
+    let endpoint = match normalize_wifi_adb_endpoint_opts(raw_endpoint, 0, reject_loopback) {
         Ok(ep) => ep,
         Err(err) => {
             return Ok(json!({
@@ -910,18 +914,15 @@ fn handle_prefs_set(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     }
 
     let mut hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
-    let device_key = device.as_ref().map(|(s, _)| s.trim().to_string());
     match hub.profiles.update_atomic(global, device) {
-        Ok(()) => {
+        Ok((committed_global, committed_profile)) => {
             let mut out = json!({
                 "ok": true,
-                "global": hub.profiles.get_global_prefs(),
+                "global": committed_global,
             });
-            if let Some(key) = device_key {
-                if let Ok(profile) = hub.profiles.get(&key) {
-                    if let Some(map) = out.as_object_mut() {
-                        map.insert("profile".to_string(), json!(profile));
-                    }
+            if let Some(profile) = committed_profile {
+                if let Some(map) = out.as_object_mut() {
+                    map.insert("profile".to_string(), json!(profile));
                 }
             }
             Ok(out)
@@ -1093,6 +1094,19 @@ mod tests {
             );
             assert_eq!(bad_pair["ok"], false);
             assert_eq!(bad_pair["exit_code"], -1);
+
+            let bad_pair_loop = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_pair",
+                    "adb_path": guard_adb,
+                    "endpoint": "127.0.0.1:37099",
+                    "code": "123456",
+                    "reject_loopback": true
+                }),
+            );
+            assert_eq!(bad_pair_loop["ok"], false);
+            assert_eq!(bad_pair_loop["exit_code"], -1);
 
             let bad_tcpip = call_dispatch(
                 handle,
@@ -1378,6 +1392,20 @@ exit 1
                 }),
             );
             assert_eq!(pair_qr["ok"], true, "pair qr result: {pair_qr}");
+
+            let pair_loop = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_pair",
+                    "adb_path": adb_str,
+                    "endpoint": "127.0.0.1:37099",
+                    "code": "0123456789abcdef",
+                    "allow_qr_password": true,
+                    "reject_loopback": true
+                }),
+            );
+            assert_eq!(pair_loop["ok"], false);
+            assert_eq!(pair_loop["exit_code"], -1);
 
             let conn_loop = call_dispatch(
                 handle,

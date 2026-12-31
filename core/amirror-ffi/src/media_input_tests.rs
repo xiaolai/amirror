@@ -214,12 +214,12 @@ fn schedule_post_resize_reset_coalesces_rapid_resizes_and_emits_opcode_17() {
     assert_eq!(received, vec![17u8], "coalesced resizes must emit exactly one RESET_VIDEO");
     let arrived = first_byte_at.expect("RESET_VIDEO timestamp");
     assert!(
-        arrived.duration_since(last_resize_at) >= Duration::from_millis(65),
-        "trailing-edge reset must wait past last resize delay (got {:?})",
+        arrived.duration_since(last_resize_at) >= Duration::from_millis(75),
+        "trailing-edge reset must wait past last resize 80ms debounce (got {:?})",
         arrived.duration_since(last_resize_at)
     );
     assert!(
-        arrived.duration_since(first_resize_at) >= Duration::from_millis(165),
+        arrived.duration_since(first_resize_at) >= Duration::from_millis(175),
         "reset must not fire on the first-event timer (got {:?})",
         arrived.duration_since(first_resize_at)
     );

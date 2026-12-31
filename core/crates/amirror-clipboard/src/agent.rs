@@ -678,6 +678,11 @@ impl ClipboardAgentSession {
                             }
                             _ => {}
                         },
+                        Err(ClipboardWireError::InvalidPngSignature) => {
+                            // Android ClipboardAgent may send JPEG/WebP bytes inside TYPE_IMAGE_PNG;
+                            // payload was fully drained, so discard this frame and stay connected.
+                            continue;
+                        }
                         Err(err) => {
                             if !shared_reader.stopped.load(Ordering::Acquire) {
                                 if is_timeout_error(&err) {
@@ -709,14 +714,8 @@ impl ClipboardAgentSession {
         self.write_raw(&frame)
     }
 
-    pub fn send_image_png(&self, png: &[u8]) -> Result<(), String> {
-        if !self.shared.allow_images {
-            return Err("image sync is disabled for this ClipboardAgent session".to_string());
-        }
-        let frame = ClipboardWireCodec::encode(ClipboardWireCodec::TYPE_IMAGE_PNG, png)
-            .map_err(|e| e.to_string())?;
-        self.shared.suppress_hash(&sha256_hex(png));
-        self.write_raw(&frame)
+    pub fn send_image_png(&self, _png: &[u8]) -> Result<(), String> {
+        Err("ClipboardAgent socket does not support outbound images; use UploadProvider via clip_push_image".to_string())
     }
 
     pub fn send_ping(&self) -> Result<(), String> {
@@ -944,7 +943,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let png = make_test_png(2, 2);
-        let png_srv = png.clone();
 
         let server = thread::spawn(move || {
             let (mut sock, _) = listener.accept().expect("accept");
@@ -966,11 +964,15 @@ mod tests {
             ClipboardWireCodec::write_to(&mut sock, CLIP_WIRE_TYPE_TEXT, b"from-phone")
                 .expect("phone text");
 
-            // 3. Client sends PNG -> server replies ACK(1) + sends distinct PNG.
-            let img = ClipboardWireCodec::read_from(&mut sock).expect("client png");
-            assert_eq!(img.frame_type, CLIP_WIRE_TYPE_IMAGE_PNG);
-            assert_eq!(img.payload, png_srv);
-            ClipboardWireCodec::write_to(&mut sock, CLIP_WIRE_TYPE_ACK, &[1]).expect("ack png");
+            // 3. Server sends a non-PNG image (JPEG magic inside TYPE_IMAGE_PNG) which must be
+            //    discarded without killing the session, followed by a valid PNG and keepalive PING.
+            let mut jpeg_frame = vec![CLIP_WIRE_TYPE_IMAGE_PNG];
+            let jpeg_bytes = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01";
+            jpeg_frame.extend_from_slice(&(jpeg_bytes.len() as u32).to_be_bytes());
+            jpeg_frame.extend_from_slice(jpeg_bytes);
+            sock.write_all(&jpeg_frame).expect("send jpeg");
+            sock.flush().expect("flush jpeg");
+
             let phone_png = make_test_png(3, 3);
             ClipboardWireCodec::write_to(&mut sock, CLIP_WIRE_TYPE_IMAGE_PNG, &phone_png)
                 .expect("phone png");
@@ -988,21 +990,25 @@ mod tests {
         assert!(session.status().active);
 
         session.send_text("from-host").expect("send text");
-        session.send_image_png(&png).expect("send png");
+        // Outbound images are unsupported by ClipboardAgent.java and must fail closed.
+        let img_err = session.send_image_png(&png).expect_err("outbound image must fail closed");
+        assert!(img_err.contains("UploadProvider"), "unexpected err: {img_err}");
         session.send_ping().expect("send ping");
 
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut received = Vec::new();
         while Instant::now() < deadline {
             received.extend(session.poll_events(16));
-            if received.len() >= 2 && session.status().ack_count >= 2 {
+            if received.len() >= 2 && session.status().ack_count >= 1 {
                 break;
             }
             thread::sleep(Duration::from_millis(15));
         }
 
         let st = session.status();
-        assert_eq!(st.ack_count, 2);
+        assert!(st.active, "non-PNG image frame must not terminate session");
+        assert!(st.last_error.is_none(), "unexpected error: {:?}", st.last_error);
+        assert_eq!(st.ack_count, 1);
         assert_eq!(st.last_ack_ok, Some(true));
         // Echoed "from-host" must be suppressed; only "from-phone" and the 3x3 PNG remain.
         assert_eq!(received.len(), 2, "got events: {received:?}");

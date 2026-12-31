@@ -235,10 +235,15 @@ pub(crate) fn finalize_recording_arc(
             temp_path,
             mut sink,
         }) => {
-            let (rc, ev, msg) =
-                finalize_recording_inner(path, temp_path, &mut sink, session_id, suffix);
-            record_finalized_status(rec_arc, recording_id, ev, &msg);
-            rc
+            finalize_recording_inner(
+                path,
+                temp_path,
+                &mut sink,
+                session_id,
+                suffix,
+                Some((rec_arc, recording_id)),
+            )
+            .0
         }
     }
 }
@@ -251,7 +256,7 @@ pub(crate) fn finalize_recording_owned(
     session_id: u64,
     suffix: &str,
 ) -> i32 {
-    finalize_recording_inner(dest_path, temp_path, sink, session_id, suffix).0
+    finalize_recording_inner(dest_path, temp_path, sink, session_id, suffix, None).0
 }
 
 pub(crate) fn finalize_recording_owned_tracked(
@@ -263,9 +268,15 @@ pub(crate) fn finalize_recording_owned_tracked(
     session_id: u64,
     suffix: &str,
 ) -> i32 {
-    let (rc, ev, msg) = finalize_recording_inner(dest_path, temp_path, sink, session_id, suffix);
-    record_finalized_status(rec_arc, recording_id, ev, &msg);
-    rc
+    finalize_recording_inner(
+        dest_path,
+        temp_path,
+        sink,
+        session_id,
+        suffix,
+        Some((rec_arc, recording_id)),
+    )
+    .0
 }
 
 fn finalize_recording_inner(
@@ -274,9 +285,13 @@ fn finalize_recording_inner(
     sink: &mut RecordingSink<BufWriter<File>>,
     session_id: u64,
     suffix: &str,
+    track: Option<(&RecordingSlot, u64)>,
 ) -> (i32, u32, String) {
     let fail = |msg: &str| {
         let _ = std::fs::remove_file(&temp_path);
+        if let Some((rec_arc, recording_id)) = track {
+            record_finalized_status(rec_arc, recording_id, AMIRROR_STATUS_RECORDING_CORRUPT, msg);
+        }
         emit_status(session_id, AMIRROR_STATUS_RECORDING_CORRUPT, ERR_IO, msg);
         (ERR_IO, AMIRROR_STATUS_RECORDING_CORRUPT, msg.to_string())
     };
@@ -317,6 +332,11 @@ fn finalize_recording_inner(
     };
     if let Err(e) = std::fs::rename(&temp_path, &dest_path) {
         return fail(&e.to_string());
+    }
+    // Publish finalized status BEFORE emitting callback so observers querying
+    // `recording_status` inside the callback see the committed snapshot.
+    if let Some((rec_arc, recording_id)) = track {
+        record_finalized_status(rec_arc, recording_id, ev, &label);
     }
     emit_status(session_id, ev, code, &label);
     (OK, ev, label)
@@ -806,12 +826,15 @@ mod tests {
             let _ = std::fs::remove_file(&dest);
 
             let produced = Arc::new(AtomicU64::new(0));
+            let started_recording = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let prod_c = Arc::clone(&produced);
+            let started_c = Arc::clone(&started_recording);
             let rec_c = Arc::clone(&rec_slot);
             let cache_c = Arc::clone(&cache_arc);
-            let trigger_at = 4 + (round * 5);
+            let trigger_at = (4 + (round * 5)).min((total_frames - 1) as u64);
 
-            // Real multi-threaded producer racing concurrent mid-stream start_recording.
+            // Real multi-threaded producer synchronized on trigger_at so every round deterministically
+            // delivers cached GOP frames pre-start AND live delta frames post-activation.
             let producer = std::thread::spawn(move || {
                 let mk_meta = |pts_us: u64, flags: u8| VideoFrameMeta {
                     session_id: sid,
@@ -834,6 +857,11 @@ mod tests {
                     &sps_pps,
                 );
                 for idx in 0..total_frames {
+                    if (idx as u64) == trigger_at {
+                        while !started_c.load(Ordering::Acquire) {
+                            std::thread::yield_now();
+                        }
+                    }
                     let is_key = idx == 0;
                     let nal = if is_key { 0x65 } else { 0x41 };
                     let pkt = [0, 0, 0, 1, nal, 0xA1, idx];
@@ -864,14 +892,58 @@ mod tests {
             let active_status = recording_status_snapshot(sid);
             assert!(active_status.found && active_status.active);
             assert!(active_status.recording_id > prev_finalized_id);
+            started_recording.store(true, Ordering::Release);
 
             producer.join().expect("producer join");
+            let expected_id = active_status.recording_id;
+            let cb_seen_id = Arc::new(AtomicU64::new(0));
+            let cb_seen_ev = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let cb_active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let cb_has_msg = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cb_state = Box::new((
+                Arc::clone(&cb_seen_id),
+                Arc::clone(&cb_seen_ev),
+                Arc::clone(&cb_active),
+                Arc::clone(&cb_has_msg),
+            ));
+            unsafe extern "C" fn status_cb(
+                session_id: u64,
+                _ev: u32,
+                _code: i32,
+                _msg: *const u8,
+                _len: usize,
+                ud: *mut core::ffi::c_void,
+            ) {
+                let st = &*(ud
+                    as *const (
+                        Arc<AtomicU64>,
+                        Arc<std::sync::atomic::AtomicU32>,
+                        Arc<std::sync::atomic::AtomicBool>,
+                        Arc<std::sync::atomic::AtomicBool>,
+                    ));
+                let snap = recording_status_snapshot(session_id);
+                st.0.store(snap.last_finalized_id, Ordering::Release);
+                st.1.store(snap.last_event.unwrap_or(0), Ordering::Release);
+                st.2.store(snap.active, Ordering::Release);
+                st.3.store(snap.last_message.is_some(), Ordering::Release);
+            }
+            crate::media_callbacks::amirror_set_status_callback(
+                sid,
+                Some(status_cb),
+                &*cb_state as *const _ as *mut _,
+            );
             assert_eq!(amirror_session_stop_recording(sid), OK);
+            crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
+            // Callback must observe finalized snapshot immediately upon firing.
+            assert_eq!(cb_seen_id.load(Ordering::Acquire), expected_id);
+            assert_eq!(cb_seen_ev.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_SAVED);
+            assert!(!cb_active.load(Ordering::Acquire));
+            assert!(cb_has_msg.load(Ordering::Acquire));
 
             let done_status = recording_status_snapshot(sid);
             assert!(done_status.found && !done_status.active);
             assert_eq!(done_status.recording_id, 0);
-            assert_eq!(done_status.last_finalized_id, active_status.recording_id);
+            assert_eq!(done_status.last_finalized_id, expected_id);
             assert_eq!(done_status.last_event, Some(AMIRROR_STATUS_RECORDING_SAVED));
             prev_finalized_id = done_status.last_finalized_id;
 

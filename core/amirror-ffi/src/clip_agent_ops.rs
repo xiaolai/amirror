@@ -18,20 +18,72 @@ const DEFAULT_ADB_PORT: u16 = 5037;
 
 type AgentKey = (u64, String);
 
-fn agent_registry() -> &'static Mutex<BTreeMap<AgentKey, Arc<ClipboardAgentSession>>> {
-    static REG: OnceLock<Mutex<BTreeMap<AgentKey, Arc<ClipboardAgentSession>>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(BTreeMap::new()))
+#[derive(Default)]
+struct AgentRegistry {
+    next_gen: u64,
+    handle_epoch: BTreeMap<u64, u64>,
+    key_gen: BTreeMap<AgentKey, u64>,
+    sessions: BTreeMap<AgentKey, Arc<ClipboardAgentSession>>,
+}
+
+fn agent_registry() -> &'static Mutex<AgentRegistry> {
+    static REG: OnceLock<Mutex<AgentRegistry>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(AgentRegistry::default()))
+}
+
+fn begin_agent_start(
+    key: &AgentKey,
+) -> Result<(u64, u64, Option<Arc<ClipboardAgentSession>>), i32> {
+    let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
+    let epoch = reg.handle_epoch.get(&key.0).copied().unwrap_or(0);
+    reg.next_gen = reg.next_gen.wrapping_add(1);
+    let gen = reg.next_gen;
+    reg.key_gen.insert(key.clone(), gen);
+    let prev = reg.sessions.remove(key);
+    Ok((epoch, gen, prev))
+}
+
+fn finish_agent_start(
+    key: AgentKey,
+    start_epoch: u64,
+    start_gen: u64,
+    session: ClipboardAgentSession,
+) -> Result<Result<Value, String>, i32> {
+    let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
+    let cur_epoch = reg.handle_epoch.get(&key.0).copied().unwrap_or(0);
+    let cur_gen = reg.key_gen.get(&key).copied();
+    if cur_epoch != start_epoch || cur_gen != Some(start_gen) {
+        drop(reg);
+        session.stop();
+        return Ok(Err(
+            "ClipboardAgent start aborted by concurrent stop or restart".to_string(),
+        ));
+    }
+    let status = session.status();
+    reg.sessions.insert(key, Arc::new(session));
+    Ok(Ok(json!({ "ok": true, "status": status })))
 }
 
 pub(crate) fn stop_agents_for_handle(handle_session_id: u64) {
     let removed: Vec<Arc<ClipboardAgentSession>> = match agent_registry().lock() {
-        Ok(mut map) => {
-            let keys: Vec<AgentKey> = map
+        Ok(mut reg) => {
+            let next_epoch = reg
+                .handle_epoch
+                .get(&handle_session_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            reg.handle_epoch.insert(handle_session_id, next_epoch);
+            reg.key_gen.retain(|(sid, _), _| *sid != handle_session_id);
+            let keys: Vec<AgentKey> = reg
+                .sessions
                 .keys()
                 .filter(|(sid, _)| *sid == handle_session_id)
                 .cloned()
                 .collect();
-            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+            keys.into_iter()
+                .filter_map(|k| reg.sessions.remove(&k))
+                .collect()
         }
         Err(_) => return,
     };
@@ -161,10 +213,7 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .unwrap_or(DEFAULT_ECHO_SUPPRESSION_MS);
 
     let key = (h.session_id, serial.clone());
-    let prev = agent_registry()
-        .lock()
-        .map_err(|_| ERR_PANIC)?
-        .remove(&key);
+    let (start_epoch, start_gen, prev) = begin_agent_start(&key)?;
     if let Some(old) = prev {
         old.stop();
     }
@@ -179,15 +228,10 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         suppression_ms,
     };
     match ClipboardAgentSession::start(Arc::clone(&h.adb), cfg) {
-        Ok(session) => {
-            let status = session.status();
-            let arc = Arc::new(session);
-            agent_registry()
-                .lock()
-                .map_err(|_| ERR_PANIC)?
-                .insert(key, arc);
-            Ok(json!({ "ok": true, "status": status }))
-        }
+        Ok(session) => match finish_agent_start(key, start_epoch, start_gen, session)? {
+            Ok(val) => Ok(val),
+            Err(error) => Ok(json!({ "ok": false, "aborted": true, "error": error })),
+        },
         Err(error) => Ok(json!({ "ok": false, "error": error })),
     }
 }
@@ -195,18 +239,31 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
 fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let serial_opt = raw.get("serial").and_then(Value::as_str).map(str::trim);
     let removed: Vec<Arc<ClipboardAgentSession>> = {
-        let mut map = agent_registry().lock().map_err(|_| ERR_PANIC)?;
+        let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
         if let Some(serial) = serial_opt.filter(|s| !s.is_empty()) {
-            map.remove(&(h.session_id, serial.to_string()))
-                .into_iter()
-                .collect()
+            let key = (h.session_id, serial.to_string());
+            reg.next_gen = reg.next_gen.wrapping_add(1);
+            let gen = reg.next_gen;
+            reg.key_gen.insert(key.clone(), gen);
+            reg.sessions.remove(&key).into_iter().collect()
         } else {
-            let keys: Vec<AgentKey> = map
+            let next_epoch = reg
+                .handle_epoch
+                .get(&h.session_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            reg.handle_epoch.insert(h.session_id, next_epoch);
+            reg.key_gen.retain(|(sid, _), _| *sid != h.session_id);
+            let keys: Vec<AgentKey> = reg
+                .sessions
                 .keys()
                 .filter(|(sid, _)| *sid == h.session_id)
                 .cloned()
                 .collect();
-            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+            keys.into_iter()
+                .filter_map(|k| reg.sessions.remove(&k))
+                .collect()
         }
     };
     let count = removed.len();
@@ -221,6 +278,7 @@ fn handle_clip_agent_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value,
         let sess = agent_registry()
             .lock()
             .map_err(|_| ERR_PANIC)?
+            .sessions
             .get(&(h.session_id, serial.to_string()))
             .cloned();
         return match sess {
@@ -234,6 +292,7 @@ fn handle_clip_agent_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value,
     let sessions: Vec<_> = agent_registry()
         .lock()
         .map_err(|_| ERR_PANIC)?
+        .sessions
         .iter()
         .filter(|((sid, _), _)| *sid == h.session_id)
         .map(|(_, s)| s.status())
@@ -251,6 +310,7 @@ fn lookup_session(h: &SpinaKernelHandle, raw: &Value) -> Result<Result<Arc<Clipb
     let sess = agent_registry()
         .lock()
         .map_err(|_| ERR_PANIC)?
+        .sessions
         .get(&(h.session_id, serial.to_string()))
         .cloned();
     match sess {
@@ -409,6 +469,7 @@ mod tests {
             agent_registry()
                 .lock()
                 .unwrap()
+                .sessions
                 .insert((sid, "SER_MOCK".to_string()), sess);
 
             let st = call_dispatch(
@@ -424,7 +485,7 @@ mod tests {
             );
             assert_eq!(send_ok["ok"], true);
 
-            // Images disabled on this mock session -> fails closed.
+            // Outbound images are unsupported by ClipboardAgent.java and must fail closed.
             let send_img = call_dispatch(
                 handle,
                 &json!({
@@ -434,6 +495,12 @@ mod tests {
                 }),
             );
             assert_eq!(send_img["ok"], false);
+            assert!(
+                send_img["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("UploadProvider")),
+                "unexpected send_img error: {send_img}"
+            );
 
             let mut polled_events = Vec::new();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -466,7 +533,62 @@ mod tests {
                 &json!({ "op": "clip_agent_status", "serial": "SER_MOCK" }),
             );
             assert_eq!(after["active"], false);
-            assert!(after["status"].is_null());
+            assert_eq!(
+                after.as_object().and_then(|m| m.get("status")),
+                Some(&Value::Null)
+            );
+
+            // Stop-during-start must abort publication and stop the newly connected session.
+            let l2 = std::net::TcpListener::bind("127.0.0.1:0").expect("bind2");
+            let p2 = l2.local_addr().expect("addr2").port();
+            let srv2 = std::thread::spawn(move || {
+                let (mut sock, _) = l2.accept().expect("accept2");
+                sock.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+                let ping = ClipboardWireCodec::read_from(&mut sock).expect("ping2");
+                assert_eq!(ping.frame_type, 5);
+                ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping2");
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            });
+            let race_key = (sid, "SER_RACE".to_string());
+            let (ep1, gen1, _) = begin_agent_start(&race_key).expect("begin1");
+            let race_sess = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn2");
+            // Concurrent stop for SER_RACE bumps key_gen before finish_agent_start.
+            let stop_race = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_stop", "serial": "SER_RACE" }),
+            );
+            assert_eq!(stop_race["ok"], true);
+            let aborted = finish_agent_start(race_key.clone(), ep1, gen1, race_sess)
+                .expect("finish ok");
+            assert!(aborted.is_err(), "concurrent stop must abort start publication");
+            let after_race = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_RACE" }),
+            );
+            assert_eq!(after_race["active"], false);
+            assert_eq!(
+                after_race.as_object().and_then(|m| m.get("status")),
+                Some(&Value::Null)
+            );
+            srv2.join().expect("srv2 join");
+
+            // Handle-wide stop (e.g. spina_kernel_close) must also abort in-flight start.
+            let l3 = std::net::TcpListener::bind("127.0.0.1:0").expect("bind3");
+            let p3 = l3.local_addr().expect("addr3").port();
+            let srv3 = std::thread::spawn(move || {
+                let (mut sock, _) = l3.accept().expect("accept3");
+                sock.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+                let _ = ClipboardWireCodec::read_from(&mut sock).expect("ping3");
+                ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping3");
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            });
+            let (ep2, gen2, _) = begin_agent_start(&race_key).expect("begin2");
+            let race_sess2 = ClipboardAgentSession::connect_loopback(p3, false, 2_500).expect("conn3");
+            stop_agents_for_handle(sid);
+            let aborted2 = finish_agent_start(race_key, ep2, gen2, race_sess2)
+                .expect("finish2 ok");
+            assert!(aborted2.is_err(), "handle-wide stop must abort in-flight start");
+            srv3.join().expect("srv3 join");
 
             srv.join().expect("srv join");
             spina_kernel_close(handle);
