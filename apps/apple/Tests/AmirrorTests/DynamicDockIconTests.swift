@@ -133,19 +133,23 @@ final class DynamicDockIconTests: XCTestCase {
         let croppedLandscape = try XCTUnwrap(DynamicDockIconCompositor.centerSquareCrop(of: landscape))
         XCTAssertEqual(croppedLandscape.width, 200)
         XCTAssertEqual(croppedLandscape.height, 200)
-        let lp = pixelRGBA(of: croppedLandscape, x: 100, y: 100)
-        XCTAssertGreaterThan(lp.g, 200)
-        XCTAssertLessThan(lp.r, 20)
-        XCTAssertLessThan(lp.b, 20)
+        for sampleX in [5, 100, 194] {
+            let lp = pixelRGBA(of: croppedLandscape, x: sampleX, y: 100)
+            XCTAssertGreaterThan(lp.g, 200)
+            XCTAssertLessThan(lp.r, 20)
+            XCTAssertLessThan(lp.b, 20)
+        }
 
         let portrait = makeTriStripeImage(width: 200, height: 400, vertical: true)
         let croppedPortrait = try XCTUnwrap(DynamicDockIconCompositor.centerSquareCrop(of: portrait))
         XCTAssertEqual(croppedPortrait.width, 200)
         XCTAssertEqual(croppedPortrait.height, 200)
-        let pp = pixelRGBA(of: croppedPortrait, x: 100, y: 100)
-        XCTAssertGreaterThan(pp.g, 200)
-        XCTAssertLessThan(pp.r, 20)
-        XCTAssertLessThan(pp.b, 20)
+        for sampleY in [5, 100, 194] {
+            let pp = pixelRGBA(of: croppedPortrait, x: 100, y: sampleY)
+            XCTAssertGreaterThan(pp.g, 200)
+            XCTAssertLessThan(pp.r, 20)
+            XCTAssertLessThan(pp.b, 20)
+        }
 
         let square = makeSolidImage(width: 300, height: 300, red: 42, green: 99, blue: 210)
         let croppedSquare = try XCTUnwrap(DynamicDockIconCompositor.centerSquareCrop(of: square))
@@ -188,8 +192,16 @@ final class DynamicDockIconTests: XCTestCase {
         XCTAssertGreaterThan(redUpperRight.r, redUpperRight.b)
         XCTAssertGreaterThan(blueUpperRight.b, blueUpperRight.r)
 
-        // Confirm left diagonal glass pane carries a subtle veil compared to the right side.
+        // Confirm diagonal glass split: at x=260, y=100 sits left of the diagonal (veiled)
+        // while y=200 sits right of the diagonal (unveiled); both are above the Bugdroid.
+        let redTopMid = pixelRGBA(of: composedRed, x: 260, y: 100)
+        let redLowerMid = pixelRGBA(of: composedRed, x: 260, y: 200)
+        XCTAssertGreaterThan(Int(redTopMid.g) + Int(redTopMid.b), Int(redLowerMid.g) + Int(redLowerMid.b))
+        // Confirm the left veiled pane still reflects the underlying wallpaper hue.
         let redLeftPane = pixelRGBA(of: composedRed, x: 120, y: 140)
+        let blueLeftPane = pixelRGBA(of: composedBlue, x: 120, y: 140)
+        XCTAssertGreaterThan(redLeftPane.r, redLeftPane.b)
+        XCTAssertGreaterThan(blueLeftPane.b, blueLeftPane.r)
         XCTAssertGreaterThan(Int(redLeftPane.g) + Int(redLeftPane.b), Int(redUpperRight.g) + Int(redUpperRight.b))
     }
 

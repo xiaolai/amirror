@@ -226,7 +226,7 @@ struct AmirrorApp: App {
         MenuBarExtra {
             MenuBarPanelView(state: state)
         } label: {
-            if let menuBarImage = Self.loadMenuBarTemplateImage() {
+            if let menuBarImage = Self.cachedMenuBarTemplateImage {
                 Image(nsImage: menuBarImage)
                     .accessibilityLabel("aMirror")
             } else {
@@ -237,7 +237,7 @@ struct AmirrorApp: App {
         .menuBarExtraStyle(.window)
     }
 
-    private static func loadMenuBarTemplateImage() -> NSImage? {
+    private static let cachedMenuBarTemplateImage: NSImage? = {
         guard let image = Bundle.main.image(forResource: "MenuBarIconTemplate") else {
             return nil
         }
@@ -248,5 +248,5 @@ struct AmirrorApp: App {
         )
         copy.isTemplate = true
         return copy
-    }
+    }()
 }

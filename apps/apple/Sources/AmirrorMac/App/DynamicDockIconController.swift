@@ -276,6 +276,7 @@ public final class DynamicDockIconController {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var refreshGeneration: UInt64 = 0
     private var lastActivationPolicy: NSApplication.ActivationPolicy = .accessory
+    private var lastRenderedWallpaperKey: String?
     public private(set) var isEnabled: Bool
 
     public init(
@@ -307,7 +308,7 @@ public final class DynamicDockIconController {
             queue: nil
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isEnabled else { return }
+                guard let self, self.isEnabled, self.lastActivationPolicy == .regular else { return }
                 self.refreshIcon()
             }
         }
@@ -317,16 +318,38 @@ public final class DynamicDockIconController {
             queue: nil
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isEnabled else { return }
+                guard let self, self.isEnabled, self.lastActivationPolicy == .regular else { return }
                 self.refreshIcon()
+            }
+        }
+        let activeObserver = appCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled, self.lastActivationPolicy == .regular else { return }
+                self.refreshIcon()
+            }
+        }
+        let wallpaperObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.desktop.change"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled, self.lastActivationPolicy == .regular else { return }
+                self.refreshIcon(force: true)
             }
         }
         observers = [
             (workspaceCenter, spaceObserver),
             (appCenter, screenObserver),
+            (appCenter, activeObserver),
+            (DistributedNotificationCenter.default(), wallpaperObserver),
         ]
         if isEnabled {
-            refreshIcon()
+            refreshIcon(force: true)
         }
     }
 
@@ -348,22 +371,23 @@ public final class DynamicDockIconController {
     public func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
         defaults.set(enabled, forKey: Self.defaultsKey)
-        refreshGeneration &+= 1
         if enabled {
-            refreshIcon()
+            refreshIcon(force: true)
         } else {
             resetIcon()
         }
     }
 
     public func resetIcon() {
+        refreshGeneration &+= 1
+        lastRenderedWallpaperKey = nil
         if isRunningInTests && !usesCustomApplyHandler {
             return
         }
         applyIcon(nil)
     }
 
-    public func refreshIcon() {
+    public func refreshIcon(force: Bool = false) {
         guard isEnabled else {
             resetIcon()
             return
@@ -376,6 +400,13 @@ public final class DynamicDockIconController {
               let droidURL = bundle.url(forResource: "layer2-droid", withExtension: "png", subdirectory: "DynamicIcon"),
               let cableURL = bundle.url(forResource: "layer3-cable-flat", withExtension: "png", subdirectory: "DynamicIcon") else {
             resetIcon()
+            return
+        }
+
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: wallpaperURL.path)[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? 0
+        let wallpaperKey = "\(wallpaperURL.path)#\(mtime)"
+        if !force && wallpaperKey == lastRenderedWallpaperKey {
             return
         }
 
@@ -404,12 +435,14 @@ public final class DynamicDockIconController {
                     return
                 }
                 if let composed {
+                    self.lastRenderedWallpaperKey = wallpaperKey
                     let size = NSSize(
                         width: DynamicDockIconCompositor.defaultCanvasSize,
                         height: DynamicDockIconCompositor.defaultCanvasSize
                     )
                     self.applyIcon(NSImage(cgImage: composed, size: size))
                 } else {
+                    self.lastRenderedWallpaperKey = nil
                     self.applyIcon(nil)
                 }
             }
