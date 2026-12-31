@@ -115,10 +115,11 @@ public enum MenuBarRepair {
         if isCameraMode {
             switch id {
             case .zoomIn, .zoomOut, .actualSize, .fitWindow, .alwaysOnTop,
-                 .disconnectDevice, .screenshot, .copyScreenshot, .toggleRecording:
+                 .disconnectDevice, .screenshot, .copyScreenshot, .toggleRecording,
+                 .openUrlOnPhone:
                 return hasActiveMirror
             default:
-                return hasOnlineSelection && id == .openUrlOnPhone
+                return false
             }
         }
         let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)

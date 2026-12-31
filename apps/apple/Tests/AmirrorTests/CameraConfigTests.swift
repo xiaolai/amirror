@@ -325,12 +325,15 @@ final class CameraConfigTests: XCTestCase {
         }
         let tracker = FlightTracker()
         var startedFacings: [String] = []
+        var startedTorches: [Bool] = []
         var completions: [@Sendable (Int32) -> Void] = []
         win.startSessionOverrideForTesting = { data, finish in
             tracker.enter()
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let facing = obj["camera_facing"] as? String {
-                startedFacings.append(facing)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let facing = obj["camera_facing"] as? String {
+                    startedFacings.append(facing)
+                }
+                startedTorches.append(obj["camera_torch"] as? Bool ?? false)
             }
             completions.append { rc in
                 tracker.leave()
@@ -369,6 +372,7 @@ final class CameraConfigTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             XCTAssertEqual(tracker.maxInFlight, 1)
             XCTAssertEqual(startedFacings, ["back", "back"])
+            XCTAssertEqual(startedTorches, [false, true])
             let postRestartGen = win.currentRelayGenerationForTesting()
             XCTAssertNotEqual(preRestartGen, postRestartGen)
             win.setRecordingForTesting(true, url: URL(fileURLWithPath: "/tmp/new-rec.mp4"))
@@ -394,6 +398,21 @@ final class CameraConfigTests: XCTestCase {
         wait(for: [restartDone], timeout: 2.0)
 
         // Flex resize watchdog: no-op at rest does not arm; stale dims do not cancel; reversal back to nativeSize while pending dispatches!
+        final class ResizeRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var dims: [(UInt16, UInt16)] = []
+            func append(_ w: UInt16, _ h: UInt16) {
+                lock.lock()
+                dims.append((w, h))
+                lock.unlock()
+            }
+            func snapshot() -> [(UInt16, UInt16)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return dims
+            }
+        }
+        let resizeRecorder = ResizeRecorder()
         let flex = MirrorWindowController(
             title: "Flex",
             deviceSerial: "PIXEL10A",
@@ -401,6 +420,9 @@ final class CameraConfigTests: XCTestCase {
             mirrorSessionId: 777_021
         )
         defer { flex.stopAndDrain(waitForTeardown: true) }
+        flex.onResizeDisplayDispatchForTesting = { w, h, _ in
+            resizeRecorder.append(w, h)
+        }
         flex.isFlexDisplay = true
         flex.setSessionConnectedForTesting(true)
         flex.updateNativeSize(CGSize(width: 800, height: 640))
@@ -409,17 +431,17 @@ final class CameraConfigTests: XCTestCase {
 
         flex.sendFlexResizeDisplay(contentSize: CGSize(width: 1000, height: 640), backingScale: 1)
         XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 1000, height: 640))
+        // Reverse 1000x640 -> 800x640 while 1000x640 is pending and nativeSize is still 800x640.
+        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 800, height: 640), backingScale: 1)
+        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 800, height: 640))
         let staleMeta = VideoPacketMeta(
             sessionId: 777_021, ptsUs: 1000, frameSeq: 1,
             width: 900, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
             codec: 0, flags: 0, colorSpace: VideoColorSpaceTag()
         )
         flex.submitEncodedPacket(meta: staleMeta, data: Data())
-        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 1000, height: 640), "stale size must not cancel newer target watchdog")
+        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 800, height: 640), "stale size must not cancel newer target watchdog")
 
-        // Reverse 1000x640 -> 800x640 while 1000x640 is still pending: must NOT drop reversal as no-op!
-        flex.sendFlexResizeDisplay(contentSize: CGSize(width: 800, height: 640), backingScale: 1)
-        XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 800, height: 640))
         let targetMeta = VideoPacketMeta(
             sessionId: 777_021, ptsUs: 2000, frameSeq: 2,
             width: 800, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
@@ -427,6 +449,18 @@ final class CameraConfigTests: XCTestCase {
         )
         flex.submitEncodedPacket(meta: targetMeta, data: Data())
         XCTAssertNil(flex.pendingFlexResizeTargetForTesting(), "matching target dimensions must clear watchdog")
+
+        let resizeDone = expectation(description: "resize dispatch drained")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            let sent = resizeRecorder.snapshot()
+            XCTAssertEqual(sent.count, 2)
+            XCTAssertEqual(sent[0].0, 1000)
+            XCTAssertEqual(sent[0].1, 640)
+            XCTAssertEqual(sent[1].0, 800)
+            XCTAssertEqual(sent[1].1, 640)
+            resizeDone.fulfill()
+        }
+        wait(for: [resizeDone], timeout: 2.0)
     }
 
     @MainActor

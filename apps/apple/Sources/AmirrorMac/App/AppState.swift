@@ -809,14 +809,14 @@ public final class AppState {
         if let win = mirrorWindows.values.first(where: {
             $0.deviceSerial == device.serial && $0.isCameraMode
         }) {
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            onWindowVisibilityChanged?()
             if win.isSessionConnected || win.isCameraRestarting || win.isSessionStartInFlight {
-                if NSApp.activationPolicy() != .regular {
-                    NSApp.setActivationPolicy(.regular)
-                }
-                win.showWindow(nil)
-                win.window?.makeKeyAndOrderFront(nil)
-                NSApp.activate()
-                onWindowVisibilityChanged?()
                 return
             }
             // Existing camera window disconnected or failed: restart cleanly in-place (preserving facing/torch).

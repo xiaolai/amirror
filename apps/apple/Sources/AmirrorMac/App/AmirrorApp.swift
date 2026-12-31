@@ -60,6 +60,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
         updateDockVisibility()
+        AppDelegateState.shared.state?.syncMenuBar()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

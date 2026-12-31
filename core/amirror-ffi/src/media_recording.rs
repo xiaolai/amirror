@@ -254,7 +254,8 @@ pub(crate) fn update_cache_and_recording_locked(
         write_failed: false,
     };
     if let Ok(mut g) = rec_arc.lock() {
-        let cache_snap = cache_arc.lock().ok().map(|mut c| {
+        let need_snap = matches!(g.entry.as_ref(), Some(RecordingEntry::Pending { .. }));
+        let cache_snap = cache_arc.lock().ok().and_then(|mut c| {
             c.codec = meta.codec;
             if meta.width > 0 {
                 c.width = meta.width;
@@ -267,7 +268,7 @@ pub(crate) fn update_cache_and_recording_locked(
             } else {
                 c.record_frame(data, meta.pts_us, is_key);
             }
-            c.clone()
+            need_snap.then(|| c.clone())
         });
         if let Some(RecordingEntry::Pending { path }) = g.entry.as_ref() {
             if let Some(ref snap) = cache_snap {
