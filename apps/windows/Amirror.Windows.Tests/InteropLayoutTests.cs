@@ -266,5 +266,12 @@ public sealed class InteropLayoutTests
         Assert.Equal("192.0.2.12:5555", keyNoHw);
         Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyNoHw));
         Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyA));
+
+        // Clipboard privacy live mutations share the same active-session identity guard.
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: true, keyA, keyA));
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyA, keyB));
+        Assert.True(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyA, keyA));
+        Assert.True(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, activeSessionKey: null, selectedDeviceKey: keyB));
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveSessionChange(isLoadingPrefs: false, keyNoHw, keyA));
     }
 }

@@ -399,6 +399,200 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let error: String?
     }
 
+    public struct AudioSubmixStatusResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let found: Bool
+        public let muted: Bool?
+        public let min: Int?
+        public let max: Int?
+        public let speakerVolume: Int?
+        public let remoteSubmixVolume: Int?
+        public let shouldAttemptUnmute: Bool?
+        public let isRemoteSubmixZero: Bool?
+        public let warning: String?
+        public let exitCode: Int32?
+        public let error: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, found, muted, min, max, warning, error
+            case speakerVolume = "speaker_volume"
+            case remoteSubmixVolume = "remote_submix_volume"
+            case shouldAttemptUnmute = "should_attempt_unmute"
+            case isRemoteSubmixZero = "is_remote_submix_zero"
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct UnmuteRemoteSubmixResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let found: Bool?
+        public let unmuteAttempted: Bool
+        public let unmuted: Bool
+        public let muted: Bool?
+        public let min: Int?
+        public let max: Int?
+        public let speakerVolume: Int?
+        public let remoteSubmixVolume: Int?
+        public let shouldAttemptUnmute: Bool?
+        public let isRemoteSubmixZero: Bool?
+        public let warning: String?
+        public let exitCode: Int32?
+        public let error: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, found, unmuted, muted, min, max, warning, error
+            case unmuteAttempted = "unmute_attempted"
+            case speakerVolume = "speaker_volume"
+            case remoteSubmixVolume = "remote_submix_volume"
+            case shouldAttemptUnmute = "should_attempt_unmute"
+            case isRemoteSubmixZero = "is_remote_submix_zero"
+            case exitCode = "exit_code"
+        }
+    }
+
+    public struct RecordingStatusResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let found: Bool
+        public let active: Bool
+        public let recordingId: UInt64
+        public let lastFinalizedId: UInt64
+        public let lastEvent: UInt32?
+        public let lastMessage: String?
+
+        public init(
+            ok: Bool,
+            found: Bool,
+            active: Bool,
+            recordingId: UInt64,
+            lastFinalizedId: UInt64,
+            lastEvent: UInt32? = nil,
+            lastMessage: String? = nil
+        ) {
+            self.ok = ok
+            self.found = found
+            self.active = active
+            self.recordingId = recordingId
+            self.lastFinalizedId = lastFinalizedId
+            self.lastEvent = lastEvent
+            self.lastMessage = lastMessage
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, found, active
+            case recordingId = "recording_id"
+            case lastFinalizedId = "last_finalized_id"
+            case lastEvent = "last_event"
+            case lastMessage = "last_message"
+        }
+    }
+
+    public struct ClipWireEncodeResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let type: UInt8?
+        public let len: Int?
+        public let frameB64: String?
+        public let error: String?
+
+        public var frameData: Data? {
+            frameB64.flatMap { Data(base64Encoded: $0) }
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, type, len, error
+            case frameB64 = "frame_b64"
+        }
+    }
+
+    public struct ClipWireDecodeResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let type: UInt8?
+        public let len: Int?
+        public let consumed: Int?
+        public let payloadB64: String?
+        public let text: String?
+        public let ackOk: Bool?
+        public let error: String?
+
+        public var payloadData: Data? {
+            payloadB64.flatMap { Data(base64Encoded: $0) }
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, type, len, consumed, text, error
+            case payloadB64 = "payload_b64"
+            case ackOk = "ack_ok"
+        }
+    }
+
+    public struct ClipAgentStatus: Equatable, Sendable, Decodable {
+        public let active: Bool
+        public let stopped: Bool
+        public let serial: String
+        public let socketName: String
+        public let localPort: UInt16
+        public let allowImages: Bool
+        public let ackCount: UInt64
+        public let lastAckOk: Bool?
+        public let queuedEvents: Int
+        public let droppedEvents: UInt64
+        public let lastError: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case active, stopped, serial
+            case socketName = "socket_name"
+            case localPort = "local_port"
+            case allowImages = "allow_images"
+            case ackCount = "ack_count"
+            case lastAckOk = "last_ack_ok"
+            case queuedEvents = "queued_events"
+            case droppedEvents = "dropped_events"
+            case lastError = "last_error"
+        }
+    }
+
+    public struct ClipAgentStartResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let aborted: Bool?
+        public let status: ClipAgentStatus?
+        public let error: String?
+    }
+
+    public struct ClipAgentStopResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let stoppedCount: Int
+
+        private enum CodingKeys: String, CodingKey {
+            case ok
+            case stoppedCount = "stopped_count"
+        }
+    }
+
+    public struct ClipAgentStatusResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let active: Bool?
+        public let status: ClipAgentStatus?
+        public let sessions: [ClipAgentStatus]?
+    }
+
+    public struct ClipAgentOpResult: Equatable, Sendable, Decodable {
+        public let ok: Bool
+        public let error: String?
+    }
+
+    public enum ClipAgentEvent: Equatable, Sendable {
+        case text(String)
+        case imagePng(Data)
+        case uriClip(String)
+    }
+
+    public struct ClipAgentPollResult: Equatable, Sendable {
+        public let ok: Bool
+        public let events: [ClipAgentEvent]
+        public let active: Bool
+        public let droppedEvents: UInt64
+        public let error: String?
+    }
+
     private typealias AbiVersionFn = @convention(c) () -> UInt32
     private typealias OpenFn = @convention(c) (
         UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<SpinaBuf>?
@@ -823,7 +1017,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
 
     public func validateWifiAdbEndpoint(
         _ input: String,
-        defaultPort: UInt16 = 5555
+        defaultPort: UInt16 = 5555,
+        rejectLoopback: Bool = true
     ) throws -> Result<String, CoreOpError> {
         struct Response: Decodable {
             let ok: Bool
@@ -834,6 +1029,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             "op": "adb_validate_wifi_endpoint",
             "input": input,
             "default_port": Int(defaultPort),
+            "reject_loopback": rejectLoopback,
         ])
         let decoded = try JSONDecoder().decode(Response.self, from: respData)
         if decoded.ok, let endpoint = decoded.endpoint {
@@ -842,7 +1038,10 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return .failure(CoreOpError(decoded.error ?? "Invalid Wi-Fi ADB endpoint."))
     }
 
-    public func validatePairingCode(_ input: String) throws -> Result<String, CoreOpError> {
+    public func validatePairingCode(
+        _ input: String,
+        allowQrPassword: Bool = false
+    ) throws -> Result<String, CoreOpError> {
         struct Response: Decodable {
             let ok: Bool
             let code: String?
@@ -851,6 +1050,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         let respData = try dispatchJSON([
             "op": "adb_validate_pairing_code",
             "input": input,
+            "allow_qr_password": allowQrPassword,
         ])
         let decoded = try JSONDecoder().decode(Response.self, from: respData)
         if decoded.ok, let code = decoded.code {
@@ -863,7 +1063,8 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         adbPath: String,
         endpoint: String,
         defaultPort: UInt16 = 5555,
-        timeoutMs: UInt64 = 10_000
+        timeoutMs: UInt64 = 10_000,
+        rejectLoopback: Bool = true
     ) throws -> WifiConnectResult {
         let respData = try dispatchJSON([
             "op": "adb_wifi_connect",
@@ -872,6 +1073,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             "endpoint": endpoint,
             "default_port": Int(defaultPort),
             "timeout_ms": timeoutMs,
+            "reject_loopback": rejectLoopback,
         ])
         return try JSONDecoder().decode(WifiConnectResult.self, from: respData)
     }
@@ -880,7 +1082,9 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         adbPath: String,
         endpoint: String,
         code: String,
-        timeoutMs: UInt64 = 15_000
+        timeoutMs: UInt64 = 15_000,
+        allowQrPassword: Bool = false,
+        rejectLoopback: Bool = true
     ) throws -> WifiPairResult {
         let respData = try dispatchJSON([
             "op": "adb_wifi_pair",
@@ -889,8 +1093,186 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             "endpoint": endpoint,
             "code": code,
             "timeout_ms": timeoutMs,
+            "allow_qr_password": allowQrPassword,
+            "reject_loopback": rejectLoopback,
         ])
         return try JSONDecoder().decode(WifiPairResult.self, from: respData)
+    }
+
+    public func audioSubmixStatus(
+        adbPath: String,
+        serial: String,
+        port: UInt16 = 5037,
+        timeoutMs: UInt64 = 3_000
+    ) throws -> AudioSubmixStatusResult {
+        let respData = try dispatchJSON([
+            "op": "adb_audio_submix_status",
+            "adb_path": adbPath,
+            "port": Int(port),
+            "serial": serial,
+            "timeout_ms": timeoutMs,
+        ])
+        return try JSONDecoder().decode(AudioSubmixStatusResult.self, from: respData)
+    }
+
+    public func audioSubmixStatus(dumpsysStdout: String) throws -> AudioSubmixStatusResult {
+        let respData = try dispatchJSON([
+            "op": "adb_audio_submix_status",
+            "stdout": dumpsysStdout,
+        ])
+        return try JSONDecoder().decode(AudioSubmixStatusResult.self, from: respData)
+    }
+
+    public func unmuteRemoteSubmix(
+        adbPath: String,
+        serial: String,
+        port: UInt16 = 5037,
+        timeoutMs: UInt64 = 3_000,
+        settleMs: UInt64 = 150
+    ) throws -> UnmuteRemoteSubmixResult {
+        let respData = try dispatchJSON([
+            "op": "adb_unmute_remote_submix",
+            "adb_path": adbPath,
+            "port": Int(port),
+            "serial": serial,
+            "timeout_ms": timeoutMs,
+            "settle_ms": settleMs,
+        ])
+        return try JSONDecoder().decode(UnmuteRemoteSubmixResult.self, from: respData)
+    }
+
+    public func recordingStatus(sessionId overrideId: UInt64? = nil) throws -> RecordingStatusResult {
+        let respData = try dispatchJSON([
+            "op": "recording_status",
+            "session_id": overrideId ?? sessionId,
+        ])
+        return try JSONDecoder().decode(RecordingStatusResult.self, from: respData)
+    }
+
+    public func clipWireEncode(type: UInt8, payload: Data = Data()) throws -> ClipWireEncodeResult {
+        var req: [String: Any] = [
+            "op": "clip_wire_encode",
+            "type": Int(type),
+        ]
+        if !payload.isEmpty {
+            req["payload_b64"] = payload.base64EncodedString()
+        }
+        let respData = try dispatchJSON(req)
+        return try JSONDecoder().decode(ClipWireEncodeResult.self, from: respData)
+    }
+
+    public func clipWireDecode(bytes: Data) throws -> ClipWireDecodeResult {
+        let respData = try dispatchJSON([
+            "op": "clip_wire_decode",
+            "frame_b64": bytes.base64EncodedString(),
+        ])
+        return try JSONDecoder().decode(ClipWireDecodeResult.self, from: respData)
+    }
+
+    public func clipAgentStart(
+        serial: String,
+        jarPath: String,
+        adbPath: String,
+        port: UInt16 = 5037,
+        expectedJarSha256: String? = nil,
+        allowImages: Bool = false,
+        suppressionMs: UInt64 = 2_500
+    ) throws -> ClipAgentStartResult {
+        var req: [String: Any] = [
+            "op": "clip_agent_start",
+            "serial": serial,
+            "jar_path": jarPath,
+            "adb_path": adbPath,
+            "port": Int(port),
+            "allow_images": allowImages,
+            "suppression_ms": suppressionMs,
+        ]
+        if let expectedJarSha256 {
+            req["expected_jar_sha256"] = expectedJarSha256
+        }
+        let respData = try dispatchJSON(req)
+        return try JSONDecoder().decode(ClipAgentStartResult.self, from: respData)
+    }
+
+    public func clipAgentStop(serial: String? = nil) throws -> ClipAgentStopResult {
+        var req: [String: Any] = ["op": "clip_agent_stop"]
+        if let serial {
+            req["serial"] = serial
+        }
+        let respData = try dispatchJSON(req)
+        return try JSONDecoder().decode(ClipAgentStopResult.self, from: respData)
+    }
+
+    public func clipAgentStatus(serial: String? = nil) throws -> ClipAgentStatusResult {
+        var req: [String: Any] = ["op": "clip_agent_status"]
+        if let serial {
+            req["serial"] = serial
+        }
+        let respData = try dispatchJSON(req)
+        return try JSONDecoder().decode(ClipAgentStatusResult.self, from: respData)
+    }
+
+    public func clipAgentSendText(serial: String, text: String) throws -> ClipAgentOpResult {
+        let respData = try dispatchJSON([
+            "op": "clip_agent_send_text",
+            "serial": serial,
+            "text": text,
+        ])
+        return try JSONDecoder().decode(ClipAgentOpResult.self, from: respData)
+    }
+
+    public func clipAgentPoll(serial: String, maxItems: Int = 64) throws -> ClipAgentPollResult {
+        struct RawEvent: Decodable {
+            let type: String
+            let text: String?
+            let pngB64: String?
+            let uri: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case type, text, uri
+                case pngB64 = "png_b64"
+            }
+        }
+        struct Response: Decodable {
+            let ok: Bool
+            let events: [RawEvent]?
+            let active: Bool?
+            let droppedEvents: UInt64?
+            let error: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case ok, events, active, error
+                case droppedEvents = "dropped_events"
+            }
+        }
+        let respData = try dispatchJSON([
+            "op": "clip_agent_poll",
+            "serial": serial,
+            "max_items": max(1, maxItems),
+        ])
+        let decoded = try JSONDecoder().decode(Response.self, from: respData)
+        var parsed: [ClipAgentEvent] = []
+        for raw in decoded.events ?? [] {
+            switch raw.type {
+            case "text":
+                if let text = raw.text { parsed.append(.text(text)) }
+            case "image_png":
+                if let b64 = raw.pngB64, let data = Data(base64Encoded: b64) {
+                    parsed.append(.imagePng(data))
+                }
+            case "uri_clip":
+                if let uri = raw.uri { parsed.append(.uriClip(uri)) }
+            default:
+                continue
+            }
+        }
+        return ClipAgentPollResult(
+            ok: decoded.ok,
+            events: parsed,
+            active: decoded.active ?? false,
+            droppedEvents: decoded.droppedEvents ?? 0,
+            error: decoded.error
+        )
     }
 
     public func wifiTcpip(

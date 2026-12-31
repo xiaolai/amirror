@@ -52,110 +52,139 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
        Current: 2 (speaker): 0, 8000 (remote_submix): 0
     """
 
-    func testParseStreamMusicCases() {
-        let s1 = RemoteSubmixVolumeHelper.parseStreamMusic(from: mutedWithSpeakerAndZeroSubmix)
-        XCTAssertEqual(
-            s1,
-            RemoteSubmixVolumeState(muted: true, min: 0, max: 25, speakerVolume: 18, remoteSubmixVolume: 0)
-        )
-        XCTAssertTrue(s1?.shouldAttemptUnmute == true)
-        XCTAssertTrue(s1?.isRemoteSubmixZero == true)
-
-        let s2 = RemoteSubmixVolumeHelper.parseStreamMusic(from: unmutedZeroSubmix)
-        XCTAssertEqual(
-            s2,
-            RemoteSubmixVolumeState(muted: false, min: 0, max: 25, speakerVolume: 18, remoteSubmixVolume: 0)
-        )
-        XCTAssertFalse(s2?.shouldAttemptUnmute == true)
-        XCTAssertTrue(s2?.isRemoteSubmixZero == true)
-
-        let s3 = RemoteSubmixVolumeHelper.parseStreamMusic(from: healthyRemoteSubmix)
-        XCTAssertEqual(s3?.remoteSubmixVolume, 12)
-        XCTAssertFalse(s3?.shouldAttemptUnmute == true)
-        XCTAssertFalse(s3?.isRemoteSubmixZero == true)
-
-        let s4 = RemoteSubmixVolumeHelper.parseStreamMusic(from: mutedSpeakerZero)
-        XCTAssertEqual(s4?.speakerVolume, 0)
-        XCTAssertEqual(s4?.remoteSubmixVolume, 0)
-        XCTAssertFalse(s4?.shouldAttemptUnmute == true)
-
-        XCTAssertNil(RemoteSubmixVolumeHelper.parseStreamMusic(from: ""))
-        XCTAssertNil(RemoteSubmixVolumeHelper.parseStreamMusic(from: "garbage output"))
-        XCTAssertNil(RemoteSubmixVolumeHelper.parseStreamMusic(from: "- STREAM_MUSIC:\n   Devices: speaker\n"))
-    }
-
-    func testArgsNeverUseMediaSessionVolumeSet() {
-        let unmuteArgs = RemoteSubmixVolumeHelper.unmuteKeycodeArgs(serial: "SER1")
-        XCTAssertEqual(unmuteArgs, ["-s", "SER1", "shell", "input", "keyevent", "164"])
-        XCTAssertEqual(
-            RemoteSubmixVolumeHelper.dumpsysAudioArgs(serial: "SER1"),
-            ["-s", "SER1", "shell", "dumpsys", "audio"]
-        )
-    }
-
-    func testEvaluateAndRemediateUnmutesOnceAndReportsZeroSubmix() async {
-        final class Counter: @unchecked Sendable {
-            var reads = 0
-            var unmutes = 0
+    private func requireCoreClient() throws -> AmirrorCoreClient {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
         }
-        let muted = mutedWithSpeakerAndZeroSubmix
-        let unmutedZero = unmutedZeroSubmix
-        let healthy = healthyRemoteSubmix
+        return try AmirrorCoreClient(libraryPath: env)
+    }
 
-        // Case 1: muted with speaker=18, remote_submix stays 0 after unmute -> warns once.
-        let c1 = Counter()
-        let msg1 = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
-            readDumpsys: {
-                c1.reads += 1
-                return c1.reads == 1 ? muted : unmutedZero
-            },
-            sendUnmuteKey: { c1.unmutes += 1 },
-            sleepAfterUnmute: {}
-        )
-        XCTAssertEqual(c1.unmutes, 1)
-        XCTAssertEqual(c1.reads, 2)
-        XCTAssertEqual(msg1, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
+    private func makeStubAdbScript(body: String) throws -> (dir: URL, script: URL, log: URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amirror-stub-submix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let log = dir.appendingPathComponent("argv.log")
+        let script = dir.appendingPathComponent("adb")
+        let content = "#!/bin/sh\nLOG='\(log.path)'\n\(body)\n"
+        try content.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return (dir, script, log)
+    }
 
-        // Case 2: muted with speaker=18, unmute resolves remote_submix=12 -> no warning.
-        let c2 = Counter()
-        let msg2 = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
-            readDumpsys: {
-                c2.reads += 1
-                return c2.reads == 1 ? muted : healthy
-            },
-            sendUnmuteKey: { c2.unmutes += 1 },
-            sleepAfterUnmute: {}
-        )
-        XCTAssertEqual(c2.unmutes, 1)
-        XCTAssertEqual(c2.reads, 2)
-        XCTAssertNil(msg2)
+    func testRustAudioSubmixStatusParsing() throws {
+        let client = try requireCoreClient()
+        let s1 = try client.audioSubmixStatus(dumpsysStdout: mutedWithSpeakerAndZeroSubmix)
+        XCTAssertTrue(s1.ok)
+        XCTAssertTrue(s1.found)
+        XCTAssertEqual(s1.muted, true)
+        XCTAssertEqual(s1.min, 0)
+        XCTAssertEqual(s1.max, 25)
+        XCTAssertEqual(s1.speakerVolume, 18)
+        XCTAssertEqual(s1.remoteSubmixVolume, 0)
+        XCTAssertEqual(s1.shouldAttemptUnmute, true)
+        XCTAssertEqual(s1.isRemoteSubmixZero, true)
+        XCTAssertEqual(s1.warning, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
 
-        // Case 3: unmuted but remote_submix=0 -> no unmute keyevent, warns honestly.
-        let c3 = Counter()
-        let msg3 = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
-            readDumpsys: {
-                c3.reads += 1
-                return unmutedZero
-            },
-            sendUnmuteKey: { c3.unmutes += 1 },
-            sleepAfterUnmute: {}
-        )
-        XCTAssertEqual(c3.unmutes, 0)
-        XCTAssertEqual(c3.reads, 1)
-        XCTAssertEqual(msg3, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
+        let s2 = try client.audioSubmixStatus(dumpsysStdout: unmutedZeroSubmix)
+        XCTAssertTrue(s2.found)
+        XCTAssertEqual(s2.muted, false)
+        XCTAssertEqual(s2.shouldAttemptUnmute, false)
+        XCTAssertEqual(s2.isRemoteSubmixZero, true)
 
-        // Case 4: healthy remote_submix=12 -> no unmute, no warning.
-        let c4 = Counter()
-        let msg4 = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
-            readDumpsys: {
-                c4.reads += 1
-                return healthy
-            },
-            sendUnmuteKey: { c4.unmutes += 1 },
-            sleepAfterUnmute: {}
+        let s3 = try client.audioSubmixStatus(dumpsysStdout: healthyRemoteSubmix)
+        XCTAssertEqual(s3.remoteSubmixVolume, 12)
+        XCTAssertEqual(s3.shouldAttemptUnmute, false)
+        XCTAssertEqual(s3.isRemoteSubmixZero, false)
+        XCTAssertNil(s3.warning)
+
+        let s4 = try client.audioSubmixStatus(dumpsysStdout: mutedSpeakerZero)
+        XCTAssertEqual(s4.speakerVolume, 0)
+        XCTAssertEqual(s4.remoteSubmixVolume, 0)
+        XCTAssertEqual(s4.shouldAttemptUnmute, false)
+
+        XCTAssertFalse(try client.audioSubmixStatus(dumpsysStdout: "").found)
+        XCTAssertFalse(try client.audioSubmixStatus(dumpsysStdout: "garbage output").found)
+        XCTAssertFalse(try client.audioSubmixStatus(dumpsysStdout: "- STREAM_MUSIC:\n   Devices: speaker\n").found)
+    }
+
+    func testRustUnmuteRemoteSubmixDispatchesKeycode164OnceAndWarnsWhenZero() throws {
+        let client = try requireCoreClient()
+
+        // Case 1: muted with speaker=18, stays remote_submix=0 after keyevent 164 -> warns once.
+        let stub1 = try makeStubAdbScript(body: """
+        STATE="$LOG.count"
+        printf '%s\\n' "$*" >> "$LOG"
+        case "$*" in
+          *"dumpsys audio"*)
+            C=$(cat "$STATE" 2>/dev/null || echo 0)
+            echo $((C + 1)) > "$STATE"
+            if [ "$C" -eq 0 ]; then
+              cat <<'EOF'
+        \(mutedWithSpeakerAndZeroSubmix)
+        EOF
+            else
+              cat <<'EOF'
+        \(unmutedZeroSubmix)
+        EOF
+            fi
+            ;;
+          *"input keyevent 164"*)
+            exit 0
+            ;;
+          *)
+            exit 9
+            ;;
+        esac
+        """)
+        defer { try? FileManager.default.removeItem(at: stub1.dir) }
+
+        let warn1 = RemoteSubmixVolumeHelper.checkAndRemediate(
+            client: client,
+            adbPath: stub1.script.path,
+            serial: "SER1",
+            settleMs: 0
         )
-        XCTAssertEqual(c4.unmutes, 0)
-        XCTAssertNil(msg4)
+        XCTAssertEqual(warn1, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
+        let log1 = try String(contentsOf: stub1.log, encoding: .utf8)
+        XCTAssertTrue(log1.contains("input keyevent 164"))
+        XCTAssertFalse(log1.contains("media_session"))
+        XCTAssertEqual(log1.components(separatedBy: "input keyevent 164").count - 1, 1)
+
+        // Case 2: unmuted with remote_submix=0 -> does NOT send keyevent 164, still warns.
+        let stub2 = try makeStubAdbScript(body: """
+        printf '%s\\n' "$*" >> "$LOG"
+        cat <<'EOF'
+        \(unmutedZeroSubmix)
+        EOF
+        """)
+        defer { try? FileManager.default.removeItem(at: stub2.dir) }
+        let warn2 = RemoteSubmixVolumeHelper.checkAndRemediate(
+            client: client,
+            adbPath: stub2.script.path,
+            serial: "SER1",
+            settleMs: 0
+        )
+        XCTAssertEqual(warn2, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
+        let log2 = try String(contentsOf: stub2.log, encoding: .utf8)
+        XCTAssertFalse(log2.contains("input keyevent"))
+
+        // Case 3: healthy remote_submix=12 -> no unmute, no warning.
+        let stub3 = try makeStubAdbScript(body: """
+        printf '%s\\n' "$*" >> "$LOG"
+        cat <<'EOF'
+        \(healthyRemoteSubmix)
+        EOF
+        """)
+        defer { try? FileManager.default.removeItem(at: stub3.dir) }
+        XCTAssertNil(RemoteSubmixVolumeHelper.checkAndRemediate(
+            client: client,
+            adbPath: stub3.script.path,
+            serial: "SER1",
+            settleMs: 0
+        ))
+        let log3 = try String(contentsOf: stub3.log, encoding: .utf8)
+        XCTAssertFalse(log3.contains("input keyevent"))
     }
 
     @MainActor

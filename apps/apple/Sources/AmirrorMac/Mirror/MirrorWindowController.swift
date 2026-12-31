@@ -4,6 +4,24 @@ import CAmirrorCore
 import Foundation
 import os
 
+private final class WeakDecoderBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var _decoder: VideoDecoder?
+
+    var decoder: VideoDecoder? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _decoder
+        }
+        set {
+            lock.lock()
+            _decoder = newValue
+            lock.unlock()
+        }
+    }
+}
+
 private final class MirrorCallbackRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64 = 0
@@ -153,6 +171,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var lastWatchdogOverlay: String?
     private var castDragOrigin: (UInt32, UInt32)?
     private var recordingURL: URL?
+    private var activeRecordingId: UInt64 = 0
     private var pinchHelper: PinchGestureHelper
     private var threeFingerSwipeTracker = ThreeFingerSwipeTracker()
     private var optionScrollSwipeTracker = OptionScrollSwipeTracker()
@@ -160,6 +179,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var flexResizeWorkItem: DispatchWorkItem?
     private var flexResizeWatchdogWorkItem: DispatchWorkItem?
     private var pendingFlexResizeTarget: CGSize?
+    private var flexResizeRequiresIntermediateChange = false
+    private var flexResizeSawIntermediateOrChange = false
     private var pendingCameraRestart: (config: CameraLaunchConfig, configJSON: Data)?
     private var suppressNextRestartDisconnect = false
     public private(set) var isCameraRestarting = false
@@ -391,13 +412,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         self.videoView = mv
         self.statusLabel = label
         self.audio = AudioOutputEngine(client: client, sessionId: sid)
-        self.decoder = VideoDecoder { [weak mv, weak label, client, sid] decoded in
+        let decoderBox = WeakDecoderBox()
+        self.decoder = VideoDecoder { [weak mv, weak label, client, sid, decoderBox] decoded in
+            guard decoderBox.decoder?.isCurrentDecodeEpoch(decoded.decodeEpoch) ?? true else { return }
             client.notifyFrameDecoded(sessionId: sid)
             Task { @MainActor in
+                guard decoderBox.decoder?.isCurrentDecodeEpoch(decoded.decodeEpoch) ?? true else { return }
                 label?.isHidden = true
                 mv?.present(frame: decoded)
             }
         }
+        decoderBox.decoder = self.decoder
         win.contentView = hostView
         win.initialFirstResponder = mv
 
@@ -752,6 +777,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             setSessionConnected(false)
             setRecording(false)
             recordingURL = nil
+            activeRecordingId = 0
             audio.stop()
             releaseAllHeldKeys()
             showOverlay(lastWatchdogOverlay ?? "Disconnected")
@@ -765,21 +791,39 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             Self.inputLogger.error("audioUnsupported (sid=\(self.mirrorSessionId), code=\(code)): \(msg, privacy: .public)")
             onStatusMessage?(msg)
         case .recordingSaved:
-            if !isSupersededGeneration {
+            let recStatus = try? client.recordingStatus(sessionId: mirrorSessionId)
+            if Self.shouldClearRecordingOnFinalization(
+                isSupersededGeneration: isSupersededGeneration,
+                activeRecordingId: activeRecordingId,
+                status: recStatus
+            ) {
                 setRecording(false)
                 recordingURL = nil
+                activeRecordingId = 0
             }
             onStatusMessage?("Saved recording: \(Self.displayRecordingLabel(from: message))")
         case .recordingPartial:
-            if !isSupersededGeneration {
+            let recStatus = try? client.recordingStatus(sessionId: mirrorSessionId)
+            if Self.shouldClearRecordingOnFinalization(
+                isSupersededGeneration: isSupersededGeneration,
+                activeRecordingId: activeRecordingId,
+                status: recStatus
+            ) {
                 setRecording(false)
                 recordingURL = nil
+                activeRecordingId = 0
             }
             onStatusMessage?("Saved partial recording: \(Self.displayRecordingLabel(from: message))")
         case .recordingCorrupt:
-            if !isSupersededGeneration {
+            let recStatus = try? client.recordingStatus(sessionId: mirrorSessionId)
+            if Self.shouldClearRecordingOnFinalization(
+                isSupersededGeneration: isSupersededGeneration,
+                activeRecordingId: activeRecordingId,
+                status: recStatus
+            ) {
                 setRecording(false)
                 recordingURL = nil
+                activeRecordingId = 0
             }
             onStatusMessage?("Recording error: \(message)")
         }
@@ -993,12 +1037,35 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let rc = client.startRecording(sessionId: mirrorSessionId, path: targetURL.path)
         if rc == 0 {
             recordingURL = targetURL
+            if let st = try? client.recordingStatus(sessionId: mirrorSessionId), st.found, st.recordingId > 0 {
+                activeRecordingId = st.recordingId
+            } else {
+                activeRecordingId = 0
+            }
             setRecording(true)
             onStatusMessage?("Recording to \(targetURL.lastPathComponent)…")
             return true
         }
         onStatusMessage?("Could not start recording (err \(rc))")
         return false
+    }
+
+    nonisolated static func shouldClearRecordingOnFinalization(
+        isSupersededGeneration: Bool,
+        activeRecordingId: UInt64,
+        status: AmirrorCoreClient.RecordingStatusResult?
+    ) -> Bool {
+        if isSupersededGeneration { return false }
+        guard let status, status.ok, status.found else { return true }
+        if status.active { return false }
+        if activeRecordingId > 0, status.lastFinalizedId < activeRecordingId {
+            return false
+        }
+        return true
+    }
+
+    func decoderForTesting() -> VideoDecoder {
+        decoder
     }
 
     func currentRelayGenerationForTesting() -> UInt64 {
@@ -1022,6 +1089,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let rc = client.stopRecording(sessionId: mirrorSessionId)
         setRecording(false)
         recordingURL = nil
+        activeRecordingId = 0
         if rc != 0 {
             onStatusMessage?("Recording stop failed (err \(rc))")
         }
@@ -1157,10 +1225,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func submitEncodedPacket(meta: VideoPacketMeta, data: Data) {
         if meta.width > 1, meta.height > 1 {
-            if let target = pendingFlexResizeTarget,
-               abs(Double(meta.width) - Double(target.width)) <= 1,
-               abs(Double(meta.height) - Double(target.height)) <= 1 {
-                cancelFlexResizeWatchdog()
+            if let target = pendingFlexResizeTarget {
+                let matchesTarget = abs(Double(meta.width) - Double(target.width)) <= 1
+                    && abs(Double(meta.height) - Double(target.height)) <= 1
+                if !matchesTarget {
+                    flexResizeSawIntermediateOrChange = true
+                } else if !flexResizeRequiresIntermediateChange || flexResizeSawIntermediateOrChange {
+                    cancelFlexResizeWatchdog()
+                }
             }
             let incoming = CGSize(width: meta.width, height: meta.height)
             if !hasReceivedNativeSize
@@ -1180,11 +1252,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         flexResizeWatchdogWorkItem?.cancel()
         flexResizeWatchdogWorkItem = nil
         pendingFlexResizeTarget = nil
+        flexResizeRequiresIntermediateChange = false
+        flexResizeSawIntermediateOrChange = false
     }
 
     private func armFlexResizeWatchdog(targetWidth: UInt16, targetHeight: UInt16) {
         flexResizeWatchdogWorkItem?.cancel()
         pendingFlexResizeTarget = CGSize(width: Int(targetWidth), height: Int(targetHeight))
+        flexResizeRequiresIntermediateChange = hasReceivedNativeSize
+            && abs(Double(targetWidth) - Double(nativeSize.width)) <= 1
+            && abs(Double(targetHeight) - Double(nativeSize.height)) <= 1
+        flexResizeSawIntermediateOrChange = false
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self, self.pendingFlexResizeTarget != nil, self.isFlexDisplay, self.isSessionConnected else {

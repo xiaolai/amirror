@@ -213,65 +213,91 @@ final class ClipboardAndFocusTests: XCTestCase {
     }
 
     func testClipboardWireCodecRoundTripsAndValidatesBounds() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
         let textPayload = Data("你好，ClipboardAgent!".utf8)
         let pngPayload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
         let ackPayload = Data([1])
 
-        let encodedText = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeText, payload: textPayload)
-        let encodedPng = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeImagePng, payload: pngPayload)
-        let encodedAck = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeAck, payload: ackPayload)
-        let encodedPing = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typePing)
+        let encodedText = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeText, payload: textPayload, client: client)
+        let encodedPng = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeImagePng, payload: pngPayload, client: client)
+        let encodedAck = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeAck, payload: ackPayload, client: client)
+        let encodedPing = try ClipboardWireCodec.encode(type: ClipboardWireCodec.typePing, client: client)
 
         XCTAssertEqual(encodedPing, Data([5, 0, 0, 0, 0]))
         XCTAssertEqual(encodedAck, Data([4, 0, 0, 0, 1, 1]))
 
-        let pipe = Pipe()
-        pipe.fileHandleForWriting.write(encodedText)
-        pipe.fileHandleForWriting.write(encodedPng)
-        pipe.fileHandleForWriting.write(encodedAck)
-        pipe.fileHandleForWriting.write(encodedPing)
-        try pipe.fileHandleForWriting.close()
+        var stream = Data()
+        stream.append(encodedText)
+        stream.append(encodedPng)
+        stream.append(encodedAck)
+        stream.append(encodedPing)
 
-        let f1 = try ClipboardWireCodec.readFrame(from: pipe.fileHandleForReading)
-        let f2 = try ClipboardWireCodec.readFrame(from: pipe.fileHandleForReading)
-        let f3 = try ClipboardWireCodec.readFrame(from: pipe.fileHandleForReading)
-        let f4 = try ClipboardWireCodec.readFrame(from: pipe.fileHandleForReading)
+        var cursor = stream.startIndex
+        let (f1, c1) = try ClipboardWireCodec.decode(Data(stream[cursor...]), client: client)
+        cursor += c1
+        let (f2, c2) = try ClipboardWireCodec.decode(Data(stream[cursor...]), client: client)
+        cursor += c2
+        let (f3, c3) = try ClipboardWireCodec.decode(Data(stream[cursor...]), client: client)
+        cursor += c3
+        let (f4, c4) = try ClipboardWireCodec.decode(Data(stream[cursor...]), client: client)
+        cursor += c4
+        XCTAssertEqual(cursor, stream.endIndex)
         XCTAssertEqual(f1, ClipboardWireFrame(type: ClipboardWireCodec.typeText, payload: textPayload))
         XCTAssertEqual(f1.text, "你好，ClipboardAgent!")
         XCTAssertEqual(f2, ClipboardWireFrame(type: ClipboardWireCodec.typeImagePng, payload: pngPayload))
         XCTAssertEqual(f3, ClipboardWireFrame(type: ClipboardWireCodec.typeAck, payload: ackPayload))
         XCTAssertEqual(f4, ClipboardWireFrame(type: ClipboardWireCodec.typePing, payload: Data()))
 
-        // Reject invalid types and out-of-bounds lengths.
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: 99, payload: Data([1])))
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeText, payload: Data()))
+        // Direct AmirrorCoreClient typed wrapper assertions (text + ack_ok).
+        let decText = try client.clipWireDecode(bytes: encodedText)
+        XCTAssertTrue(decText.ok)
+        XCTAssertEqual(decText.text, "你好，ClipboardAgent!")
+        let decAck = try client.clipWireDecode(bytes: encodedAck)
+        XCTAssertTrue(decAck.ok)
+        XCTAssertEqual(decAck.ackOk, true)
+
+        // Reject invalid types, non-PNG payloads, and out-of-bounds lengths via Rust core.
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: 99, payload: Data([1]), client: client))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeText, payload: Data(), client: client))
         XCTAssertThrowsError(try ClipboardWireCodec.encode(
             type: ClipboardWireCodec.typeText,
-            payload: Data(count: ClipboardWireCodec.maxTextBytes + 1)
+            payload: Data(count: ClipboardWireCodec.maxTextBytes + 1),
+            client: client
         ))
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeImagePng, payload: Data()))
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeUriClip, payload: Data()))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeImagePng, payload: Data(), client: client))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeImagePng, payload: Data("not a png".utf8), client: client))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeUriClip, payload: Data(), client: client))
         XCTAssertThrowsError(try ClipboardWireCodec.encode(
             type: ClipboardWireCodec.typeUriClip,
-            payload: Data(count: ClipboardWireCodec.maxUriBytes + 1)
+            payload: Data(count: ClipboardWireCodec.maxUriBytes + 1),
+            client: client
         ))
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeAck, payload: Data()))
-        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typePing, payload: Data([1])))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typeAck, payload: Data(), client: client))
+        XCTAssertThrowsError(try ClipboardWireCodec.encode(type: ClipboardWireCodec.typePing, payload: Data([1]), client: client))
 
         // Reject corrupted high-bit length header.
-        let badPipe = Pipe()
-        badPipe.fileHandleForWriting.write(Data([ClipboardWireCodec.typeText, 0xFF, 0xFF, 0xFF, 0xFF]))
-        try badPipe.fileHandleForWriting.close()
-        XCTAssertThrowsError(try ClipboardWireCodec.readFrame(from: badPipe.fileHandleForReading))
+        XCTAssertThrowsError(try ClipboardWireCodec.decode(
+            Data([ClipboardWireCodec.typeText, 0xFF, 0xFF, 0xFF, 0xFF]),
+            client: client
+        ))
 
-        // PNG magic validation
-        XCTAssertTrue(ClipboardWireCodec.isValidPng(pngPayload))
-        XCTAssertFalse(ClipboardWireCodec.isValidPng(Data("not a png".utf8)))
+        // PNG magic validation via Rust core.
+        XCTAssertTrue(ClipboardWireCodec.isValidPng(pngPayload, client: client))
+        XCTAssertFalse(ClipboardWireCodec.isValidPng(Data("not a png".utf8), client: client))
     }
 
     @MainActor
     func testClipboardAgentBridgeSuppressionAndIncomingPrivacy() throws {
-        let bridge = ClipboardAgentBridge(isTestEnvironment: true)
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let bridge = ClipboardAgentBridge(coreClient: client, isTestEnvironment: true)
         var accepted = true
         var locked = false
         bridge.isScreenLocked = { locked }
@@ -358,52 +384,33 @@ final class ClipboardAndFocusTests: XCTestCase {
         XCTAssertEqual(bundledState.clipboardAgentStatus, .bundledIdle)
     }
 
-    func testBridgeSessionSingleOwnershipPreventsDoubleCloseAndStaleWrites() {
-        var fds: [Int32] = [-1, -1]
-        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let sockFd = fds[0]
-        let peerFd = fds[1]
-        defer { Darwin.close(peerFd) }
+    @MainActor
+    func testClipAgentRustOpsAndBridgeLifecycleFailClosed() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
 
-        let session = BridgeSessionState(
-            serial: "SER_FD",
-            adbPath: "/usr/bin/adb",
-            socketName: "amirror_clip_test0001",
-            allowImages: false,
-            generation: UUID()
-        )
-        XCTAssertTrue(session.setSocketFd(sockFd))
-        XCTAssertTrue(session.acquireReadLoopFd(sockFd))
+        let st = try client.clipAgentStatus(serial: "NON_EXISTENT")
+        XCTAssertTrue(st.ok)
+        XCTAssertEqual(st.active, false)
+        XCTAssertNil(st.status)
 
-        // Stopping while the read loop holds a ref shuts down the socket without closing prematurely.
-        let extracted = session.markStoppedAndExtract()
-        XCTAssertEqual(extracted.fd, sockFd)
-        XCTAssertFalse(extracted.shouldCloseFd)
-        session.closeOwnedFd(extracted.fd, closeNow: extracted.shouldCloseFd)
-        XCTAssertNotEqual(fcntl(sockFd, F_GETFD), -1, "fd MUST remain open until read loop releases its ref")
+        let stopped = try client.clipAgentStop(serial: "NON_EXISTENT")
+        XCTAssertTrue(stopped.ok)
+        XCTAssertEqual(stopped.stoppedCount, 0)
 
-        // Stale generation clear and writes after stop are safe no-ops.
-        session.clearSocketFdIfMatching(sockFd)
-        session.enqueueWrite(Data([5, 0, 0, 0, 0]))
+        let sendRes = try client.clipAgentSendText(serial: "NON_EXISTENT", text: "hi")
+        XCTAssertFalse(sendRes.ok)
 
-        // Releasing the read loop ref closes sockFd strictly once on writeQueue.
-        session.releaseReadLoopFd(sockFd)
-        session.writeQueue.sync {}
-        XCTAssertEqual(fcntl(sockFd, F_GETFD), -1, "sockFd MUST be closed once after final ref release")
+        let pollRes = try client.clipAgentPoll(serial: "NON_EXISTENT", maxItems: 8)
+        XCTAssertFalse(pollRes.ok)
 
-        // Duplicate clear after final close must not touch a newly allocated fd reusing the number.
-        let replacement = Darwin.dup(peerFd)
-        XCTAssertGreaterThanOrEqual(replacement, 0)
-        defer { Darwin.close(replacement) }
-        session.clearSocketFdIfMatching(sockFd)
-        session.enqueueWrite(Data([5, 0, 0, 0, 0]))
-        session.writeQueue.sync {}
-        XCTAssertNotEqual(fcntl(replacement, F_GETFD), -1, "unrelated replacement fd MUST stay open")
-
-        // Calling setSocketFd on an already-stopped session closes the passed fd once and returns false.
-        let lateFd = Darwin.dup(peerFd)
-        XCTAssertGreaterThanOrEqual(lateFd, 0)
-        XCTAssertFalse(session.setSocketFd(lateFd))
-        XCTAssertEqual(fcntl(lateFd, F_GETFD), -1)
+        let bridge = ClipboardAgentBridge(coreClient: client, isTestEnvironment: true)
+        bridge.stop(serial: "NON_EXISTENT")
+        bridge.stopAll()
+        XCTAssertEqual(bridge.activeSessionCountForTesting(), 0)
+        XCTAssertFalse(bridge.isActive(serial: "NON_EXISTENT"))
     }
 }

@@ -10,14 +10,32 @@ public struct DecodedVideoFrame: @unchecked Sendable {
     public let height: Int
     public let ptsUs: UInt64
     public let colorSpace: VideoColorSpaceTag
+    public let decodeEpoch: UInt64
+
+    public init(
+        pixelBuffer: CVPixelBuffer,
+        width: Int,
+        height: Int,
+        ptsUs: UInt64,
+        colorSpace: VideoColorSpaceTag,
+        decodeEpoch: UInt64 = 0
+    ) {
+        self.pixelBuffer = pixelBuffer
+        self.width = width
+        self.height = height
+        self.ptsUs = ptsUs
+        self.colorSpace = colorSpace
+        self.decodeEpoch = decodeEpoch
+    }
 }
 
 /// Hardware H.264/HEVC decoder backed by `VTDecompressionSession`.
-/// Immutable `VideoColorSpaceTag` travels with every output `DecodedVideoFrame` (no dimension races).
+/// Immutable `VideoColorSpaceTag` and monotonic `decodeEpoch` travel with every output frame
+/// so pre-`reset()` / pre-Flip async callbacks never repopulate UI or Snapshot buffers.
 public final class VideoDecoder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "local.adbmirror.mac.vtdecode", qos: .userInteractive)
     private let backlogLock = NSLock()
-    private var generation: UInt64 = 0
+    private var _decodeEpoch: UInt64 = 0
     private var pendingPackets = 0
     private var awaitingKeyframe = false
     private static let maxPendingPackets = 8
@@ -31,6 +49,25 @@ public final class VideoDecoder: @unchecked Sendable {
     private let onFrame: @Sendable (DecodedVideoFrame) -> Void
     public var onDecoded: (@Sendable () -> Void)?
     public var onError: (@Sendable (String) -> Void)?
+
+    public var decodeEpoch: UInt64 {
+        backlogLock.lock()
+        defer { backlogLock.unlock() }
+        return _decodeEpoch
+    }
+
+    public func isCurrentDecodeEpoch(_ epoch: UInt64) -> Bool {
+        backlogLock.lock()
+        defer { backlogLock.unlock() }
+        return _decodeEpoch == epoch
+    }
+
+    public func deliverIfCurrentEpoch(_ frame: DecodedVideoFrame) -> Bool {
+        guard isCurrentDecodeEpoch(frame.decodeEpoch) else { return false }
+        onDecoded?()
+        onFrame(frame)
+        return true
+    }
 
     public static func preferredPixelFormat(fullRange: Bool) -> OSType {
         fullRange
@@ -58,27 +95,27 @@ public final class VideoDecoder: @unchecked Sendable {
                 return
             }
         }
-        let gen = generation
+        let epoch = _decodeEpoch
         pendingPackets += 1
         backlogLock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
             self.backlogLock.lock()
-            let currentGen = self.generation
-            if currentGen == gen {
+            let currentEpoch = self._decodeEpoch
+            if currentEpoch == epoch {
                 self.pendingPackets = max(0, self.pendingPackets - 1)
             }
             self.backlogLock.unlock()
-            guard currentGen == gen else { return }
-            self.handlePacket(meta: meta, data: data)
+            guard currentEpoch == epoch else { return }
+            self.handlePacket(meta: meta, data: data, epoch: epoch)
         }
     }
 
-    /// Non-blocking reset: advances generation so queued stale packets are dropped immediately
-    /// and schedules `VTDecompressionSession` teardown asynchronously on the serial decode queue.
+    /// Non-blocking reset: advances `decodeEpoch` so queued packets and in-flight async VT
+    /// callbacks are dropped immediately, and schedules teardown on the serial decode queue.
     public func reset() {
         backlogLock.lock()
-        generation &+= 1
+        _decodeEpoch &+= 1
         pendingPackets = 0
         awaitingKeyframe = false
         backlogLock.unlock()
@@ -128,7 +165,8 @@ public final class VideoDecoder: @unchecked Sendable {
         return (foundVps, foundSps, foundPps)
     }
 
-    private func handlePacket(meta: VideoPacketMeta, data: Data) {
+    private func handlePacket(meta: VideoPacketMeta, data: Data, epoch: UInt64) {
+        guard isCurrentDecodeEpoch(epoch) else { return }
         if meta.isConfig {
             if currentIsHevc != meta.isHevc {
                 invalidateSession()
@@ -211,8 +249,8 @@ public final class VideoDecoder: @unchecked Sendable {
         let context = BoxedDecodeContext(
             ptsUs: meta.ptsUs,
             colorSpace: meta.colorSpace,
-            callback: onFrame,
-            onDecoded: onDecoded
+            decodeEpoch: epoch,
+            decoder: self
         )
         let refcon = Unmanaged.passRetained(context).toOpaque()
         var flagsOut: VTDecodeInfoFlags = []
@@ -311,16 +349,16 @@ public final class VideoDecoder: @unchecked Sendable {
         _, sourceFrameRefCon, status, _, imageBuffer, _, _ in
         guard let refcon = sourceFrameRefCon else { return }
         let ctx = Unmanaged<BoxedDecodeContext>.fromOpaque(refcon).takeRetainedValue()
-        guard status == noErr, let pb = imageBuffer else { return }
+        guard status == noErr, let pb = imageBuffer, let decoder = ctx.decoder else { return }
         let frame = DecodedVideoFrame(
             pixelBuffer: pb,
             width: CVPixelBufferGetWidth(pb),
             height: CVPixelBufferGetHeight(pb),
             ptsUs: ctx.ptsUs,
-            colorSpace: ctx.colorSpace
+            colorSpace: ctx.colorSpace,
+            decodeEpoch: ctx.decodeEpoch
         )
-        ctx.onDecoded?()
-        ctx.callback(frame)
+        _ = decoder.deliverIfCurrentEpoch(frame)
     }
 
     private static func splitAnnexB(_ data: Data) -> [Data.SubSequence] {
@@ -355,18 +393,18 @@ public final class VideoDecoder: @unchecked Sendable {
 private final class BoxedDecodeContext {
     let ptsUs: UInt64
     let colorSpace: VideoColorSpaceTag
-    let callback: @Sendable (DecodedVideoFrame) -> Void
-    let onDecoded: (@Sendable () -> Void)?
+    let decodeEpoch: UInt64
+    weak var decoder: VideoDecoder?
 
     init(
         ptsUs: UInt64,
         colorSpace: VideoColorSpaceTag,
-        callback: @escaping @Sendable (DecodedVideoFrame) -> Void,
-        onDecoded: (@Sendable () -> Void)? = nil
+        decodeEpoch: UInt64,
+        decoder: VideoDecoder
     ) {
         self.ptsUs = ptsUs
         self.colorSpace = colorSpace
-        self.callback = callback
-        self.onDecoded = onDecoded
+        self.decodeEpoch = decodeEpoch
+        self.decoder = decoder
     }
 }

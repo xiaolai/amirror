@@ -495,6 +495,7 @@ public final class AppState {
         self.notificationClient?.syncPollingState()
         self.updateManager.activateSparkleIfEmbedded(automaticChecks: self.automaticUpdateChecks)
         self.dynamicDockIconController.startObserving()
+        self.clipboardAgentBridge.coreClient = self.coreClient
         self.clipboardAgentBridge.onCheckMacPrivacy = { [weak self] in
             self?.checkClipboardPrivacyForSync(isImage: false) ?? false
         }
@@ -1696,30 +1697,10 @@ public final class AppState {
                 await clearTask()
                 return
             }
-            let warning = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
-                readDumpsys: {
-                    guard !Task.isCancelled else { return nil }
-                    guard let res = try? client.adbExec(
-                        adbPath: adbPath,
-                        args: RemoteSubmixVolumeHelper.dumpsysAudioArgs(serial: serial),
-                        timeoutMs: 3_000,
-                        maxBytes: 1024 * 1024
-                    ), res.ok, res.status == 0 else {
-                        return nil
-                    }
-                    return String(decoding: res.stdout, as: UTF8.self)
-                },
-                sendUnmuteKey: {
-                    guard !Task.isCancelled else { return }
-                    let allowed = await isEligible()
-                    guard allowed, !Task.isCancelled else { return }
-                    _ = try? client.adbExec(
-                        adbPath: adbPath,
-                        args: RemoteSubmixVolumeHelper.unmuteKeycodeArgs(serial: serial),
-                        timeoutMs: 3_000,
-                        maxBytes: 16 * 1024
-                    )
-                }
+            let warning = RemoteSubmixVolumeHelper.checkAndRemediate(
+                client: client,
+                adbPath: adbPath,
+                serial: serial
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }

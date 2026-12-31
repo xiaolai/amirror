@@ -420,13 +420,19 @@ public sealed class DeviceProfileTracker
     public static string SessionKeyFor(AndroidDeviceRow device) =>
         string.IsNullOrWhiteSpace(device.HardwareSerial) ? device.Serial : device.HardwareSerial;
 
-    public static bool ShouldApplyLiveAudioChange(
+    public static bool ShouldApplyLiveSessionChange(
         bool isLoadingPrefs,
         string? activeSessionKey = null,
         string? selectedDeviceKey = null) =>
         !isLoadingPrefs &&
         (string.IsNullOrEmpty(activeSessionKey) ||
          string.Equals(activeSessionKey, selectedDeviceKey, StringComparison.Ordinal));
+
+    public static bool ShouldApplyLiveAudioChange(
+        bool isLoadingPrefs,
+        string? activeSessionKey = null,
+        string? selectedDeviceKey = null) =>
+        ShouldApplyLiveSessionChange(isLoadingPrefs, activeSessionKey, selectedDeviceKey);
 }
 
 public sealed record RemoteQueueTransferItem(

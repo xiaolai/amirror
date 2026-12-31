@@ -55,6 +55,9 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:70000", client: client))
         XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.999:5555", client: client))
         XCTAssertNil(WirelessAdbHelper.validateHostPort("127.0.0.1:5555", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("0.0.0.0:5555", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("[::1]:5555", client: client))
+        XCTAssertNil(WirelessAdbHelper.validateHostPort("localhost:5555", client: client))
         XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:5555;id", client: client))
         XCTAssertNil(WirelessAdbHelper.validateHostPort("bad host:5555", client: client))
         XCTAssertEqual(try client.validateWifiAdbEndpoint("192.0.2.9"), .success("192.0.2.9:5555"))
@@ -67,6 +70,39 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345", client: client))
         XCTAssertNil(WirelessAdbHelper.validatePairingCode("12345a", client: client))
         XCTAssertNil(WirelessAdbHelper.validatePairingCode("1234567", client: client))
+        XCTAssertEqual(
+            try client.validatePairingCode("0123456789abcdef", allowQrPassword: true),
+            .success("0123456789abcdef")
+        )
+        if case .success = try client.validatePairingCode("0123456789abcdef", allowQrPassword: false) {
+            XCTFail("16-hex QR password must be rejected when allowQrPassword is false")
+        }
+        let qrStub = try makeStubAdbScript(body: """
+        printf 'ARGV:%s\\n' "$*" > "$LOG"
+        cat >> "$LOG"
+        echo 'Successfully paired to 192.0.2.42:37123'
+        """)
+        defer { try? FileManager.default.removeItem(at: qrStub.dir) }
+        let qrPair = try client.wifiPair(
+            adbPath: qrStub.script.path,
+            endpoint: "192.0.2.42:37123",
+            code: "0123456789abcdef",
+            allowQrPassword: true,
+            rejectLoopback: true
+        )
+        XCTAssertTrue(qrPair.ok, qrPair.message)
+        let qrLog = try String(contentsOf: qrStub.log, encoding: .utf8)
+        let qrLines = qrLog.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertFalse(qrLines[0].contains("0123456789abcdef"), "QR password must travel via stdin, never argv")
+        XCTAssertTrue(qrLog.contains("0123456789abcdef"))
+        let loopbackRejected = try client.wifiPair(
+            adbPath: qrStub.script.path,
+            endpoint: "127.0.0.1:37123",
+            code: "0123456789abcdef",
+            allowQrPassword: true,
+            rejectLoopback: true
+        )
+        XCTAssertFalse(loopbackRejected.ok)
     }
 
     func testWlanIPv4ParserAndFriendlyErrors() {

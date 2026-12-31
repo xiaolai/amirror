@@ -353,7 +353,8 @@ extension AppState {
                     adbPath: adbPath,
                     endpoint: validHostPort,
                     code: validCode,
-                    timeoutMs: 15_000
+                    timeoutMs: 15_000,
+                    rejectLoopback: true
                 )
                 if res.ok {
                     return .success("Paired with \(res.endpoint)")
@@ -365,26 +366,28 @@ extension AppState {
         }.value
     }
 
-    /// QR pairing uses a 16-hex-character password rather than a 6-digit code, so keep `adbExec`
-    /// here while manual 6-digit pairing routes through `client.wifiPair`.
+    /// QR pairing passes a 16-hex-character password strictly via stdin through Rust `adb_wifi_pair`.
     public func runAdbPair(hostPort: String, passwordOrCode: String) async -> Result<String, AmirrorMessageError> {
         guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
             return .failure(AmirrorMessageError("ADB executable could not be found. Check aMirror's bundled tools or reinstall the app."))
         }
+        guard let validHostPort = WirelessAdbHelper.validateHostPort(hostPort, client: client) else {
+            return .failure(AmirrorMessageError("Enter a valid host:port (for example, 192.0.2.42:37123)."))
+        }
         return await Task.detached {
             do {
-                let res = try client.adbExec(
+                let res = try client.wifiPair(
                     adbPath: adbPath,
-                    args: ["pair", hostPort, passwordOrCode],
+                    endpoint: validHostPort,
+                    code: passwordOrCode,
                     timeoutMs: 12_000,
-                    maxBytes: 64 * 1024
+                    allowQrPassword: true,
+                    rejectLoopback: true
                 )
-                let combined = (String(decoding: res.stdout, as: UTF8.self) + "\n" + String(decoding: res.stderr, as: UTF8.self))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if res.ok, res.status == 0, combined.localizedCaseInsensitiveContains("successfully paired") {
-                    return .success("Paired with \(hostPort)")
+                if res.ok {
+                    return .success("Paired with \(res.endpoint)")
                 }
-                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(res.error ?? combined)))
+                return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(res.message)))
             } catch {
                 return .failure(AmirrorMessageError(WirelessAdbHelper.friendlyErrorMessage(error.localizedDescription)))
             }
@@ -404,7 +407,8 @@ extension AppState {
                     adbPath: adbPath,
                     endpoint: validHostPort,
                     defaultPort: 5555,
-                    timeoutMs: 10_000
+                    timeoutMs: 10_000,
+                    rejectLoopback: true
                 )
                 if res.ok, res.status == .connected {
                     return .success(res.endpoint)

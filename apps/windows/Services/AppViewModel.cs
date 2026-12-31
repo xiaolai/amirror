@@ -509,7 +509,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         PersistDeviceProfileIfReady();
         OnPropertyChanged(nameof(ClipboardDisplayLabel));
         OnPropertyChanged(nameof(ShowClipboardAgentWarning));
-        if (!(_loadingPrefs && IsMirrorSessionActive))
+        var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
+        if (DeviceProfileTracker.ShouldApplyLiveSessionChange(_loadingPrefs, _activeSessionKey, selectedKey))
         {
             ClipboardBridge.PushPrivacyToCore(_core, normalized);
         }

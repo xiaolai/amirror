@@ -96,15 +96,12 @@ public enum WirelessAdbHelper {
     }
 
     public static func validateHostPort(_ raw: String, client: AmirrorCoreClient) -> String? {
-        guard case let .success(endpoint) = try? client.validateWifiAdbEndpoint(raw, defaultPort: 0) else {
+        guard case let .success(endpoint) = try? client.validateWifiAdbEndpoint(
+            raw,
+            defaultPort: 0,
+            rejectLoopback: true
+        ) else {
             return nil
-        }
-        // Rust's host validator allows arbitrary dotted ASCII; preserve strict IPv4 octet & loopback checks.
-        if !endpoint.hasPrefix("["), let colon = endpoint.lastIndex(of: ":") {
-            let host = String(endpoint[..<colon])
-            if host.allSatisfy({ $0.isNumber || $0 == "." }) && validateIPv4(host) == nil {
-                return nil
-            }
         }
         return endpoint
     }

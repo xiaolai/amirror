@@ -434,6 +434,18 @@ final class CameraConfigTests: XCTestCase {
         // Reverse 1000x640 -> 800x640 while 1000x640 is pending and nativeSize is still 800x640.
         flex.sendFlexResizeDisplay(contentSize: CGSize(width: 800, height: 640), backingScale: 1)
         XCTAssertEqual(flex.pendingFlexResizeTargetForTesting(), CGSize(width: 800, height: 640))
+        // Pre-resize same-size 800x640 packet before any intermediate non-target change must NOT cancel watchdog.
+        let preResizeSameSize = VideoPacketMeta(
+            sessionId: 777_021, ptsUs: 500, frameSeq: 0,
+            width: 800, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
+            codec: 0, flags: 0, colorSpace: VideoColorSpaceTag()
+        )
+        flex.submitEncodedPacket(meta: preResizeSameSize, data: Data())
+        XCTAssertEqual(
+            flex.pendingFlexResizeTargetForTesting(),
+            CGSize(width: 800, height: 640),
+            "pre-resize same-size packet must not prematurely cancel watchdog before an intermediate change"
+        )
         let staleMeta = VideoPacketMeta(
             sessionId: 777_021, ptsUs: 1000, frameSeq: 1,
             width: 900, height: 640, cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0,
@@ -448,7 +460,7 @@ final class CameraConfigTests: XCTestCase {
             codec: 0, flags: 0, colorSpace: VideoColorSpaceTag()
         )
         flex.submitEncodedPacket(meta: targetMeta, data: Data())
-        XCTAssertNil(flex.pendingFlexResizeTargetForTesting(), "matching target dimensions must clear watchdog")
+        XCTAssertNil(flex.pendingFlexResizeTargetForTesting(), "post-change matching target dimensions must clear watchdog")
 
         let resizeDone = expectation(description: "resize dispatch drained")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -537,5 +549,110 @@ final class CameraConfigTests: XCTestCase {
         XCTAssertTrue(first.hasPrefix("aMirror-Camera-"))
         XCTAssertTrue(first.hasSuffix(".png"))
         XCTAssertTrue(second.hasSuffix("-2.png"))
+    }
+
+    func testVideoDecoderEpochDropsPreResetFramesAndRecordingIdGuardPreventsClobber() throws {
+        final class Capture: @unchecked Sendable {
+            private let lock = NSLock()
+            var deliveredPts: [UInt64] = []
+            var decodedCallbacks = 0
+            func appendPts(_ pts: UInt64) {
+                lock.lock()
+                deliveredPts.append(pts)
+                lock.unlock()
+            }
+            func incDecoded() {
+                lock.lock()
+                decodedCallbacks += 1
+                lock.unlock()
+            }
+        }
+        let capture = Capture()
+        let decoder = VideoDecoder { frame in
+            capture.appendPts(frame.ptsUs)
+        }
+        decoder.onDecoded = { capture.incDecoded() }
+        let initialEpoch = decoder.decodeEpoch
+
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            16,
+            16,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil,
+            &pb
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pb)
+
+        let preResetFrame = DecodedVideoFrame(
+            pixelBuffer: buffer,
+            width: 16,
+            height: 16,
+            ptsUs: 100,
+            colorSpace: VideoColorSpaceTag(),
+            decodeEpoch: initialEpoch
+        )
+        XCTAssertTrue(decoder.deliverIfCurrentEpoch(preResetFrame))
+        XCTAssertEqual(capture.deliveredPts, [100])
+        XCTAssertEqual(capture.decodedCallbacks, 1)
+
+        decoder.reset()
+        XCTAssertNotEqual(decoder.decodeEpoch, initialEpoch)
+        XCTAssertFalse(decoder.isCurrentDecodeEpoch(initialEpoch))
+        XCTAssertFalse(decoder.deliverIfCurrentEpoch(preResetFrame), "pre-Flip frame must be dropped after reset()")
+        XCTAssertEqual(capture.deliveredPts, [100])
+        XCTAssertEqual(capture.decodedCallbacks, 1)
+
+        let postResetFrame = DecodedVideoFrame(
+            pixelBuffer: buffer,
+            width: 16,
+            height: 16,
+            ptsUs: 200,
+            colorSpace: VideoColorSpaceTag(),
+            decodeEpoch: decoder.decodeEpoch
+        )
+        XCTAssertTrue(decoder.deliverIfCurrentEpoch(postResetFrame))
+        XCTAssertEqual(capture.deliveredPts, [100, 200])
+        XCTAssertEqual(capture.decodedCallbacks, 2)
+
+        // Recording ID guard prevents stale finalizations from clobbering newer recordings.
+        XCTAssertFalse(MirrorWindowController.shouldClearRecordingOnFinalization(
+            isSupersededGeneration: true,
+            activeRecordingId: 2,
+            status: nil
+        ))
+        XCTAssertFalse(MirrorWindowController.shouldClearRecordingOnFinalization(
+            isSupersededGeneration: false,
+            activeRecordingId: 2,
+            status: .init(ok: true, found: true, active: true, recordingId: 2, lastFinalizedId: 1)
+        ))
+        XCTAssertFalse(MirrorWindowController.shouldClearRecordingOnFinalization(
+            isSupersededGeneration: false,
+            activeRecordingId: 2,
+            status: .init(ok: true, found: true, active: false, recordingId: 0, lastFinalizedId: 1)
+        ))
+        XCTAssertTrue(MirrorWindowController.shouldClearRecordingOnFinalization(
+            isSupersededGeneration: false,
+            activeRecordingId: 2,
+            status: .init(ok: true, found: true, active: false, recordingId: 0, lastFinalizedId: 2)
+        ))
+        XCTAssertTrue(MirrorWindowController.shouldClearRecordingOnFinalization(
+            isSupersededGeneration: false,
+            activeRecordingId: 0,
+            status: .init(ok: true, found: false, active: false, recordingId: 0, lastFinalizedId: 0)
+        ))
+
+        if let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+           FileManager.default.fileExists(atPath: env) {
+            let client = try AmirrorCoreClient(libraryPath: env)
+            let recStatus = try client.recordingStatus(sessionId: 999_888_777)
+            XCTAssertTrue(recStatus.ok)
+            XCTAssertFalse(recStatus.found)
+            XCTAssertFalse(recStatus.active)
+            XCTAssertEqual(recStatus.recordingId, 0)
+            XCTAssertEqual(recStatus.lastFinalizedId, 0)
+        }
     }
 }
