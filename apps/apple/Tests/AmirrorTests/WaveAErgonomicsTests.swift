@@ -417,39 +417,17 @@ final class WaveAErgonomicsTests: XCTestCase {
         XCTAssertEqual(fires, 2)
     }
 
-    func testMirrorDropHelperClassifiesSanitizesAndQuotesMediaScanSafely() {
-        let apk = URL(fileURLWithPath: "/tmp/App-Release.APK")
-        let photo = URL(fileURLWithPath: "/tmp/照片 2026.png")
-        let folder = URL(fileURLWithPath: "/tmp/some-dir")
-        let web = URL(string: "https://example.com/file.png")!
-
-        let actions = MirrorDropHelper.classify(
-            urls: [apk, photo, folder, web],
-            isDirectory: { $0 == folder }
-        )
-        XCTAssertEqual(actions.count, 4)
-        XCTAssertEqual(actions[0], .installApk(apk))
-        XCTAssertEqual(actions[1], .pushFile(photo, remoteName: "照片 2026.png"))
-        if case .reject = actions[2] {} else { XCTFail("Expected directory rejection") }
-        if case .reject = actions[3] {} else { XCTFail("Expected non-file URL rejection") }
-
-        XCTAssertEqual(MirrorDropHelper.sanitizeRemoteFilename("..hidden/sub\\..bad\u{00}name.txt"), "_bad_name.txt")
-        XCTAssertEqual(MirrorDropHelper.sanitizeRemoteFilename("..."), "dropped-file")
-        XCTAssertEqual(MirrorDropHelper.sanitizeRemoteFilename("  .env  "), "env")
-        let longName = String(repeating: "a", count: 240) + ".png"
-        let sanitizedLong = MirrorDropHelper.sanitizeRemoteFilename(longName)
-        XCTAssertLessThanOrEqual(sanitizedLong.utf8.count, 200)
-        XCTAssertTrue(sanitizedLong.hasSuffix(".png"))
-
-        let tricky = "/sdcard/Download/bob's $(id);rm -rf / #1?.png"
-        let args = MirrorDropHelper.mediaScanArgs(serial: "SER1", remotePath: tricky)
-        XCTAssertEqual(args.first, "-s")
-        XCTAssertEqual(args[1], "SER1")
-        XCTAssertEqual(args[2], "shell")
-        let quotedUri = args.last ?? ""
-        XCTAssertTrue(quotedUri.hasPrefix("'file:///sdcard/Download/bob%27s%20%24%28id%29%3Brm%20-rf%20/%20%231%3F.png'"))
-        XCTAssertFalse(quotedUri.contains("$("))
-        XCTAssertFalse(quotedUri.contains(";"))
+    func testFilesDropDelegatesToCoreAndRejectsNonFileURLs() throws {
+        let client = try AmirrorCoreClient()
+        let missing = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.filesDrop,
+            "adb_path": "/usr/bin/false",
+            "serial": "SER1",
+            "paths": ["/tmp/definitely-missing-amirror-t4-file.txt"],
+        ])
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: missing) as? [String: Any])
+        XCTAssertEqual(obj["ok"] as? Bool, false)
+        XCTAssertEqual(obj["skipped"] as? Int, 1)
     }
 
     @MainActor

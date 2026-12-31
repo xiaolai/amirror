@@ -1,6 +1,5 @@
 //! Entry point for `amirror-gtk` (GNOME GTK 4 / Libadwaita 1.5+ shell).
 
-mod clipboard_image;
 mod core_ffi;
 mod ds_tokens;
 mod ffmpeg;

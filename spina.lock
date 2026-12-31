@@ -1,6 +1,6 @@
 {
   "lock_schema_version": 2,
-  "spina_version": "0.7.0",
+  "spina_version": "0.8.0",
   "contract_sha256": "9f32eb26fb5b0aa59537f62a139b65577cbd680813fe9fe5732550b47164f272",
   "docs_sha256": "6d87a4ca38d4774290b8a454785553db8142ec9675c55b09dfde666bc54f31ce",
   "domains": {
@@ -50,14 +50,14 @@
     },
     "protocol": {
       "entry": "scripts/gen-protocol.mjs",
-      "entry_sha256": "307b2349c63e36720833b6a2ee784943fa71c7e54c8e8af2255b2b3e05fe06bd",
-      "inputs_sha256": "c7eb5a386ff8f096998fb8e5b044a30fd57a268a8df1ce8234758063378e0749",
+      "entry_sha256": "9a031fd8ec49c60837e096ff2f519f50c6d4151584a204c331e6a4f956e81aa8",
+      "inputs_sha256": "382f87b5d1090aed7695ef0fcc266a026183ead1a1bddabfec39fb798885ff53",
       "outputs": {
-        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "be009256b55563b18b8a624775d42b5052d1469a37fe4ab3aa789cc9707399a7",
-        "apps/linux/gnome/src/generated/protocol.rs": "471dd8cf69bd15a1a02e46b711eb198698a315203ed569d952a5941dfcf11d46",
-        "apps/linux/kde/generated/amirror_protocol.hpp": "d8a6d4f213cc72d439d48094f2ef4832d9b88b35c897fb1c36affebf97290fdc",
-        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "0f6111ef95159b690a92019223b3ad6403f39e2fdb676eee5db5e63fd918c595",
-        "core/crates/amirror-core/src/generated_protocol.rs": "41a80379ab6c137f2e9e40777fd7f1da8490e9a80506d652ca09db72396307e7"
+        "apps/apple/Sources/AmirrorCoreFFI/Generated/AmirrorProtocol.generated.swift": "871c2e062b7617ccf95644e93903d438e07e9ccc40a58ab44a4d30a67a9f62bc",
+        "apps/linux/gnome/src/generated/protocol.rs": "68ea0e84fea44f035357982c6787373ddfc14abe3a7b8fc681f936ff9802be41",
+        "apps/linux/kde/generated/amirror_protocol.hpp": "e2a3219f7903662882944b4b72713d7ea44f0cc30c7bb25a9de716080649b9e8",
+        "apps/windows/Amirror.Windows.Core/Generated/AmirrorProtocol.generated.cs": "4ca902ff981c22317002e685ddd8a40413922f6581803374c745bc6289a581b1",
+        "core/crates/amirror-core/src/generated_protocol.rs": "183dea383e98373ca3a6786d581504c3c50feea185e89fa334c5fbe7732dc8d0"
       }
     }
   },

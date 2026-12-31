@@ -5,9 +5,8 @@ using Windows.ApplicationModel.DataTransfer;
 namespace Amirror.Windows.Services;
 
 /// <summary>
-/// Real Win32 `AddClipboardFormatListener` bridge enforcing `ClipboardPrivacyPolicy`
-/// (`CanIncludeInClipboardHistory`, `CanUploadToCloudClipboard`, `ExcludeClipboardContentFromMonitorProcessing`)
-/// before reading clipboard payload bytes.
+/// Thin Win32 `AddClipboardFormatListener` adapter forwarding clipboard privacy decisions
+/// strictly to Rust `ClipboardCoordinator` (`clip_privacy_check` / `clipboard_set_capability`).
 /// </summary>
 public sealed class ClipboardPrivacyBridge : IDisposable
 {
@@ -45,127 +44,58 @@ public sealed class ClipboardPrivacyBridge : IDisposable
 
     public void DetachListener()
     {
-        if (_hwnd != IntPtr.Zero)
-        {
-            try
-            {
-                RemoveClipboardFormatListener(_hwnd);
-            }
-            catch
-            {
-                // Ignore window teardown races.
-            }
-            _hwnd = IntPtr.Zero;
-        }
+        if (_hwnd == IntPtr.Zero) return;
+        try { RemoveClipboardFormatListener(_hwnd); } catch { }
+        _hwnd = IntPtr.Zero;
     }
 
-    public ClipboardPrivacyEvaluation EvaluateCurrentClipboard(string configuredMode, bool isImage, bool isAutoSync = true)
+    private (bool Excluded, bool Allowed) EvaluateViaCore(AmirrorCoreSession? core, DataPackageView? content, string configuredMode, bool isImage, bool isAutoSync)
     {
-        DataPackageView? content = null;
-        try
-        {
-            content = Clipboard.GetContent();
-        }
-        catch
-        {
-            // Fall through with null snapshot -> fail closed inside EvaluateSnapshot.
-        }
-        return EvaluateSnapshot(content, configuredMode, isImage, isAutoSync);
-    }
-
-    public ClipboardPrivacyEvaluation EvaluateSnapshot(
-        DataPackageView? content,
-        string configuredMode,
-        bool isImage,
-        bool isAutoSync = true)
-    {
-        var excluded = false;
-        var cloudDisallowed = false;
-
-        if (content is null)
-        {
-            excluded = true;
-        }
-        else
+        if (core is null || ClipboardModes.Normalize(configuredMode) == "off") { LastPrivacyVerdict = "Clipboard sync is off."; return (false, false); }
+        if (isAutoSync && !IsAgentActive) { LastPrivacyVerdict = ClipboardModes.AgentAbsentWarning; return (false, false); }
+        var excluded = content is null;
+        if (content is not null)
         {
             try
             {
                 var props = content.Properties;
-                if (props.TryGetValue("CanIncludeInClipboardHistory", out var canHistory) && canHistory is bool h && !h)
-                {
-                    excluded = true;
-                }
-                if (props.TryGetValue("CanUploadToCloudClipboard", out var canCloud) && canCloud is bool c && !c)
-                {
-                    cloudDisallowed = true;
-                }
-                if (props.TryGetValue("ExcludeClipboardContentFromMonitorProcessing", out var excl) && excl is bool e && e)
+                if ((props.TryGetValue("CanIncludeInClipboardHistory", out var h) && h is bool hb && !hb)
+                    || (props.TryGetValue("CanUploadToCloudClipboard", out var c) && c is bool cb && !cb)
+                    || (props.TryGetValue("ExcludeClipboardContentFromMonitorProcessing", out var e) && e is bool eb && eb))
                 {
                     excluded = true;
                 }
             }
-            catch
-            {
-                // If clipboard metadata cannot be read cleanly, fail closed.
-                excluded = true;
-            }
+            catch { excluded = true; }
         }
-
-        var eval = ClipboardPrivacyPolicy.Evaluate(
-            configuredMode,
-            IsAgentActive,
-            IsSessionLocked,
-            isImage,
-            excluded,
-            cloudDisallowed,
-            isAutoSync);
-        LastPrivacyVerdict = eval.Reason;
-        return eval;
+        var allowed = core.CheckClipboardPrivacy(configuredMode, isImage ? ["image/png"] : ["text/plain"], IsSessionLocked, excluded, isImage);
+        LastPrivacyVerdict = allowed ? "Privacy gate passed." : "Blocked by clipboard privacy policy.";
+        return (excluded, allowed);
     }
 
     public async Task OnClipboardUpdateAsync(AmirrorCoreSession? core, string configuredMode)
     {
-        if (core is null || core.SessionId == 0)
-        {
-            return;
-        }
-
+        if (core is null || core.SessionId == 0) return;
         try
         {
-            // Capture a single DataPackageView snapshot for both privacy check and payload read (no TOCTOU race).
             var content = Clipboard.GetContent();
             var isImage = !content.Contains(StandardDataFormats.Text) && content.Contains(StandardDataFormats.Bitmap);
-            var eval = EvaluateSnapshot(content, configuredMode, isImage, isAutoSync: true);
-            if (!eval.Allowed || isImage)
-            {
-                return;
-            }
-
+            var (_, allowed) = EvaluateViaCore(core, content, configuredMode, isImage, isAutoSync: true);
+            if (!allowed || isImage) return;
             if (content.Contains(StandardDataFormats.Text))
             {
                 var text = await content.GetTextAsync();
-                if (!string.IsNullOrEmpty(text))
-                {
-                    core.SetClipboard(++_seq, paste: false, text);
-                }
+                if (!string.IsNullOrEmpty(text)) core.SetClipboard(++_seq, paste: false, text);
             }
         }
-        catch
-        {
-            // Fail closed on clipboard read error.
-        }
+        catch { /* Fail closed on clipboard read error. */ }
     }
 
     public void PushPrivacyToCore(AmirrorCoreSession? core, string configuredMode)
     {
-        if (core is null)
-        {
-            return;
-        }
-
-        var mode = IsAgentActive
-            ? (uint)ClipboardPrivacyPolicy.ToModeEnum(configuredMode)
-            : 0u;
+        if (core is null) return;
+        var mode = IsAgentActive ? ClipboardModes.Code(configuredMode) : 0u;
+        core.ClipboardSetCapability(Spina.Generated.AmirrorClipboardSlice.CapReadAlways, IsAgentActive ? configuredMode : "off", true, IsSessionLocked);
         _ = core.SetClipboardPrivacy(mode, IsSessionLocked);
     }
 

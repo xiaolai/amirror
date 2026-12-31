@@ -1,6 +1,5 @@
 import AmirrorCoreFFI
 import AppKit
-import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -31,18 +30,22 @@ extension AppState {
     }
 
     public func loadNotificationAllowedAppsForSelectedDevice() {
-        guard let serial = selectedDevice?.serial else {
-            notificationAllowedAppsText = ""
-            return
-        }
+        guard let serial = selectedDevice?.serial else { notificationAllowedAppsText = ""; return }
         notificationAllowedAppsText = allowedNotificationApps(forDeviceKey: serial).joined(separator: ", ")
     }
 
     public func saveNotificationAllowedAppsFromText(normalizeField: Bool = false) {
         guard let serial = selectedDevice?.serial else { return }
         let parsed = NotificationBridgeClient.parseAllowedPackages(notificationAllowedAppsText)
-        let saved = persistGlobalPrefsPatch { if parsed.isEmpty { $0.notifyAllowedApps.removeValue(forKey: serial) } else { $0.notifyAllowedApps[serial] = parsed } }
-        if !saved { notificationAllowedAppsText = allowedNotificationApps(forDeviceKey: serial).joined(separator: ", "); statusMessage = "Failed to save notification allowlist — reverted to last saved value." } else if normalizeField { notificationAllowedAppsText = parsed.joined(separator: ", ") }
+        let saved = persistGlobalPrefsPatch {
+            if parsed.isEmpty { $0.notifyAllowedApps.removeValue(forKey: serial) } else { $0.notifyAllowedApps[serial] = parsed }
+        }
+        if !saved {
+            notificationAllowedAppsText = allowedNotificationApps(forDeviceKey: serial).joined(separator: ", ")
+            statusMessage = "Failed to save notification allowlist — reverted to last saved value."
+        } else if normalizeField {
+            notificationAllowedAppsText = parsed.joined(separator: ", ")
+        }
         notificationClient?.syncPollingState()
     }
 
@@ -53,23 +56,25 @@ extension AppState {
     }
 
     public func toggleAppFavorite(_ app: LaunchableApp, deviceId: String) {
-        let removing = appFavorites.contains { $0.id == app.id && $0.deviceId == deviceId }
-        persistGlobalPrefsPatch {
-            var ids = $0.appFavorites[deviceId] ?? []
-            if removing { ids.removeAll { $0 == app.id } } else if !ids.contains(app.id) { ids.append(app.id) }
-            if ids.isEmpty { $0.appFavorites.removeValue(forKey: deviceId) } else { $0.appFavorites[deviceId] = ids }
+        guard let client = coreClient else { return }
+        if let data = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.appsToggleFavorite,
+            "device_key": deviceId,
+            "package": app.id,
+        ]),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           obj["ok"] as? Bool == true {
+            applyAppsSlice(obj)
+            if let prefs = try? client.getPrefs() { cachedGlobalPrefs = prefs.global }
+            loadAppFavorites()
         }
-        loadAppFavorites()
-        sortLaunchableApps(deviceId: deviceId)
     }
 
-    private func sortLaunchableApps(deviceId: String?) {
-        let favIds = Set(appFavorites.filter { $0.deviceId == deviceId }.map(\.id))
-        launchableApps.sort { lhs, rhs in
-            let lf = favIds.contains(lhs.id)
-            let rf = favIds.contains(rhs.id)
-            if lf != rf { return lf }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+    func applyAppsSlice(_ dict: [String: Any]) {
+        guard let rawApps = dict["apps"] as? [[String: Any]] else { return }
+        launchableApps = rawApps.compactMap { row in
+            guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+            return LaunchableApp(id: id, name: name)
         }
     }
 
@@ -77,62 +82,24 @@ extension AppState {
         guard let dev = selectedDevice, dev.online,
               let client = coreClient,
               let adbPath = Self.locateAdbPath() else {
-            if launchableApps.isEmpty {
-                statusMessage = "Connect an online Android device to browse apps"
-            }
+            if launchableApps.isEmpty { statusMessage = "Connect an online Android device to browse apps" }
             return
         }
+        let deviceKey = dev.id
         Task.detached { [weak self] in
-            let res = try? client.adbExec(
-                adbPath: adbPath,
-                args: [
-                    "-s", dev.serial, "shell", "cmd", "package", "query-activities",
-                    "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                ],
-                timeoutMs: 8_000,
-                maxBytes: 1024 * 1024
-            )
-            var pkgs = Set<String>()
-            if let res, res.ok, res.status == 0 {
-                let text = String(decoding: res.stdout, as: UTF8.self)
-                for raw in text.split(whereSeparator: \.isNewline) {
-                    let line = raw.trimmingCharacters(in: .whitespaces)
-                    guard let slash = line.firstIndex(of: "/") else { continue }
-                    let pkg = String(line[..<slash])
-                    if pkg.contains("."), !pkg.contains(" ") { pkgs.insert(pkg) }
-                }
-            }
-            if pkgs.isEmpty {
-                let pm = try? client.adbExec(
-                    adbPath: adbPath,
-                    args: ["-s", dev.serial, "shell", "pm", "list", "packages", "-3"],
-                    timeoutMs: 8_000,
-                    maxBytes: 512 * 1024
-                )
-                if let pm, pm.ok, pm.status == 0 {
-                    for raw in String(decoding: pm.stdout, as: UTF8.self).split(whereSeparator: \.isNewline) {
-                        let line = raw.trimmingCharacters(in: .whitespaces)
-                        if line.hasPrefix("package:") {
-                            let pkg = String(line.dropFirst("package:".count))
-                            if !pkg.isEmpty { pkgs.insert(pkg) }
-                        }
-                    }
-                }
-            }
-            let apps = pkgs.map { pkg in
-                let tail = pkg.split(separator: ".").last.map(String.init) ?? pkg
-                let display = tail.prefix(1).uppercased() + tail.dropFirst()
-                return LaunchableApp(id: pkg, name: display)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.launchableApps = apps
-                self.sortLaunchableApps(deviceId: dev.id)
-            }
+            guard let data = try? client.dispatchJSON([
+                "op": AmirrorDispatchOp.appsRefresh,
+                "adb_path": adbPath,
+                "port": 5037,
+                "serial": dev.serial,
+                "device_key": deviceKey,
+            ]),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  obj["ok"] as? Bool == true else { return }
+            await MainActor.run { self?.applyAppsSlice(obj) }
         }
     }
 
-    /// Calls real 3A `launch_app` FFI (`am start`) and opens or focuses the mirror window.
     public func openAppOnPhone(_ app: LaunchableApp) {
         guard let dev = selectedDevice, dev.online else {
             statusMessage = "Connect an online Android device before opening apps"
@@ -146,15 +113,10 @@ extension AppState {
         statusMessage = "Launching \(app.name) on \(dev.displayName)…"
         Task.detached { [weak self] in
             let displayId = existingMirror?.currentDisplayId
-                ?? Self.resolveActiveDisplayId(client: client, adbPath: adbPath, serial: dev.serial)
-                ?? 0
-            let req = Self.buildLaunchAppRequest(
-                adbPath: adbPath,
-                serial: dev.serial,
-                package: app.id,
-                displayId: displayId
-            )
-            let data = try? client.dispatchJSON(req)
+                ?? Self.resolveActiveDisplayId(client: client, adbPath: adbPath, serial: dev.serial) ?? 0
+            let data = try? client.dispatchJSON(Self.buildLaunchAppRequest(
+                adbPath: adbPath, serial: dev.serial, package: app.id, displayId: displayId
+            ))
             let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = obj?["ok"] as? Bool ?? false
             let err = obj?["error"] as? String ?? "launch_app failed"
@@ -175,7 +137,6 @@ extension AppState {
         }
     }
 
-    /// Opens an Android app in its own virtual display mirror window (`start_app` + `new_display`).
     public func launchAppInVirtualDisplay(_ app: LaunchableApp, config: VirtualDisplayConfig = VirtualDisplayConfig()) {
         guard let dev = selectedDevice, dev.online else {
             statusMessage = "Connect an online Android device before opening virtual displays"
@@ -190,21 +151,20 @@ extension AppState {
         guard let client = coreClient else { return }
         let hasAgent = hasVerifiedClipboardAgent(for: sessionId)
         let win = mirrorWindows[sessionId]
-        let perDeviceAllowed: Bool
-        if let serial = win?.deviceSerial {
-            perDeviceAllowed = effectiveProfileValues(
-                hardwareSerial: resolvedHardwareSerials[serial],
-                serial: serial
-            ).clipboardAutoSyncEnabled
-        } else {
-            perDeviceAllowed = true
-        }
+        let perDeviceAllowed = win.map {
+            effectiveProfileValues(hardwareSerial: resolvedHardwareSerials[$0.deviceSerial], serial: $0.deviceSerial).clipboardAutoSyncEnabled
+        } ?? true
         let allowed = hasAgent && perDeviceAllowed && clipboardSyncMode != "off"
         let modeCode: UInt32 = allowed ? Self.clipboardModeCode(clipboardSyncMode) : 0
         let locked = Self.isMacScreenLocked()
-        if let win {
-            win.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent || !perDeviceAllowed
-        }
+        win?.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent || !perDeviceAllowed
+        _ = try? client.dispatchJSON([
+            "op": AmirrorDispatchOp.clipboardSetCapability,
+            "capability": AmirrorClipboardSlice.capReadAlways,
+            "sync_mode": allowed ? clipboardSyncMode : "off",
+            "window_focused": true,
+            "is_screen_locked": locked,
+        ])
         _ = client.setClipboardPrivacy(sessionId: sessionId, syncMode: modeCode, screenLocked: locked)
     }
 
@@ -227,9 +187,7 @@ extension AppState {
                 startMirroring(dev, resolvedDisplayId: target.displayId)
             }
         }
-        for serial in closeOnlySerials {
-            closeExistingMirrors(forSerial: serial)
-        }
+        for serial in closeOnlySerials { closeExistingMirrors(forSerial: serial) }
         if !reconnectTargets.isEmpty || !closeOnlySerials.isEmpty {
             clipboardStatusMessage = "Reconnecting active mirror with clipboard sync disabled."
             statusMessage = clipboardStatusMessage
@@ -238,21 +196,11 @@ extension AppState {
 
     func registerScreenLockObservers() {
         let dnc = DistributedNotificationCenter.default()
-        let locked = dnc.addObserver(
-            forName: NSNotification.Name("com.apple.screenIsLocked"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.applyClipboardPrivacyToAllMirrors() }
+        screenLockObservers = ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"].map { name in
+            dnc.addObserver(forName: NSNotification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.applyClipboardPrivacyToAllMirrors() }
+            }
         }
-        let unlocked = dnc.addObserver(
-            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.applyClipboardPrivacyToAllMirrors() }
-        }
-        screenLockObservers = [locked, unlocked]
     }
 
     func removeScreenLockObservers() {
@@ -266,27 +214,20 @@ extension AppState {
     }
 
     public func checkClipboardPrivacyForSync(isImage: Bool, isSensitive: Bool = false) -> Bool {
-        guard clipboardSyncMode != "off" else { return false }
-        if isImage && clipboardSyncMode != "textAndImages" { return false }
-        if isSensitive { return false }
+        guard clipboardSyncMode != "off", !(isImage && clipboardSyncMode != "textAndImages"), !isSensitive,
+              let client = coreClient else { return false }
         let pb = NSPasteboard.general
-        let types = (pb.types ?? []).map(\.rawValue)
-        let sourceApp = pb.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
-        let locked = Self.isMacScreenLocked()
-        guard let client = coreClient else { return false }
         var req: [String: Any] = [
             "op": "clip_privacy_check",
             "mode": clipboardSyncMode,
-            "types": types,
-            "is_screen_locked": locked,
+            "types": (pb.types ?? []).map(\.rawValue),
+            "is_screen_locked": Self.isMacScreenLocked(),
             "is_sensitive": isSensitive,
             "is_image": isImage,
         ]
-        if let sourceApp { req["source_app"] = sourceApp }
+        if let src = pb.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source")) { req["source_app"] = src }
         guard let data = try? client.dispatchJSON(req),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return false
-        }
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
         return obj["allowed"] as? Bool == true
     }
 
@@ -303,8 +244,7 @@ extension AppState {
             NSPasteboard.PasteboardType(UTType.webP.identifier),
         ]
         guard let picked = pb.availableType(from: supported),
-              let rawData = pb.data(forType: picked),
-              !rawData.isEmpty else {
+              let rawData = pb.data(forType: picked), !rawData.isEmpty else {
             return .failure(AmirrorMessageError("Copy an image on the Mac first."))
         }
         guard pb.changeCount == expectedChangeCount else {
@@ -313,9 +253,7 @@ extension AppState {
         guard rawData.count <= maxClipboardImageSourceBytes else {
             return .failure(AmirrorMessageError("Clipboard image exceeds 24 MiB limit."))
         }
-        if picked == .png {
-            return .success(rawData)
-        }
+        if picked == .png { return .success(rawData) }
         guard let rep = NSBitmapImageRep(data: rawData),
               let png = rep.representation(using: .png, properties: [:]) else {
             return .failure(AmirrorMessageError("Could not convert clipboard image to PNG."))
@@ -323,117 +261,61 @@ extension AppState {
         return .success(png)
     }
 
-    /// Resolves focused mirror window first (never sending A's clipboard image to Hub-selected B).
     public func pushClipboardImageToFocusedOrSelectedDevice() {
-        let focused = focusedMirrorWindow.map {
-            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
-        }
-        let openList = mirrorWindows.values.map {
-            (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected)
-        }
-        let target = Self.resolveSendTextTarget(
-            isHubKey: isHubKey,
-            focusedMirror: focused,
-            hubSelectedSerial: selectedDevice?.serial,
-            hubSelectedOnline: selectedDevice?.online == true,
-            openMirrors: openList
-        )
-        let targetSerial: String
-        let targetDisplay: String
-        switch target {
+        let focused = focusedMirrorWindow.map { (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected) }
+        let openList = mirrorWindows.values.map { (sessionId: $0.mirrorSessionId, serial: $0.deviceSerial, connected: $0.isSessionConnected) }
+        switch Self.resolveSendTextTarget(isHubKey: isHubKey, focusedMirror: focused, hubSelectedSerial: selectedDevice?.serial, hubSelectedOnline: selectedDevice?.online == true, openMirrors: openList) {
         case let .mirrorSession(_, serial, connected):
-            guard connected else {
-                clipboardStatusMessage = "Focused mirror window is not connected."
-                statusMessage = clipboardStatusMessage
-                return
-            }
-            targetSerial = serial
-            targetDisplay = devices.first(where: { $0.serial == serial })?.displayName ?? serial
+            guard connected else { clipboardStatusMessage = "Focused mirror window is not connected."; statusMessage = clipboardStatusMessage; return }
+            pushClipboardImage(toSerial: serial, displayName: devices.first(where: { $0.serial == serial })?.displayName ?? serial)
         case let .hubTransient(serial):
-            targetSerial = serial
-            targetDisplay = devices.first(where: { $0.serial == serial })?.displayName ?? serial
+            pushClipboardImage(toSerial: serial, displayName: devices.first(where: { $0.serial == serial })?.displayName ?? serial)
         case .none:
             clipboardStatusMessage = "Connect an online Android device first."
-            return
         }
-        pushClipboardImage(toSerial: targetSerial, displayName: targetDisplay)
     }
 
-    /// Uploads the current Mac clipboard image to Android via 3A `clip_push_image` (`UploadProvider`).
     public func pushClipboardImageToSelectedDevice() {
-        guard let dev = selectedDevice, dev.online else {
-            clipboardStatusMessage = "Connect an online Android device first."
-            return
-        }
+        guard let dev = selectedDevice, dev.online else { clipboardStatusMessage = "Connect an online Android device first."; return }
         pushClipboardImage(toSerial: dev.serial, displayName: dev.displayName)
     }
 
     private func pushClipboardImage(toSerial serial: String, displayName: String) {
-        guard clipboardSyncMode == "textAndImages" else {
-            clipboardStatusMessage = "Select Text & Images mode in Settings first."
-            return
-        }
-        // Snapshot changeCount BEFORE privacy inspection to close the TOCTOU window.
+        guard clipboardSyncMode == "textAndImages" else { clipboardStatusMessage = "Select Text & Images mode in Settings first."; return }
         let initialChangeCount = NSPasteboard.general.changeCount
-        guard checkClipboardPrivacyForSync(isImage: true) else {
-            clipboardStatusMessage = "Blocked by clipboard privacy policy."
-            return
-        }
-        guard NSPasteboard.general.changeCount == initialChangeCount else {
-            clipboardStatusMessage = "Mac clipboard changed during privacy check. Copy again and retry."
-            return
-        }
-        guard let client = coreClient, let adbPath = Self.locateAdbPath() else {
-            clipboardStatusMessage = "Core library or adb unavailable."
-            return
-        }
-        guard let apkURL = Self.bundledImageClipboardHelperURL(),
-              let apkData = try? Data(contentsOf: apkURL) else {
-            clipboardStatusMessage = "ImageClipboardHelper.apk is not bundled in this build."
+        guard checkClipboardPrivacyForSync(isImage: true) else { clipboardStatusMessage = "Blocked by clipboard privacy policy."; return }
+        guard NSPasteboard.general.changeCount == initialChangeCount else { clipboardStatusMessage = "Mac clipboard changed during privacy check. Copy again and retry."; return }
+        guard let client = coreClient, let adbPath = Self.locateAdbPath(), let apkURL = Self.bundledImageClipboardHelperURL() else {
+            clipboardStatusMessage = "Core library, adb, or ImageClipboardHelper.apk unavailable."
             return
         }
         let pngData: Data
         switch Self.readNormalizedPasteboardPNG(expectedChangeCount: initialChangeCount) {
         case let .success(d): pngData = d
-        case let .failure(err):
-            clipboardStatusMessage = err.message
-            return
+        case let .failure(err): clipboardStatusMessage = err.message; return
         }
-        guard NSPasteboard.general.changeCount == initialChangeCount else {
-            clipboardStatusMessage = "Mac clipboard changed before upload. Copy again and retry."
-            return
-        }
-        let apkSha = SHA256.hash(data: apkData).map { String(format: "%02x", $0) }.joined()
+        guard NSPasteboard.general.changeCount == initialChangeCount else { clipboardStatusMessage = "Mac clipboard changed before upload. Copy again and retry."; return }
+        let types = (NSPasteboard.general.types ?? []).map(\.rawValue)
+        let sourceApp = NSPasteboard.general.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
+        let hw = resolvedHardwareSerials[serial]
         let b64 = pngData.base64EncodedString()
         clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
-        let hw = resolvedHardwareSerials[serial]
         Task.detached { [weak self] in
-            // Validate PNG structure via 3A Rust validator before invoking ADB.
-            guard let vData = try? client.dispatchJSON(["op": "clip_image_validate", "png_b64": b64]),
-                  let vObj = (try? JSONSerialization.jsonObject(with: vData)) as? [String: Any],
-                  vObj["ok"] as? Bool == true else {
-                await MainActor.run { self?.clipboardStatusMessage = "Invalid PNG clipboard payload." }
-                return
-            }
             var req: [String: Any] = [
-                "op": "clip_push_image",
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": serial,
-                "apk_sha256": apkSha,
-                "png_b64": b64,
+                "op": AmirrorDispatchOp.clipboardHostChanged,
+                "adb_path": adbPath, "port": 5037, "serial": serial,
+                "apk_path": apkURL.path, "png_b64": b64, "types": types,
+                "is_screen_locked": false, "window_focused": true, "manual_trigger": true,
             ]
+            if let sourceApp { req["source_app"] = sourceApp }
             if let hw { req["hw_serial"] = hw }
-            let resp = try? client.dispatchJSON(req)
-            let obj = resp.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            let err = obj?["error"] as? String ?? "UploadProvider error"
+            let obj = (try? client.dispatchJSON(req)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let ok = (obj?["ok"] as? Bool ?? false) && (obj?["allowed"] as? Bool ?? false)
+            let msg = ok ? "Sent clipboard image to \(displayName)" : (obj?["error"] as? String ?? obj?["reason_i18n_key"] as? String ?? "UploadProvider error")
             await MainActor.run {
                 guard let self else { return }
-                self.clipboardStatusMessage = ok
-                    ? "Sent clipboard image to \(displayName)"
-                    : "Image clipboard failed: \(err)"
-                self.statusMessage = self.clipboardStatusMessage
+                self.clipboardStatusMessage = msg
+                self.statusMessage = msg
             }
         }
     }

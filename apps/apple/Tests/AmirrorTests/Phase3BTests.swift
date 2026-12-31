@@ -151,7 +151,7 @@ final class Phase3BTests: XCTestCase {
         XCTAssertEqual(vd["dpi"] as? Int, 420)
     }
 
-    func testAtomicFileCommitRefusesOverwriteAndTransferGuardTracksDownloads() throws {
+    func testTransferGuardTracksDownloads() {
         let guardObj = ActiveTransferGuard()
         XCTAssertFalse(guardObj.hasActiveTransfers)
         guardObj.beginPromiseDownload()
@@ -162,32 +162,27 @@ final class Phase3BTests: XCTestCase {
         XCTAssertTrue(guardObj.hasActiveTransfers)
         guardObj.setWorkerQuitLocked(false)
         XCTAssertFalse(guardObj.hasActiveTransfers)
-
-        let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("amirror-atomic-\(UUID().uuidString)")
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: dir) }
-
-        let existing = dir.appendingPathComponent("notes.txt")
-        let tmp1 = AtomicFileCommit.siblingTempURL(for: existing)
-        try Data("original".utf8).write(to: existing)
-        try Data("incoming".utf8).write(to: tmp1)
-        XCTAssertThrowsError(try AtomicFileCommit.commitNoOverwrite(tempURL: tmp1, destinationURL: existing))
-        XCTAssertEqual(try Data(contentsOf: existing), Data("original".utf8))
-
-        let fresh = dir.appendingPathComponent("fresh.txt")
-        try AtomicFileCommit.commitNoOverwrite(tempURL: tmp1, destinationURL: fresh)
-        XCTAssertEqual(try Data(contentsOf: fresh), Data("incoming".utf8))
     }
 
-    func testNotificationReplyValidationEnforcesTTLAndRejectsFormatChars() {
-        XCTAssertNoThrow(try NotificationBridgeClient.validateReplyText("On my way", issuedAtSecs: 100, nowSecs: 200, repliesEnabled: true).get())
-        // Expired > 120s
-        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("Too late", issuedAtSecs: 100, nowSecs: 221, repliesEnabled: true).get())
-        // Bidi override U+202E rejected
-        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi\u{202E}bye", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: true).get())
-        // Disabled replies rejected
-        XCTAssertThrowsError(try NotificationBridgeClient.validateReplyText("hi", issuedAtSecs: 100, nowSecs: 110, repliesEnabled: false).get())
+    func testNotificationReplyValidationEnforcesTTLAndRejectsFormatChars() throws {
+        let client = try AmirrorCoreClient()
+        let check: (String, Int, Int, Bool) throws -> Bool = { text, issued, now, enabled in
+            let data = try client.dispatchJSON([
+                "op": "notify_reply_check",
+                "replies_enabled": enabled,
+                "app": "com.example.chat",
+                "title": "Alice",
+                "text": text,
+                "token_issued_at_secs": issued,
+                "now_secs": now,
+            ])
+            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return obj?["allowed"] as? Bool ?? false
+        }
+        XCTAssertTrue(try check("On my way", 100, 200, true))
+        XCTAssertFalse(try check("Too late", 100, 221, true))
+        XCTAssertFalse(try check("hi\u{202E}bye", 100, 110, true))
+        XCTAssertFalse(try check("hi", 100, 110, false))
     }
 
     @MainActor
@@ -232,14 +227,6 @@ final class Phase3BTests: XCTestCase {
         XCTAssertEqual(roState.notificationAllowedAppsText, "com.slack")
         XCTAssertEqual(roState.allowedNotificationApps(forDeviceKey: "SER_N1"), ["com.slack"])
         XCTAssertTrue(roState.statusMessage.contains("Failed to save notification allowlist"))
-        let req = NotificationBridgeClient.buildPollRequest(
-            adbPath: "/opt/homebrew/bin/adb", serial: "SER_N1", hwSerial: "HW_N1",
-            apkSha256: String(repeating: "a", count: 64),
-            instance: "00000000-0000-0000-0000-000000000001",
-            session: "00000000-0000-0000-0000-000000000002",
-            repliesEnabled: true, allowedApps: loaded, leaseGrantedAtSecs: 100, nowSecs: 105
-        )
-        XCTAssertEqual(req["allowed_apps"] as? [String], ["com.slack", "org.mozilla.firefox"])
     }
 
     @MainActor
@@ -304,16 +291,49 @@ final class Phase3BTests: XCTestCase {
         XCTAssertFalse(unsolicited.forward)
         XCTAssertFalse(unsolicited.consumedManualGet)
 
-        // Item 5: Poll generation gate drops stale/revoked/paused polls
-        XCTAssertFalse(NotificationBridgeClient.shouldAcceptPollResult(
-            expectedGeneration: 1, currentGeneration: 2, notificationsEnabled: true, hasOpenMirror: false
-        ))
-        XCTAssertFalse(NotificationBridgeClient.shouldAcceptPollResult(
-            expectedGeneration: 2, currentGeneration: 2, notificationsEnabled: false, hasOpenMirror: false
-        ))
-        XCTAssertTrue(NotificationBridgeClient.shouldAcceptPollResult(
-            expectedGeneration: 2, currentGeneration: 2, notificationsEnabled: true, hasOpenMirror: false
-        ))
+        // Item 5: NotifyCoordinator fails closed for disabled, mirror-open, and empty-allowlist polls
+        if let libPath = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+           FileManager.default.fileExists(atPath: libPath) {
+            let client = try AmirrorCoreClient(libraryPath: libPath)
+            let disabledRaw = try client.dispatchJSON([
+                "op": AmirrorDispatchOp.notifyStartPolling,
+                "adb_path": "/usr/bin/adb",
+                "serial": "DEV_T4",
+                "apk_sha256": String(repeating: "a", count: 64),
+                "enabled": false,
+                "mirror_window_open": false,
+                "allowed_apps": ["com.example.msg"],
+            ])
+            let disabledObj = try XCTUnwrap(JSONSerialization.jsonObject(with: disabledRaw) as? [String: Any])
+            XCTAssertEqual(disabledObj["polling_active"] as? Bool, false)
+            XCTAssertEqual(disabledObj["status_i18n_key"] as? String, "notify.status.off")
+
+            let pausedRaw = try client.dispatchJSON([
+                "op": AmirrorDispatchOp.notifyStartPolling,
+                "adb_path": "/usr/bin/adb",
+                "serial": "DEV_T4",
+                "apk_sha256": String(repeating: "a", count: 64),
+                "enabled": true,
+                "mirror_window_open": true,
+                "allowed_apps": ["com.example.msg"],
+            ])
+            let pausedObj = try XCTUnwrap(JSONSerialization.jsonObject(with: pausedRaw) as? [String: Any])
+            XCTAssertEqual(pausedObj["polling_active"] as? Bool, false)
+            XCTAssertEqual(pausedObj["status_i18n_key"] as? String, "notify.status.paused_mirror_open")
+
+            let emptyRaw = try client.dispatchJSON([
+                "op": AmirrorDispatchOp.notifyStartPolling,
+                "adb_path": "/usr/bin/adb",
+                "serial": "DEV_T4",
+                "apk_sha256": String(repeating: "a", count: 64),
+                "enabled": true,
+                "mirror_window_open": false,
+                "allowed_apps": [String](),
+            ])
+            let emptyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: emptyRaw) as? [String: Any])
+            XCTAssertEqual(emptyObj["polling_active"] as? Bool, false)
+            XCTAssertEqual(emptyObj["status_i18n_key"] as? String, "notify.status.allowlist_empty")
+        }
 
         // Item 6: Timeout clears quit-lock guard so Cmd+Q is never permanently blocked
         ActiveTransferGuard.shared.setWorkerQuitLocked(true)

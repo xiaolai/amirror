@@ -342,20 +342,20 @@ private slots:
 
     void waylandClipboardAndKernelPrivacyFailClosed() {
         amirror::kde::AmirrorBackend backend(/*demoMode=*/true);
-        QVERIFY(!backend.evaluateClipboardPolicy(true, false, false, false, false));
-        QVERIFY(backend.evaluateClipboardPolicy(true, true, false, false, false));
-        QVERIFY(backend.evaluateClipboardPolicy(true, false, true, false, false));
-        QVERIFY(!backend.evaluateClipboardPolicy(false, true, false, true, false));
-        QVERIFY(!backend.evaluateClipboardPolicy(false, true, false, false, true));
-
-        QVERIFY(amirror::kde::AmirrorBackend::isMimeListSensitive(
-            QStringList{QStringLiteral("text/plain"), QStringLiteral("x-kde-passwordManagerHint")}
+        QVERIFY(!backend.checkKernelClipboardPrivacyWithMeta(
+            QStringLiteral("textAndImages"),
+            QStringList{QStringLiteral("text/plain"), QStringLiteral("x-kde-passwordManagerHint")},
+            false, false, false
         ));
-        QVERIFY(amirror::kde::AmirrorBackend::isMimeListSensitive(
-            QStringList{QStringLiteral("application/x-nspasteboard-concealed")}
+        QVERIFY(!backend.checkKernelClipboardPrivacyWithMeta(
+            QStringLiteral("textAndImages"),
+            QStringList{QStringLiteral("application/x-nspasteboard-concealed")},
+            false, false, false
         ));
-        QVERIFY(!amirror::kde::AmirrorBackend::isMimeListSensitive(
-            QStringList{QStringLiteral("text/plain")}
+        QVERIFY(backend.checkKernelClipboardPrivacyWithMeta(
+            QStringLiteral("textAndImages"),
+            QStringList{QStringLiteral("text/plain")},
+            false, false, false
         ));
 
         QVERIFY(!backend.checkKernelClipboardPrivacy(QStringLiteral("textAndImages"), true, false));
@@ -533,33 +533,12 @@ private slots:
         img.fill(QColor(220, 40, 80, 255));
         const QByteArray png = amirror::kde::AmirrorBackend::encodeImageToPng(img, &err);
         QVERIFY2(!png.isEmpty(), qPrintable(err));
-        QVERIFY2(amirror::kde::AmirrorBackend::validatePngPayload(png, &err), qPrintable(err));
 
         amirror::kde::AmirrorBackend backend(/*demoMode=*/true);
         QVERIFY2(backend.validateClipboardImageViaKernel(png, &err), qPrintable(err));
         QVERIFY(!backend.validateClipboardImageViaKernel(QByteArrayLiteral("not-a-png"), &err));
         QVERIFY(!backend.validateClipboardImageViaKernel(png.left(20), &err));
-
-        // Corrupt/oversized payloads rejected client-side.
-        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(), &err));
-        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(40, 'x'), &err));
-        QVERIFY(!amirror::kde::AmirrorBackend::validatePngPayload(QByteArray(8 * 1024 * 1024 + 1, '\0'), &err));
-
-        // Safe ADB serial validation blocks shell/flag injection.
-        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("4B190DLHN00214")));
-        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("203.0.113.10:5555")));
-        QVERIFY(amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("adb-4B190DLHN00214-x._adb-tls-connect._tcp")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QString()));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("-s")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("abc; rm -rf /")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("$(id)")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("`id`")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("abc\ndef")));
-        QVERIFY(!amirror::kde::AmirrorBackend::isSafeAdbSerial(QStringLiteral("../evil")));
-
-        QVERIFY(amirror::kde::AmirrorBackend::isValidSha256Hex(QString(64, QLatin1Char('a'))));
-        QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QString(64, QLatin1Char('A'))));
-        QVERIFY(!amirror::kde::AmirrorBackend::isValidSha256Hex(QStringLiteral("short")));
+        QVERIFY(!backend.validateClipboardImageViaKernel(QByteArray(), &err));
     }
 
     void wifiAdbValidationAndOutputClassification() {

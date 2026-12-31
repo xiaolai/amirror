@@ -1,0 +1,259 @@
+//! Mandatory Wave T4 isolation, `#4040` pending-stop replay, Wayland `ReadFocusedOnly`
+//! fail-closed policy, `MirrorDropHelper`, and `DisplayCaptureHelper` tests.
+
+use super::*;
+use crate::{spina_buf_free, spina_kernel_close, spina_kernel_dispatch, spina_kernel_open, SpinaBuf, OK};
+use amirror_core::{
+    AppEffect, ClipboardCapability, DisplayTarget, DropAction, FilesCoordinator,
+};
+use amirror_notify::{BridgeApp, BridgeCatalog, BridgePollEvent, BridgePollResponse};
+use std::ptr;
+
+unsafe fn call_dispatch(handle: *mut SpinaKernelHandle, payload: &Value) -> Value {
+    let bytes = payload.to_string().into_bytes();
+    let mut buf = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    let rc = spina_kernel_dispatch(handle, bytes.as_ptr(), bytes.len(), &mut buf);
+    assert_eq!(rc, OK, "dispatch failed for {payload}");
+    let s = String::from_utf8(std::slice::from_raw_parts(buf.ptr, buf.len).to_vec()).unwrap();
+    spina_buf_free(buf);
+    serde_json::from_str(&s).unwrap()
+}
+
+#[test]
+fn clip_image_validate_rejects_bad_base64_and_truncated_png() {
+    let bad = handle_clip_image_validate(&json!({ "png_b64": "!!!!" })).unwrap();
+    assert_eq!(bad["ok"], false);
+    let trunc = handle_clip_image_validate(&json!({
+        "png_b64": b64::encode(b"\x89PNG\r\n\x1a\n\x00\x00")
+    }))
+    .unwrap();
+    assert_eq!(trunc["ok"], false);
+    assert!(handle_clip_image_validate(&json!({})).is_err());
+}
+
+#[test]
+fn cast_loopback_rejected_and_notify_missing_timestamps_fail_closed() {
+    let bad = crate::phase3_cast_ops::dispatch_cast_op(
+        1,
+        "cast_start_listener",
+        &json!({ "advertise_ip": "127.0.0.1" }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(bad["ok"], false);
+
+    let np = handle_notify_policy_check(&json!({ "enabled": true, "adb_connected": true })).unwrap();
+    assert_eq!(np["should_poll"], false);
+    let nr = handle_notify_reply_check(&json!({
+        "replies_enabled": true, "app": "com.x", "title": "A", "text": "hi"
+    }))
+    .unwrap();
+    assert_eq!(nr["allowed"], false);
+}
+
+#[test]
+fn two_concurrent_handles_are_isolated_across_files_notify_and_clipboard() {
+    let mut ha: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut hb: *mut SpinaKernelHandle = ptr::null_mut();
+    let mut ba = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    let mut bb = SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 };
+    unsafe {
+        assert_eq!(spina_kernel_open(ptr::null(), 0, &mut ha, &mut ba), OK);
+        spina_buf_free(ba);
+        assert_eq!(spina_kernel_open(ptr::null(), 0, &mut hb, &mut bb), OK);
+        spina_buf_free(bb);
+
+        // 1. ClipboardCoordinator isolation (arbitrator echo + capability + sync_mode)
+        let sup_a = call_dispatch(
+            ha,
+            &json!({ "op": "clip_suppress_echo", "sha256": "deadbeef", "device_id": "DEV1", "duration_ms": 5000, "now_ms": 1000 }),
+        );
+        assert_eq!(sup_a["ok"], true);
+        let arb_a = call_dispatch(
+            ha,
+            &json!({ "op": "clip_arbitrate_incoming", "sha256": "deadbeef", "device_id": "DEV1", "now_ms": 1200 }),
+        );
+        assert_eq!(arb_a["accept"], false);
+        assert_eq!(arb_a["verdict"], "drop_suppressed");
+
+        let arb_b = call_dispatch(
+            hb,
+            &json!({ "op": "clip_arbitrate_incoming", "sha256": "deadbeef", "device_id": "DEV1", "now_ms": 1200 }),
+        );
+        assert_eq!(arb_b["accept"], true);
+
+        // Wayland ReadFocusedOnly fail-closed on handle A vs ReadAlways on handle B
+        let cap_a = call_dispatch(
+            ha,
+            &json!({
+                "op": "clipboard_set_capability",
+                "capability": "read_focused_only",
+                "sync_mode": "textOnly",
+                "window_focused": false,
+                "is_screen_locked": false
+            }),
+        );
+        assert_eq!(cap_a["capability"], "read_focused_only");
+        let cap_b = call_dispatch(
+            hb,
+            &json!({
+                "op": "clipboard_set_capability",
+                "capability": "read_always",
+                "sync_mode": "textAndImages",
+                "window_focused": false,
+                "is_screen_locked": false
+            }),
+        );
+        assert_eq!(cap_b["capability"], "read_always");
+
+        let unfocused_a = call_dispatch(
+            ha,
+            &json!({ "op": "clipboard_host_changed", "text": "secret-a", "types": ["text/plain"], "now_ms": 2000 }),
+        );
+        assert_eq!(unfocused_a["allowed"], false);
+        assert_eq!(unfocused_a["reason_i18n_key"], "clipboard.error.unfocused_wayland");
+
+        let manual_a = call_dispatch(
+            ha,
+            &json!({ "op": "clipboard_host_changed", "text": "manual-ok", "types": ["text/plain"], "manual_trigger": true, "now_ms": 2001 }),
+        );
+        assert_eq!(manual_a["allowed"], true);
+
+        let unfocused_b = call_dispatch(
+            hb,
+            &json!({ "op": "clipboard_host_changed", "text": "bg-b", "types": ["text/plain"], "now_ms": 2000 }),
+        );
+        assert_eq!(unfocused_b["allowed"], true);
+
+        // 2. NotifyCoordinator isolation + privacy-safe ShowOsNotification effect
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let effs_a = (*ha).controller.notify().ingest_poll_response(
+            "DEV_A",
+            None,
+            &"a".repeat(64),
+            BridgeCatalog {
+                instance: "11111111-1111-4111-8111-111111111111".into(),
+                access: true,
+                ready: true,
+                apps: vec![BridgeApp { id: "com.chat".into(), name: "Chat".into() }],
+            },
+            "22222222-2222-4222-8222-222222222222",
+            BridgePollResponse {
+                access: true,
+                ready: true,
+                events: vec![BridgePollEvent {
+                    app: "com.chat".into(),
+                    token: "tok-a".into(),
+                    reply: true,
+                    audible: true,
+                }],
+            },
+            true,
+            now_secs,
+        );
+        assert_eq!(effs_a.len(), 1);
+        assert!(matches!(
+            &effs_a[0],
+            AppEffect::ShowOsNotification { body_i18n_key, token, .. }
+                if body_i18n_key == "notify.privacy_safe_body" && token == "tok-a"
+        ));
+        assert_eq!(
+            (*ha).controller.notify().validate_reply_text("tok-a", "hi", true, now_secs + 50),
+            Ok(())
+        );
+        assert_eq!(
+            (*hb).controller.notify().validate_reply_text("tok-a", "hi", true, now_secs + 50),
+            Err("notify.reply.token_missing")
+        );
+        let slice_a = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
+        let slice_b = call_dispatch(hb, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
+        assert_eq!(slice_a["slices"]["clipboard"]["capability"], "read_focused_only");
+        assert_eq!(slice_b["slices"]["clipboard"]["capability"], "read_always");
+        assert_eq!(slice_a["slices"]["notify"]["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(slice_b["slices"]["notify"]["alerts"].as_array().unwrap().len(), 0);
+
+        // 3. FilesCoordinator isolation (favorites + drop classification + display capture helpers)
+        let fav_a = call_dispatch(
+            ha,
+            &json!({ "op": "apps_toggle_favorite", "device_key": "DEV_A", "package": "com.chat" }),
+        );
+        assert_eq!(fav_a["ok"], true);
+        assert_eq!(fav_a["favorite"], true);
+        let apps_slice_a = call_dispatch(ha, &json!({ "op": "snapshot_slice", "mask": 16, "clear": false }));
+        let apps_slice_b = call_dispatch(hb, &json!({ "op": "snapshot_slice", "mask": 16, "clear": false }));
+        assert_eq!(apps_slice_a["slices"]["apps"]["favorite_ids"], json!(["com.chat"]));
+        assert_eq!(apps_slice_b["slices"]["apps"]["favorite_ids"], json!([]));
+
+        // Closing handle A must cleanly tear down A without disturbing handle B.
+        spina_kernel_close(ha);
+        let after_b = call_dispatch(hb, &json!({ "op": "snapshot_slice", "mask": 255, "clear": false }));
+        assert_eq!(after_b["ok"], true);
+        assert_eq!(after_b["slices"]["clipboard"]["capability"], "read_always");
+        spina_kernel_close(hb);
+    }
+
+    assert!(!ClipboardCapability::WriteOnly.allow_host_read(true, true));
+    assert!(!ClipboardCapability::Unavailable.allow_host_read(true, true));
+    assert!(!ClipboardCapability::ReadFocusedOnly.allow_host_read(false, false));
+    assert!(ClipboardCapability::ReadFocusedOnly.allow_host_read(true, false));
+}
+
+#[test]
+fn files_drop_sanitizer_and_display_capture_helpers_match_contract() {
+    assert_eq!(
+        FilesCoordinator::sanitize_remote_filename("..hidden/sub\\..bad\u{00}name.txt"),
+        "_bad_name.txt"
+    );
+    assert_eq!(FilesCoordinator::sanitize_remote_filename("..."), "dropped-file");
+    assert_eq!(FilesCoordinator::sanitize_remote_filename("  .env  "), "env");
+    let long = format!("{}.pdf", "a".repeat(260));
+    let sanitized = FilesCoordinator::sanitize_remote_filename(&long);
+    assert!(sanitized.len() <= 200 && sanitized.ends_with(".pdf"));
+
+    let args = FilesCoordinator::media_scan_args("SER1", "/sdcard/Download/a 'b' #c.jpg");
+    assert!(args.contains(&"android.intent.action.MEDIA_SCANNER_SCAN_FILE".to_string()));
+    assert!(args.last().unwrap().contains("%20"));
+
+    let tmp = std::env::temp_dir().join(format!("amirror-drop-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("dir")).unwrap();
+    let apk = tmp.join("app.apk");
+    let txt = tmp.join("note.txt");
+    std::fs::write(&apk, b"apk").unwrap();
+    std::fs::write(&txt, b"txt").unwrap();
+    let actions = FilesCoordinator::classify_drop_paths(&[
+        apk.to_string_lossy().into_owned(),
+        txt.to_string_lossy().into_owned(),
+        tmp.join("dir").to_string_lossy().into_owned(),
+    ]);
+    assert!(matches!(actions[0], DropAction::InstallApk(_)));
+    assert!(matches!(actions[1], DropAction::PushFile { .. }));
+    assert!(matches!(actions[2], DropAction::Reject { reason_i18n_key: "files.drop.directory_rejected", .. }));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let dumpsys = "mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, type INTERNAL, uniqueId=\"local:1111\"}\n\
+                   mBaseDisplayInfo=DisplayInfo{\"Cover\", displayId 2, type INTERNAL, uniqueId=\"local:2222\"}\n";
+    let targets = FilesCoordinator::parse_physical_displays(dumpsys);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(
+        FilesCoordinator::screenshot_command(2, &targets).unwrap().0,
+        vec!["exec-out", "screencap", "-p", "-d", "2222"]
+    );
+    assert!(FilesCoordinator::screenshot_command(9, &targets).is_err());
+    assert_eq!(
+        FilesCoordinator::screenshot_command(0, &[DisplayTarget { logical_id: 0, physical_id: "1111".into() }])
+            .unwrap()
+            .0,
+        vec!["exec-out", "screencap", "-p"]
+    );
+
+    let valid_png: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    assert!(FilesCoordinator::validate_png_iend(valid_png));
+    assert!(!FilesCoordinator::validate_png_iend(&valid_png[..12]));
+}

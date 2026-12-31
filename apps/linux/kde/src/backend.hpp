@@ -179,13 +179,6 @@ public:
     Q_INVOKABLE bool saveProfileForSerial(const QString& hardwareSerial);
     Q_INVOKABLE bool loadProfileForSerial(const QString& hardwareSerial);
 
-    Q_INVOKABLE bool evaluateClipboardPolicy(
-        bool isWayland,
-        bool windowFocused,
-        bool manualTrigger,
-        bool screenLocked,
-        bool isSensitive
-    ) const;
     Q_INVOKABLE bool checkKernelClipboardPrivacy(
         const QString& mode,
         bool screenLocked,
@@ -199,10 +192,6 @@ public:
         bool isImage
     ) const;
     bool validateClipboardImageViaKernel(const QByteArray& pngBytes, QString* outError) const;
-    static bool isMimeListSensitive(const QStringList& mimeTypes);
-    static bool isSafeAdbSerial(const QString& serial);
-    static bool isValidSha256Hex(const QString& hex);
-    static bool validatePngPayload(const QByteArray& png, QString* outError);
     static QByteArray encodeImageToPng(const QImage& img, QString* outError);
     static QString locateAdbExecutable();
     static QString findImageClipboardHelperApk();

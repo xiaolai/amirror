@@ -364,76 +364,6 @@ void AmirrorBackend::loadGlobalPrefs() {
     }
 }
 
-bool AmirrorBackend::isSafeAdbSerial(const QString& serial) {
-    if (serial.isEmpty() || serial.size() > 256 || serial.startsWith(QLatin1Char('-'))) {
-        return false;
-    }
-    if (serial.contains(QStringLiteral(".."))) {
-        return false;
-    }
-    for (QChar ch : serial) {
-        const ushort u = ch.unicode();
-        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
-                        (u >= '0' && u <= '9') || u == '.' || u == '_' || u == ':' || u == '-';
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool AmirrorBackend::isValidSha256Hex(const QString& hex) {
-    if (hex.size() != 64) {
-        return false;
-    }
-    for (QChar ch : hex) {
-        const ushort u = ch.unicode();
-        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f'))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool AmirrorBackend::validatePngPayload(const QByteArray& png, QString* outError) {
-    static constexpr unsigned char kPngSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-    static constexpr qsizetype kMaxImageBytes = 8 * 1024 * 1024;
-    static constexpr uint32_t kMaxDim = 4096;
-    static constexpr uint64_t kMaxPixels = 12000000;
-
-    if (png.isEmpty()) {
-        if (outError) *outError = QStringLiteral("Clipboard image is empty.");
-        return false;
-    }
-    if (png.size() > kMaxImageBytes) {
-        if (outError) *outError = QStringLiteral("Clipboard image exceeds 8 MiB UploadProvider limit.");
-        return false;
-    }
-    if (png.size() < 33 || std::memcmp(png.constData(), kPngSig, 8) != 0) {
-        if (outError) *outError = QStringLiteral("Clipboard payload is not a valid PNG image.");
-        return false;
-    }
-    const auto be32 = [](const unsigned char* p) -> uint32_t {
-        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
-    };
-    const auto* raw = reinterpret_cast<const unsigned char*>(png.constData());
-    if (be32(raw + 8) != 13 || std::memcmp(raw + 12, "IHDR", 4) != 0) {
-        if (outError) *outError = QStringLiteral("Invalid PNG header (missing 13-byte IHDR).");
-        return false;
-    }
-    const uint32_t w = be32(raw + 16);
-    const uint32_t h = be32(raw + 20);
-    if (w == 0 || h == 0) {
-        if (outError) *outError = QStringLiteral("PNG image dimensions must be non-zero.");
-        return false;
-    }
-    if (w > kMaxDim || h > kMaxDim || uint64_t(w) * uint64_t(h) > kMaxPixels) {
-        if (outError) *outError = QStringLiteral("PNG image exceeds UploadProvider dimension limits.");
-        return false;
-    }
-    return true;
-}
-
 QByteArray AmirrorBackend::encodeImageToPng(const QImage& img, QString* outError) {
     if (img.isNull() || img.width() <= 0 || img.height() <= 0) {
         if (outError) *outError = QStringLiteral("Copy an image to the clipboard first.");
@@ -446,9 +376,6 @@ QByteArray AmirrorBackend::encodeImageToPng(const QImage& img, QString* outError
         return {};
     }
     buf.close();
-    if (!validatePngPayload(bytes, outError)) {
-        return {};
-    }
     return bytes;
 }
 
@@ -865,6 +792,15 @@ void AmirrorBackend::startDeviceTracking() {
     const QString adbPath = locateAdbExecutable();
     if (adbPath.isEmpty()) { refreshDevices(); return; }
     trackingActive_ = true;
+    (void)dispatchJsonObject(kernel_, QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kClipboardSetCapability)},
+        {QStringLiteral("capability"), QString::fromLatin1(isWaylandSession()
+            ? amirror::protocol::ClipboardSlice::kCapReadFocusedOnly
+            : amirror::protocol::ClipboardSlice::kCapReadAlways)},
+        {QStringLiteral("sync_mode"), clipboardSyncMode_},
+        {QStringLiteral("window_focused"), windowFocused_},
+        {QStringLiteral("is_screen_locked"), false},
+    });
     amirror_set_effect_wakeup(sessionId_, &AmirrorBackend::onEffectWakeupCallback, this);
     (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kDeviceStartTracking)}, {QStringLiteral("adb_path"), adbPath}, {QStringLiteral("port"), 5037}, {QStringLiteral("battery_poll_secs"), 30}});
     drainCoreSnapshotDoorbell();
@@ -884,7 +820,11 @@ void AmirrorBackend::drainCoreSnapshotDoorbell() {
     constexpr qint64 kMask = static_cast<qint64>(
         amirror::protocol::dirty_mask::kDevices |
         amirror::protocol::dirty_mask::kSessions |
-        amirror::protocol::dirty_mask::kPrefs
+        amirror::protocol::dirty_mask::kPrefs |
+        amirror::protocol::dirty_mask::kFiles |
+        amirror::protocol::dirty_mask::kApps |
+        amirror::protocol::dirty_mask::kNotify |
+        amirror::protocol::dirty_mask::kClipboard
     );
     const QJsonObject resp = dispatchJsonObject(kernel_, QJsonObject{
         {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSnapshotSlice)},
@@ -903,6 +843,42 @@ void AmirrorBackend::drainCoreSnapshotDoorbell() {
         if (globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).isString()) {
             lastWifiAdbEndpoint_ = globalObj.value(QStringLiteral("last_wifi_adb_endpoint")).toString();
         }
+    }
+    SpinaBuf effBuf{};
+    if (spina_kernel_poll_effects(kernel_->handle, 32, &effBuf) == 0 && effBuf.ptr && effBuf.len > 0) {
+        const QByteArray raw(reinterpret_cast<const char*>(effBuf.ptr), static_cast<qsizetype>(effBuf.len));
+        spina_buf_free(effBuf);
+        const QJsonArray arr = QJsonDocument::fromJson(raw).array();
+        auto alive = alive_;
+        QPointer<AmirrorBackend> self(this);
+        for (const auto& item : arr) {
+            const QJsonObject eff = item.toObject();
+            const QString kind = eff.value(QStringLiteral("kind")).toString();
+            if (kind == QStringLiteral("show_toast") || kind == QStringLiteral("show_os_notification")) {
+                const QString msg = kind == QStringLiteral("show_toast")
+                    ? eff.value(QStringLiteral("i18n_key")).toString()
+                    : eff.value(QStringLiteral("app_name")).toString();
+                if (!msg.isEmpty()) {
+                    QMetaObject::invokeMethod(self.data(), [self, alive, msg]() {
+                        if (!alive->load(std::memory_order_acquire) || !self) return;
+                        emit self->notificationRequested(msg);
+                    }, Qt::QueuedConnection);
+                }
+            } else if (kind == QStringLiteral("write_host_clipboard")) {
+                const QString text = eff.value(QStringLiteral("text")).toString();
+                if (!text.isEmpty()) {
+                    QMetaObject::invokeMethod(self.data(), [self, alive, text]() {
+                        if (!alive->load(std::memory_order_acquire) || !self) return;
+                        if (auto* cb = QApplication::clipboard()) {
+                            self->lastLocalClip_ = text;
+                            cb->setText(text);
+                        }
+                    }, Qt::QueuedConnection);
+                }
+            }
+        }
+    } else if (effBuf.ptr) {
+        spina_buf_free(effBuf);
     }
 }
 
@@ -1335,23 +1311,19 @@ void AmirrorBackend::loadSelectedProfile() {
     }
 }
 
-bool AmirrorBackend::isMimeListSensitive(const QStringList& mimeTypes) {
-    for (const auto& raw : mimeTypes) {
-        const QString low = raw.toLower();
-        if (low.contains(QStringLiteral("x-kde-passwordmanagerhint")) ||
-            low.contains(QStringLiteral("nspasteboard-concealed")) ||
-            low.contains(QStringLiteral("x-sensitive")) ||
-            low.contains(QStringLiteral("password")) ||
-            low.contains(QStringLiteral("concealed")) ||
-            low.contains(QStringLiteral("clipboard/sensitive"))) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void AmirrorBackend::setWindowFocused(bool focused) {
     windowFocused_ = focused;
+    if (kernel_) {
+        (void)dispatchJsonObject(kernel_, QJsonObject{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kClipboardSetCapability)},
+            {QStringLiteral("capability"), QString::fromLatin1(isWaylandSession()
+                ? amirror::protocol::ClipboardSlice::kCapReadFocusedOnly
+                : amirror::protocol::ClipboardSlice::kCapReadAlways)},
+            {QStringLiteral("sync_mode"), activeSessionClipboardSyncMode_},
+            {QStringLiteral("window_focused"), focused},
+            {QStringLiteral("is_screen_locked"), false},
+        });
+    }
     if (focused) {
         onHostClipboardChanged();
     }
@@ -1375,7 +1347,7 @@ void AmirrorBackend::onHostClipboardChanged() {
     }
     const QMimeData* mime = cb->mimeData();
     const QStringList formats = mime ? mime->formats() : QStringList{};
-    bool isSensitive = isMimeListSensitive(formats);
+    bool isSensitive = false;
     if (mime && mime->hasFormat(QStringLiteral("x-kde-passwordManagerHint"))) {
         const QByteArray hint = mime->data(QStringLiteral("x-kde-passwordManagerHint")).toLower();
         if (hint.isEmpty() || hint == "secret" || hint == "true" || hint == "1") {
@@ -2297,13 +2269,6 @@ void AmirrorBackend::sendClipboardImage() {
         emit notificationRequested(msg);
         return;
     }
-    if (!isSafeAdbSerial(e->serial)) {
-        const QString msg = QStringLiteral("Refusing unsafe Android device serial.");
-        statusText_ = msg;
-        emit statusTextChanged();
-        emit notificationRequested(msg);
-        return;
-    }
     if (!kernel_) {
         const QString msg = QStringLiteral("Core library unavailable.");
         statusText_ = msg;
@@ -2318,19 +2283,12 @@ void AmirrorBackend::sendClipboardImage() {
     }
     const QMimeData* mime = cb->mimeData();
     const QStringList formats = mime ? mime->formats() : QStringList{};
-    bool isSensitive = isMimeListSensitive(formats);
+    bool isSensitive = false;
     if (mime && mime->hasFormat(QStringLiteral("x-kde-passwordManagerHint"))) {
         const QByteArray hint = mime->data(QStringLiteral("x-kde-passwordManagerHint")).toLower();
         if (hint.isEmpty() || hint == "secret" || hint == "true" || hint == "1") {
             isSensitive = true;
         }
-    }
-    if (isSensitive || !checkKernelClipboardPrivacyWithMeta(clipboardSyncMode_, formats, false, isSensitive, true)) {
-        const QString msg = QStringLiteral("Blocked by clipboard privacy policy.");
-        statusText_ = msg;
-        emit statusTextChanged();
-        emit notificationRequested(msg);
-        return;
     }
     const QString adbPath = locateAdbExecutable();
     if (adbPath.isEmpty()) {
@@ -2358,58 +2316,42 @@ void AmirrorBackend::sendClipboardImage() {
         return;
     }
     const QString serial = e->serial;
-    const QString hwSerial = isSafeAdbSerial(e->hardwareSerial) ? e->hardwareSerial : QString();
+    const QString hwSerial = e->hardwareSerial;
     const QString displayName = e->displayName;
     const QString pngB64 = QString::fromLatin1(pngBytes.toBase64());
     statusText_ = QStringLiteral("Sending clipboard image to %1...").arg(displayName);
     emit statusTextChanged();
     emit notificationRequested(statusText_);
 
+    QJsonArray typesArr;
+    for (const auto& t : formats) typesArr.append(t);
+    if (typesArr.isEmpty()) typesArr.append(QStringLiteral("image/png"));
+
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
-    spawnTrackedThread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64]() {
-        QString failMsg;
-        bool ok = false;
-
-        QFile apkFile(helperApk);
-        if (!apkFile.open(QIODevice::ReadOnly)) {
-            failMsg = QStringLiteral("Could not read ImageClipboardHelper.apk.");
-        } else {
-            const QByteArray apkBytes = apkFile.readAll();
-            const QString apkSha = QString::fromLatin1(
-                QCryptographicHash::hash(apkBytes, QCryptographicHash::Sha256).toHex()
-            );
-            const QJsonObject vCmd{
-                {QStringLiteral("op"), QStringLiteral("clip_image_validate")},
-                {QStringLiteral("png_b64"), pngB64},
-            };
-            const auto vResp = QJsonDocument::fromJson(
-                dispatchWithOwner(owner, QJsonDocument(vCmd).toJson(QJsonDocument::Compact))
-            ).object();
-            if (!vResp.value(QStringLiteral("ok")).toBool(false)) {
-                failMsg = vResp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid PNG clipboard payload."));
-            } else {
-                QJsonObject req{
-                    {QStringLiteral("op"), QStringLiteral("clip_push_image")},
-                    {QStringLiteral("adb_path"), adbPath},
-                    {QStringLiteral("port"), 5037},
-                    {QStringLiteral("serial"), serial},
-                    {QStringLiteral("apk_sha256"), apkSha},
-                    {QStringLiteral("png_b64"), pngB64},
-                };
-                if (!hwSerial.isEmpty()) {
-                    req.insert(QStringLiteral("hw_serial"), hwSerial);
-                }
-                const auto pResp = QJsonDocument::fromJson(
-                    dispatchWithOwner(owner, QJsonDocument(req).toJson(QJsonDocument::Compact))
-                ).object();
-                ok = pResp.value(QStringLiteral("ok")).toBool(false);
-                if (!ok) {
-                    failMsg = pResp.value(QStringLiteral("error")).toString(QStringLiteral("UploadProvider error"));
-                }
-            }
-        }
+    spawnTrackedThread([self, owner, alive, adbPath, helperApk, serial, hwSerial, displayName, pngB64, typesArr, isSensitive]() {
+        QJsonObject req{
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kClipboardHostChanged)},
+            {QStringLiteral("adb_path"), adbPath},
+            {QStringLiteral("port"), 5037},
+            {QStringLiteral("serial"), serial},
+            {QStringLiteral("apk_path"), helperApk},
+            {QStringLiteral("png_b64"), pngB64},
+            {QStringLiteral("types"), typesArr},
+            {QStringLiteral("is_sensitive"), isSensitive},
+            {QStringLiteral("window_focused"), true},
+            {QStringLiteral("manual_trigger"), true},
+        };
+        if (!hwSerial.isEmpty()) req.insert(QStringLiteral("hw_serial"), hwSerial);
+        const auto pResp = QJsonDocument::fromJson(
+            dispatchWithOwner(owner, QJsonDocument(req).toJson(QJsonDocument::Compact))
+        ).object();
+        const bool ok = pResp.value(QStringLiteral("ok")).toBool(false) &&
+                        pResp.value(QStringLiteral("allowed")).toBool(false);
+        const QString failMsg = pResp.value(QStringLiteral("error")).toString(
+            pResp.value(QStringLiteral("reason_i18n_key")).toString(QStringLiteral("UploadProvider error"))
+        );
 
         if (!alive->load(std::memory_order_acquire) || !self) return;
         QMetaObject::invokeMethod(
@@ -2436,45 +2378,37 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
     }
     const QUrl maybeUrl(localPathOrUrl);
     const QString localPath = maybeUrl.isLocalFile() ? maybeUrl.toLocalFile() : localPathOrUrl;
-    const QFileInfo fi(localPath);
-    const QString fileName = fi.fileName();
-    if (!fi.exists() || !fi.isFile() || fileName.isEmpty() || fileName.contains(QLatin1Char('/')) ||
-        fileName == QStringLiteral(".") || fileName == QStringLiteral("..")) {
-        emit notificationRequested(QStringLiteral("Invalid local file selected."));
-        return;
-    }
     const QString adbPath = locateAdbExecutable();
     if (adbPath.isEmpty()) {
         emit notificationRequested(QStringLiteral("adb was not found on PATH or standard SDK locations."));
         return;
     }
-    const QString remote = QStringLiteral("/sdcard/Download/%1").arg(fileName);
     const QString serial = e->serial;
     auto owner = kernel_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     emit notificationRequested(QStringLiteral("Transferring file via ADB..."));
-    spawnTrackedThread([self, owner, alive, adbPath, serial, localPath, remote]() {
+    spawnTrackedThread([self, owner, alive, adbPath, serial, localPath]() {
         const QJsonObject cmd{
-            {QStringLiteral("op"), QStringLiteral("adb_exec")},
+            {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kFilesDrop)},
             {QStringLiteral("adb_path"), adbPath},
-            {QStringLiteral("args"), QJsonArray{QStringLiteral("-s"), serial, QStringLiteral("push"), localPath, remote}},
-            {QStringLiteral("timeout_ms"), 60000},
+            {QStringLiteral("port"), 5037},
+            {QStringLiteral("serial"), serial},
+            {QStringLiteral("paths"), QJsonArray{localPath}},
         };
-        QString err;
-        const bool ok = AmirrorBackend::parseAdbExecResponse(
-            dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact)),
-            nullptr,
-            &err
-        );
+        const auto resp = QJsonDocument::fromJson(
+            dispatchWithOwner(owner, QJsonDocument(cmd).toJson(QJsonDocument::Compact))
+        ).object();
+        const bool ok = resp.value(QStringLiteral("ok")).toBool(false);
+        const QString statusKey = resp.value(QStringLiteral("status_i18n_key")).toString(QStringLiteral("files.drop.failed"));
         if (!alive->load(std::memory_order_acquire) || !self) return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, alive, ok, remote, err]() {
+            [self, alive, ok, statusKey]() {
                 if (!alive->load(std::memory_order_acquire) || !self) return;
                 emit self->notificationRequested(ok
-                    ? QStringLiteral("Transferred to %1").arg(remote)
-                    : QStringLiteral("Transfer failed: %1").arg(err));
+                    ? QStringLiteral("Transfer complete (%1)").arg(statusKey)
+                    : QStringLiteral("Transfer failed (%1)").arg(statusKey));
             },
             Qt::QueuedConnection
         );
@@ -2603,28 +2537,6 @@ bool AmirrorBackend::loadDemoH264(const QString& path) {
 QImage AmirrorBackend::latestDecodedFrame() const {
     std::lock_guard<std::mutex> guard(latestFrameMutex_);
     return latestFrame_.copy();
-}
-
-bool AmirrorBackend::evaluateClipboardPolicy(
-    bool isWayland,
-    bool windowFocused,
-    bool manualTrigger,
-    bool screenLocked,
-    bool isSensitive
-) const {
-    if (clipboardSyncMode_ == QStringLiteral("off")) {
-        return false;
-    }
-    if (screenLocked || isSensitive) {
-        return false;
-    }
-    if (manualTrigger) {
-        return true;
-    }
-    if (isWayland && !windowFocused) {
-        return false;
-    }
-    return true;
 }
 
 bool AmirrorBackend::checkKernelClipboardPrivacy(

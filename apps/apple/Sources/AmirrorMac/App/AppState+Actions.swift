@@ -54,36 +54,21 @@ extension AppState {
         let logicalDisplay = openDisplay ?? Self.resolveActiveDisplayId(
             client: client, adbPath: adbPath, serial: serial
         ) ?? 0
-        let dispRes = try client.adbExec(
-            adbPath: adbPath,
-            args: ["-s", serial, "shell", "dumpsys", "display"],
-            timeoutMs: 3_000,
-            maxBytes: 1024 * 1024
-        )
-        guard dispRes.ok, dispRes.status == 0, !dispRes.stdoutTruncated else {
-            throw AmirrorMessageError("Screenshot failed: display query error")
+        let data = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.displayCapturePng,
+            "adb_path": adbPath,
+            "port": 5037,
+            "serial": serial,
+            "logical_display_id": max(0, logicalDisplay),
+        ])
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true,
+              let b64 = obj["png_b64"] as? String,
+              let png = Data(base64Encoded: b64) else {
+            let err = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw AmirrorMessageError("Screenshot failed: \(err ?? "invalid or incomplete PNG")")
         }
-        let dispText = String(decoding: dispRes.stdout, as: UTF8.self)
-        let targets = DisplayCaptureHelper.parsePhysicalDisplays(from: dispText)
-        let cmdArgs = try DisplayCaptureHelper.screenshotCommand(
-            logicalDisplayId: logicalDisplay,
-            available: targets
-        )
-        let res = try client.adbExec(
-            adbPath: adbPath,
-            args: ["-s", serial] + cmdArgs,
-            timeoutMs: 10_000,
-            maxBytes: 24 * 1024 * 1024
-        )
-        guard res.ok, res.status == 0, !res.stdoutTruncated,
-              DisplayCaptureHelper.validatePNG(res.stdout) else {
-            throw AmirrorMessageError(
-                res.stdoutTruncated
-                    ? "Screenshot failed: output truncated"
-                    : "Screenshot failed: invalid or incomplete PNG"
-            )
-        }
-        return res.stdout
+        return png
     }
 
     @discardableResult
@@ -91,7 +76,11 @@ extension AppState {
         _ pngData: Data,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
-        guard DisplayCaptureHelper.validatePNG(pngData) else { return false }
+        let sig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        let iend: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
+        guard pngData.count >= sig.count + iend.count,
+              pngData.prefix(sig.count).elementsEqual(sig),
+              pngData.suffix(iend.count).elementsEqual(iend) else { return false }
         let item = NSPasteboardItem()
         item.setData(pngData, forType: .png)
         if let image = NSImage(data: pngData), let tiff = image.tiffRepresentation {

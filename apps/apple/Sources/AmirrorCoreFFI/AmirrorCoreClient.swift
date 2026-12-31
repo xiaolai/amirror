@@ -911,6 +911,26 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         return SnapshotDevicesSliceResult(stateRev: decoded.stateRev, dirtyMask: decoded.dirtyMask, devices: decoded.slices.devices)
     }
 
+    public func snapshotSlices(mask: AmirrorDirtyMask, clear: Bool = true) throws -> [String: Any]? {
+        let data = try dispatchJSON([
+            "op": AmirrorDispatchOp.snapshotSlice,
+            "mask": mask.rawValue,
+            "clear": clear,
+        ])
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return obj?["slices"] as? [String: Any]
+    }
+
+    public func pollEffects(maxItems: UInt32 = 32) -> [[String: Any]] {
+        guard let h = handle else { return [] }
+        var out = SpinaBuf(ptr: nil, len: 0, cap: 0)
+        let rc = fnPollEffects(h, maxItems, &out)
+        defer { fnFreeBuf(out) }
+        guard rc == 0, let p = out.ptr, out.len > 0 else { return [] }
+        let data = Data(bytes: p, count: out.len)
+        return (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+    }
+
     public func deviceRefresh(
         adbPath: String,
         port: UInt16 = 5037,

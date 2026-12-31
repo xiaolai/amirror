@@ -77,7 +77,7 @@ public sealed class AppSettingsModel
     public bool AutoReconnect { get; set; } = SpinaDefaults.MirrorAutoReconnect;
     public bool KeepScreenAwake { get; set; } = SpinaDefaults.MirrorKeepPhoneScreenAwake;
     public bool DirectHidKeyMode { get; set; }
-    public string ClipboardSyncMode { get; set; } = ClipboardPrivacyPolicy.NormalizeMode(SpinaDefaults.MirrorClipboardSyncMode);
+    public string ClipboardSyncMode { get; set; } = ClipboardModes.Normalize(SpinaDefaults.MirrorClipboardSyncMode);
     public bool NotificationsEnabled { get; set; }
     public bool NotificationRepliesEnabled { get; set; }
     public string NotificationAllowedApps { get; set; } = string.Empty;

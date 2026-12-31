@@ -230,6 +230,14 @@ struct SharedState {
     /// Tracks jobs whose worker execution/cleanup has not yet exited so quit-lock stays
     /// engaged even while a cancelled transfer cleans up its staging directory.
     in_flight_jobs: BTreeSet<String>,
+    on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+fn emit_change(shared: &Arc<Mutex<SharedState>>) {
+    let cb = shared.lock().ok().and_then(|st| st.on_change.clone());
+    if let Some(f) = cb {
+        f();
+    }
 }
 
 pub struct FileTransferWorker {
@@ -242,10 +250,18 @@ pub struct FileTransferWorker {
 
 impl FileTransferWorker {
     pub fn new(adb: Arc<AdbClient>) -> Result<Self, String> {
+        Self::new_with_callback(adb, None)
+    }
+
+    pub fn new_with_callback(
+        adb: Arc<AdbClient>,
+        on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         let shared = Arc::new(Mutex::new(SharedState {
             queue: FileTransferQueue::default(),
             controls: BTreeMap::new(),
             in_flight_jobs: BTreeSet::new(),
+            on_change,
         }));
         let (tx, rx) = mpsc::channel::<WorkItem>();
         let adb_w = Arc::clone(&adb);
@@ -306,6 +322,7 @@ impl FileTransferWorker {
             finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
             return Err("files worker stopped".to_string());
         }
+        emit_change(&self.shared);
         Ok(id)
     }
 
@@ -332,6 +349,7 @@ impl FileTransferWorker {
             finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
             return Err("files worker stopped".into());
         }
+        emit_change(&self.shared);
         Ok(id)
     }
 
@@ -348,6 +366,9 @@ impl FileTransferWorker {
         if let Some((cancelled, req_id)) = ctrl {
             if req_id > 0 {
                 let _ = self.adb.cancel_request(req_id);
+            }
+            if cancelled {
+                emit_change(&self.shared);
             }
             cancelled
         } else {
@@ -400,10 +421,16 @@ impl Drop for FileTransferWorker {
 }
 
 fn finish_job(shared: &Arc<Mutex<SharedState>>, id: &str, status: TransferStatus) {
-    if let Ok(mut st) = shared.lock() {
+    let cb = if let Ok(mut st) = shared.lock() {
         st.controls.remove(id);
         st.in_flight_jobs.remove(id);
         st.queue.finish(id, status);
+        st.on_change.clone()
+    } else {
+        None
+    };
+    if let Some(f) = cb {
+        f();
     }
 }
 
@@ -484,6 +511,7 @@ fn execute_pull(
     if let Ok(mut st) = shared.lock() {
         st.queue.mark_running(id);
     }
+    emit_change(shared);
     let res = (|| -> Result<(), String> {
         let base_req = active_req_id.load(Ordering::Acquire);
         let target = AdbTarget {
@@ -520,6 +548,7 @@ fn execute_pull(
                         if let Ok(mut st) = shared.lock() {
                             st.queue.update_progress(id, 0, Some(bytes));
                         }
+                        emit_change(shared);
                     }
                 }
             }
@@ -555,6 +584,7 @@ fn execute_pull(
         if let Ok(mut st) = shared.lock() {
             st.queue.update_progress(id, pulled_bytes, Some(pulled_bytes));
         }
+        emit_change(shared);
         if let Err(err) = commit_no_overwrite(&stage, &spec.dest_path) {
             let _ = std::fs::remove_file(&stage);
             let _ = std::fs::remove_dir_all(&stage);
@@ -593,6 +623,7 @@ fn execute_push(
     if let Ok(mut st) = shared.lock() {
         st.queue.mark_running(id);
     }
+    emit_change(shared);
     let stage = stage_dir_name(Uuid::parse_str(id).ok());
     let base_req = active_req_id.load(Ordering::Acquire);
     let target = AdbTarget {
@@ -622,6 +653,7 @@ fn execute_push(
         if let Ok(mut st) = shared.lock() {
             st.queue.update_progress(id, 0, Some(bytes));
         }
+        emit_change(shared);
         struct TmpCleanup(PathBuf, bool);
         impl Drop for TmpCleanup {
             fn drop(&mut self) {

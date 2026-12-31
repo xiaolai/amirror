@@ -19,7 +19,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private Channel<VideoPacketPayload>? _videoChannel;
     private CancellationTokenSource? _decodeCts;
     private Task? _decodeTask;
-    private CancellationTokenSource? _queuePollCts;
     private readonly List<AndroidDeviceRow> _allDevices = [];
     private bool _hasLoadedRemoteFiles;
     private long _scanGeneration;
@@ -79,7 +78,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _appsFilter = string.Empty;
     [ObservableProperty] private string _appsStatus = "Connect an online Android device to query installed apps.";
     [ObservableProperty] private string _filesStatus = "Ready — connect an online Android device to browse /sdcard.";
-    [ObservableProperty] private string _clipboardStatus = ClipboardPrivacyPolicy.AgentAbsentWarning;
+    [ObservableProperty] private string _clipboardStatus = ClipboardModes.AgentAbsentWarning;
     [ObservableProperty] private string _updateStatus = "Managed via WinGet / App Installer (manifest template — code signing pending).";
     [ObservableProperty] private string _audioStatus = "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)";
     [ObservableProperty] private bool _opusSupported;
@@ -110,7 +109,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _notificationAllowedApps = string.Empty;
     [ObservableProperty] private bool _keepRunningInTray;
 
-    public string ClipboardDisplayLabel => ClipboardPrivacyPolicy.DisplayLabel(ClipboardSyncMode);
+    public string ClipboardDisplayLabel => ClipboardModes.Label(ClipboardSyncMode);
     public string DeviceCountLabel => Devices.Count == 1 ? "1 device" : $"{Devices.Count} devices";
     public bool HasSelectedOnlineDevice => SelectedDevice?.Online == true;
     public bool CanStartMirror => HasSelectedOnlineDevice && CoreAvailable && !IsMirrorSessionActive && !_startingMirror;
@@ -334,7 +333,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AutoReconnect = profile.MirrorAutoReconnect;
             KeepScreenAwake = profile.MirrorKeepPhoneScreenAwake;
             DirectHidKeyMode = profile.MirrorDirectHidMode ?? false;
-            ClipboardSyncMode = ClipboardPrivacyPolicy.NormalizeMode(profile.MirrorClipboardSyncMode);
+            ClipboardSyncMode = ClipboardModes.Normalize(profile.MirrorClipboardSyncMode);
         }
         finally
         {
@@ -390,7 +389,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             MirrorAutoReconnect = AutoReconnect,
             MirrorKeepPhoneScreenAwake = KeepScreenAwake,
             MirrorDirectHidMode = DirectHidKeyMode,
-            MirrorClipboardSyncMode = ClipboardPrivacyPolicy.NormalizeMode(ClipboardSyncMode),
+            MirrorClipboardSyncMode = ClipboardModes.Normalize(ClipboardSyncMode),
         };
         try
         {
@@ -514,7 +513,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnClipboardSyncModeChanged(string value)
     {
-        var normalized = ClipboardPrivacyPolicy.NormalizeMode(value);
+        var normalized = ClipboardModes.Normalize(value);
         Settings.ClipboardSyncMode = normalized;
         PersistDeviceProfileIfReady();
         OnPropertyChanged(nameof(ClipboardDisplayLabel));
@@ -526,7 +525,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         ClipboardStatus = normalized == "off"
             ? "Clipboard sync is turned off."
-            : ClipboardPrivacyPolicy.AgentAbsentWarning;
+            : ClipboardModes.AgentAbsentWarning;
     }
 
     partial void OnSearchQueryChanged(string value)
@@ -1271,6 +1270,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         if (_trackingActive || _disposed) return;
         _trackingActive = true;
+        try
+        {
+            core.ClipboardSetCapability(AmirrorClipboardSlice.CapReadAlways, ClipboardSyncMode, windowFocused: true, isScreenLocked: ClipboardBridge.IsSessionLocked);
+        }
+        catch { }
         // Post asynchronously so DrainCoreSnapshotDoorbell never re-enters CoreInterop's non-recursive _rwLock.
         core.SetEffectWakeup((_, _) => { if (Interlocked.Exchange(ref _wakeupPending, 1) == 0) { if (_dispatcher is { } dq) dq.TryEnqueue(DrainCoreSnapshotDoorbell); else _ = Task.Run(DrainCoreSnapshotDoorbell); } });
         try
@@ -1282,6 +1286,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"device_start_tracking failed: {ex.Message}"); _ = RefreshDevicesAsync(); }
     }
 
+    public Action<string, string, bool>? OnOsNotificationEffect { get; set; }
+    public Action<string>? OnDismissNotificationEffect { get; set; }
+
     private void DrainCoreSnapshotDoorbell()
     {
         Volatile.Write(ref _wakeupPending, 0);
@@ -1291,7 +1298,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var raw = core.DispatchJson(new
             {
                 op = AmirrorDispatchOps.SnapshotSlice,
-                mask = (ulong)(AmirrorDirtyMask.Devices | AmirrorDirtyMask.Prefs),
+                mask = (ulong)(AmirrorDirtyMask.Devices | AmirrorDirtyMask.Prefs | AmirrorDirtyMask.Files | AmirrorDirtyMask.Notify | AmirrorDirtyMask.Clipboard),
                 clear = true,
             });
             using var doc = JsonDocument.Parse(raw);
@@ -1307,9 +1314,58 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     var nextG = JsonSerializer.Deserialize<CoreGlobalPrefs>(gEl.GetRawText());
                     if (nextG is not null) _cachedGlobalPrefs = nextG;
                 }
+                if (slices.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
+                {
+                    var fSlice = JsonSerializer.Deserialize<AmirrorFilesSlice>(filesEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (fSlice is not null) ApplyFilesSlice(fSlice);
+                }
+                if (slices.TryGetProperty("notify", out var notifyEl) && notifyEl.TryGetProperty("status_i18n_key", out var keyEl))
+                {
+                    var k = keyEl.GetString();
+                    if (!string.IsNullOrEmpty(k)) NotificationStatus = k;
+                }
+            }
+            var effRaw = core.PollEffectsJson(32);
+            using var effDoc = JsonDocument.Parse(effRaw);
+            if (effDoc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var eff in effDoc.RootElement.EnumerateArray())
+                {
+                    var kind = eff.TryGetProperty("kind", out var kEl) ? kEl.GetString() : null;
+                    if (kind == "show_toast" && eff.TryGetProperty("i18n_key", out var tEl))
+                    {
+                        var key = tEl.GetString();
+                        if (!string.IsNullOrEmpty(key)) StatusMessage = key;
+                    }
+                    else if (kind == "show_os_notification"
+                        && eff.TryGetProperty("id", out var idEl)
+                        && eff.TryGetProperty("app_name", out var appEl))
+                    {
+                        var canReply = eff.TryGetProperty("can_reply", out var crEl) && crEl.GetBoolean();
+                        OnOsNotificationEffect?.Invoke(idEl.GetString() ?? "", appEl.GetString() ?? "", canReply);
+                    }
+                    else if (kind == "dismiss_os_notification" && eff.TryGetProperty("id", out var dEl))
+                    {
+                        OnDismissNotificationEffect?.Invoke(dEl.GetString() ?? "");
+                    }
+                }
             }
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"snapshot_slice failed: {ex.Message}"); }
+    }
+
+    private void ApplyFilesSlice(AmirrorFilesSlice slice)
+    {
+        EnqueueUi(() =>
+        {
+            TransferQueue.Clear();
+            foreach (var item in slice.Items)
+            {
+                TransferQueue.Add(new FileTransferRow(
+                    item.Id, item.Direction, item.Name, item.RemoteFolder, item.LocalPath,
+                    item.TotalBytes, item.TransferredBytes, item.State, item.FailureReason));
+            }
+        });
     }
 
     private void ApplyDevicesSlice(AmirrorDevicesSlice slice, bool ok)
@@ -1577,7 +1633,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return;
         }
         FilesStatus = $"Queued push {Path.GetFileName(localPath)} (job {id})";
-        StartTransferQueuePolling();
         await RefreshTransferQueueAsync();
     }
 
@@ -1602,7 +1657,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return;
         }
         FilesStatus = $"Queued pull {remoteName} (job {id})";
-        StartTransferQueuePolling();
         await RefreshTransferQueueAsync();
     }
 
@@ -1639,37 +1693,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         return hasActive;
     }
 
-    private void StartTransferQueuePolling()
-    {
-        if (_queuePollCts is not null) return;
-        _queuePollCts = new CancellationTokenSource();
-        var ct = _queuePollCts.Token;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    var hasActive = await RefreshTransferQueueAsync();
-                    if (!hasActive)
-                    {
-                        break;
-                    }
-                    await Task.Delay(500, ct);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected on teardown.
-            }
-            finally
-            {
-                _queuePollCts?.Dispose();
-                _queuePollCts = null;
-            }
-        }, ct);
-    }
-
     private void EnqueueUi(Action action)
     {
         if (_dispatcher is null)
@@ -1696,7 +1719,6 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             try { _core?.DeviceStopTracking(); } catch { }
         }
         _core?.SetEffectWakeup(null);
-        _queuePollCts?.Cancel();
         StopDecodeWorker();
         AudioBridge.Dispose();
         ClipboardBridge.Dispose();

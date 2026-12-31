@@ -141,7 +141,6 @@ public final class AppState {
     public var onOpenHubWindow: (() -> Void)?
     public var onWindowVisibilityChanged: (() -> Void)?
     var pendingStartTokens: [String: UUID] = [:]
-    var filePollTask: Task<Void, Never>?
     var castPollTask: Task<Void, Never>?
     var audioVolumeCheckTasks: [String: Task<Void, Never>] = [:]
     var audioVolumeCheckTokens: [String: UUID] = [:]
@@ -999,8 +998,32 @@ public final class AppState {
     private func drainCoreSnapshotDoorbell() {
         doorbell.clear()
         guard let client = coreClient else { return }
-        guard let snap = try? client.snapshotDevicesSlice(clear: true) else { return }
-        applyDevicesSlice(snap.devices, adbPath: Self.locateAdbPath(), scanSucceeded: snap.devices.hasScanned && snap.devices.scanError == nil)
+        let mask: AmirrorDirtyMask = [.devices, .files, .apps, .notify, .clipboard]
+        if let slices = try? client.snapshotSlices(mask: mask, clear: true) {
+            if let devDict = slices["devices"] as? [String: Any],
+               let devData = try? JSONSerialization.data(withJSONObject: devDict),
+               let devSlice = try? JSONDecoder().decode(AmirrorDevicesSlice.self, from: devData) {
+                applyDevicesSlice(devSlice, adbPath: Self.locateAdbPath(), scanSucceeded: devSlice.hasScanned && devSlice.scanError == nil)
+            }
+            if let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict) }
+            if let appsDict = slices["apps"] as? [String: Any] { applyAppsSlice(appsDict) }
+            if let notifyDict = slices["notify"] as? [String: Any], let key = notifyDict["status_i18n_key"] as? String {
+                notificationStatusSummary = key
+            }
+        }
+        for eff in client.pollEffects(maxItems: 32) {
+            switch eff["kind"] as? String {
+            case "show_toast":
+                if let key = eff["i18n_key"] as? String { statusMessage = key }
+            case "show_os_notification":
+                notificationClient?.handleShowOsNotificationEffect(eff)
+            case "dismiss_os_notification":
+                notificationClient?.handleDismissOsNotificationEffect(eff)
+            case "write_host_clipboard":
+                clipboardAgentBridge.handleWriteHostClipboardEffect(eff)
+            default: break
+            }
+        }
     }
 
     private func applyDevicesSlice(_ slice: AmirrorDevicesSlice, adbPath: String?, scanSucceeded: Bool) {

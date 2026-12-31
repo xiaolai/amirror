@@ -46,6 +46,16 @@ pub const BLOCKED_TYPES: &[&str] = &[
 
 const BLOCKED_PREFIXES: &[&str] = &["com.agilebits.onepassword", "com.1password"];
 
+const BLOCKED_TYPE_SUBSTRINGS: &[&str] = &[
+    "x-kde-passwordmanagerhint",
+    "nspasteboard-concealed",
+    "x-sensitive",
+    "clipboard/sensitive",
+    "passwordmanager",
+    "concealed",
+    "password",
+];
+
 const SENSITIVE_SOURCE_SUBSTRINGS: &[&str] = &[
     "onepassword",
     "1password",
@@ -110,6 +120,7 @@ impl ClipboardPrivacyPolicy {
             }
             let lower = t.to_ascii_lowercase();
             BLOCKED_PREFIXES.iter().any(|p| lower.starts_with(p))
+                || BLOCKED_TYPE_SUBSTRINGS.iter().any(|sub| lower.contains(sub))
         })
     }
 

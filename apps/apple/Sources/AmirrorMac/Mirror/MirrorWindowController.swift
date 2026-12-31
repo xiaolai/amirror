@@ -538,7 +538,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         hasFiredFirstFrame = false
         isCastMode = false
         isSessionStartInFlight = true
-        setSessionConnected(false)
+        setSessionConnected(false, status: "connecting")
         updateCameraToolbarItems()
         showOverlay(isCameraMode ? "Connecting camera…" : "Connecting…")
         relay.configure(
@@ -579,6 +579,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 guard let self else { return }
                 self.isSessionStartInFlight = false
                 if rc != 0 && self.sessionActive {
+                    self.setSessionConnected(false, status: "disconnected")
                     self.showOverlay("Connection failed (err \(rc))")
                     self.onStatusMessage?("Mirror start failed (err \(rc))")
                 }

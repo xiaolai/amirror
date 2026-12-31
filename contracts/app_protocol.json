@@ -118,6 +118,82 @@
         { "name": "schema_version", "type": "u32" },
         { "name": "error", "type": "string?" }
       ]
+    },
+    "files": {
+      "item_fields": [
+        { "name": "id", "type": "string" },
+        { "name": "direction", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "remote_folder", "type": "string" },
+        { "name": "local_path", "type": "string" },
+        { "name": "total_bytes", "type": "u64" },
+        { "name": "transferred_bytes", "type": "u64" },
+        { "name": "state", "type": "string" },
+        { "name": "failure_reason", "type": "string?" }
+      ],
+      "entry_fields": [
+        { "name": "name", "type": "string" },
+        { "name": "directory", "type": "bool" },
+        { "name": "size_bytes", "type": "u64?" }
+      ],
+      "fields": [
+        { "name": "quit_locked", "type": "bool" },
+        { "name": "items", "type": "FileTransferSnapshotRow[]" },
+        { "name": "remote_folder", "type": "string?" },
+        { "name": "remote_entries", "type": "RemoteFileSnapshotRow[]" },
+        { "name": "status_i18n_key", "type": "string?" }
+      ]
+    },
+    "apps": {
+      "row_fields": [
+        { "name": "id", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "favorite", "type": "bool" }
+      ],
+      "fields": [
+        { "name": "device_key", "type": "string?" },
+        { "name": "apps", "type": "LaunchableAppSnapshotRow[]" },
+        { "name": "favorite_ids", "type": "string[]" }
+      ]
+    },
+    "notify": {
+      "alert_fields": [
+        { "name": "id", "type": "string" },
+        { "name": "app_id", "type": "string" },
+        { "name": "app_name", "type": "string" },
+        { "name": "token", "type": "string" },
+        { "name": "can_reply", "type": "bool" },
+        { "name": "audible", "type": "bool" },
+        { "name": "issued_at_secs", "type": "u64" }
+      ],
+      "fields": [
+        { "name": "polling_active", "type": "bool" },
+        { "name": "enabled", "type": "bool" },
+        { "name": "replies_enabled", "type": "bool" },
+        { "name": "mirror_window_open", "type": "bool" },
+        { "name": "status_i18n_key", "type": "string" },
+        { "name": "pending_count", "type": "u64" },
+        { "name": "alerts", "type": "NotifyAlertSnapshotRow[]" }
+      ]
+    },
+    "clipboard": {
+      "agent_fields": [
+        { "name": "serial", "type": "string" },
+        { "name": "active", "type": "bool" },
+        { "name": "allow_images", "type": "bool" },
+        { "name": "dropped_events", "type": "u64" },
+        { "name": "gen", "type": "u64?" },
+        { "name": "epoch", "type": "u64?" }
+      ],
+      "capability_kinds": ["read_always", "read_focused_only", "write_only", "unavailable"],
+      "fields": [
+        { "name": "capability", "type": "string" },
+        { "name": "sync_mode", "type": "string" },
+        { "name": "is_screen_locked", "type": "bool" },
+        { "name": "window_focused", "type": "bool" },
+        { "name": "last_error_i18n_key", "type": "string?" },
+        { "name": "agents", "type": "ClipboardAgentSnapshotRow[]" }
+      ]
     }
   },
   "dispatch_ops": [
@@ -615,6 +691,78 @@
       "request_fields": { "initial_view": "string?", "is_reopen": "bool?", "suppress_auto_mirror": "bool?", "devices": "array?" },
       "response_fields": { "ok": "bool", "kind": "string", "serial": "string?", "suppressed": "bool", "distinct_count": "u64" },
       "description": "Evaluate LaunchRoutingPolicy (0->tray, 1->auto-mirror, 2+->hub) with USB>Wi-Fi dedup and suppress_auto_mirror"
+    },
+    {
+      "op": "files_drop",
+      "namespace": "files",
+      "mutates": true,
+      "dirty_mask": ["FILES"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "paths": "array" },
+      "response_fields": { "ok": "bool", "succeeded": "u64", "failed": "u64", "skipped": "u64", "results": "array", "status_i18n_key": "string" },
+      "description": "Classify dropped local files (.apk -> adb install -r, regular file -> /sdcard/Download push + media scan, directory/non-file rejected) inside FilesCoordinator"
+    },
+    {
+      "op": "display_capture_png",
+      "namespace": "files",
+      "mutates": false,
+      "dirty_mask": [],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "logical_display_id": "u32?" },
+      "response_fields": { "ok": "bool", "png_b64": "string?", "byte_len": "u64?", "physical_display_id": "string?", "error": "string?" },
+      "description": "Resolve physical display ID via dumpsys display, run screencap -p, and validate PNG signature + IEND chunk inside FilesCoordinator"
+    },
+    {
+      "op": "apps_refresh",
+      "namespace": "apps",
+      "mutates": true,
+      "dirty_mask": ["APPS"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "device_key": "string?" },
+      "response_fields": { "ok": "bool", "device_key": "string", "apps": "array", "favorite_ids": "array", "error": "string?" },
+      "description": "Query launchable Android apps via cmd package query-activities with pm list packages -3 fallback and sort ProfileStore v2 favorites first"
+    },
+    {
+      "op": "apps_toggle_favorite",
+      "namespace": "apps",
+      "mutates": true,
+      "dirty_mask": ["APPS", "PREFS"],
+      "request_fields": { "device_key": "string", "package": "string" },
+      "response_fields": { "ok": "bool", "device_key": "string", "favorite": "bool", "favorite_ids": "array", "apps": "array", "error": "string?" },
+      "description": "Toggle an Android app favorite in ProfileStore v2 and re-sort cached AppsSlice inside FilesCoordinator"
+    },
+    {
+      "op": "notify_start_polling",
+      "namespace": "notify",
+      "mutates": true,
+      "dirty_mask": ["NOTIFY"],
+      "request_fields": { "adb_path": "string", "port": "u16?", "serial": "string", "hw_serial": "string?", "apk_sha256": "string", "enabled": "bool?", "replies_enabled": "bool?", "mirror_window_open": "bool?", "allowed_apps": "array?" },
+      "response_fields": { "ok": "bool", "polling_active": "bool", "status_i18n_key": "string", "session": "string?", "error": "string?" },
+      "description": "Start per-handle NotifyCoordinator background 2s poll loop with 15s lease renewal and mirror-open suppression"
+    },
+    {
+      "op": "notify_stop_polling",
+      "namespace": "notify",
+      "mutates": true,
+      "dirty_mask": ["NOTIFY"],
+      "request_fields": { "send_pause": "bool?", "adb_path": "string?", "port": "u16?", "serial": "string?", "hw_serial": "string?", "apk_sha256": "string?", "mirror_window_open": "bool?" },
+      "response_fields": { "ok": "bool", "polling_active": "bool", "status_i18n_key": "string" },
+      "description": "Stop per-handle NotifyCoordinator poll loop and optionally send notify_pause outside mutexes"
+    },
+    {
+      "op": "clipboard_set_capability",
+      "namespace": "clipboard",
+      "mutates": true,
+      "dirty_mask": ["CLIPBOARD"],
+      "request_fields": { "capability": "string", "sync_mode": "string?", "window_focused": "bool?", "is_screen_locked": "bool?" },
+      "response_fields": { "ok": "bool", "capability": "string", "sync_mode": "string", "window_focused": "bool", "is_screen_locked": "bool" },
+      "description": "Configure per-handle host clipboard capability (read_always | read_focused_only | write_only | unavailable) for fail-closed Wayland honesty"
+    },
+    {
+      "op": "clipboard_host_changed",
+      "namespace": "clipboard",
+      "mutates": true,
+      "dirty_mask": ["CLIPBOARD"],
+      "request_fields": { "text": "string?", "png_b64": "string?", "types": "array?", "source_app": "string?", "is_screen_locked": "bool?", "is_sensitive": "bool?", "window_focused": "bool?", "manual_trigger": "bool?", "serial": "string?", "hw_serial": "string?", "adb_path": "string?", "port": "u16?", "apk_sha256": "string?", "apk_path": "string?" },
+      "response_fields": { "ok": "bool", "allowed": "bool", "forwarded": "bool", "reason_i18n_key": "string", "error": "string?" },
+      "description": "Enforce clipboard capability and privacy policy, suppress echo in per-handle ClipboardArbitrator, and forward text via ClipboardAgent or PNG via UploadProvider"
     }
   ]
 }

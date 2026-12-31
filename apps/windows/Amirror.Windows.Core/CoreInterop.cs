@@ -9,6 +9,14 @@ using Spina.Generated;
 
 namespace Amirror.Windows.Core;
 
+public static class ClipboardModes
+{
+    public const string AgentAbsentWarning = "ClipboardAgent not active — auto-sync paused for privacy.";
+    public static string Normalize(string? raw) => raw switch { "text_and_images" or "textAndImages" => "textAndImages", "text_only" or "textOnly" => "textOnly", _ => "off" };
+    public static string Label(string? raw) => Normalize(raw) switch { "textOnly" => "Text Only", "textAndImages" => "Text & Images", _ => "Off" };
+    public static uint Code(string? raw) => Normalize(raw) switch { "textOnly" => 1u, "textAndImages" => 2u, _ => 0u };
+}
+
 public enum VideoCodec : byte
 {
     H264 = 0,
@@ -529,6 +537,29 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public void DeviceStopTracking() => _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceStopTracking });
 
     public void DeviceSelect(string? serial) => _ = DispatchJson(new { op = AmirrorDispatchOps.DeviceSelect, serial });
+
+    public void ClipboardSetCapability(string capability, string syncMode, bool windowFocused, bool isScreenLocked) =>
+        _ = DispatchJson(new { op = AmirrorDispatchOps.ClipboardSetCapability, capability, sync_mode = syncMode, window_focused = windowFocused, is_screen_locked = isScreenLocked });
+
+    public bool CheckClipboardPrivacy(string mode, string[] types, bool isScreenLocked, bool isSensitive, bool isImage)
+    {
+        var raw = DispatchJson(new { op = "clip_privacy_check", mode, types, is_screen_locked = isScreenLocked, is_sensitive = isSensitive, is_image = isImage });
+        using var doc = JsonDocument.Parse(raw);
+        return doc.RootElement.TryGetProperty("allowed", out var el) && el.GetBoolean();
+    }
+
+    public string PollEffectsJson(uint maxItems = 32)
+    {
+        _rwLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed || _handle == IntPtr.Zero, this);
+            var rc = SpinaKernelBridge.spina_kernel_poll_effects(_handle, maxItems, out var buf);
+            var json = ConsumeSpinaBuf(buf);
+            return rc == 0 && !string.IsNullOrEmpty(json) ? json : "[]";
+        }
+        finally { _rwLock.ExitReadLock(); }
+    }
 
     public static AndroidDeviceRow ToDeviceRow(AmirrorDeviceSnapshotRow row) =>
         new(row.Serial, row.Serial, row.DisplayName, row.TransportLabel, row.Online, row.Resolution, row.HardwareSerial);

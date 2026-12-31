@@ -431,93 +431,30 @@ final class ClipboardAndFocusTests: XCTestCase {
         let bridge = ClipboardAgentBridge(coreClient: client, isTestEnvironment: true)
         bridge.stop(serial: "NON_EXISTENT")
         bridge.stopAll()
-        XCTAssertEqual(bridge.activeSessionCountForTesting(), 0)
+        XCTAssertFalse(bridge.hasSession(serial: "NON_EXISTENT"))
         XCTAssertFalse(bridge.isActive(serial: "NON_EXISTENT"))
 
-        // (a) Redundant stop(serial:) must preserve the already-queued Rust cleanup token.
-        let gate = AgentLifecycleGate()
-        let startA = gate.beginStart(serial: "A")
-        let stopA = try XCTUnwrap(gate.markStopped(serial: "A", forceRustStop: true))
-        XCTAssertFalse(gate.isRunCurrent(serial: "A", gen: startA))
-        XCTAssertNil(gate.markStopped(serial: "A", forceRustStop: false))
-        XCTAssertNil(gate.markStopped(serial: "A", forceRustStop: true))
-        XCTAssertTrue(gate.isStopCurrent(serial: "A", gen: stopA))
-        gate.finishStop(serial: "A", gen: stopA)
+        // Verify per-handle ClipboardCoordinator capability & stale stop rejection via live core FFI.
+        let capData = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.clipboardSetCapability,
+            "capability": AmirrorClipboardSlice.capReadFocusedOnly,
+            "sync_mode": "textOnly",
+            "window_focused": false,
+            "is_screen_locked": false,
+        ])
+        let capObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: capData) as? [String: Any])
+        XCTAssertEqual(capObj["capability"] as? String, "read_focused_only")
+        let blockedData = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.clipboardHostChanged,
+            "text": "secret",
+            "types": ["text/plain"],
+        ])
+        let blockedObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: blockedData) as? [String: Any])
+        XCTAssertEqual(blockedObj["allowed"] as? Bool, false)
+        XCTAssertEqual(blockedObj["reason_i18n_key"] as? String, "clipboard.error.unfocused_wayland")
 
-        // (b) stopAll() queued before beginStart("A") must NOT kill the newly started "A",
-        // while still stopping previously running "B".
-        _ = gate.beginStart(serial: "A")
-        _ = gate.beginStart(serial: "B")
-        let (globalGen, serialStops) = gate.markStoppedAll(activeSerials: ["A", "B"])
-        let stopMap = Dictionary(uniqueKeysWithValues: serialStops.map { ($0.serial, $0.gen) })
-        let oldStopA = try XCTUnwrap(stopMap["A"])
-        let oldStopB = try XCTUnwrap(stopMap["B"])
-        let newStartA = gate.beginStart(serial: "A")
-        XCTAssertFalse(gate.isGlobalStopCurrent(globalGen))
-        XCTAssertTrue(gate.isRunCurrent(serial: "A", gen: newStartA))
-        XCTAssertFalse(gate.isStopCurrent(serial: "A", gen: oldStopA))
-        XCTAssertTrue(gate.isStopCurrent(serial: "B", gen: oldStopB))
-
-        // (c) Final queued events in an inactive poll response (ok:true, active:false) drain before teardown.
-        var timeline: [String] = []
-        bridge.isScreenLocked = { false }
-        bridge.shouldAcceptIncoming = { _ in true }
-        let drainGen = bridge.seedActiveSessionForTesting(
-            serial: "SER_DRAIN",
-            onStateChange: { status in
-                if case .unavailable = status {
-                    timeline.append("state:unavailable")
-                }
-            },
-            onReceiveText: { text in
-                timeline.append("event:\(text)")
-            }
-        )
-        bridge.handlePollResult(
-            .success(AmirrorCoreClient.ClipAgentPollResult(
-                ok: true,
-                events: [.text("final-clip")],
-                active: false,
-                droppedEvents: 0,
-                error: "EOF"
-            )),
-            serial: "SER_DRAIN",
-            generation: drainGen
-        )
-        XCTAssertEqual(timeline, ["event:final-clip", "state:unavailable"])
-        XCTAssertFalse(bridge.hasSession(serial: "SER_DRAIN"))
-
-        // (d) stop()/stopAll() while a start is pending (rustGen == nil) must NEVER emit an
-        // unconditional Rust stop; active sessions with rustGen only stop their own generation.
-        var dispatchedStops: [(serial: String, expectedGen: UInt64?)] = []
-        bridge.stopDispatchOverrideForTesting = { serial, expectedGen in
-            dispatchedStops.append((serial: serial, expectedGen: expectedGen))
-        }
-        _ = bridge.seedActiveSessionForTesting(serial: "PENDING_1", rustGen: nil, onStateChange: { _ in })
-        bridge.stop(serial: "PENDING_1")
-        XCTAssertTrue(dispatchedStops.isEmpty)
-        _ = bridge.seedActiveSessionForTesting(serial: "PENDING_2", rustGen: nil, onStateChange: { _ in })
-        _ = bridge.seedActiveSessionForTesting(serial: "ACTIVE_42", rustGen: 42, onStateChange: { _ in })
-        bridge.stopAll()
-        XCTAssertEqual(dispatchedStops.count, 1)
-        XCTAssertEqual(dispatchedStops[0].serial, "ACTIVE_42")
-        XCTAssertEqual(dispatchedStops[0].expectedGen, 42)
-
-        // (e) Stopping a pending replacement over an active session inherits and stops the prior rustGen.
-        dispatchedStops.removeAll()
-        _ = bridge.seedActiveSessionForTesting(serial: "REPLACE_ME", rustGen: 77, onStateChange: { _ in })
-        _ = bridge.beginPendingReplacementForTesting(serial: "REPLACE_ME", allowImages: true, onStateChange: { _ in })
-        bridge.stop(serial: "REPLACE_ME")
-        XCTAssertEqual(dispatchedStops.count, 1)
-        XCTAssertEqual(dispatchedStops[0].serial, "REPLACE_ME")
-        XCTAssertEqual(dispatchedStops[0].expectedGen, 77)
-
-        dispatchedStops.removeAll()
-        _ = bridge.seedActiveSessionForTesting(serial: "REPLACE_ALL", rustGen: 88, onStateChange: { _ in })
-        _ = bridge.beginPendingReplacementForTesting(serial: "REPLACE_ALL", allowImages: true, onStateChange: { _ in })
-        bridge.stopAll()
-        XCTAssertEqual(dispatchedStops.count, 1)
-        XCTAssertEqual(dispatchedStops[0].serial, "REPLACE_ALL")
-        XCTAssertEqual(dispatchedStops[0].expectedGen, 88)
+        let staleStop = try client.clipAgentStop(serial: "NON_EXISTENT", expectedGen: 999)
+        XCTAssertTrue(staleStop.ok)
+        XCTAssertEqual(staleStop.stoppedCount, 0)
     }
 }

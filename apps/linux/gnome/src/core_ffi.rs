@@ -111,6 +111,7 @@ extern "C" {
     ) -> i32;
     #[allow(dead_code)]
     fn spina_kernel_snapshot(handle: *mut SpinaKernelHandle, out_buf: *mut SpinaBuf) -> i32;
+    fn spina_kernel_poll_effects(handle: *mut SpinaKernelHandle, max_items: u32, out_buf: *mut SpinaBuf) -> i32;
     fn spina_kernel_close(handle: *mut SpinaKernelHandle);
     fn spina_buf_free(buf: SpinaBuf);
 
@@ -386,7 +387,7 @@ impl CoreKernel {
     }
 
     pub fn device_refresh(&self, timeout_ms: u64) -> Result<crate::protocol::DevicesSlice, String> {
-        let adb_path = crate::clipboard_image::locate_adb_path()
+        let adb_path = locate_adb_path()
             .ok_or_else(|| "ADB executable could not be found. Check aMirror's bundled tools or reinstall the app.".to_string())?;
         let cmd = serde_json::json!({
             "op": crate::protocol::ops::DEVICE_REFRESH,
@@ -488,19 +489,6 @@ impl CoreKernel {
         unsafe { amirror_audio_read(self.session_id, pcm.as_mut_ptr(), frames) }
     }
 
-    pub fn adb_exec(&self, args: &[&str], timeout_ms: u64) -> Result<String, String> {
-        let adb_path = crate::clipboard_image::locate_adb_path()
-            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
-        let cmd = serde_json::json!({
-            "op": "adb_exec",
-            "adb_path": adb_path.to_string_lossy(),
-            "args": args,
-            "timeout_ms": timeout_ms,
-        });
-        let resp = self.dispatch(&cmd)?;
-        parse_adb_exec_response(&resp)
-    }
-
     #[cfg(test)]
     pub fn adb_parse_devices(&self, stdout: &str) -> Result<Vec<DeviceRow>, String> {
         let resp = self.dispatch_ok(&serde_json::json!({ "op": "adb_parse_devices", "stdout": stdout }), "adb_parse_devices failed")?;
@@ -544,7 +532,7 @@ impl CoreKernel {
         host_input: &str,
     ) -> Result<(WifiAdbConnectStatus, String, String), String> {
         let endpoint = self.adb_validate_wifi_endpoint(host_input, Some(DEFAULT_WIFI_ADB_PORT))?;
-        let adb_path = crate::clipboard_image::locate_adb_path()
+        let adb_path = locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         self.adb_wifi_connect_with_path(&adb_path, &endpoint, Some(DEFAULT_WIFI_ADB_PORT))
     }
@@ -589,7 +577,7 @@ impl CoreKernel {
     ) -> Result<String, String> {
         let pair_endpoint = self.adb_validate_wifi_endpoint(pair_endpoint_input, None)?;
         let code = self.adb_validate_pairing_code(pairing_code_input)?;
-        let adb_path = crate::clipboard_image::locate_adb_path()
+        let adb_path = locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         self.adb_wifi_pair_with_path(&adb_path, &pair_endpoint, &code)
     }
@@ -653,18 +641,30 @@ impl CoreKernel {
     }
 
     pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
-        let file_name = local_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
-            .ok_or_else(|| "Invalid local file name".to_string())?;
-        let remote = format!("/sdcard/Download/{file_name}");
-        self.adb_exec(&["-s", serial, "push", &local_path.to_string_lossy(), &remote], 60_000)?;
-        Ok(remote)
+        let adb_path = locate_adb_path()
+            .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
+        let resp = self.dispatch_ok(
+            &serde_json::json!({
+                "op": crate::protocol::ops::FILES_DROP,
+                "adb_path": adb_path.to_string_lossy(),
+                "port": 5037,
+                "serial": serial,
+                "paths": [local_path.to_string_lossy()],
+            }),
+            "File drop failed",
+        )?;
+        Ok(resp
+            .get("results")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|r| r.get("remote_name"))
+            .and_then(|v| v.as_str())
+            .map(|n| format!("/sdcard/Download/{n}"))
+            .unwrap_or_else(|| "/sdcard/Download".to_string()))
     }
 
     pub fn send_clipboard_text_standalone(&self, serial: &str, server_jar_path: &Path, text: &str, paste: bool) -> Result<(), String> {
-        let adb_path = crate::clipboard_image::locate_adb_path()
+        let adb_path = locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
         let cmd = serde_json::json!({
             "op": "send_clipboard_text", "adb_path": adb_path.to_string_lossy(), "port": 5037,
@@ -685,13 +685,71 @@ impl CoreKernel {
         Ok(resp.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false))
     }
 
-    pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
-        self.dispatch_ok(&crate::clipboard_image::build_clip_image_validate_request(png_b64), "Invalid PNG clipboard payload.").map(|_| ())
+    pub fn clipboard_set_capability(&self, capability: &str, sync_mode: &str, window_focused: bool, is_screen_locked: bool) -> Result<(), String> {
+        self.dispatch_ok(&serde_json::json!({
+            "op": crate::protocol::ops::CLIPBOARD_SET_CAPABILITY,
+            "capability": capability,
+            "sync_mode": sync_mode,
+            "window_focused": window_focused,
+            "is_screen_locked": is_screen_locked,
+        }), "clipboard_set_capability failed").map(|_| ())
     }
 
-    pub fn push_clipboard_image(&self, adb_path: &Path, serial: &str, hw_serial: Option<&str>, apk_sha256: &str, png_b64: &str) -> Result<(), String> {
-        let cmd = crate::clipboard_image::build_clip_push_image_request(adb_path, serial, hw_serial, apk_sha256, png_b64)?;
-        self.dispatch_ok(&cmd, "UploadProvider error").map(|_| ())
+    pub fn clipboard_host_changed_image(
+        &self,
+        adb_path: &Path,
+        serial: &str,
+        hw_serial: Option<&str>,
+        apk_path: &Path,
+        png_b64: &str,
+        types: &[&str],
+        screen_locked: bool,
+        sensitive: bool,
+        window_focused: bool,
+        manual_trigger: bool,
+    ) -> Result<(), String> {
+        let mut req = serde_json::json!({
+            "op": crate::protocol::ops::CLIPBOARD_HOST_CHANGED,
+            "adb_path": adb_path.to_string_lossy(),
+            "port": 5037,
+            "serial": serial,
+            "apk_path": apk_path.to_string_lossy(),
+            "png_b64": png_b64,
+            "types": types,
+            "is_screen_locked": screen_locked,
+            "is_sensitive": sensitive,
+            "window_focused": window_focused,
+            "manual_trigger": manual_trigger,
+        });
+        if let Some(hw) = hw_serial.filter(|s| !s.is_empty()) {
+            req["hw_serial"] = serde_json::json!(hw);
+        }
+        let resp = self.dispatch(&req)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && resp.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            return Ok(());
+        }
+        Err(resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .or_else(|| resp.get("reason_i18n_key").and_then(|v| v.as_str()))
+            .unwrap_or("UploadProvider error")
+            .to_string())
+    }
+
+    pub fn validate_clipboard_image(&self, png_b64: &str) -> Result<(), String> {
+        self.dispatch_ok(&serde_json::json!({ "op": "clip_image_validate", "png_b64": png_b64 }), "Invalid PNG clipboard payload.").map(|_| ())
+    }
+
+    pub fn poll_effects(&self, max_items: u32) -> Vec<serde_json::Value> {
+        let Ok(_guard) = self.op_lock.read() else { return Vec::new(); };
+        if self.handle.is_null() { return Vec::new(); }
+        let mut buf = SpinaBuf::empty();
+        let rc = unsafe { spina_kernel_poll_effects(self.handle, max_items, &mut buf) };
+        let Ok(text) = (unsafe { take_buf_string(buf) }) else { return Vec::new(); };
+        if rc != 0 { return Vec::new(); }
+        serde_json::from_str(&text).unwrap_or_default()
     }
 
     pub fn set_video_callback(
@@ -907,4 +965,56 @@ fn decode_base64_lossy(input: &str) -> Result<String, String> {
         }
     }
     Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+pub fn locate_adb_path() -> Option<PathBuf> {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("adb");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for fixed in ["/usr/bin/adb", "/usr/local/bin/adb"] {
+        let p = PathBuf::from(fixed);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(root) = std::env::var_os(env_key) {
+            let p = PathBuf::from(root).join("platform-tools").join("adb");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn find_image_clipboard_helper_apk() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH") {
+        let p = PathBuf::from(explicit);
+        if p.is_absolute() && p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in ["ImageClipboardHelper.apk", "../share/amirror/ImageClipboardHelper.apk"] {
+                let p = dir.join(rel);
+                if p.is_absolute() && p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    for fixed in ["/usr/share/amirror/ImageClipboardHelper.apk", "/usr/local/share/amirror/ImageClipboardHelper.apk"] {
+        let p = PathBuf::from(fixed);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }

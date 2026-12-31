@@ -1,22 +1,36 @@
 //! Thin per-handle `AppController` facade (`<= 350` LOC) owning single-owner coordinators,
 //! shared `AdbClient`, revision/dirty-mask atomics, and wakeup emission.
 
+use crate::coordinators::clipboard::ClipboardCoordinator;
 use crate::coordinators::device::{DeviceCoordinator, DeviceEnableWifiResult, DeviceWakeupHooks};
+use crate::coordinators::files::FilesCoordinator;
+use crate::coordinators::notify::NotifyCoordinator;
 use crate::coordinators::session::{SessionCoordinator, SessionWakeupHooks};
-use crate::generated_protocol::{DevicesSlice, LaunchRoute, SessionsSlice, DIRTY_ALL, DIRTY_DEVICES};
+use crate::effects::{AppEffect, CoordinatorWakeupHooks};
+use crate::generated_protocol::{
+    AppsSlice, ClipboardSlice, DevicesSlice, FilesSlice, LaunchRoute, NotifySlice, SessionsSlice,
+    DIRTY_ALL, DIRTY_DEVICES,
+};
 use crate::hub::{DeviceHubState, HubCommand, HubEffect};
 use amirror_adb::AdbClient;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+const MAX_APP_EFFECTS: usize = 128;
 
 pub struct AppController {
     pub session_id: u64,
     pub adb: Arc<AdbClient>,
     devices: DeviceCoordinator,
     sessions: SessionCoordinator,
+    files: FilesCoordinator,
+    notify: NotifyCoordinator,
+    clipboard: ClipboardCoordinator,
     hub: Mutex<DeviceHubState>,
+    app_effects: Arc<Mutex<VecDeque<AppEffect>>>,
     state_rev: Arc<AtomicU64>,
     dirty_mask: Arc<AtomicU64>,
     notify_wakeup: Arc<dyn Fn(u64, u64) + Send + Sync>,
@@ -42,6 +56,21 @@ impl AppController {
             };
             (rev, mask)
         });
+        let app_effects: Arc<Mutex<VecDeque<AppEffect>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let effects_sink = Arc::clone(&app_effects);
+        let push_effect: Arc<dyn Fn(AppEffect) + Send + Sync> = Arc::new(move |eff| {
+            if let Ok(mut q) = effects_sink.lock() {
+                while q.len() >= MAX_APP_EFFECTS {
+                    q.pop_front();
+                }
+                q.push_back(eff);
+            }
+        });
+        let coord_hooks = CoordinatorWakeupHooks {
+            mark_dirty: Arc::clone(&mark_dirty),
+            notify_wakeup: Arc::clone(&notify_wakeup),
+            push_effect,
+        };
         let devices = DeviceCoordinator::new(
             Arc::clone(&adb),
             DeviceWakeupHooks {
@@ -53,13 +82,20 @@ impl AppController {
             mark_dirty: Arc::clone(&mark_dirty),
             notify_wakeup: Arc::clone(&notify_wakeup),
         });
+        let files = FilesCoordinator::new(Arc::clone(&adb), coord_hooks.clone());
+        let notify = NotifyCoordinator::new(Arc::clone(&adb), coord_hooks.clone());
+        let clipboard = ClipboardCoordinator::new(Arc::clone(&adb), coord_hooks);
         let hub = DeviceHubState::new_with_adb(session_id, Arc::clone(&adb), profile_path)?;
         Ok(Self {
             session_id,
             adb,
             devices,
             sessions,
+            files,
+            notify,
+            clipboard,
             hub: Mutex::new(hub),
+            app_effects,
             state_rev,
             dirty_mask,
             notify_wakeup,
@@ -74,8 +110,36 @@ impl AppController {
         &self.sessions
     }
 
+    pub fn files(&self) -> &FilesCoordinator {
+        &self.files
+    }
+
+    pub fn notify(&self) -> &NotifyCoordinator {
+        &self.notify
+    }
+
+    pub fn clipboard(&self) -> &ClipboardCoordinator {
+        &self.clipboard
+    }
+
     pub fn hub(&self) -> &Mutex<DeviceHubState> {
         &self.hub
+    }
+
+    pub fn files_slice(&self) -> FilesSlice {
+        self.files.snapshot_files_slice()
+    }
+
+    pub fn apps_slice(&self) -> AppsSlice {
+        self.files.snapshot_apps_slice()
+    }
+
+    pub fn notify_slice(&self) -> NotifySlice {
+        self.notify.snapshot_slice()
+    }
+
+    pub fn clipboard_slice(&self) -> ClipboardSlice {
+        self.clipboard.snapshot_slice()
     }
 
     pub fn sessions_slice(&self, audio_codec: &str, opus_supported: bool) -> SessionsSlice {
@@ -130,6 +194,36 @@ impl AppController {
                 let remain = cap - out.len();
                 out.extend(hub.poll_effects(remain));
             }
+        }
+        out
+    }
+
+    pub fn poll_app_effects(&self, max_items: usize) -> Vec<AppEffect> {
+        let cap = if max_items == 0 { 64 } else { max_items };
+        let mut out = Vec::new();
+        if let Ok(mut q) = self.app_effects.lock() {
+            while out.len() < cap {
+                let Some(eff) = q.pop_front() else { break };
+                out.push(eff);
+            }
+        }
+        out
+    }
+
+    pub fn poll_effects_json(&self, max_items: usize) -> Vec<serde_json::Value> {
+        let cap = if max_items == 0 { 64 } else { max_items };
+        let mut out: Vec<serde_json::Value> = self
+            .poll_effects(cap)
+            .into_iter()
+            .filter_map(|e| serde_json::to_value(e).ok())
+            .collect();
+        if out.len() < cap {
+            let remain = cap - out.len();
+            out.extend(
+                self.poll_app_effects(remain)
+                    .into_iter()
+                    .filter_map(|e| serde_json::to_value(e).ok()),
+            );
         }
         out
     }
@@ -236,6 +330,9 @@ impl AppController {
 
     pub fn shutdown(&self) {
         self.devices.stop_tracking();
+        self.notify.shutdown();
+        self.clipboard.shutdown();
+        self.files.shutdown();
         if let Ok(mut hub) = self.hub.lock() {
             hub.stop_track_relay();
         }

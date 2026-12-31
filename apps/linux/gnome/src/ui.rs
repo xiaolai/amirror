@@ -1,16 +1,13 @@
 //! Native GNOME Hub & Mirror window (`AdwApplicationWindow` + `AdwOverlaySplitView`
 //! + `AdwBreakpoint` + `AdwHeaderBar` + `AdwToastOverlay` + `AdwStatusPage`).
 
-use crate::clipboard_image::{
-    base64_encode, find_image_clipboard_helper_apk, is_safe_adb_serial, is_sensitive_mime_types,
-    locate_adb_path, sha256_hex, validate_png_payload,
-};
 use crate::core_ffi::{
-    find_scrcpy_server_jar, pipewire_audio_available, pipewire_audio_running,
-    pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
-    AMIRROR_INPUT_DISPLAY_ACTION, AMIRROR_INPUT_KEYCODE, AMIRROR_INPUT_SCROLL, AMIRROR_INPUT_TOUCH,
-    AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_CONNECTED, AMIRROR_STATUS_DISCONNECTED,
-    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE,
+    find_image_clipboard_helper_apk, find_scrcpy_server_jar, locate_adb_path,
+    pipewire_audio_available, pipewire_audio_running, pipewire_audio_start, pipewire_audio_stop,
+    AmirrorInputEvent, CoreKernel, AMIRROR_INPUT_DISPLAY_ACTION, AMIRROR_INPUT_KEYCODE,
+    AMIRROR_INPUT_SCROLL, AMIRROR_INPUT_TOUCH, AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_CONNECTED,
+    AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_TEARDOWN_ERROR,
+    AMIRROR_STATUS_UNDECODABLE,
 };
 use crate::ds_tokens;
 use crate::ffmpeg::{decode_annexb_file, VideoCodecKind};
@@ -40,6 +37,7 @@ type SharedUiCb<T> = Rc<dyn Fn(T)>;
 
 thread_local! {
     static SLICE_HANDLER: RefCell<Option<MainUiCb<crate::protocol::DevicesSlice>>> = const { RefCell::new(None) };
+    static EFFECT_HANDLER: RefCell<Option<MainUiCb<serde_json::Value>>> = const { RefCell::new(None) };
     static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
     static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
@@ -76,6 +74,13 @@ fn drain_devices_slice_on_main(kernel: &CoreKernel) {
         SLICE_HANDLER.with(|slot| {
             if let Some(cb) = slot.borrow().as_ref() {
                 cb(slice);
+            }
+        });
+    }
+    for eff in kernel.poll_effects(32) {
+        EFFECT_HANDLER.with(|slot| {
+            if let Some(cb) = slot.borrow().as_ref() {
+                cb(eff.clone());
             }
         });
     }
@@ -1156,14 +1161,13 @@ pub fn build_main_window(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            let is_sensitive = is_sensitive_mime_types(&mime_types);
             let decision = evaluate_clipboard_policy(
                 detect_display_server(),
                 &mode,
                 focused,
                 false,
                 false,
-                is_sensitive,
+                false,
             );
             if !matches!(decision, ClipboardAccessDecision::AllowFocused) {
                 return;
@@ -1178,7 +1182,7 @@ pub fn build_main_window(
                 &type_refs
             };
             if !k
-                .check_clipboard_privacy(&mode, effective_types, false, is_sensitive)
+                .check_clipboard_privacy(&mode, effective_types, false, false)
                 .unwrap_or(false)
             {
                 return;
@@ -1317,10 +1321,6 @@ pub fn build_main_window(
                 show_toast("Select Text & Images mode in Settings first.");
                 return;
             }
-            if !is_safe_adb_serial(&device.serial) {
-                show_toast("Refusing unsafe Android device serial.");
-                return;
-            }
             let Some(ref k) = kernel else {
                 show_toast("Core library unavailable.");
                 return;
@@ -1336,27 +1336,6 @@ pub fn build_main_window(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            let is_sensitive = is_sensitive_mime_types(&mime_types);
-            let type_refs: Vec<&str> = mime_types.iter().map(String::as_str).collect();
-            let effective_types: &[&str] = if type_refs.is_empty() {
-                &["image/png"]
-            } else {
-                &type_refs
-            };
-            if is_sensitive
-                || !k
-                    .check_clipboard_privacy_with_kind(
-                        &sync_mode,
-                        effective_types,
-                        false,
-                        is_sensitive,
-                        true,
-                    )
-                    .unwrap_or(false)
-            {
-                show_toast("Blocked by clipboard privacy policy.");
-                return;
-            }
             let Some(adb_path) = locate_adb_path() else {
                 show_toast("adb unavailable on this system.");
                 return;
@@ -1381,12 +1360,7 @@ pub fn build_main_window(
                         return;
                     };
                     let png_glib = texture.save_to_png_bytes();
-                    let png_bytes = png_glib.as_ref();
-                    if let Err(err) = validate_png_payload(png_bytes) {
-                        show_toast_cb(&err);
-                        return;
-                    }
-                    let png_b64 = base64_encode(png_bytes);
+                    let png_b64 = gtk::glib::base64_encode(png_glib.as_ref()).to_string();
                     show_toast_cb(&format!("Sending clipboard image to {display_name}..."));
                     let k_worker = Arc::clone(&k_bg);
                     let adb_worker = adb_path.clone();
@@ -1394,21 +1368,27 @@ pub fn build_main_window(
                     let ser_worker = serial.clone();
                     let hw_worker = hw_serial.clone();
                     let name_worker = display_name.clone();
+                    let mimes_worker = mime_types.clone();
                     std::thread::spawn(move || {
-                        let outcome = (|| -> Result<String, String> {
-                            let apk_bytes = std::fs::read(&apk_worker)
-                                .map_err(|e| format!("Could not read helper APK: {e}"))?;
-                            let apk_sha = sha256_hex(&apk_bytes);
-                            k_worker.validate_clipboard_image(&png_b64)?;
-                            k_worker.push_clipboard_image(
+                        let type_refs: Vec<&str> = if mimes_worker.is_empty() {
+                            vec!["image/png"]
+                        } else {
+                            mimes_worker.iter().map(String::as_str).collect()
+                        };
+                        let outcome = k_worker
+                            .clipboard_host_changed_image(
                                 &adb_worker,
                                 &ser_worker,
                                 hw_worker.as_deref(),
-                                &apk_sha,
+                                &apk_worker,
                                 &png_b64,
-                            )?;
-                            Ok(name_worker)
-                        })();
+                                &type_refs,
+                                false,
+                                false,
+                                true,
+                                true,
+                            )
+                            .map(|()| name_worker);
                         gtk::glib::idle_add_once(move || {
                             IMAGE_HANDLER.with(|slot| {
                                 if let Some(cb) = slot.borrow().as_ref() {
@@ -2020,6 +2000,19 @@ pub fn build_main_window(
         });
     }
 
+    {
+        let show_toast = Rc::clone(&show_toast);
+        EFFECT_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |eff| {
+                if eff.get("kind").and_then(|v| v.as_str()) == Some("show_toast") {
+                    if let Some(key) = eff.get("i18n_key").and_then(|v| v.as_str()) {
+                        show_toast(key);
+                    }
+                }
+            }));
+        });
+    }
+
     let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
     {
         let overlay = toast_overlay.clone();
@@ -2098,6 +2091,7 @@ pub fn build_main_window(
                 k.clear_effect_wakeup();
             }
             SLICE_HANDLER.with(|s| *s.borrow_mut() = None);
+            EFFECT_HANDLER.with(|s| *s.borrow_mut() = None);
             PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
             TEXT_HANDLER.with(|s| *s.borrow_mut() = None);
             IMAGE_HANDLER.with(|s| *s.borrow_mut() = None);
@@ -2115,6 +2109,13 @@ pub fn build_main_window(
 
     if !opts.demo {
         if let Some(ref k) = kernel {
+            let clip_cap = if matches!(detect_display_server(), DisplayServer::Wayland) {
+                crate::protocol::ClipboardSlice::CAP_READ_FOCUSED_ONLY
+            } else {
+                crate::protocol::ClipboardSlice::CAP_READ_ALWAYS
+            };
+            let init_mode = state.borrow().prefs.borrow().clipboard_sync_mode.clone();
+            let _ = k.clipboard_set_capability(clip_cap, &init_mode, true, false);
             let k_wake = Arc::clone(k);
             let _ = k.set_effect_wakeup(move |_, _| {
                 // Doorbell semantics: never drop on rev <= last_seen_rev.

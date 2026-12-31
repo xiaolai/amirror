@@ -1,5 +1,4 @@
 import AmirrorCoreFFI
-import Darwin
 import Foundation
 
 public struct AmirrorMessageError: LocalizedError, Sendable, Equatable {
@@ -58,88 +57,6 @@ public struct AndroidDeviceRow: Identifiable, Hashable, Sendable {
 public enum AdbDeviceListParser {
     public static func parse(_ output: String, client: AmirrorCoreClient) throws -> [AndroidDeviceRow] {
         try client.parseAdbDevices(stdout: output).map(AndroidDeviceRow.init(from:))
-    }
-}
-
-/// Physical display targeting & PNG integrity checks.
-public enum DisplayCaptureHelper {
-    public struct DisplayTarget: Equatable, Sendable {
-        public let logicalId: Int
-        public let physicalId: String
-
-        public init(logicalId: Int, physicalId: String) {
-            self.logicalId = logicalId
-            self.physicalId = physicalId
-        }
-    }
-
-    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    private static let pngIendChunk: [UInt8] = [
-        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ]
-
-    public static func validatePNG(_ data: Data) -> Bool {
-        let minLen = pngSignature.count + pngIendChunk.count
-        guard data.count >= minLen else { return false }
-        return data.prefix(pngSignature.count).elementsEqual(pngSignature)
-            && data.suffix(pngIendChunk.count).elementsEqual(pngIendChunk)
-    }
-
-    public static func parsePhysicalDisplays(from dumpsys: String) -> [DisplayTarget] {
-        var targets: [DisplayTarget] = []
-        for rawLine in dumpsys.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("mBaseDisplayInfo=DisplayInfo{") || line.hasPrefix("DisplayDeviceInfo{") else {
-                continue
-            }
-            guard line.contains("type INTERNAL") || line.contains("uniqueId=\"local:") || line.contains("uniqueId \"local:") else {
-                continue
-            }
-            guard let logicalId = extractInt(after: ["displayId ", "displayId="], in: line),
-                  let uniqueId = extractQuoted(after: ["uniqueId=\"", "uniqueId \""], in: line),
-                  uniqueId.hasPrefix("local:") else {
-                continue
-            }
-            let physical = String(uniqueId.dropFirst("local:".count))
-            guard !physical.isEmpty else { continue }
-            if !targets.contains(where: { $0.logicalId == logicalId }) {
-                targets.append(DisplayTarget(logicalId: logicalId, physicalId: physical))
-            }
-        }
-        return targets
-    }
-
-    public static func screenshotCommand(logicalDisplayId: Int, available: [DisplayTarget]) throws -> [String] {
-        if available.count <= 1 && logicalDisplayId == 0 {
-            return ["exec-out", "screencap", "-p"]
-        }
-        guard let target = available.first(where: { $0.logicalId == logicalDisplayId }),
-              !target.physicalId.isEmpty else {
-            throw AmirrorCoreError.invalidResponse
-        }
-        return ["exec-out", "screencap", "-p", "-d", target.physicalId]
-    }
-
-    private static func extractInt(after needles: [String], in line: String) -> Int? {
-        for needle in needles {
-            if let r = line.range(of: needle) {
-                let digits = line[r.upperBound...].prefix { $0.isASCII && $0.isNumber }
-                if let val = Int(digits) { return val }
-            }
-        }
-        return nil
-    }
-
-    private static func extractQuoted(after needles: [String], in line: String) -> String? {
-        for needle in needles {
-            if let r = line.range(of: needle) {
-                let rest = line[r.upperBound...]
-                if let end = rest.firstIndex(of: "\"") {
-                    return String(rest[..<end])
-                }
-            }
-        }
-        return nil
     }
 }
 
@@ -382,34 +299,5 @@ public final class ActiveTransferGuard: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return promiseDownloads > 0 || workerQuitLocked
-    }
-}
-
-/// Atomic no-overwrite commit using macOS `renamex_np(RENAME_EXCL)` so existing Finder files
-/// are never clobbered by drags or pulls.
-public enum AtomicFileCommit {
-    public static func commitNoOverwrite(tempURL: URL, destinationURL: URL) throws {
-        let rc = tempURL.path.withCString { src in
-            destinationURL.path.withCString { dst in
-                Darwin.renamex_np(src, dst, UInt32(RENAME_EXCL))
-            }
-        }
-        if rc != 0 {
-            let code = errno
-            throw NSError(
-                domain: NSPOSIXErrorDomain,
-                code: Int(code),
-                userInfo: [
-                    NSLocalizedDescriptionKey: code == EEXIST
-                        ? "Destination file already exists: \(destinationURL.lastPathComponent)"
-                        : String(cString: strerror(code)),
-                ]
-            )
-        }
-    }
-
-    public static func siblingTempURL(for destinationURL: URL) -> URL {
-        destinationURL.deletingLastPathComponent()
-            .appendingPathComponent(".amirror-drag-\(UUID().uuidString).part")
     }
 }

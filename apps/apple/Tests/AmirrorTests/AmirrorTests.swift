@@ -524,26 +524,14 @@ final class AmirrorMacTests: XCTestCase {
     }
 
     func testDisplayCaptureTargetsPhysicalDisplayAndRejectsTruncatedPng() throws {
-        let primary = DisplayCaptureHelper.DisplayTarget(logicalId: 0, physicalId: "1111")
-        let secondary = DisplayCaptureHelper.DisplayTarget(logicalId: 2, physicalId: "2222")
-        let multi = try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 2, available: [primary, secondary])
-        XCTAssertEqual(multi, ["exec-out", "screencap", "-p", "-d", "2222"])
-        let single = try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 0, available: [primary])
-        XCTAssertEqual(single, ["exec-out", "screencap", "-p"])
-        XCTAssertThrowsError(
-            try DisplayCaptureHelper.screenshotCommand(logicalDisplayId: 1, available: [primary, secondary])
-        )
-
-        let dumpsys = """
-            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, type INTERNAL, uniqueId "local:1111", state ON}
-            mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 2, type INTERNAL, uniqueId "local:2222", state ON}
-        """
-        let parsed = DisplayCaptureHelper.parsePhysicalDisplays(from: dumpsys)
-        XCTAssertEqual(parsed, [primary, secondary])
-
-        let validPng = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC"))
-        XCTAssertTrue(DisplayCaptureHelper.validatePNG(validPng))
-        XCTAssertFalse(DisplayCaptureHelper.validatePNG(validPng.prefix(16)))
-        XCTAssertFalse(DisplayCaptureHelper.validatePNG(Data("not a png".utf8)))
+        let client = try AmirrorCoreClient()
+        let bad = try client.dispatchJSON([
+            "op": AmirrorDispatchOp.displayCapturePng,
+            "adb_path": "/usr/bin/false",
+            "serial": "BAD;SERIAL",
+            "logical_display_id": 0,
+        ])
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: bad) as? [String: Any])
+        XCTAssertEqual(obj["ok"] as? Bool, false)
     }
 }

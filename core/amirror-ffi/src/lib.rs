@@ -315,22 +315,6 @@ fn mutation_dirty_bits(op: &str, val: &serde_json::Value) -> u64 {
                 0
             }
         }
-        "files_queue_cancel" => {
-            if val.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
-                protocol::DIRTY_FILES
-            } else {
-                0
-            }
-        }
-        "clip_agent_stop" => {
-            let stale = val.get("stale").and_then(|v| v.as_bool()) == Some(true);
-            let count = val.get("stopped_count").and_then(|v| v.as_u64()).unwrap_or(0);
-            if !stale && count > 0 {
-                protocol::DIRTY_CLIPBOARD
-            } else {
-                0
-            }
-        }
         "cast_trust_forget" => {
             if val.get("removed").and_then(|v| v.as_bool()) == Some(true) {
                 protocol::DIRTY_CAST
@@ -348,12 +332,24 @@ fn mutation_dirty_bits(op: &str, val: &serde_json::Value) -> u64 {
         | "device_select"
         | "device_enable_wifi"
         | "session_set_audio"
-        | "session_focus" => 0,
+        | "session_focus"
+        | "files_drop"
+        | "apps_refresh"
+        | "apps_toggle_favorite"
+        | "notify_start_polling"
+        | "notify_stop_polling"
+        | "clipboard_set_capability"
+        | "clipboard_host_changed"
+        | "clip_suppress_echo"
+        | "clip_push_image"
+        | "clip_agent_start"
+        | "clip_agent_stop"
+        | "files_queue_pull"
+        | "files_queue_push"
+        | "files_queue_cancel" => 0,
         "profile_set" => protocol::DIRTY_PREFS,
         "send_clipboard_text"
-        | "clip_suppress_echo"
-        | "clip_set_session_privacy"
-        | "clip_push_image" => protocol::DIRTY_CLIPBOARD,
+        | "clip_set_session_privacy" => protocol::DIRTY_CLIPBOARD,
         "launch_app" => protocol::DIRTY_APPS,
         _ => protocol::dirty_mask_for_op(op),
     }
@@ -445,12 +441,32 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
         };
         slices.insert("prefs".to_string(), prefs_val);
     }
+    if (req_mask & protocol::DIRTY_FILES) != 0 {
+        slices.insert(
+            "files".to_string(),
+            serde_json::to_value(h.controller.files_slice()).map_err(|_| ERR_PANIC)?,
+        );
+    }
+    if (req_mask & protocol::DIRTY_APPS) != 0 {
+        slices.insert(
+            "apps".to_string(),
+            serde_json::to_value(h.controller.apps_slice()).map_err(|_| ERR_PANIC)?,
+        );
+    }
+    if (req_mask & protocol::DIRTY_NOTIFY) != 0 {
+        slices.insert(
+            "notify".to_string(),
+            serde_json::to_value(h.controller.notify_slice()).map_err(|_| ERR_PANIC)?,
+        );
+    }
+    if (req_mask & protocol::DIRTY_CLIPBOARD) != 0 {
+        slices.insert(
+            "clipboard".to_string(),
+            serde_json::to_value(h.controller.clipboard_slice()).map_err(|_| ERR_PANIC)?,
+        );
+    }
     for (key, bit) in [
-        ("files", protocol::DIRTY_FILES),
-        ("apps", protocol::DIRTY_APPS),
         ("cast", protocol::DIRTY_CAST),
-        ("notify", protocol::DIRTY_NOTIFY),
-        ("clipboard", protocol::DIRTY_CLIPBOARD),
         ("banners", protocol::DIRTY_BANNERS),
     ] {
         if (req_mask & bit) != 0 {
@@ -911,7 +927,7 @@ pub unsafe extern "C" fn spina_kernel_poll_effects(
             return ERR_NULL_PTR;
         }
         let h = &*handle;
-        let effects = h.controller.poll_effects(max_items as usize);
+        let effects = h.controller.poll_effects_json(max_items as usize);
         let encoded = serde_json::to_vec(&effects).unwrap_or_else(|_| b"[]".to_vec());
         set_out_buf(out_buf, encoded);
         OK
@@ -931,7 +947,6 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
         }
         let boxed = Box::from_raw(handle);
         boxed.controller.shutdown();
-        clip_agent_ops::stop_agents_for_handle(boxed.session_id);
         phase3_cast_ops::stop_cast_listeners_for_handle(boxed.session_id);
         media::cleanup_session_media(boxed.session_id);
         media::release_rt_audio_slot(boxed.audio_slot, boxed.session_id);
