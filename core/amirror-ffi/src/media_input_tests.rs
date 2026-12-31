@@ -183,19 +183,46 @@ fn schedule_post_resize_reset_coalesces_rapid_resizes_and_emits_opcode_17() {
         use tokio::io::AsyncReadExt;
         let (mut sock, _) = listener.accept().await.expect("accept");
         let mut buf = Vec::new();
-        let _ = sock.read_to_end(&mut buf).await;
-        buf
+        let mut first_byte_at: Option<Instant> = None;
+        let mut chunk = [0u8; 16];
+        loop {
+            let n = sock.read(&mut chunk).await.expect("read");
+            if n == 0 {
+                break;
+            }
+            if first_byte_at.is_none() {
+                first_byte_at = Some(Instant::now());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        (buf, first_byte_at)
     });
     let client = rt.block_on(tokio::net::TcpStream::connect(addr)).expect("conn");
     let (writer, _) = split_control_stream(client);
     let gen = Arc::new(AtomicU64::new(0));
-    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
-    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
-    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), Duration::from_millis(40));
-    rt.block_on(tokio::time::sleep(Duration::from_millis(120)));
+    let delay = Duration::from_millis(80);
+    let first_resize_at = Instant::now();
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), delay);
+    rt.block_on(tokio::time::sleep(Duration::from_millis(50)));
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), delay);
+    rt.block_on(tokio::time::sleep(Duration::from_millis(50)));
+    let last_resize_at = Instant::now();
+    schedule_post_resize_reset(rt.handle(), writer.clone(), Arc::clone(&gen), delay);
+    rt.block_on(tokio::time::sleep(Duration::from_millis(160)));
     rt.block_on(writer.shutdown());
-    let received = rt.block_on(server).expect("server");
+    let (received, first_byte_at) = rt.block_on(server).expect("server");
     assert_eq!(received, vec![17u8], "coalesced resizes must emit exactly one RESET_VIDEO");
+    let arrived = first_byte_at.expect("RESET_VIDEO timestamp");
+    assert!(
+        arrived.duration_since(last_resize_at) >= Duration::from_millis(75),
+        "trailing-edge reset must wait past last resize 80ms debounce (got {:?})",
+        arrived.duration_since(last_resize_at)
+    );
+    assert!(
+        arrived.duration_since(first_resize_at) >= Duration::from_millis(175),
+        "reset must not fire on the first-event timer (got {:?})",
+        arrived.duration_since(first_resize_at)
+    );
 }
 
 #[test]

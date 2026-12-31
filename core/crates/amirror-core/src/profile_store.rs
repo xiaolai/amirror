@@ -4,7 +4,8 @@
 use crate::defaults;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -138,10 +139,7 @@ impl ProfileStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
         let (global, profiles) = if path.is_file() {
-            let text = fs::read_to_string(&path).map_err(|e| format!("read profile store: {e}"))?;
-            let parsed: ProfileFile =
-                serde_json::from_str(&text).map_err(|e| format!("parse profile store: {e}"))?;
-            (parsed.global, parsed.profiles)
+            with_file_lock(&path, false, || read_profile_file(&path))?
         } else {
             (GlobalPrefs::default(), BTreeMap::new())
         };
@@ -156,17 +154,31 @@ impl ProfileStore {
         if !is_valid_hardware_serial(serial) {
             return Err("profile key must be a valid hardware ro.serialno".to_string());
         }
-        Ok(self.profiles.get(serial.trim()).cloned().unwrap_or_default())
+        let key = serial.trim();
+        if let Some(path) = &self.path {
+            let (_, profiles) = with_file_lock(path, false, || read_profile_file(path))?;
+            return Ok(profiles.get(key).cloned().unwrap_or_default());
+        }
+        Ok(self.profiles.get(key).cloned().unwrap_or_default())
     }
 
     pub fn set(&mut self, serial: &str, profile: DeviceProfile) -> Result<(), String> {
         if !is_valid_hardware_serial(serial) {
             return Err("profile key must be a valid hardware ro.serialno".to_string());
         }
-        let mut next = self.profiles.clone();
-        next.insert(serial.trim().to_string(), profile);
-        self.persist_state(&self.global, &next)?;
-        self.profiles = next;
+        let key = serial.trim().to_string();
+        if let Some(path) = self.path.clone() {
+            let (global, next) = with_file_lock(&path, true, || {
+                let (global, mut profiles) = read_profile_file(&path)?;
+                profiles.insert(key, profile);
+                persist_state_unlocked(&path, &global, &profiles)?;
+                Ok((global, profiles))
+            })?;
+            self.global = global;
+            self.profiles = next;
+            return Ok(());
+        }
+        self.profiles.insert(key, profile);
         Ok(())
     }
 
@@ -181,47 +193,102 @@ impl ProfileStore {
             return Err("profile key must be a valid hardware ro.serialno".to_string());
         }
         let key = serial.trim().to_string();
+        if let Some(path) = self.path.clone() {
+            let (global, next) = with_file_lock(&path, true, || {
+                let (global, mut profiles) = read_profile_file(&path)?;
+                let merged = profiles
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default()
+                    .merge_preserving_extended(profile);
+                profiles.insert(key, merged);
+                persist_state_unlocked(&path, &global, &profiles)?;
+                Ok((global, profiles))
+            })?;
+            self.global = global;
+            self.profiles = next;
+            return Ok(());
+        }
         let merged = self
             .profiles
             .get(&key)
             .cloned()
             .unwrap_or_default()
             .merge_preserving_extended(profile);
-        let mut next = self.profiles.clone();
-        next.insert(key, merged);
-        self.persist_state(&self.global, &next)?;
-        self.profiles = next;
+        self.profiles.insert(key, merged);
         Ok(())
     }
 
     pub fn get_global_prefs(&self) -> GlobalPrefs {
+        if let Some(path) = &self.path {
+            if let Ok((global, _)) = with_file_lock(path, false, || read_profile_file(path)) {
+                return global;
+            }
+        }
         self.global.clone()
     }
 
     pub fn set_global_prefs(&mut self, global: GlobalPrefs) -> Result<(), String> {
-        self.persist_state(&global, &self.profiles)?;
+        if let Some(path) = self.path.clone() {
+            let (next_global, profiles) = with_file_lock(&path, true, || {
+                let (_, profiles) = read_profile_file(&path)?;
+                persist_state_unlocked(&path, &global, &profiles)?;
+                Ok((global, profiles))
+            })?;
+            self.global = next_global;
+            self.profiles = profiles;
+            return Ok(());
+        }
         self.global = global;
         Ok(())
     }
 
-    /// Atomically updates `global` and/or a single `ro.serialno` device profile in one write+rename.
+    /// Atomically updates `global` and/or a single `ro.serialno` device profile in one locked
+    /// reload + write + rename transaction, returning the exact committed `(GlobalPrefs, Option<DeviceProfile>)`.
     pub fn update_atomic(
         &mut self,
         global: Option<GlobalPrefs>,
         device: Option<(&str, DeviceProfile)>,
-    ) -> Result<(), String> {
-        let next_global = global.unwrap_or_else(|| self.global.clone());
-        let mut next_profiles = self.profiles.clone();
-        if let Some((serial, profile)) = device {
+    ) -> Result<(GlobalPrefs, Option<DeviceProfile>), String> {
+        if let Some((serial, _)) = &device {
             if !is_valid_hardware_serial(serial) {
                 return Err("profile key must be a valid hardware ro.serialno".to_string());
             }
-            next_profiles.insert(serial.trim().to_string(), profile);
         }
-        self.persist_state(&next_global, &next_profiles)?;
-        self.global = next_global;
+        if let Some(path) = self.path.clone() {
+            let device_owned = device.map(|(s, p)| (s.trim().to_string(), p));
+            let (next_global, next_profiles, committed_device) = with_file_lock(&path, true, || {
+                let (cur_global, mut cur_profiles) = read_profile_file(&path)?;
+                let next_global = global.unwrap_or(cur_global);
+                let committed_device = device_owned.map(|(key, profile)| {
+                    cur_profiles.insert(key, profile.clone());
+                    profile
+                });
+                persist_state_unlocked(&path, &next_global, &cur_profiles)?;
+                Ok((next_global, cur_profiles, committed_device))
+            })?;
+            self.global = next_global.clone();
+            self.profiles = next_profiles;
+            return Ok((next_global, committed_device));
+        }
+        let next_global = global.unwrap_or_else(|| self.global.clone());
+        let mut next_profiles = self.profiles.clone();
+        let committed_device = device.map(|(serial, profile)| {
+            next_profiles.insert(serial.trim().to_string(), profile.clone());
+            profile
+        });
+        self.global = next_global.clone();
         self.profiles = next_profiles;
-        Ok(())
+        Ok((next_global, committed_device))
+    }
+
+    /// Returns a consistent `(GlobalPrefs, profiles)` snapshot, reloading from disk under
+    /// `<path>.lock` for file-backed stores.
+    pub fn snapshot(&self) -> Result<(GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
+        if let Some(path) = &self.path {
+            return with_file_lock(path, false, || read_profile_file(path));
+        }
+        Ok((self.global.clone(), self.profiles.clone()))
     }
 
     pub fn all_profiles(&self) -> &BTreeMap<String, DeviceProfile> {
@@ -231,197 +298,90 @@ impl ProfileStore {
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
+}
 
-    fn persist_state(
-        &self,
-        global: &GlobalPrefs,
-        map: &BTreeMap<String, DeviceProfile>,
-    ) -> Result<(), String> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir profile dir: {e}"))?;
+fn lock_file_path(path: &Path) -> PathBuf {
+    let mut os = OsString::from(path.as_os_str());
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+fn with_file_lock<T>(
+    path: &Path,
+    create_parent: bool,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent_dir) = parent {
+        if create_parent {
+            fs::create_dir_all(parent_dir).map_err(|e| format!("mkdir profile dir: {e}"))?;
+        } else if !parent_dir.is_dir() {
+            return f();
         }
-        let payload = ProfileFile {
-            schema_version: 1,
-            global: global.clone(),
-            profiles: map.clone(),
-        };
-        let bytes =
-            serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize profiles: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        let write_res = (|| -> Result<(), String> {
-            let mut file = File::create(&tmp).map_err(|e| format!("create temp profile: {e}"))?;
-            file.write_all(&bytes)
-                .map_err(|e| format!("write temp profile: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("fsync temp profile: {e}"))?;
-            fs::rename(&tmp, path).map_err(|e| format!("atomic rename profile store: {e}"))?;
-            Ok(())
-        })();
-        if write_res.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        write_res
     }
+    let lock_path = lock_file_path(path);
+    if !create_parent && !lock_path.exists() && !path.is_file() {
+        return f();
+    }
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("open profile lock: {e}"))?;
+    lock_file
+        .lock()
+        .map_err(|e| format!("lock profile store: {e}"))?;
+    // Lock is released automatically when `lock_file` is dropped.
+    f()
+}
+
+fn read_profile_file(path: &Path) -> Result<(GlobalPrefs, BTreeMap<String, DeviceProfile>), String> {
+    if !path.is_file() {
+        return Ok((GlobalPrefs::default(), BTreeMap::new()));
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("read profile store: {e}"))?;
+    let parsed: ProfileFile =
+        serde_json::from_str(&text).map_err(|e| format!("parse profile store: {e}"))?;
+    Ok((parsed.global, parsed.profiles))
+}
+
+fn persist_state_unlocked(
+    path: &Path,
+    global: &GlobalPrefs,
+    map: &BTreeMap<String, DeviceProfile>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir profile dir: {e}"))?;
+    }
+    let payload = ProfileFile {
+        schema_version: 1,
+        global: global.clone(),
+        profiles: map.clone(),
+    };
+    let bytes =
+        serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize profiles: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    let write_res = (|| -> Result<(), String> {
+        let mut file = File::create(&tmp).map_err(|e| format!("create temp profile: {e}"))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("write temp profile: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("fsync temp profile: {e}"))?;
+        // Close handle before rename for Windows compatibility.
+        drop(file);
+        fs::rename(&tmp, path).map_err(|e| format!("atomic rename profile store: {e}"))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_transient_ip_port_and_persists_atomically() {
-        assert!(!is_valid_hardware_serial("203.0.113.4:5555"));
-        assert!(!is_valid_hardware_serial("adb-XYZ._adb-tls-connect._tcp"));
-        assert!(!is_valid_hardware_serial("0000000000000000"));
-        assert!(is_valid_hardware_serial("R3CR1234ABC"));
-
-        let path = std::env::temp_dir().join(format!(
-            "amirror_profile_store_{}.json",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path);
-        let mut store = ProfileStore::open(&path).expect("open");
-        assert!(store.set("203.0.113.4:5555", DeviceProfile::default()).is_err());
-
-        let p = DeviceProfile {
-            mirror_fps: 120,
-            ..Default::default()
-        };
-        store.set("R3CR1234ABC", p).expect("set");
-
-        let reloaded = ProfileStore::open(&path).expect("reload");
-        assert_eq!(reloaded.get("R3CR1234ABC").expect("get").mirror_fps, 120);
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn loads_v1_json_without_global_or_extended_fields() {
-        let path = std::env::temp_dir().join(format!(
-            "amirror_profile_v1_compat_{}.json",
-            std::process::id()
-        ));
-        let v1_json = r#"{
-  "schema_version": 1,
-  "profiles": {
-    "R3CR1234V1": {
-      "mirror_video_quality": "High",
-      "mirror_fps": 90,
-      "mirror_audio_enabled": true,
-      "mirror_display_id": 0,
-      "mirror_auto_reconnect": true,
-      "mirror_clipboard_sync_mode": "manual",
-      "mirror_keep_phone_screen_awake": false,
-      "mirror_window_zoom": 1.25
-    }
-  }
-}"#;
-        fs::write(&path, v1_json).expect("write v1 json");
-
-        let store = ProfileStore::open(&path).expect("open v1");
-        assert_eq!(store.get_global_prefs(), GlobalPrefs::default());
-        let p = store.get("R3CR1234V1").expect("get v1 profile");
-        assert_eq!(p.mirror_video_quality, "High");
-        assert_eq!(p.mirror_fps, 90);
-        assert_eq!(p.mirror_window_zoom, Some(1.25));
-        assert_eq!(p.mirror_video_codec, None);
-        assert_eq!(p.mirror_audio_source, None);
-        assert_eq!(p.mirror_audio_dup, None);
-        assert_eq!(p.mirror_direct_hid_mode, None);
-        assert_eq!(p.mirror_auto_screen_off, None);
-        assert_eq!(p.mirror_power_off_on_close, None);
-        assert_eq!(p.mirror_window_muted, None);
-        assert_eq!(p.mirror_window_volume, None);
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn extended_fields_and_global_prefs_round_trip() {
-        let path = std::env::temp_dir().join(format!(
-            "amirror_profile_ext_{}.json",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path);
-
-        let mut store = ProfileStore::open(&path).expect("open");
-        let global = GlobalPrefs {
-            keep_running_in_tray: Some(true),
-            last_wifi_adb_endpoint: Some("192.0.2.42:5555".to_string()),
-            saved_wifi_endpoints: vec![SavedWifiEndpoint {
-                alias: "Desk Phone".to_string(),
-                endpoint: "192.0.2.42:5555".to_string(),
-            }],
-        };
-        let profile = DeviceProfile {
-            mirror_video_codec: Some("h265".to_string()),
-            mirror_audio_source: Some("output".to_string()),
-            mirror_audio_dup: Some(true),
-            mirror_direct_hid_mode: Some(true),
-            mirror_auto_screen_off: Some(false),
-            mirror_power_off_on_close: Some(true),
-            mirror_window_muted: Some(false),
-            mirror_window_volume: Some(0.75),
-            ..Default::default()
-        };
-        store
-            .update_atomic(Some(global.clone()), Some(("R3CR5678EXT", profile.clone())))
-            .expect("atomic update");
-
-        let reloaded = ProfileStore::open(&path).expect("reload");
-        assert_eq!(reloaded.get_global_prefs(), global);
-        assert_eq!(reloaded.get("R3CR5678EXT").expect("get ext"), profile);
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn failed_persist_leaves_in_memory_state_unchanged() {
-        let dir = std::env::temp_dir().join(format!(
-            "amirror_profile_atomic_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let target_is_dir = dir.join("profiles.json");
-        fs::create_dir_all(&target_is_dir).expect("mkdir target");
-
-        let mut store = ProfileStore {
-            path: Some(target_is_dir),
-            global: GlobalPrefs::default(),
-            profiles: BTreeMap::new(),
-        };
-        let bad = DeviceProfile {
-            mirror_fps: 144,
-            ..Default::default()
-        };
-        assert!(store.set("R3CR9999XYZ", bad).is_err());
-        assert_eq!(
-            store.get("R3CR9999XYZ").expect("get").mirror_fps,
-            defaults::DEFAULT_MIRROR_FPS
-        );
-
-        let bad_global = GlobalPrefs {
-            keep_running_in_tray: Some(true),
-            last_wifi_adb_endpoint: Some("198.51.100.8:5555".to_string()),
-            saved_wifi_endpoints: Vec::new(),
-        };
-        assert!(store.set_global_prefs(bad_global).is_err());
-        assert_eq!(store.get_global_prefs(), GlobalPrefs::default());
-
-        let good_path = dir.join("valid_profiles.json");
-        store.path = Some(good_path.clone());
-        let unrelated = DeviceProfile {
-            mirror_fps: 90,
-            ..Default::default()
-        };
-        store.set("R3CR0001AAA", unrelated).expect("unrelated save");
-        let reloaded = ProfileStore::open(&good_path).expect("reload");
-        assert_eq!(
-            reloaded.get("R3CR9999XYZ").expect("get rejected").mirror_fps,
-            defaults::DEFAULT_MIRROR_FPS
-        );
-        assert_eq!(reloaded.get("R3CR0001AAA").expect("get unrelated").mirror_fps, 90);
-        assert_eq!(reloaded.get_global_prefs(), GlobalPrefs::default());
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "profile_store_tests.rs"]
+mod tests;

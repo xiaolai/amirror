@@ -2,9 +2,17 @@
 //! real PNG validation, `AndroidProviderTrust` shell verification, and `UploadProvider`
 //! image push protocol.
 
+pub mod agent;
 pub mod png;
 pub mod upload;
 
+pub use agent::{
+    ClipboardAgentConfig, ClipboardAgentEvent, ClipboardAgentSession, ClipboardAgentStatus,
+    ClipboardWireCodec, ClipboardWireError, ClipboardWireFrame, CLIP_WIRE_TYPE_ACK,
+    CLIP_WIRE_TYPE_IMAGE_PNG, CLIP_WIRE_TYPE_PING, CLIP_WIRE_TYPE_TEXT, CLIP_WIRE_TYPE_URI_CLIP,
+    DEFAULT_ECHO_SUPPRESSION_MS, MAX_AGENT_EVENT_QUEUE, MAX_URI_BYTES,
+    REMOTE_CLIPBOARD_AGENT_JAR_PATH,
+};
 pub use png::{validate_png_bytes, PngInfo, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS};
 pub use upload::{
     build_protocol_call_args, build_publish_activity_args, build_status_call_args,

@@ -3,9 +3,13 @@
 //! Single source of truth shared across macOS, Windows, and Linux shells via `amirror-ffi`.
 
 use serde::{Deserialize, Serialize};
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
 
 pub const DEFAULT_WIFI_ADB_PORT: u16 = 5555;
+pub const KEYCODE_VOLUME_MUTE: u32 = 164;
+pub const REMOTE_SUBMIX_ZERO_VOLUME_WARNING: &str =
+    "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings.";
 pub const UNAUTHORIZED_BANNER_MESSAGE: &str =
     "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.";
 const MAX_HANDOFF_URL_LEN: usize = 4096;
@@ -29,6 +33,18 @@ pub struct BatteryInfo {
     pub charging: bool,
     pub status: Option<i32>,
     pub wireless_powered: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSubmixAudioState {
+    pub found: bool,
+    pub muted: bool,
+    pub min: i32,
+    pub max: i32,
+    pub speaker_volume: Option<i32>,
+    pub remote_submix_volume: Option<i32>,
+    pub should_attempt_unmute: bool,
+    pub is_remote_submix_zero: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,10 +178,112 @@ pub fn parse_battery_dumpsys(output: &str) -> BatteryInfo {
     }
 }
 
+/// Parses Android `dumpsys audio` `STREAM_MUSIC:` state for `remote_submix` and `speaker` volumes.
+///
+/// Mirrors `RemoteSubmixVolumeHelper.parseStreamMusic` (on Android 17 `AudioHardening`,
+/// `cmd media_session volume --set` from uid 2000 is ignored; only `input keyevent 164` unmutes).
+pub fn parse_remote_submix_audio_state(output: &str) -> RemoteSubmixAudioState {
+    let mut in_stream_music = false;
+    let mut saw_block = false;
+    let mut muted: Option<bool> = None;
+    let mut min_vol = 0i32;
+    let mut max_vol = 0i32;
+    let mut speaker_vol: Option<i32> = None;
+    let mut remote_submix_vol: Option<i32> = None;
+
+    for raw_line in output.lines() {
+        let trimmed = raw_line.trim();
+        if !in_stream_music {
+            if trimmed == "- STREAM_MUSIC:" || trimmed == "STREAM_MUSIC:" {
+                in_stream_music = true;
+                saw_block = true;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        let stripped = trimmed
+            .strip_prefix('-')
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        if stripped.starts_with("STREAM_") && stripped.ends_with(':') {
+            break;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let value = raw_val.trim();
+        match key.as_str() {
+            "muted" => {
+                if value.eq_ignore_ascii_case("true") {
+                    muted = Some(true);
+                } else if value.eq_ignore_ascii_case("false") {
+                    muted = Some(false);
+                }
+            }
+            "min" => {
+                if let Ok(parsed) = value.parse::<i32>() {
+                    min_vol = parsed;
+                }
+            }
+            "max" => {
+                if let Ok(parsed) = value.parse::<i32>() {
+                    max_vol = parsed;
+                }
+            }
+            "current" => {
+                for entry in value.split(',') {
+                    let segment = entry.trim();
+                    if let Some(v) = extract_device_volume("(speaker)", segment) {
+                        speaker_vol = Some(v);
+                    } else if let Some(v) = extract_device_volume("(remote_submix)", segment) {
+                        remote_submix_vol = Some(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_block || (muted.is_none() && speaker_vol.is_none() && remote_submix_vol.is_none()) {
+        return RemoteSubmixAudioState::default();
+    }
+    let muted = muted.unwrap_or(false);
+    RemoteSubmixAudioState {
+        found: true,
+        muted,
+        min: min_vol,
+        max: max_vol,
+        speaker_volume: speaker_vol,
+        remote_submix_volume: remote_submix_vol,
+        should_attempt_unmute: muted && speaker_vol.unwrap_or(0) > 0,
+        is_remote_submix_zero: remote_submix_vol == Some(0),
+    }
+}
+
+fn extract_device_volume(tag: &str, segment: &str) -> Option<i32> {
+    let lower = segment.to_ascii_lowercase();
+    let idx = lower.find(tag)?;
+    let after_tag = &segment[idx + tag.len()..];
+    let (_, num_part) = after_tag.split_once(':')?;
+    num_part.trim().parse::<i32>().ok()
+}
+
 /// Validates and normalizes a Wi-Fi ADB endpoint (`host`, `host:port`, `[ipv6]`, or `[ipv6]:port`).
 ///
 /// Passing `default_port == 0` requires an explicit port in `input` (used for Android 11+ `adb pair`).
 pub fn normalize_wifi_adb_endpoint(input: &str, default_port: u16) -> Result<String, String> {
+    normalize_wifi_adb_endpoint_opts(input, default_port, false)
+}
+
+/// Validates and normalizes a Wi-Fi ADB endpoint with strict IPv4 checks and optional loopback/unspecified rejection.
+pub fn normalize_wifi_adb_endpoint_opts(
+    input: &str,
+    default_port: u16,
+    reject_loopback: bool,
+) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(if default_port == 0 {
@@ -190,9 +308,19 @@ pub fn normalize_wifi_adb_endpoint(input: &str, default_port: u16) -> Result<Str
             || ipv6.len() > 45
             || !ipv6.contains(':')
             || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
-            || ipv6.parse::<Ipv6Addr>().is_err()
         {
             return Err("Invalid IPv6 address inside brackets.".to_string());
+        }
+        let parsed_v6 = ipv6
+            .parse::<Ipv6Addr>()
+            .map_err(|_| "Invalid IPv6 address inside brackets.".to_string())?;
+        if reject_loopback {
+            let mapped_bad = parsed_v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified());
+            if parsed_v6.is_loopback() || parsed_v6.is_unspecified() || mapped_bad {
+                return Err("Loopback or unspecified endpoints are not allowed.".to_string());
+            }
         }
         let remainder = &rest[close_idx + 1..];
         if remainder.is_empty() {
@@ -214,12 +342,12 @@ pub fn normalize_wifi_adb_endpoint(input: &str, default_port: u16) -> Result<Str
         if port_part.contains(':') {
             return Err("Use [ipv6]:port format for IPv6 addresses.".to_string());
         }
-        validate_wifi_adb_host(host)?;
+        validate_wifi_adb_host(host, reject_loopback)?;
         let port = parse_wifi_adb_port(port_part)?;
         return Ok(format!("{host}:{port}"));
     }
 
-    validate_wifi_adb_host(trimmed)?;
+    validate_wifi_adb_host(trimmed, reject_loopback)?;
     if default_port == 0 {
         return Err(
             "Enter the pairing IP:port shown in Wireless debugging (port required).".to_string(),
@@ -228,7 +356,7 @@ pub fn normalize_wifi_adb_endpoint(input: &str, default_port: u16) -> Result<Str
     Ok(format!("{trimmed}:{default_port}"))
 }
 
-fn validate_wifi_adb_host(host: &str) -> Result<(), String> {
+fn validate_wifi_adb_host(host: &str, reject_loopback: bool) -> Result<(), String> {
     if host.is_empty() || host.len() > 253 {
         return Err("Enter a valid IP address or hostname.".to_string());
     }
@@ -240,6 +368,23 @@ fn validate_wifi_adb_host(host: &str) -> Result<(), String> {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
         return Err("Host contains unsupported or unsafe characters.".to_string());
+    }
+    let host_no_dot = host.trim_end_matches('.');
+    if !host_no_dot.is_empty()
+        && host_no_dot
+            .split('.')
+            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
+    {
+        let ipv4 =
+            Ipv4Addr::from_str(host_no_dot).map_err(|_| "Invalid IPv4 address.".to_string())?;
+        if reject_loopback && (ipv4.is_loopback() || ipv4.is_unspecified()) {
+            return Err("Loopback or unspecified endpoints are not allowed.".to_string());
+        }
+    } else if reject_loopback {
+        let lower = host_no_dot.to_ascii_lowercase();
+        if lower == "localhost" || lower.ends_with(".localhost") {
+            return Err("Loopback or unspecified endpoints are not allowed.".to_string());
+        }
     }
     Ok(())
 }
@@ -286,6 +431,28 @@ pub fn validate_pairing_code(input: &str) -> Result<String, String> {
         return Err("Pairing code must contain exactly 6 digits.".to_string());
     }
     Ok(digits)
+}
+
+/// Validates an Android 11+ Wireless Debugging pairing code (6-digit manual code),
+/// or when `allow_qr_password == true`, accepts only a 6-digit manual code OR an exact
+/// 16-character ASCII hex QR pairing password (strictly no whitespace or control chars).
+pub fn validate_pairing_code_opts(input: &str, allow_qr_password: bool) -> Result<String, String> {
+    if !allow_qr_password {
+        return validate_pairing_code(input);
+    }
+    if input.is_empty() {
+        return Err("Enter the 6-digit pairing code or 16-hex QR pairing password.".to_string());
+    }
+    if input.chars().any(|c| c.is_control()) {
+        return Err("Pairing code must not contain control characters.".to_string());
+    }
+    if input.len() == 16 && input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(input.to_string());
+    }
+    if let Ok(code) = validate_pairing_code(input) {
+        return Ok(code);
+    }
+    Err("Pairing code must be 6 digits or an exact 16-character hex QR password.".to_string())
 }
 
 /// Classifies `adb connect` output (`adb connect` often exits `0` on auth or socket errors).
@@ -625,6 +792,153 @@ malformed_only_one_token
         }
         assert!(normalize_wifi_adb_endpoint("192.0.2.10", 0).is_err());
         assert!(normalize_wifi_adb_endpoint("[2001:db8::1]", 0).is_err());
+
+        // Strict IPv4 validation rejects out-of-range/incomplete/leading-zero numeric hosts.
+        for bad_v4 in [
+            "192.0.2.999",
+            "192.0.2.999:5555",
+            "192.0.2.999.",
+            "192.0.2",
+            "192.0.2.1.5",
+            "01.02.03.04",
+            "12345",
+        ] {
+            assert!(
+                normalize_wifi_adb_endpoint(bad_v4, 5555).is_err(),
+                "expected strict IPv4 reject for {bad_v4:?}"
+            );
+        }
+
+        // Loopback/unspecified allowed when reject_loopback=false, rejected when true.
+        assert_eq!(
+            normalize_wifi_adb_endpoint_opts("127.0.0.1", 5555, false).unwrap(),
+            "127.0.0.1:5555"
+        );
+        for loop_ep in [
+            "127.0.0.1",
+            "127.0.1.9:5555",
+            "localhost",
+            "LOCALHOST:5555",
+            "localhost.",
+            "sub.localhost:5555",
+            "[::1]:5555",
+            "[::]:5555",
+            "[::ffff:127.0.0.1]:5555",
+            "[::ffff:7f00:1]:5555",
+            "0.0.0.0:5555",
+        ] {
+            assert!(
+                normalize_wifi_adb_endpoint_opts(loop_ep, 5555, true).is_err(),
+                "expected loopback reject for {loop_ep:?}"
+            );
+        }
+        assert_eq!(
+            normalize_wifi_adb_endpoint_opts("192.0.2.44", 5555, true).unwrap(),
+            "192.0.2.44:5555"
+        );
+    }
+
+    #[test]
+    fn pairing_code_qr_and_remote_submix_parser() {
+        assert_eq!(
+            validate_pairing_code_opts("a1b2c3d4e5f60718", true).unwrap(),
+            "a1b2c3d4e5f60718"
+        );
+        assert_eq!(
+            validate_pairing_code_opts("A1B2C3D4E5F60718", true).unwrap(),
+            "A1B2C3D4E5F60718"
+        );
+        assert_eq!(
+            validate_pairing_code_opts("123 456", true).unwrap(),
+            "123456"
+        );
+        assert!(validate_pairing_code_opts("a1b2c3d4e5f60718", false).is_err());
+        for bad_qr in [
+            "",
+            "1234567",
+            "AbCd1234",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "g1b2c3d4e5f60718",
+            "a1b2c3d4 e5f60718",
+            " a1b2c3d4e5f60718",
+            "a1b2c3d4e5f60718 ",
+            "a1b2c3d4\ne5f60718",
+            "123456\n",
+            "a1b2c3d4;id",
+            "a1b2c3d4-e5f6",
+            &"f".repeat(64),
+            &"f".repeat(65),
+        ] {
+            assert!(
+                validate_pairing_code_opts(bad_qr, true).is_err(),
+                "expected reject for QR password {bad_qr:?}"
+            );
+        }
+
+        let muted = "\
+Stream volumes (device):
+- STREAM_VOICE_CALL:
+   Muted: false
+   Min: 1
+   Max: 7
+   Current: 2 (speaker): 5, 40000000 (default): 5
+- STREAM_MUSIC:
+   Muted: true
+   Muted Internally: false
+   Min: 0
+   Max: 25
+   streamVolume:18
+   Current: 2 (speaker): 18, 8000 (remote_submix): 0, 40000000 (default): 12
+   Devices: speaker
+- STREAM_ALARM:
+   Muted: false
+   Min: 1
+   Max: 7
+   Current: 2 (speaker): 6
+";
+        assert_eq!(
+            parse_remote_submix_audio_state(muted),
+            RemoteSubmixAudioState {
+                found: true,
+                muted: true,
+                min: 0,
+                max: 25,
+                speaker_volume: Some(18),
+                remote_submix_volume: Some(0),
+                should_attempt_unmute: true,
+                is_remote_submix_zero: true,
+            }
+        );
+
+        let healthy = "\
+- STREAM_MUSIC:
+   Muted: false
+   Min: 0
+   Max: 25
+   Current: 2 (speaker): 18, 8000 (remote_submix): 12
+";
+        let s_healthy = parse_remote_submix_audio_state(healthy);
+        assert!(s_healthy.found);
+        assert!(!s_healthy.should_attempt_unmute);
+        assert!(!s_healthy.is_remote_submix_zero);
+        assert_eq!(s_healthy.remote_submix_volume, Some(12));
+
+        let muted_spk_zero = "\
+- STREAM_MUSIC:
+   Muted: true
+   Min: 0
+   Max: 25
+   Current: 2 (speaker): 0, 8000 (remote_submix): 0
+";
+        let s_zero = parse_remote_submix_audio_state(muted_spk_zero);
+        assert!(s_zero.found);
+        assert!(!s_zero.should_attempt_unmute);
+        assert!(s_zero.is_remote_submix_zero);
+
+        assert!(!parse_remote_submix_audio_state("").found);
+        assert!(!parse_remote_submix_audio_state("garbage output").found);
+        assert!(!parse_remote_submix_audio_state("- STREAM_MUSIC:\n   Devices: speaker\n").found);
     }
 
     #[test]

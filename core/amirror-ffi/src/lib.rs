@@ -3,6 +3,7 @@
 //! - Zero-copy data-plane entry points (`core/amirror-ffi/include/amirror_media.h`).
 
 pub mod app_launch;
+pub mod clip_agent_ops;
 pub mod core_ops;
 pub mod media;
 pub mod media_callbacks;
@@ -483,6 +484,9 @@ fn dispatch_json(h: &SpinaKernelHandle, cmd_str: &str) -> Result<serde_json::Val
             if let Some(res) = core_ops::dispatch_core_op(h, op, &raw) {
                 return res;
             }
+            if let Some(res) = clip_agent_ops::dispatch_clip_agent_op(h, op, &raw) {
+                return res;
+            }
             if let Some(res) = phase3_dispatch::dispatch_phase3_op(h, op, &raw) {
                 return res;
             }
@@ -602,6 +606,7 @@ pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
             return;
         }
         let boxed = Box::from_raw(handle);
+        clip_agent_ops::stop_agents_for_handle(boxed.session_id);
         phase3_cast_ops::stop_cast_listeners_for_handle(boxed.session_id);
         media::cleanup_session_media(boxed.session_id);
         boxed.adb.shutdown_all();

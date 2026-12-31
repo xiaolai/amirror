@@ -1261,6 +1261,63 @@ mod tests {
         assert_eq!(seen, vec![(854, 1920), (854, 1920), (1920, 854)]);
     }
 
+    fn parse_fmp4_samples(bytes: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut cur = 0usize;
+        let mut last_moof = 0usize;
+        let mut pending: Option<(i32, Vec<(u32, usize)>)> = None;
+        while cur + 8 <= bytes.len() {
+            let sz = u32::from_be_bytes(bytes[cur..cur + 4].try_into().unwrap()) as usize;
+            let ty = &bytes[cur + 4..cur + 8];
+            let body = &bytes[cur + 8..cur + sz];
+            if ty == b"moof" {
+                last_moof = cur;
+                let mut mcur = 0usize;
+                while mcur + 8 <= body.len() {
+                    let msz = u32::from_be_bytes(body[mcur..mcur + 4].try_into().unwrap()) as usize;
+                    if &body[mcur + 4..mcur + 8] == b"traf" {
+                        let tbody = &body[mcur + 8..mcur + msz];
+                        let mut tcur = 0usize;
+                        while tcur + 8 <= tbody.len() {
+                            let tsz =
+                                u32::from_be_bytes(tbody[tcur..tcur + 4].try_into().unwrap())
+                                    as usize;
+                            if &tbody[tcur + 4..tcur + 8] == b"trun" {
+                                let trun = &tbody[tcur + 8..tcur + tsz];
+                                let count =
+                                    u32::from_be_bytes(trun[4..8].try_into().unwrap()) as usize;
+                                let data_off =
+                                    i32::from_be_bytes(trun[8..12].try_into().unwrap());
+                                let mut entries = Vec::with_capacity(count);
+                                for i in 0..count {
+                                    let e = &trun[12 + i * 12..12 + (i + 1) * 12];
+                                    let dur = u32::from_be_bytes(e[0..4].try_into().unwrap());
+                                    let slen =
+                                        u32::from_be_bytes(e[4..8].try_into().unwrap()) as usize;
+                                    entries.push((dur, slen));
+                                }
+                                pending = Some((data_off, entries));
+                            }
+                            tcur += tsz;
+                        }
+                    }
+                    mcur += msz;
+                }
+            } else if ty == b"mdat" {
+                let (data_off, entries) = pending.take().expect("trun before mdat");
+                let mut p = (last_moof as isize + data_off as isize) as usize;
+                assert_eq!(p, cur + 8, "trun data_offset must point to mdat payload");
+                for (dur, slen) in entries {
+                    out.push((dur, bytes[p..p + slen].to_vec()));
+                    p += slen;
+                }
+                assert_eq!(p, cur + sz, "mdat payload must match sum of trun sample sizes");
+            }
+            cur += sz;
+        }
+        out
+    }
+
     #[test]
     fn recording_sink_fallback_gop_captures_live_deltas_and_honestly_tracks_zero_live_frames() {
         let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
@@ -1287,10 +1344,14 @@ mod tests {
         let rep_gop = amirror_proto::mp4::verify_mp4_reader(&mut std::io::Cursor::new(&out_gop))
             .expect("verify gop mp4");
         assert_eq!(rep_gop.class, amirror_proto::mp4::RecordingClass::Complete);
-        assert!(out_gop.windows(2).any(|w| w == [0x88, 0x01]));
-        assert!(out_gop.windows(2).any(|w| w == [0x88, 0x02]));
-        assert!(out_gop.windows(2).any(|w| w == [0x77, 0x03]));
-        assert!(out_gop.windows(2).any(|w| w == [0x77, 0x04]));
+        let gop_samples = parse_fmp4_samples(&out_gop);
+        let expected_gop = vec![
+            (2_999u32, amirror_proto::mp4::annexb_to_length_prefixed(&cached_idr)),
+            (3_001u32, amirror_proto::mp4::annexb_to_length_prefixed(&cached_p1)),
+            (3_000u32, amirror_proto::mp4::annexb_to_length_prefixed(&live_p2)),
+            (3_000u32, amirror_proto::mp4::annexb_to_length_prefixed(&live_p3)),
+        ];
+        assert_eq!(gop_samples, expected_gop, "trun durations and ordered mdat payloads must match cached+live order");
 
         // 2. Zero live frames reports live_sample_count == 0 (caller emits RECORDING_PARTIAL, not SAVED).
         let mut out_static = Vec::new();
@@ -1304,6 +1365,11 @@ mod tests {
         assert_eq!(sink_static.live_sample_count(), 0);
         assert_eq!(sink_static.committed_sample_count(), 1);
         assert!(sink_static.captured_duration_ticks() <= 3_000);
+        let static_samples = parse_fmp4_samples(&out_static);
+        assert_eq!(
+            static_samples,
+            vec![(3_000u32, amirror_proto::mp4::annexb_to_length_prefixed(&cached_idr))]
+        );
 
         // 3. When a live IDR arrives first (e.g. after RESET_VIDEO), fallback GOP is dropped cleanly.
         let mut out_live = Vec::new();
@@ -1314,8 +1380,11 @@ mod tests {
         assert!(sink_live.fallback_gop.is_none());
         assert_eq!(sink_live.live_sample_count(), 1);
         sink_live.finish().expect("finish live");
-        assert!(out_live.windows(2).any(|w| w == [0x99, 0x05]));
-        assert!(!out_live.windows(2).any(|w| w == [0x88, 0x01]));
+        let live_samples = parse_fmp4_samples(&out_live);
+        assert_eq!(
+            live_samples,
+            vec![(3_000u32, amirror_proto::mp4::annexb_to_length_prefixed(&live_idr))]
+        );
 
         // 4. Config change clears fallback_gop so mismatched SPS/PPS + GOP never mix.
         let mut sink_chg = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, Vec::new());

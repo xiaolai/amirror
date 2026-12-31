@@ -10,8 +10,8 @@ use crate::media::{
 use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_producer_for_session};
 use crate::media_input::{handle_incoming_clipboard_with_meta, probe_device_uhid, ClipboardSync};
 use crate::media_recording::{
-    finalize_recording_arc, finalize_recording_owned, update_cache_and_recording_locked,
-    RecordingSlot, StreamCache,
+    finalize_recording_arc, finalize_recording_owned_tracked, record_finalized_status,
+    update_cache_and_recording_locked, RecordingSlot, StreamCache,
 };
 use amirror_adb::AdbClient;
 use amirror_proto::keyboard::{KeyboardModeFsm, KB_MODE_UHID};
@@ -139,16 +139,26 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     &meta,
                     data,
                 );
-                if let Some((path, temp_path, mut sink, suffix)) = locked.finish_reconfigured {
-                    let _ = finalize_recording_owned(
-                        path,
-                        temp_path,
-                        &mut sink,
+                if let Some(mut rec) = locked.finish_reconfigured {
+                    let _ = finalize_recording_owned_tracked(
+                        &rec_for_video,
+                        rec.recording_id,
+                        rec.path,
+                        rec.temp_path,
+                        &mut rec.sink,
                         session_id,
-                        suffix,
+                        rec.suffix,
                     );
                 }
                 if locked.write_failed {
+                    if let Some(rec_id) = locked.failed_recording_id {
+                        record_finalized_status(
+                            &rec_for_video,
+                            rec_id,
+                            AMIRROR_STATUS_RECORDING_CORRUPT,
+                            "recording write failed",
+                        );
+                    }
                     emit_status(
                         session_id,
                         AMIRROR_STATUS_RECORDING_CORRUPT,
