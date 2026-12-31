@@ -171,4 +171,34 @@ final class AudioOutputEngineTests: XCTestCase {
         XCTAssertEqual(second.frameLength, 512)
         XCTAssertFalse(audio.hasScratchBufferForTesting)
     }
+
+    func testConfigurationChangeObserverLifecycleAndSafeTeardown() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"] else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let sid = client.allocMirrorSession()
+        defer { _ = client.releaseMirrorSession(sid) }
+
+        let audio = AudioOutputEngine(client: client, sessionId: sid)
+        XCTAssertFalse(audio.isStartedForTesting)
+        XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
+
+        // Config change before start is a safe no-op.
+        audio.handleConfigurationChangeForTesting()
+        XCTAssertFalse(audio.isStartedForTesting)
+
+        // Attaching observer sets started state; firing config change without sourceNode is safe.
+        audio.attachConfigurationChangeObserverForTesting()
+        XCTAssertTrue(audio.isStartedForTesting)
+        XCTAssertTrue(audio.hasConfigurationChangeObserverForTesting)
+        audio.handleConfigurationChangeForTesting()
+
+        // stop() removes observer and clears started flag cleanly (and is idempotent).
+        audio.stop()
+        XCTAssertFalse(audio.isStartedForTesting)
+        XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
+        audio.stop()
+        XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
+    }
 }

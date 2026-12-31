@@ -114,9 +114,17 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     /// with zero IME interception (matching Porthole). When false, printable keys flow through
     /// macOS IME (Pinyin/Shuangpin).
     public var directHidKeyMode: Bool = true
+    public var trackpadGesturesEnabled: Bool = true
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onMagnifyEvent: ((NSEvent) -> Void)?
+    public var onRotateEvent: ((NSEvent) -> Void)?
+    public var onSmartMagnifyEvent: ((NSEvent) -> Void)?
+    public var onThreeFingerTouches: (([(id: AnyHashable, x: Double, y: Double)]) -> Void)?
+    public var onThreeFingerCancel: (() -> Void)?
+    public var onOptionScrollEvent: ((NSEvent) -> Void)?
+    public var onOptionScrollReset: (() -> Void)?
+    public var onGesturesCancelled: (() -> Void)?
     public var onNavAction: ((UInt32) -> Void)?
     public var onFilesDropped: (([URL]) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
@@ -165,6 +173,8 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         colorPixelFormat = .bgra8Unorm
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         delegate = self
+        allowedTouchTypes = [.indirect]
+        wantsRestingTouches = false
         lastAnchor = NSPoint(x: frame.midX, y: frame.midY)
 
         jpegImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -328,8 +338,76 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
     public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
-    public override func scrollWheel(with event: NSEvent) { onPointerEvent?(event) }
-    public override func magnify(with event: NSEvent) { onMagnifyEvent?(event) }
+    public override func scrollWheel(with event: NSEvent) {
+        if trackpadGesturesEnabled && event.modifierFlags.contains(.option) {
+            // Consume Option+scroll so Android never receives stray scroll input during swipe gestures.
+            guard event.momentumPhase.isEmpty else { return }
+            onOptionScrollEvent?(event)
+            return
+        }
+        onOptionScrollReset?()
+        onPointerEvent?(event)
+    }
+
+    public override func magnify(with event: NSEvent) {
+        guard trackpadGesturesEnabled else {
+            onGesturesCancelled?()
+            return
+        }
+        onMagnifyEvent?(event)
+    }
+
+    public override func rotate(with event: NSEvent) {
+        guard trackpadGesturesEnabled else {
+            onGesturesCancelled?()
+            return
+        }
+        onRotateEvent?(event)
+    }
+
+    public override func smartMagnify(with event: NSEvent) {
+        guard trackpadGesturesEnabled else { return }
+        onSmartMagnifyEvent?(event)
+    }
+
+    public override func touchesBegan(with event: NSEvent) {
+        forwardIndirectTouches(event)
+    }
+
+    public override func touchesMoved(with event: NSEvent) {
+        forwardIndirectTouches(event)
+    }
+
+    public override func touchesEnded(with event: NSEvent) {
+        forwardIndirectTouches(event)
+    }
+
+    public override func touchesCancelled(with event: NSEvent) {
+        onThreeFingerCancel?()
+    }
+
+    private func forwardIndirectTouches(_ event: NSEvent) {
+        guard trackpadGesturesEnabled else {
+            onThreeFingerCancel?()
+            return
+        }
+        let touching = event.touches(matching: .touching, in: self)
+        let samples = touching.map { touch in
+            (
+                id: Self.touchKey(for: touch),
+                x: Double(touch.normalizedPosition.x),
+                y: Double(touch.normalizedPosition.y)
+            )
+        }
+        onThreeFingerTouches?(samples)
+    }
+
+    private static func touchKey(for touch: NSTouch) -> AnyHashable {
+        if let obj = touch.identity as? NSObject {
+            return AnyHashable(obj)
+        }
+        return AnyHashable(ObjectIdentifier(touch.identity as AnyObject))
+    }
 
     public override func rightMouseDown(with event: NSEvent) {
         if let window, window.firstResponder !== self {

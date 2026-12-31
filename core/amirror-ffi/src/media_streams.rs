@@ -32,6 +32,30 @@ use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
+#[derive(Default)]
+struct OpusDecodeErrorTracker {
+    total_errors: u64,
+    consecutive_errors: u64,
+}
+
+impl OpusDecodeErrorTracker {
+    const REPORT_EVERY: u64 = 50; // ~1s at 20ms Opus frames
+
+    fn on_ok(&mut self) {
+        self.consecutive_errors = 0;
+    }
+
+    fn on_error(&mut self) -> Option<(u64, u64)> {
+        self.total_errors += 1;
+        self.consecutive_errors += 1;
+        if self.total_errors == 1 || self.total_errors.is_multiple_of(Self::REPORT_EVERY) {
+            Some((self.total_errors, self.consecutive_errors))
+        } else {
+            None
+        }
+    }
+}
+
 pub(crate) struct StreamSpawnContext {
     pub(crate) session_id: u64,
     pub(crate) token: u64,
@@ -328,6 +352,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                             );
                             return;
                         };
+                        let mut opus_err_tracker = OpusDecodeErrorTracker::default();
                         while asock.read_exact(&mut hdr).await.is_ok() {
                             match amirror_proto::reconnect::parse_scrcpy_v5_video_header(hdr) {
                                 amirror_proto::reconnect::ScrcpyV5VideoHeader::Packet {
@@ -340,9 +365,25 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                                         break;
                                     }
                                     if !config {
-                                        let _ = decoder.decode_packet_with(&pkt, |pcm| {
+                                        match decoder.decode_packet_with(&pkt, |pcm| {
                                             producer.write_interleaved(pcm)
-                                        });
+                                        }) {
+                                            Ok(_) => opus_err_tracker.on_ok(),
+                                            Err(err) => {
+                                                if let Some((total, consecutive)) =
+                                                    opus_err_tracker.on_error()
+                                                {
+                                                    emit_status(
+                                                        session_id,
+                                                        AMIRROR_STATUS_AUDIO_UNSUPPORTED,
+                                                        0,
+                                                        &format!(
+                                                            "opus decode error ({total} total, {consecutive} consecutive): {err}"
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 amirror_proto::reconnect::ScrcpyV5VideoHeader::SessionMeta {
@@ -498,6 +539,21 @@ fn abort_other_tasks(tasks: &mut Vec<JoinHandle<()>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opus_decode_error_tracker_throttles_without_spam() {
+        let mut tracker = OpusDecodeErrorTracker::default();
+        assert_eq!(tracker.on_error(), Some((1, 1)));
+        for _ in 2..50 {
+            assert_eq!(tracker.on_error(), None);
+        }
+        assert_eq!(tracker.on_error(), Some((50, 50)));
+        tracker.on_ok();
+        for _ in 51..100 {
+            assert_eq!(tracker.on_error(), None);
+        }
+        assert_eq!(tracker.on_error(), Some((100, 50)));
+    }
 
     #[test]
     fn early_video_eof_observes_uhid_probe_without_self_abort() {

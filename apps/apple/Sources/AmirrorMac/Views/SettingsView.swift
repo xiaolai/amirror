@@ -46,7 +46,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(!state.audioEnabled)
-                    Text("Playback + Keep on Phone duplicates audio on Android 13+ so it plays on both devices.")
+                    Text("Playback avoids Android's separate remote_submix volume on Android 13+. Dup also keeps audio on the phone speaker.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -60,6 +60,12 @@ struct SettingsView: View {
                         Text("macOS IME (Text & Paste)").tag(false)
                     }
                     Text("Direct mode sends keystrokes straight to Android's keyboard/IME with zero delay; switch to macOS IME to compose Chinese on Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Toggle(isOn: $state.trackpadGesturesEnabled) {
+                    Text("Trackpad Gestures")
+                    Text("Pinch & rotate, 2-finger double-tap, 3-finger or ⌥+2-finger swipe (Back, Home, Recents, Shade).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

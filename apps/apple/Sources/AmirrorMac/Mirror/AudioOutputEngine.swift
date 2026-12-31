@@ -23,17 +23,44 @@ public enum AudioOutputEngineError: Error, LocalizedError, Equatable {
     }
 }
 
+private final class AudioConfigChangeRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var owner: AudioOutputEngine?
+
+    init(owner: AudioOutputEngine) {
+        self.owner = owner
+    }
+
+    func invalidate() {
+        lock.lock()
+        owner = nil
+        lock.unlock()
+    }
+
+    func handleChange() {
+        lock.lock()
+        let target = owner
+        lock.unlock()
+        target?.handleConfigurationChange()
+    }
+}
+
 /// Pulls lock-free stereo `f32` PCM from `core-rt` via `amirror_audio_read`.
 /// Uses standard non-interleaved Float32 PCM (required by `AVAudioSourceNode` / `AVAudioEngine`),
 /// a pre-allocated RT-safe scratch buffer, and `nonisolated static` helpers so no `@MainActor`
 /// closure or heap allocation enters CoreAudio's RT render thread.
 public final class AudioOutputEngine {
     static let scratchMaxFrames: Int = 4096
+    private nonisolated static let logger = Logger(subsystem: "local.adbmirror.mac", category: "audio")
 
+    private let lifecycleLock = NSLock()
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var scratchBuffer: UnsafeMutablePointer<Float>?
     private var isManualRendering = false
+    private var isStarted = false
+    private var configurationChangeObserver: NSObjectProtocol?
+    private var configurationChangeRelay: AudioConfigChangeRelay?
     private let gainState = OSAllocatedUnfairLock<(gain: Float, isMuted: Bool)>(
         initialState: (gain: MirrorMetrics.audioMaxGain, isMuted: false)
     )
@@ -73,7 +100,21 @@ public final class AudioOutputEngine {
     }
 
     var hasScratchBufferForTesting: Bool {
-        scratchBuffer != nil
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return scratchBuffer != nil
+    }
+
+    var isStartedForTesting: Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return isStarted
+    }
+
+    var hasConfigurationChangeObserverForTesting: Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return configurationChangeObserver != nil
     }
 
     public init(client: AmirrorCoreClient, sessionId: UInt64? = nil) {
@@ -86,8 +127,13 @@ public final class AudioOutputEngine {
     }
 
     public func start() throws {
-        guard sourceNode == nil else { return }
+        lifecycleLock.lock()
+        guard sourceNode == nil else {
+            lifecycleLock.unlock()
+            return
+        }
         guard let format = Self.makeStandardFormat() else {
+            lifecycleLock.unlock()
             return
         }
         let rawClient = Unmanaged.passUnretained(client).toOpaque()
@@ -105,13 +151,35 @@ public final class AudioOutputEngine {
         engine.connect(node, to: engine.mainMixerNode, format: format)
         do {
             try engine.start()
+            isStarted = true
+            let relay = AudioConfigChangeRelay(owner: self)
+            configurationChangeRelay = relay
+            configurationChangeObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: .main
+            ) { _ in
+                relay.handleChange()
+            }
+            lifecycleLock.unlock()
         } catch {
+            lifecycleLock.unlock()
             stop()
             throw error
         }
     }
 
     public func stop() {
+        lifecycleLock.lock()
+        let observer = configurationChangeObserver
+        let relay = configurationChangeRelay
+        configurationChangeObserver = nil
+        configurationChangeRelay = nil
+        isStarted = false
+        relay?.invalidate()
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
         engine.stop()
         if let node = sourceNode {
             engine.detach(node)
@@ -126,6 +194,48 @@ public final class AudioOutputEngine {
             engine.disableManualRenderingMode()
             isManualRendering = false
         }
+        lifecycleLock.unlock()
+    }
+
+    func handleConfigurationChange() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        guard isStarted, !isManualRendering, !engine.isRunning,
+              let format = Self.makeStandardFormat(),
+              let node = sourceNode else {
+            return
+        }
+        if node.engine !== engine {
+            engine.attach(node)
+        } else {
+            engine.disconnectNodeOutput(node)
+        }
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+        } catch {
+            Self.logger.error("AVAudioEngine restart after route change failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func attachConfigurationChangeObserverForTesting() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        guard configurationChangeObserver == nil else { return }
+        let relay = AudioConfigChangeRelay(owner: self)
+        configurationChangeRelay = relay
+        configurationChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { _ in
+            relay.handleChange()
+        }
+        isStarted = true
+    }
+
+    func handleConfigurationChangeForTesting() {
+        handleConfigurationChange()
     }
 
     func renderOfflineFramesForTesting(frameCount: AVAudioFrameCount = 512) throws -> AVAudioPCMBuffer {

@@ -31,6 +31,7 @@ public final class AppState {
         static let powerOffOnClose = "mirrorPowerOffOnClose"
         static let clipboardSyncMode = "mirrorClipboardSyncMode"
         static let directHidKeyMode = "mirrorDirectHidKeyMode"
+        static let trackpadGesturesEnabled = "mirrorTrackpadGesturesEnabled"
         static let notificationsEnabled = "notificationsEnabled"
         static let notificationRepliesEnabled = "notificationRepliesEnabled"
         static let automaticUpdateChecks = "amirror.automaticallyChecksForUpdates"
@@ -118,6 +119,7 @@ public final class AppState {
     var batteryPollTask: Task<Void, Never>?
     var filePollTask: Task<Void, Never>?
     var castPollTask: Task<Void, Never>?
+    var audioVolumeCheckTasks: [UInt64: Task<Void, Never>] = [:]
     var castMirrorWindow: MirrorWindowController?
     var castConnectedDeviceId: String?
     var castBoundSerial: String?
@@ -234,6 +236,14 @@ public final class AppState {
                 for win in mirrorWindows.values {
                     win.directHidKeyMode = directHidKeyMode
                 }
+            }
+        }
+    }
+    public var trackpadGesturesEnabled: Bool {
+        didSet {
+            defaults.set(trackpadGesturesEnabled, forKey: Keys.trackpadGesturesEnabled)
+            for win in mirrorWindows.values {
+                win.trackpadGesturesEnabled = trackpadGesturesEnabled
             }
         }
     }
@@ -403,6 +413,9 @@ public final class AppState {
         self.powerOffOnClose = defaults.bool(forKey: Keys.powerOffOnClose)
         self.directHidKeyMode = defaults.object(forKey: Keys.directHidKeyMode) != nil
             ? defaults.bool(forKey: Keys.directHidKeyMode)
+            : true
+        self.trackpadGesturesEnabled = defaults.object(forKey: Keys.trackpadGesturesEnabled) != nil
+            ? defaults.bool(forKey: Keys.trackpadGesturesEnabled)
             : true
         self.deviceClipboardAutoSyncEnabled = true
         self.clipboardSyncMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
@@ -1061,6 +1074,7 @@ public final class AppState {
         let existingIds = sessionRouter.sessionIds(forSerial: serial)
         var removedAny = false
         for id in existingIds {
+            audioVolumeCheckTasks.removeValue(forKey: id)?.cancel()
             sessionAutosyncEnabled.remove(id)
             liveClipboardAgentSessions.remove(id)
             if let old = mirrorWindows.removeValue(forKey: id) {
@@ -1309,7 +1323,9 @@ public final class AppState {
             return
         }
         let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: device.serial)
+        let effectiveAudioSource = AudioSourcePreset.normalize(effective.audioSource)
         controller.directHidKeyMode = effective.directHidKeyMode
+        controller.trackpadGesturesEnabled = trackpadGesturesEnabled
         controller.isFlexDisplay = (newDisplay?.flexDisplay == true)
         controller.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !effective.clipboardAutoSyncEnabled
         let sid = controller.mirrorSessionId
@@ -1333,6 +1349,14 @@ public final class AppState {
             guard let self else { return }
             self.applyClipboardPrivacy(to: connectedSid)
             self.startClipboardAgentIfNeeded(for: device.serial, sessionId: connectedSid)
+            self.scheduleRemoteSubmixVolumeCheck(
+                sessionId: connectedSid,
+                serial: device.serial,
+                adbPath: adbPath,
+                client: client,
+                audioEnabled: effective.audioEnabled,
+                audioSource: effectiveAudioSource
+            )
         }
         let mirrorHardwareId = hardwareId
         controller.onFirstDecodedFrame = { [weak self] frameSid in
@@ -1352,6 +1376,7 @@ public final class AppState {
         }
         controller.onClose = { [weak self] closedId in
             guard let self else { return }
+            self.audioVolumeCheckTasks.removeValue(forKey: closedId)?.cancel()
             self.sessionAutosyncEnabled.remove(closedId)
             self.liveClipboardAgentSessions.remove(closedId)
             var closedSerial: String?
@@ -1390,7 +1415,69 @@ public final class AppState {
         onWindowVisibilityChanged?()
     }
 
+    private func scheduleRemoteSubmixVolumeCheck(
+        sessionId: UInt64,
+        serial: String,
+        adbPath: String,
+        client: AmirrorCoreClient,
+        audioEnabled: Bool,
+        audioSource: AudioSourcePreset
+    ) {
+        audioVolumeCheckTasks.removeValue(forKey: sessionId)?.cancel()
+        guard audioEnabled, audioSource == .output else { return }
+        guard let win = mirrorWindows[sessionId], !win.isCastMode else { return }
+        let task = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: RemoteSubmixVolumeHelper.initialSettleNanoseconds)
+            guard !Task.isCancelled else { return }
+            let stillActive = await MainActor.run { [weak self] () -> Bool in
+                guard let self, let current = self.mirrorWindows[sessionId] else { return false }
+                return current.isSessionConnected && !current.isCastMode
+            }
+            guard stillActive, !Task.isCancelled else { return }
+            let warning = await RemoteSubmixVolumeHelper.evaluateAndRemediate(
+                readDumpsys: {
+                    guard !Task.isCancelled else { return nil }
+                    guard let res = try? client.adbExec(
+                        adbPath: adbPath,
+                        args: RemoteSubmixVolumeHelper.dumpsysAudioArgs(serial: serial),
+                        timeoutMs: 3_000,
+                        maxBytes: 1024 * 1024
+                    ), res.ok, res.status == 0 else {
+                        return nil
+                    }
+                    return String(decoding: res.stdout, as: UTF8.self)
+                },
+                sendUnmuteKey: {
+                    guard !Task.isCancelled else { return }
+                    _ = try? client.adbExec(
+                        adbPath: adbPath,
+                        args: RemoteSubmixVolumeHelper.unmuteKeycodeArgs(serial: serial),
+                        timeoutMs: 3_000,
+                        maxBytes: 16 * 1024
+                    )
+                }
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.audioVolumeCheckTasks.removeValue(forKey: sessionId)
+                guard let warning,
+                      let current = self.mirrorWindows[sessionId],
+                      current.isSessionConnected,
+                      !current.isCastMode else {
+                    return
+                }
+                self.statusMessage = warning
+            }
+        }
+        audioVolumeCheckTasks[sessionId] = task
+    }
+
     public func shutdownAllSessions() {
+        for task in audioVolumeCheckTasks.values {
+            task.cancel()
+        }
+        audioVolumeCheckTasks.removeAll()
         stopTrackingDevices()
         stopFilePolling()
         stopCastListener()

@@ -202,6 +202,7 @@ public enum WirelessAdbHelper {
 
 public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     case output
+    case playback
     case playbackDup
     case mic
 
@@ -210,7 +211,8 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .output: "Device Output (Default)"
-        case .playbackDup: "Playback + Keep on Phone"
+        case .playback: "Playback (App Audio)"
+        case .playbackDup: "Playback + Phone Speaker (Dup)"
         case .mic: "Microphone"
         }
     }
@@ -219,7 +221,7 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     public var scrcpyAudioSource: String {
         switch self {
         case .output: "output"
-        case .playbackDup: "playback"
+        case .playback, .playbackDup: "playback"
         case .mic: "mic"
         }
     }
@@ -482,6 +484,11 @@ public enum UrlHandoffHelper {
 // MARK: - Trackpad Pinch-to-Zoom & Flex Virtual Display Sizing
 
 public struct PinchGestureHelper: Equatable, Sendable {
+    public enum Source: Hashable, Sendable {
+        case magnify
+        case rotate
+    }
+
     public struct PointerPoint: Equatable, Sendable {
         public let pointerId: UInt64
         public let action: UInt32
@@ -500,21 +507,33 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public private(set) var anchorX: Double = 0.5
     public private(set) var anchorY: Double = 0.5
     public private(set) var halfSpan: Double = MirrorMetrics.pinchInitialHalfSpan
+    public private(set) var angleRadians: Double = 0.0
+    private var activeSources: Set<Source> = []
 
     public init() {}
 
     public mutating func begin(anchorX: Double, anchorY: Double) -> [PointerPoint] {
+        begin(anchorX: anchorX, anchorY: anchorY, source: .magnify)
+    }
+
+    public mutating func begin(anchorX: Double, anchorY: Double, source: Source) -> [PointerPoint] {
+        activeSources.insert(source)
+        guard !isActive else {
+            return []
+        }
         let clampedX = Self.clampUnit(anchorX)
         let clampedY = Self.clampUnit(anchorY)
         self.isActive = true
         self.anchorX = clampedX
         self.anchorY = clampedY
         self.halfSpan = MirrorMetrics.pinchInitialHalfSpan
+        self.angleRadians = 0.0
         return symmetricPair(action: 0)
     }
 
     public mutating func change(magnification: Double) -> [PointerPoint] {
-        guard isActive else { return [] }
+        guard isActive, magnification.isFinite else { return [] }
+        activeSources.insert(.magnify)
         let factor = max(0.05, 1.0 + magnification)
         halfSpan = min(
             MirrorMetrics.pinchMaxHalfSpan,
@@ -523,10 +542,61 @@ public struct PinchGestureHelper: Equatable, Sendable {
         return symmetricPair(action: 2)
     }
 
+    /// Applies a rotation delta in AppKit degrees (positive = counter-clockwise).
+    /// Starts the gesture automatically when `rotate` arrives before `magnify`.
+    public mutating func rotate(
+        degrees: Double,
+        anchorX: Double? = nil,
+        anchorY: Double? = nil
+    ) -> [PointerPoint] {
+        guard degrees.isFinite else { return [] }
+        return rotate(
+            radians: -degrees * .pi / 180.0,
+            anchorX: anchorX,
+            anchorY: anchorY
+        )
+    }
+
+    /// Applies a rotation delta in screen-space radians (Y-down).
+    /// Starts the gesture automatically when not yet active.
+    public mutating func rotate(
+        radians: Double,
+        anchorX: Double? = nil,
+        anchorY: Double? = nil
+    ) -> [PointerPoint] {
+        guard radians.isFinite else { return [] }
+        var output: [PointerPoint] = []
+        if !isActive {
+            output.append(contentsOf: begin(anchorX: anchorX ?? 0.5, anchorY: anchorY ?? 0.5, source: .rotate))
+        } else {
+            activeSources.insert(.rotate)
+        }
+        angleRadians += radians
+        output.append(contentsOf: symmetricPair(action: 2))
+        return output
+    }
+
     public mutating func end() -> [PointerPoint] {
-        guard isActive else { return [] }
-        isActive = false
+        guard isActive else {
+            activeSources.removeAll()
+            return []
+        }
+        activeSources.removeAll()
+        return finalizeRelease()
+    }
+
+    public mutating func end(source: Source) -> [PointerPoint] {
+        activeSources.remove(source)
+        guard isActive, activeSources.isEmpty else {
+            return []
+        }
+        return finalizeRelease()
+    }
+
+    private mutating func finalizeRelease() -> [PointerPoint] {
         let (first, second) = pairCoordinates()
+        isActive = false
+        angleRadians = 0.0
         // Release secondary pointer before primary so scrcpy emits ACTION_POINTER_UP then ACTION_UP.
         return [
             PointerPoint(pointerId: MirrorMetrics.pinchPointerIdSecond, action: 1, x: second.x, y: second.y),
@@ -543,11 +613,11 @@ public struct PinchGestureHelper: Equatable, Sendable {
     }
 
     private func pairCoordinates() -> (first: (x: Double, y: Double), second: (x: Double, y: Double)) {
-        // Symmetric along X axis around anchor; clamp strictly to [0, 1].
-        let x1 = Self.clampUnit(anchorX - halfSpan)
-        let x2 = Self.clampUnit(anchorX + halfSpan)
-        let y = Self.clampUnit(anchorY)
-        return ((x1, y), (x2, y))
+        let dx = halfSpan * cos(angleRadians)
+        let dy = halfSpan * sin(angleRadians)
+        let p1 = (Self.clampUnit(anchorX - dx), Self.clampUnit(anchorY - dy))
+        let p2 = (Self.clampUnit(anchorX + dx), Self.clampUnit(anchorY + dy))
+        return (p1, p2)
     }
 
     private static func clampUnit(_ value: Double) -> Double {

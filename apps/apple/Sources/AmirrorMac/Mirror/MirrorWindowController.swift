@@ -98,6 +98,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var castDragOrigin: (UInt32, UInt32)?
     private var recordingURL: URL?
     private var pinchHelper = PinchGestureHelper()
+    private var threeFingerSwipeTracker = ThreeFingerSwipeTracker()
+    private var optionScrollSwipeTracker = OptionScrollSwipeTracker()
+    private var doubleTapTask: Task<Void, Never>?
     private var flexResizeWorkItem: DispatchWorkItem?
     private weak var recordToolbarItem: NSToolbarItem?
     private weak var muteToolbarItem: NSToolbarItem?
@@ -123,6 +126,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onCastClipboardText: ((String) -> Void)?
     public var directHidKeyMode: Bool = true {
         didSet { videoView.directHidKeyMode = directHidKeyMode }
+    }
+    public var trackpadGesturesEnabled: Bool = true {
+        didSet {
+            videoView.trackpadGesturesEnabled = trackpadGesturesEnabled
+            if !trackpadGesturesEnabled {
+                cancelAllTrackpadGestures()
+            }
+        }
     }
 
     public var onClose: ((UInt64) -> Void)?
@@ -318,6 +329,27 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
         videoView.onMagnifyEvent = { [weak self] event in
             self?.forwardMagnify(event)
+        }
+        videoView.onRotateEvent = { [weak self] event in
+            self?.forwardRotate(event)
+        }
+        videoView.onSmartMagnifyEvent = { [weak self] event in
+            self?.forwardSmartMagnify(event)
+        }
+        videoView.onThreeFingerTouches = { [weak self] touches in
+            self?.handleThreeFingerTouches(touches)
+        }
+        videoView.onThreeFingerCancel = { [weak self] in
+            self?.threeFingerSwipeTracker.reset()
+        }
+        videoView.onOptionScrollEvent = { [weak self] event in
+            self?.handleOptionScroll(event)
+        }
+        videoView.onOptionScrollReset = { [weak self] in
+            self?.optionScrollSwipeTracker.reset()
+        }
+        videoView.onGesturesCancelled = { [weak self] in
+            self?.cancelAllTrackpadGestures()
         }
         videoView.onNavAction = { [weak self] action in
             self?.sendDisplayAction(action)
@@ -990,10 +1022,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func releaseAllHeldKeys() {
-        let pinchUps = pinchHelper.end()
-        if !pinchUps.isEmpty {
-            dispatchPinchPoints(pinchUps)
-        }
+        cancelAllTrackpadGestures()
         let mode = client.sessionKeyboardMode(sessionId: mirrorSessionId)
         if mode == 0 {
             hidState.clear()
@@ -1013,6 +1042,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private func handleFlagsChanged(_ event: NSEvent) {
         cmdHeld = event.modifierFlags.contains(.command)
+        if !event.modifierFlags.contains(.option) {
+            optionScrollSwipeTracker.reset()
+        }
         let useUhid = client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0
         if event.keyCode == KeyMap.capsLockMacKeyCode {
             if useUhid {
@@ -1253,34 +1285,159 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
-    func forwardMagnify(_ event: NSEvent) {
-        guard !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
-            let ups = pinchHelper.end()
-            if !ups.isEmpty { dispatchPinchPoints(ups) }
-            return
+    func cancelAllTrackpadGestures() {
+        doubleTapTask?.cancel()
+        doubleTapTask = nil
+        threeFingerSwipeTracker.reset()
+        optionScrollSwipeTracker.reset()
+        let pinchUps = pinchHelper.end()
+        if !pinchUps.isEmpty {
+            dispatchPinchPoints(pinchUps)
         }
+    }
+
+    private func normalizedVideoPoint(for event: NSEvent) -> (x: Double, y: Double) {
         let pt = videoView.convert(event.locationInWindow, from: nil)
         let w = max(1, videoView.bounds.width)
         let h = max(1, videoView.bounds.height)
-        let nx = Double(max(0, min(1, pt.x / w)))
-        let ny = Double(max(0, min(1, 1 - (pt.y / h))))
+        return TrackpadGestureHelper.clampNormalizedPoint(
+            x: Double(pt.x / w),
+            y: Double(1 - (pt.y / h))
+        )
+    }
+
+    func forwardMagnify(_ event: NSEvent) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            cancelAllTrackpadGestures()
+            return
+        }
+        let (nx, ny) = normalizedVideoPoint(for: event)
         let points: [PinchGestureHelper.PointerPoint]
         switch event.phase {
         case .began:
-            points = pinchHelper.begin(anchorX: nx, anchorY: ny)
+            points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .magnify)
         case .changed:
             if !pinchHelper.isActive {
-                points = pinchHelper.begin(anchorX: nx, anchorY: ny) + pinchHelper.change(magnification: Double(event.magnification))
+                points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .magnify)
+                    + pinchHelper.change(magnification: Double(event.magnification))
             } else {
                 points = pinchHelper.change(magnification: Double(event.magnification))
             }
         case .ended, .cancelled:
-            points = pinchHelper.end()
+            points = pinchHelper.end(source: .magnify)
         default:
             return
         }
         if !points.isEmpty {
             dispatchPinchPoints(points)
+        }
+    }
+
+    func forwardRotate(_ event: NSEvent) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            cancelAllTrackpadGestures()
+            return
+        }
+        let (nx, ny) = normalizedVideoPoint(for: event)
+        let points: [PinchGestureHelper.PointerPoint]
+        switch event.phase {
+        case .began:
+            points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .rotate)
+        case .changed:
+            points = pinchHelper.rotate(degrees: Double(event.rotation), anchorX: nx, anchorY: ny)
+        case .ended, .cancelled:
+            points = pinchHelper.end(source: .rotate)
+        default:
+            return
+        }
+        if !points.isEmpty {
+            dispatchPinchPoints(points)
+        }
+    }
+
+    func forwardSmartMagnify(_ event: NSEvent) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            return
+        }
+        dispatchDoubleTap(at: normalizedVideoPoint(for: event))
+    }
+
+    func handleThreeFingerTouches(_ touches: [(id: AnyHashable, x: Double, y: Double)]) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            threeFingerSwipeTracker.reset()
+            return
+        }
+        if let action = threeFingerSwipeTracker.update(touches: touches) {
+            sendDisplayAction(action)
+        }
+    }
+
+    func handleOptionScroll(_ event: NSEvent) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            optionScrollSwipeTracker.reset()
+            return
+        }
+        let action = optionScrollSwipeTracker.consume(
+            deltaX: Double(event.scrollingDeltaX),
+            deltaY: Double(event.scrollingDeltaY),
+            isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
+            isMomentum: !event.momentumPhase.isEmpty,
+            isBegan: event.phase == .began,
+            isEndedOrCancelled: event.phase == .ended || event.phase == .cancelled
+        )
+        if let action {
+            sendDisplayAction(action)
+        }
+    }
+
+    func dispatchDoubleTap(at normalized: (x: Double, y: Double)) {
+        guard trackpadGesturesEnabled, !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            return
+        }
+        let clamped = TrackpadGestureHelper.clampNormalizedPoint(x: normalized.x, y: normalized.y)
+        doubleTapTask?.cancel()
+        dispatchSingleTap(at: clamped)
+        doubleTapTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: TrackpadGestureHelper.doubleTapDelayNanoseconds)
+            guard !Task.isCancelled,
+                  let self,
+                  self.trackpadGesturesEnabled,
+                  !self.isCastMode,
+                  self.isSessionConnected,
+                  self.mirrorSessionId != 0 else {
+                return
+            }
+            self.doubleTapTask = nil
+            self.dispatchSingleTap(at: clamped)
+        }
+    }
+
+    private func dispatchSingleTap(at clamped: (x: Double, y: Double)) {
+        let eff = effectiveNativeSize
+        let core = client
+        let sid = mirrorSessionId
+        let testHook = onPointerDispatchForTesting
+        inputQueue.async {
+            let iw = max(1, Int32(eff.width))
+            let ih = max(1, Int32(eff.height))
+            for action: UInt32 in [0, 1] {
+                var ev = amirror_input_event_t(
+                    session_id: sid,
+                    kind: AMIRROR_INPUT_TOUCH.rawValue,
+                    action: action,
+                    arg0: iw,
+                    arg1: ih,
+                    x: clamped.x,
+                    y: clamped.y,
+                    data: nil,
+                    len: 0
+                )
+                let rc = core.sendInput(sessionId: sid, &ev)
+                testHook?(AMIRROR_INPUT_TOUCH.rawValue, action, iw, ih, clamped.x, clamped.y, rc)
+                if rc != 0 {
+                    Self.inputLogger.error("sendInput doubleTap(action=\(action)) failed (sid=\(sid), rc=\(rc))")
+                }
+            }
         }
     }
 
