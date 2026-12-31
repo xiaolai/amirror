@@ -502,5 +502,22 @@ final class ClipboardAndFocusTests: XCTestCase {
         XCTAssertEqual(dispatchedStops.count, 1)
         XCTAssertEqual(dispatchedStops[0].serial, "ACTIVE_42")
         XCTAssertEqual(dispatchedStops[0].expectedGen, 42)
+
+        // (e) Stopping a pending replacement over an active session inherits and stops the prior rustGen.
+        dispatchedStops.removeAll()
+        _ = bridge.seedActiveSessionForTesting(serial: "REPLACE_ME", rustGen: 77, onStateChange: { _ in })
+        _ = bridge.beginPendingReplacementForTesting(serial: "REPLACE_ME", allowImages: true, onStateChange: { _ in })
+        bridge.stop(serial: "REPLACE_ME")
+        XCTAssertEqual(dispatchedStops.count, 1)
+        XCTAssertEqual(dispatchedStops[0].serial, "REPLACE_ME")
+        XCTAssertEqual(dispatchedStops[0].expectedGen, 77)
+
+        dispatchedStops.removeAll()
+        _ = bridge.seedActiveSessionForTesting(serial: "REPLACE_ALL", rustGen: 88, onStateChange: { _ in })
+        _ = bridge.beginPendingReplacementForTesting(serial: "REPLACE_ALL", allowImages: true, onStateChange: { _ in })
+        bridge.stopAll()
+        XCTAssertEqual(dispatchedStops.count, 1)
+        XCTAssertEqual(dispatchedStops[0].serial, "REPLACE_ALL")
+        XCTAssertEqual(dispatchedStops[0].expectedGen, 88)
     }
 }

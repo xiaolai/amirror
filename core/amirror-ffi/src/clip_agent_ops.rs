@@ -1038,7 +1038,37 @@ mod tests {
             assert_eq!(matching_gen_stop_a["stale"], false);
             assert!(all_hook_ran.load(std::sync::atomic::Ordering::SeqCst));
 
-            // 3. Concurrent race: stopAll(ep_a1 / gen_a1) vs new start A2 with mutex-span proof.
+            // 3. Seed a live session with matching ep_live / gen_live; assert stale expected_gen
+            // is rejected without touching it, then race matching stopAll(ep_live) against restart A2.
+            let (p_live, s_live) = spawn_ping_echo_server();
+            let key_live = (sid_a, "SER_LIVE".to_string());
+            let StartTicket {
+                stop_epoch: sep_live,
+                epoch: ep_live,
+                gen: gen_live,
+                ..
+            } = begin_agent_start(&key_live).expect("begin live");
+            let sess_live =
+                ClipboardAgentSession::connect_loopback(p_live, false, 2_500).expect("conn live");
+            assert!(finish_agent_start(key_live, sep_live, ep_live, gen_live, sess_live)
+                .expect("fin live")
+                .is_ok());
+
+            let stale_gen_stop_a = call_dispatch(
+                handle_a,
+                &json!({ "op": "clip_agent_stop", "expected_gen": gen_a1 }),
+            );
+            assert_eq!(stale_gen_stop_a["ok"], true);
+            assert_eq!(stale_gen_stop_a["stopped_count"], 0);
+            assert_eq!(stale_gen_stop_a["stale"], true);
+            assert_eq!(
+                call_dispatch(
+                    handle_a,
+                    &json!({ "op": "clip_agent_status", "serial": "SER_LIVE" }),
+                )["active"],
+                true
+            );
+
             let (p2, s2) = spawn_ping_echo_server();
             let sess_a2 = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn a2");
             let race_barrier = Arc::new(Barrier::new(2));
@@ -1056,7 +1086,7 @@ mod tests {
                 b_thr.wait();
                 call_dispatch(
                     ha_addr as *mut SpinaKernelHandle,
-                    &json!({ "op": "clip_agent_stop", "expected_epoch": ep_c2 }),
+                    &json!({ "op": "clip_agent_stop", "expected_epoch": ep_live }),
                 )
             });
 
@@ -1074,7 +1104,11 @@ mod tests {
 
             let race_all_res = stop_all_thr.join().expect("stop_all_thr join");
             assert_eq!(race_all_res["ok"], true);
-            assert_eq!(race_all_res["stopped_count"], 0);
+            if race_all_res["stale"] == true {
+                assert_eq!(race_all_res["stopped_count"], 0);
+            } else {
+                assert_eq!(race_all_res["stopped_count"], 1);
+            }
             assert_eq!(
                 call_dispatch(
                     handle_a,
@@ -1083,13 +1117,13 @@ mod tests {
                 true
             );
 
-            // Matching expected_epoch stops A2 cleanly.
+            // Matching expected_epoch stops all remaining sessions on handle_a cleanly.
             let stop_a2 = call_dispatch(
                 handle_a,
                 &json!({ "op": "clip_agent_stop", "expected_epoch": ep_a2 }),
             );
             assert_eq!(stop_a2["ok"], true);
-            assert_eq!(stop_a2["stopped_count"], 1);
+            assert!(stop_a2["stopped_count"].as_u64().unwrap_or(0) >= 1);
             assert_eq!(stop_a2["stale"], false);
 
             let after_a2 = call_dispatch(
@@ -1102,6 +1136,7 @@ mod tests {
             s_conc_1.join().expect("s_conc_1 join");
             s_conc_2.join().expect("s_conc_2 join");
             s_b.join().expect("s_b join");
+            s_live.join().expect("s_live join");
             s2.join().expect("s2 join");
             spina_kernel_close(handle_a);
             spina_kernel_close(handle_b);

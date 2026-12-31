@@ -358,12 +358,13 @@ public final class ClipboardAgentBridge {
             return
         }
 
+        let inheritedRustGen = sessions[serial]?.rustGen
         let generation = lifecycleGate.beginStart(serial: serial)
         sessions[serial] = SessionEntry(
             serial: serial,
             allowImages: allowImages,
             generation: generation,
-            rustGen: nil,
+            rustGen: inheritedRustGen,
             verifiedActive: false,
             onStateChange: onStateChange,
             onReceiveText: onReceiveText,
@@ -644,6 +645,26 @@ public final class ClipboardAgentBridge {
             onStateChange: onStateChange,
             onReceiveText: onReceiveText,
             onReceivePng: onReceivePng
+        )
+        return gen
+    }
+
+    func beginPendingReplacementForTesting(
+        serial: String,
+        allowImages: Bool = true,
+        onStateChange: @escaping @MainActor (ClipboardAgentStatus) -> Void
+    ) -> UInt64 {
+        let inheritedRustGen = sessions[serial]?.rustGen
+        let gen = lifecycleGate.beginStart(serial: serial)
+        sessions[serial] = SessionEntry(
+            serial: serial,
+            allowImages: allowImages,
+            generation: gen,
+            rustGen: inheritedRustGen,
+            verifiedActive: false,
+            onStateChange: onStateChange,
+            onReceiveText: nil,
+            onReceivePng: nil
         )
         return gen
     }
