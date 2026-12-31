@@ -123,10 +123,20 @@ public enum MenuBarRepair {
         isRecording: Bool
     ) {
         let flat = deviceCommands.flatMap { $0 }
+        let catalogIds = Set(flat.map(\.rawValue))
+        let catalogTitles = Set(flat.map { MenuCommandCatalog.title($0) })
         let missing = flat.contains { id in
-            !menu.items.contains { $0.title == MenuCommandCatalog.title(id) }
+            !menu.items.contains {
+                ($0.representedObject as? String) == id.rawValue || $0.title == MenuCommandCatalog.title(id)
+            }
         }
-        if missing && menu.items.isEmpty {
+        if missing {
+            let extras = menu.items.filter { item in
+                guard !item.isSeparatorItem else { return false }
+                if let raw = item.representedObject as? String, catalogIds.contains(raw) { return false }
+                return !catalogTitles.contains(item.title)
+            }
+            menu.removeAllItems()
             for (groupIndex, group) in deviceCommands.enumerated() {
                 if groupIndex > 0 { menu.addItem(.separator()) }
                 for id in group {
@@ -138,6 +148,9 @@ public enum MenuBarRepair {
                     }
                     menu.addItem(item)
                 }
+            }
+            for extra in extras {
+                menu.addItem(extra)
             }
             menu.autoenablesItems = false
             menu.update()

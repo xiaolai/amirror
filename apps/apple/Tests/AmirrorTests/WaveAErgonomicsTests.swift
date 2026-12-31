@@ -310,6 +310,20 @@ final class WaveAErgonomicsTests: XCTestCase {
         let recItem = deviceMenu?.items.first { ($0.representedObject as? String) == MenuCommandID.toggleRecording.rawValue }
         XCTAssertEqual(recItem?.isEnabled, true)
         XCTAssertEqual(recItem?.state, .on)
+
+        // Stale partial menu must rebuild canonically without duplicates while preserving custom extras.
+        let staleMain = NSMenu(title: "Main")
+        let staleDeviceItem = NSMenuItem(title: MenuCommandCatalog.deviceMenu, action: nil, keyEquivalent: "")
+        let staleDevice = NSMenu(title: MenuCommandCatalog.deviceMenu)
+        staleDevice.addItem(NSMenuItem(title: MenuCommandCatalog.title(.back), action: nil, keyEquivalent: ""))
+        staleDevice.addItem(NSMenuItem(title: "Send Image Clipboard", action: nil, keyEquivalent: ""))
+        staleDeviceItem.submenu = staleDevice
+        staleMain.addItem(staleDeviceItem)
+        MenuBarRepair.apply(to: staleMain, hasActiveMirror: true, hasOnlineSelection: true, isRecording: false)
+        let backCount = staleDevice.items.filter { $0.title == MenuCommandCatalog.title(.back) }.count
+        XCTAssertEqual(backCount, 1)
+        XCTAssertTrue(staleDevice.items.contains { $0.title == "Send Image Clipboard" })
+        XCTAssertEqual(staleDevice.items.filter { ($0.representedObject as? String) == MenuCommandID.toggleRecording.rawValue }.count, 1)
     }
 
     @MainActor
