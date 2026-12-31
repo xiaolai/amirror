@@ -1186,13 +1186,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     public func exitCastMode() {
         isCastMode = false
-        castControlsActive = false
-        castScreenLocked = false
+        castControlsActive = false; castScreenLocked = false
         castDragOrigin = nil
         relay.clearAndInvalidate()
         if mirrorSessionId != 0 {
             _ = client.setVideoCallback(sessionId: mirrorSessionId, nil, userData: nil)
         }
+        setSessionConnected(false)
         updateRecordToolbarItem()
         updateMuteToolbarItem()
         videoView.clearPresentation()

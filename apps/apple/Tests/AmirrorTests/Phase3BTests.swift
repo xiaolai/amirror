@@ -839,4 +839,27 @@ final class Phase3BTests: XCTestCase {
             XCTAssertEqual(state.castPairingStatus, "Helper disconnected (stale_drop)")
         }
     }
+
+    @MainActor
+    func testExitCastModeMarksDisconnectedAndDisablesRecordToolbarItem() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"], !env.isEmpty else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let controller = MirrorWindowController(title: "Cast Test", deviceSerial: "cast-exit-test", displayId: 0, client: client)
+        defer { controller.close() }
+        XCTAssertFalse(controller.allocationFailed)
+        XCTAssertNotEqual(controller.mirrorSessionId, 0)
+
+        controller.enterCastMode(title: "Helper Cast")
+        XCTAssertTrue(controller.isCastMode)
+        XCTAssertTrue(controller.isSessionConnected)
+        let recItem = try XCTUnwrap(controller.recordToolbarItemForTesting())
+        XCTAssertFalse(recItem.isEnabled, "Record must be disabled during Cast mode")
+
+        controller.exitCastMode()
+        XCTAssertFalse(controller.isCastMode)
+        XCTAssertFalse(controller.isSessionConnected, "exitCastMode must mark the retained Cast window disconnected")
+        XCTAssertFalse(recItem.isEnabled, "Record must stay disabled after exiting Cast mode")
+    }
 }
