@@ -34,7 +34,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _disposed;
     private CoreGlobalPrefs _cachedGlobalPrefs = new(SavedWifiEndpoints: []);
     private readonly Dictionary<string, CoreDeviceProfile> _cachedProfiles = new(StringComparer.Ordinal);
-    private string? _loadedProfileSerial;
+    private readonly DeviceProfileTracker _profileTracker = new();
 
     public bool IsMirrorSurfaceFocused { get; set; }
 
@@ -321,6 +321,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AutoReconnect = profile.MirrorAutoReconnect;
             KeepScreenAwake = profile.MirrorKeepPhoneScreenAwake;
             DirectHidKeyMode = profile.MirrorDirectHidMode ?? false;
+            ClipboardSyncMode = ClipboardPrivacyPolicy.NormalizeMode(profile.MirrorClipboardSyncMode);
         }
         finally
         {
@@ -376,6 +377,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             MirrorAutoReconnect = AutoReconnect,
             MirrorKeepPhoneScreenAwake = KeepScreenAwake,
             MirrorDirectHidMode = DirectHidKeyMode,
+            MirrorClipboardSyncMode = ClipboardPrivacyPolicy.NormalizeMode(ClipboardSyncMode),
         };
         try
         {
@@ -411,6 +413,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         Settings.AudioEnabled = value;
         PersistDeviceProfileIfReady();
+        if (!DeviceProfileTracker.ShouldApplyLiveAudioChange(_loadingPrefs))
+        {
+            return;
+        }
         if (!value)
         {
             AudioBridge.Stop();
@@ -493,9 +499,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         var normalized = ClipboardPrivacyPolicy.NormalizeMode(value);
         Settings.ClipboardSyncMode = normalized;
+        PersistDeviceProfileIfReady();
         OnPropertyChanged(nameof(ClipboardDisplayLabel));
         OnPropertyChanged(nameof(ShowClipboardAgentWarning));
-        ClipboardBridge.PushPrivacyToCore(_core, normalized);
+        if (!(_loadingPrefs && IsMirrorSessionActive))
+        {
+            ClipboardBridge.PushPrivacyToCore(_core, normalized);
+        }
         ClipboardStatus = normalized == "off"
             ? "Clipboard sync is turned off."
             : ClipboardPrivacyPolicy.AgentAbsentWarning;
@@ -509,25 +519,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDeviceChanged(AndroidDeviceRow? value)
     {
-        var hwSerial = value?.HardwareSerial;
-        if (!string.IsNullOrWhiteSpace(hwSerial))
+        var profileToApply = _profileTracker.ResolveSelection(
+            value?.HardwareSerial,
+            _cachedProfiles,
+            suppressPersist: _suppressPrefsPersist);
+        if (profileToApply is not null)
         {
-            if (!string.Equals(_loadedProfileSerial, hwSerial, StringComparison.Ordinal) && !_suppressPrefsPersist)
-            {
-                if (_cachedProfiles.TryGetValue(hwSerial, out var storedProfile))
-                {
-                    ApplyDeviceProfile(storedProfile);
-                }
-                else if (_loadedProfileSerial is not null)
-                {
-                    ApplyDeviceProfile(new CoreDeviceProfile());
-                }
-            }
-            _loadedProfileSerial = hwSerial;
-        }
-        else
-        {
-            _loadedProfileSerial = null;
+            ApplyDeviceProfile(profileToApply);
         }
 
         Interlocked.Increment(ref _filesScanGeneration);

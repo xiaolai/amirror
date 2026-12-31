@@ -108,17 +108,17 @@ public sealed class WirelessAdbValidatorTests
         Assert.False(badConnect.Ok);
         Assert.Equal(WirelessAdbConnectStatus.Failed, badConnect.Status);
         Assert.Equal(-1, badConnect.ExitCode);
-        Assert.False(string.IsNullOrWhiteSpace(badConnect.Message));
+        Assert.Contains("unsupported or unsafe characters", badConnect.Message, StringComparison.OrdinalIgnoreCase);
 
         var badPair = session.WifiPair(nonexistentAdb, "192.0.2.50", "123456");
         Assert.False(badPair.Ok);
         Assert.Equal(-1, badPair.ExitCode);
-        Assert.False(string.IsNullOrWhiteSpace(badPair.Message));
+        Assert.Contains("port required", badPair.Message, StringComparison.OrdinalIgnoreCase);
 
         var badOpenUrl = session.OpenUrl(nonexistentAdb, "R3CR123", "javascript:alert(1)");
         Assert.False(badOpenUrl.Ok);
         Assert.Equal(-1, badOpenUrl.ExitCode);
-        Assert.False(string.IsNullOrWhiteSpace(badOpenUrl.Message));
+        Assert.Contains("Only http:// and https:// URLs are allowed", badOpenUrl.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

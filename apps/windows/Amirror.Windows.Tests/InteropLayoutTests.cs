@@ -155,6 +155,7 @@ public sealed class InteropLayoutTests
                         MirrorAutoReconnect = false,
                         MirrorKeepPhoneScreenAwake = true,
                         MirrorDirectHidMode = true,
+                        MirrorClipboardSyncMode = "off",
                         MirrorVideoCodec = "h265",
                         MirrorWindowVolume = 0.65,
                     });
@@ -180,6 +181,7 @@ public sealed class InteropLayoutTests
                 Assert.False(profile.MirrorAutoReconnect);
                 Assert.True(profile.MirrorKeepPhoneScreenAwake);
                 Assert.Equal(true, profile.MirrorDirectHidMode);
+                Assert.Equal("off", profile.MirrorClipboardSyncMode);
                 Assert.Equal("h265", profile.MirrorVideoCodec);
                 Assert.Equal(0.65, profile.MirrorWindowVolume);
             }
@@ -191,5 +193,58 @@ public sealed class InteropLayoutTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void DeviceProfileTracker_ResetsOnMissingAndDisconnect_AndGuardsLiveAudioDuringLoad()
+    {
+        var tracker = new DeviceProfileTracker();
+        var storedA = new CoreDeviceProfile
+        {
+            MirrorVideoQuality = "HighDetail",
+            MirrorFps = 120,
+            MirrorAudioEnabled = false,
+            MirrorClipboardSyncMode = "off",
+        };
+        var cached = new Dictionary<string, CoreDeviceProfile>(StringComparer.Ordinal)
+        {
+            ["R3CR0001A"] = storedA,
+        };
+
+        // Select A -> loads stored A.
+        var appliedA = tracker.ResolveSelection("R3CR0001A", cached);
+        Assert.NotNull(appliedA);
+        Assert.Equal(120L, appliedA!.MirrorFps);
+        Assert.Equal("off", appliedA.MirrorClipboardSyncMode);
+        Assert.False(appliedA.MirrorAudioEnabled);
+
+        // Re-selecting A does not re-apply.
+        Assert.Null(tracker.ResolveSelection("R3CR0001A", cached));
+
+        // Switch to B (missing profile) -> resets to defaults (never inherits A).
+        var appliedB = tracker.ResolveSelection("R3CR0002B", cached);
+        Assert.NotNull(appliedB);
+        Assert.Equal(SpinaDefaults.MirrorFps, appliedB!.MirrorFps);
+        Assert.Equal(SpinaDefaults.MirrorVideoQuality, appliedB.MirrorVideoQuality);
+        Assert.Equal(SpinaDefaults.MirrorClipboardSyncMode, appliedB.MirrorClipboardSyncMode);
+        Assert.Equal(SpinaDefaults.MirrorAudioEnabled, appliedB.MirrorAudioEnabled);
+
+        // Disconnect -> resets to defaults and clears LoadedSerial.
+        var appliedDisconnect = tracker.ResolveSelection(null, cached);
+        Assert.NotNull(appliedDisconnect);
+        Assert.Null(tracker.LoadedSerial);
+        Assert.Equal(SpinaDefaults.MirrorFps, appliedDisconnect!.MirrorFps);
+
+        // Second disconnect with no active serial -> no-op.
+        Assert.Null(tracker.ResolveSelection(null, cached));
+
+        // First connect to unstored B after disconnect -> defaults applied cleanly.
+        var appliedBAgain = tracker.ResolveSelection("R3CR0002B", cached);
+        Assert.NotNull(appliedBAgain);
+        Assert.Equal(SpinaDefaults.MirrorClipboardSyncMode, appliedBAgain!.MirrorClipboardSyncMode);
+
+        // Live AudioBridge side effects must be suppressed while loading profiles.
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: true));
+        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false));
     }
 }

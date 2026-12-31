@@ -376,6 +376,50 @@ public sealed record CorePrefsSetResult(
     CoreDeviceProfile? Profile,
     string? Error);
 
+/// <summary>
+/// Tracks which `ro.serialno` profile is currently loaded so disconnect or switching
+/// to a device with no stored profile resets device-scoped settings to defaults.
+/// </summary>
+public sealed class DeviceProfileTracker
+{
+    public string? LoadedSerial { get; private set; }
+
+    public CoreDeviceProfile? ResolveSelection(
+        string? hardwareSerial,
+        IReadOnlyDictionary<string, CoreDeviceProfile> cachedProfiles,
+        bool suppressPersist = false)
+    {
+        var normalized = string.IsNullOrWhiteSpace(hardwareSerial) ? null : hardwareSerial;
+        if (suppressPersist)
+        {
+            LoadedSerial = normalized;
+            return null;
+        }
+
+        if (normalized is not null)
+        {
+            if (string.Equals(LoadedSerial, normalized, StringComparison.Ordinal))
+            {
+                return null;
+            }
+            LoadedSerial = normalized;
+            return cachedProfiles.TryGetValue(normalized, out var stored)
+                ? stored
+                : new CoreDeviceProfile();
+        }
+
+        if (LoadedSerial is null)
+        {
+            return null;
+        }
+
+        LoadedSerial = null;
+        return new CoreDeviceProfile();
+    }
+
+    public static bool ShouldApplyLiveAudioChange(bool isLoadingPrefs) => !isLoadingPrefs;
+}
+
 public sealed record RemoteQueueTransferItem(
     string Id,
     string Direction,
