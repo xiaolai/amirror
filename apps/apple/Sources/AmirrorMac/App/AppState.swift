@@ -1589,7 +1589,7 @@ public final class AppState {
         controller.onSessionStateChanged = { [weak self] in
             guard let self else { return }
             if let win = self.mirrorWindows[sid] {
-                _ = try? client.sessionFocus(action: "update", sessionId: sid, status: win.isSessionConnected ? "connected" : "connecting", recordingActive: win.isRecording)
+                _ = try? client.sessionFocus(action: "update", sessionId: sid, status: win.sessionStatus, recordingActive: win.isRecording)
             }
             self.mirrorStateVersion &+= 1
             self.syncMenuBar()

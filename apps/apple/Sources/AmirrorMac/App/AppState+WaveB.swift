@@ -178,13 +178,14 @@ extension AppState {
         isLoadingDeviceProfile = false
     }
 
-    func persistGlobalPrefsPatch(_ mutate: (inout AmirrorCoreClient.CoreGlobalPrefs) -> Void) {
+    @discardableResult
+    func persistGlobalPrefsPatch(_ mutate: (inout AmirrorCoreClient.CoreGlobalPrefs) -> Void) -> Bool {
         var next = (try? coreClient?.getPrefs().global) ?? cachedGlobalPrefs
         mutate(&next)
-        guard let client = coreClient else { cachedGlobalPrefs = next; return }
-        if let res = try? client.setPrefs(global: next), res.ok, let committed = res.global {
-            cachedGlobalPrefs = committed
-        }
+        guard let client = coreClient else { cachedGlobalPrefs = next; return true }
+        if let res = try? client.setPrefs(global: next), res.ok, let committed = res.global { cachedGlobalPrefs = committed; return true }
+        statusMessage = "Failed to save preferences."
+        return false
     }
 
     /// One-time additive migration from legacy `UserDefaults` (read-only!) into Rust `ProfileStore` v2.

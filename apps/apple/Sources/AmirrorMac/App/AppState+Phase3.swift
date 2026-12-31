@@ -41,12 +41,8 @@ extension AppState {
     public func saveNotificationAllowedAppsFromText(normalizeField: Bool = false) {
         guard let serial = selectedDevice?.serial else { return }
         let parsed = NotificationBridgeClient.parseAllowedPackages(notificationAllowedAppsText)
-        persistGlobalPrefsPatch {
-            if parsed.isEmpty { $0.notifyAllowedApps.removeValue(forKey: serial) } else { $0.notifyAllowedApps[serial] = parsed }
-        }
-        if normalizeField {
-            notificationAllowedAppsText = parsed.joined(separator: ", ")
-        }
+        let saved = persistGlobalPrefsPatch { if parsed.isEmpty { $0.notifyAllowedApps.removeValue(forKey: serial) } else { $0.notifyAllowedApps[serial] = parsed } }
+        if !saved { notificationAllowedAppsText = allowedNotificationApps(forDeviceKey: serial).joined(separator: ", "); statusMessage = "Failed to save notification allowlist — reverted to last saved value." } else if normalizeField { notificationAllowedAppsText = parsed.joined(separator: ", ") }
         notificationClient?.syncPollingState()
     }
 

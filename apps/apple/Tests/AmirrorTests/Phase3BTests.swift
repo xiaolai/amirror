@@ -214,6 +214,24 @@ final class Phase3BTests: XCTestCase {
         // Verify legacy loader stays readable for v2 migration.
         defaults.set(["com.example.legacy"], forKey: NotificationBridgeClient.allowedAppsStoragePrefix + "SER_LEGACY")
         XCTAssertEqual(NotificationBridgeClient.loadLegacyAllowedApps(defaults: defaults)["SER_LEGACY"], ["com.example.legacy"])
+        // Failed revocation (unwritable store) reverts Settings field to saved allowlist and surfaces error.
+        let roDir = FileManager.default.temporaryDirectory.appendingPathComponent("amirror-ro-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: roDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: roDir) }
+        let roFile = roDir.appendingPathComponent("profiles.json")
+        let roState = AppState(coreClient: try AmirrorCoreClient(profilePath: roFile.path), defaults: defaults)
+        roState.devices = state.devices
+        roState.selectedDeviceId = "SER_N1"
+        roState.notificationAllowedAppsText = "com.slack"
+        roState.saveNotificationAllowedAppsFromText(normalizeField: true)
+        XCTAssertEqual(roState.allowedNotificationApps(forDeviceKey: "SER_N1"), ["com.slack"])
+        try FileManager.default.removeItem(at: roFile)
+        try FileManager.default.createDirectory(at: roFile, withIntermediateDirectories: true)
+        roState.notificationAllowedAppsText = ""
+        roState.saveNotificationAllowedAppsFromText(normalizeField: true)
+        XCTAssertEqual(roState.notificationAllowedAppsText, "com.slack")
+        XCTAssertEqual(roState.allowedNotificationApps(forDeviceKey: "SER_N1"), ["com.slack"])
+        XCTAssertTrue(roState.statusMessage.contains("Failed to save notification allowlist"))
         let req = NotificationBridgeClient.buildPollRequest(
             adbPath: "/opt/homebrew/bin/adb", serial: "SER_N1", hwSerial: "HW_N1",
             apkSha256: String(repeating: "a", count: 64),

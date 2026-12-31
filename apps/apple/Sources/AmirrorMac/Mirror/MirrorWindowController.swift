@@ -193,6 +193,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private weak var snapshotToolbarItem: NSToolbarItem?
 
     public private(set) var isSessionConnected = false
+    public private(set) var sessionStatus = "connecting"
     public private(set) var isCastMode = false
     public private(set) var isRecording = false
     public private(set) var audioStreamUnsupported = false
@@ -723,11 +724,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         switch kind {
         case .connecting:
             suppressNextRestartDisconnect = false
-            setSessionConnected(false)
+            setSessionConnected(false, status: "connecting")
             showOverlay(isCameraMode ? "Connecting camera…" : "Connecting…")
         case .connected:
             suppressNextRestartDisconnect = false
-            setSessionConnected(true)
+            setSessionConnected(true, status: "connected")
             hasFiredFirstFrame = false
             onSessionConnected?(mirrorSessionId)
             showOverlay(
@@ -765,7 +766,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             showOverlay("Video stream undecodable")
         case .reconnecting:
             audioStreamUnsupported = false
-            setSessionConnected(false)
+            setSessionConnected(false, status: "reconnecting")
             lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
@@ -774,7 +775,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 break
             }
             cancelFlexResizeWatchdog()
-            setSessionConnected(false)
+            setSessionConnected(false, status: "disconnected")
             setRecording(false)
             recordingURL = nil
             activeRecordingId = 0
@@ -1160,12 +1161,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         statusLabel.isHidden = text.isEmpty
     }
 
-    private func setSessionConnected(_ connected: Bool) {
-        guard isSessionConnected != connected else { return }
-        isSessionConnected = connected
-        updateRecordToolbarItem()
-        updateCameraToolbarItems()
-        onSessionStateChanged?()
+    private func setSessionConnected(_ connected: Bool, status: String? = nil) {
+        let next = status ?? (connected ? "connected" : "disconnected")
+        guard isSessionConnected != connected || sessionStatus != next else { return }
+        isSessionConnected = connected; sessionStatus = next
+        updateRecordToolbarItem(); updateCameraToolbarItems(); onSessionStateChanged?()
     }
 
     func setSessionConnectedForTesting(_ connected: Bool) {

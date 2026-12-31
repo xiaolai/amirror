@@ -851,25 +851,18 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 clipboard_agent_available = false,
                 overrides = new { video_quality = VideoQuality, max_fps = TargetFps, audio_enabled = sessionAudio, stay_awake = KeepScreenAwake, auto_reconnect = AutoReconnect },
             });
+            try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
+            try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
             var rc = await Task.Run(() => core.StartMirrorSessionJson(cfgJson));
             if (rc != 0)
             {
-                StopDecodeWorker();
-                core.SetVideoCallback(null);
-                core.SetStatusCallback(null);
-                _startingMirror = false;
-                StatusMessage = $"Session start failed (code {rc})";
+                try { core.SessionFocus("close"); } catch { }
+                StopDecodeWorker(); core.SetVideoCallback(null); core.SetStatusCallback(null);
+                _startingMirror = false; StatusMessage = $"Session start failed (code {rc})";
                 DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
-                HasScanError = true;
-                UpdateBannerState();
-                return;
+                HasScanError = true; UpdateBannerState(); return;
             }
-
-            _sessionStartedWithAudio = sessionAudio;
-            _activeSessionKey = SessionKeyFor(dev);
-            _activeSessionAudioEnabled = sessionAudio;
-            try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
-            try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
+            _sessionStartedWithAudio = sessionAudio; _activeSessionKey = SessionKeyFor(dev); _activeSessionAudioEnabled = sessionAudio;
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
@@ -881,6 +874,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             UpdateBannerState();
         }
         catch (Exception ex) {
+            try { core.SessionFocus("close"); } catch { }
             StopDecodeWorker(); core.SetVideoCallback(null); core.SetStatusCallback(null);
             StatusMessage = $"Session start failed: {ex.Message}"; DeviceBannerMessage = ex.Message; HasScanError = true;
         }
