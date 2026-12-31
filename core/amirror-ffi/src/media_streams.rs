@@ -373,13 +373,17 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                                                 if let Some((total, consecutive)) =
                                                     opus_err_tracker.on_error()
                                                 {
+                                                    let msg = format!(
+                                                        "opus decode error ({total} total, {consecutive} consecutive): {err}"
+                                                    );
+                                                    eprintln!(
+                                                        "[amirror-ffi] session {session_id}: {msg}"
+                                                    );
                                                     emit_status(
                                                         session_id,
                                                         AMIRROR_STATUS_AUDIO_UNSUPPORTED,
                                                         0,
-                                                        &format!(
-                                                            "opus decode error ({total} total, {consecutive} consecutive): {err}"
-                                                        ),
+                                                        &msg,
                                                     );
                                                 }
                                             }

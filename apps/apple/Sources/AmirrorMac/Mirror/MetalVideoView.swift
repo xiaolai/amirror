@@ -338,9 +338,22 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
     public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
+    public nonisolated static func shouldInterceptOptionScroll(
+        trackpadGesturesEnabled: Bool,
+        hasOptionModifier: Bool,
+        hasPreciseScrollingDeltas: Bool
+    ) -> Bool {
+        trackpadGesturesEnabled && hasOptionModifier && hasPreciseScrollingDeltas
+    }
+
     public override func scrollWheel(with event: NSEvent) {
-        if trackpadGesturesEnabled && event.modifierFlags.contains(.option) {
-            // Consume Option+scroll so Android never receives stray scroll input during swipe gestures.
+        if Self.shouldInterceptOptionScroll(
+            trackpadGesturesEnabled: trackpadGesturesEnabled,
+            hasOptionModifier: event.modifierFlags.contains(.option),
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
+        ) {
+            // Consume Option+trackpad swipe so Android never receives stray scroll input;
+            // discrete mouse wheels (hasPreciseScrollingDeltas == false) keep scrolling normally.
             guard event.momentumPhase.isEmpty else { return }
             onOptionScrollEvent?(event)
             return

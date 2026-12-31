@@ -62,6 +62,62 @@ final class TrackpadGestureHelperTests: XCTestCase {
         XCTAssertEqual(helper.angleRadians, 0.0, accuracy: 0.0001)
     }
 
+    func testAspectRatioPreservingPinchRotateOnPortrait1080x2400() {
+        let w = 1080.0
+        let h = 2400.0
+        func pixelDistance(_ pts: [PinchGestureHelper.PointerPoint]) -> Double {
+            let dx = (pts[1].x - pts[0].x) * w
+            let dy = (pts[1].y - pts[0].y) * h
+            return hypot(dx, dy)
+        }
+
+        var helper = PinchGestureHelper()
+        let start = helper.begin(anchorX: 0.5, anchorY: 0.5, source: .magnify, displayWidth: w, displayHeight: h)
+        let d0 = pixelDistance(start)
+        XCTAssertEqual(d0, 2.0 * MirrorMetrics.pinchInitialHalfSpan * min(w, h), accuracy: 0.01)
+
+        let rot45 = helper.rotate(degrees: 45.0)
+        XCTAssertEqual(pixelDistance(rot45), d0, accuracy: 0.01)
+
+        let rot90 = helper.rotate(degrees: 45.0)
+        XCTAssertEqual(pixelDistance(rot90), d0, accuracy: 0.01)
+        // Pure vertical separation along Y-axis should be ~259.2px, NOT 576px (2.22x zoom).
+        XCTAssertEqual(abs(rot90[0].y - rot90[1].y) * h, d0, accuracy: 0.01)
+        XCTAssertEqual(abs(rot90[0].x - rot90[1].x) * w, 0.0, accuracy: 0.01)
+    }
+
+    func testOptionScrollInterceptRequiresPreciseTrackpadDeltas() {
+        XCTAssertTrue(
+            MetalVideoView.shouldInterceptOptionScroll(
+                trackpadGesturesEnabled: true,
+                hasOptionModifier: true,
+                hasPreciseScrollingDeltas: true
+            )
+        )
+        // Discrete mouse wheels keep scrolling Android normally even with Option held.
+        XCTAssertFalse(
+            MetalVideoView.shouldInterceptOptionScroll(
+                trackpadGesturesEnabled: true,
+                hasOptionModifier: true,
+                hasPreciseScrollingDeltas: false
+            )
+        )
+        XCTAssertFalse(
+            MetalVideoView.shouldInterceptOptionScroll(
+                trackpadGesturesEnabled: false,
+                hasOptionModifier: true,
+                hasPreciseScrollingDeltas: true
+            )
+        )
+        XCTAssertFalse(
+            MetalVideoView.shouldInterceptOptionScroll(
+                trackpadGesturesEnabled: true,
+                hasOptionModifier: false,
+                hasPreciseScrollingDeltas: true
+            )
+        )
+    }
+
     func testThreeFingerSwipeAllDirectionsDominanceLatchAndResets() {
         func fingers(dx: Double, dy: Double) -> [(id: AnyHashable, x: Double, y: Double)] {
             [
@@ -230,34 +286,52 @@ final class TrackpadGestureHelperTests: XCTestCase {
         // Disabled toggle blocks double-tap dispatch even when connected.
         final class TapLog: @unchecked Sendable {
             let lock = NSLock()
-            var actions: [UInt32] = []
-            func append(_ a: UInt32) {
-                lock.lock(); actions.append(a); lock.unlock()
+            var events: [(pointerId: UInt64, action: UInt32, x: Double, y: Double)] = []
+            var targetCount: Int?
+            var onReachTarget: (@Sendable () -> Void)?
+
+            func append(pointerId: UInt64, action: UInt32, x: Double, y: Double) {
+                var fire: (@Sendable () -> Void)?
+                lock.lock()
+                events.append((pointerId, action, x, y))
+                if let targetCount, events.count == targetCount {
+                    fire = onReachTarget
+                    onReachTarget = nil
+                }
+                lock.unlock()
+                fire?()
             }
-            func snapshot() -> [UInt32] {
-                lock.lock(); defer { lock.unlock() }; return actions
+
+            func snapshot() -> [(pointerId: UInt64, action: UInt32, x: Double, y: Double)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return events
             }
         }
         let tapLog = TapLog()
         controller.setSessionConnectedForTesting(true)
-        controller.onPointerDispatchForTesting = { _, action, _, _, _, _, _ in
-            tapLog.append(action)
+        controller.onMultiTouchDispatchForTesting = { pid, action, _, _, x, y, _ in
+            tapLog.append(pointerId: pid, action: action, x: x, y: y)
         }
         controller.dispatchDoubleTap(at: (x: 1.5, y: -0.2))
         Thread.sleep(forTimeInterval: 0.08)
         XCTAssertTrue(tapLog.snapshot().isEmpty)
 
-        // Re-enabling propagates live and allows double-tap.
+        // Re-enabling propagates live and allows double-tap using finger pointer ID (not mouse).
         state.trackpadGesturesEnabled = true
         XCTAssertTrue(controller.trackpadGesturesEnabled)
         XCTAssertTrue(view.trackpadGesturesEnabled)
-        let exp = expectation(description: "double tap emits 4 events")
+        let exp = expectation(description: "double tap emits 4 finger pointer events")
+        tapLog.lock.lock()
+        tapLog.targetCount = 4
+        tapLog.onReachTarget = { exp.fulfill() }
+        tapLog.lock.unlock()
         controller.dispatchDoubleTap(at: (x: 1.5, y: -0.2))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            exp.fulfill()
-        }
         wait(for: [exp], timeout: 1.0)
-        XCTAssertEqual(tapLog.snapshot(), [0, 1, 0, 1])
+        let recorded = tapLog.snapshot()
+        XCTAssertEqual(recorded.map(\.action), [0, 1, 0, 1])
+        XCTAssertEqual(recorded.map(\.pointerId), Array(repeating: MirrorMetrics.pinchPointerIdFirst, count: 4))
+        XCTAssertTrue(recorded.allSatisfy { $0.x == 1.0 && $0.y == 0.0 })
 
         state.mirrorWindows.removeValue(forKey: sid)
     }

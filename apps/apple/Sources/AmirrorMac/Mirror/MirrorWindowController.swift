@@ -109,6 +109,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
     public private(set) var isRecording = false
+    public private(set) var audioStreamUnsupported = false
     public var isFlexDisplay: Bool = false {
         didSet {
             if isFlexDisplay {
@@ -387,6 +388,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
         audioWanted = audioEnabled
+        audioStreamUnsupported = false
         hasFiredFirstFrame = false
         isCastMode = false
         setSessionConnected(false)
@@ -514,6 +516,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             setSessionConnected(false)
             showOverlay("Connecting…")
         case .connected:
+            audioStreamUnsupported = false
             setSessionConnected(true)
             hasFiredFirstFrame = false
             onSessionConnected?(mirrorSessionId)
@@ -557,7 +560,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         case .teardownError:
             onStatusMessage?(message.isEmpty ? "Session error" : message)
         case .audioUnsupported:
-            onStatusMessage?(message.isEmpty ? "Audio unsupported" : message)
+            audioStreamUnsupported = true
+            let msg = message.isEmpty ? "Audio unsupported" : message
+            Self.inputLogger.error("audioUnsupported (sid=\(self.mirrorSessionId), code=\(code)): \(msg, privacy: .public)")
+            onStatusMessage?(msg)
         case .recordingSaved:
             setRecording(false)
             recordingURL = nil
@@ -1312,14 +1318,28 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
         let (nx, ny) = normalizedVideoPoint(for: event)
+        let eff = effectiveNativeSize
+        let dispW = Double(max(1, eff.width))
+        let dispH = Double(max(1, eff.height))
         let points: [PinchGestureHelper.PointerPoint]
         switch event.phase {
         case .began:
-            points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .magnify)
+            points = pinchHelper.begin(
+                anchorX: nx,
+                anchorY: ny,
+                source: .magnify,
+                displayWidth: dispW,
+                displayHeight: dispH
+            )
         case .changed:
             if !pinchHelper.isActive {
-                points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .magnify)
-                    + pinchHelper.change(magnification: Double(event.magnification))
+                points = pinchHelper.begin(
+                    anchorX: nx,
+                    anchorY: ny,
+                    source: .magnify,
+                    displayWidth: dispW,
+                    displayHeight: dispH
+                ) + pinchHelper.change(magnification: Double(event.magnification))
             } else {
                 points = pinchHelper.change(magnification: Double(event.magnification))
             }
@@ -1339,12 +1359,27 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
         let (nx, ny) = normalizedVideoPoint(for: event)
+        let eff = effectiveNativeSize
+        let dispW = Double(max(1, eff.width))
+        let dispH = Double(max(1, eff.height))
         let points: [PinchGestureHelper.PointerPoint]
         switch event.phase {
         case .began:
-            points = pinchHelper.begin(anchorX: nx, anchorY: ny, source: .rotate)
+            points = pinchHelper.begin(
+                anchorX: nx,
+                anchorY: ny,
+                source: .rotate,
+                displayWidth: dispW,
+                displayHeight: dispH
+            )
         case .changed:
-            points = pinchHelper.rotate(degrees: Double(event.rotation), anchorX: nx, anchorY: ny)
+            points = pinchHelper.rotate(
+                degrees: Double(event.rotation),
+                anchorX: nx,
+                anchorY: ny,
+                displayWidth: dispW,
+                displayHeight: dispH
+            )
         case .ended, .cancelled:
             points = pinchHelper.end(source: .rotate)
         default:
@@ -1416,24 +1451,32 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let eff = effectiveNativeSize
         let core = client
         let sid = mirrorSessionId
-        let testHook = onPointerDispatchForTesting
+        let pointerHook = onPointerDispatchForTesting
+        let multiTouchHook = onMultiTouchDispatchForTesting
+        let pointerId = MirrorMetrics.pinchPointerIdFirst
         inputQueue.async {
             let iw = max(1, Int32(eff.width))
             let ih = max(1, Int32(eff.height))
+            var pidBytes = [UInt8]()
+            pidBytes.reserveCapacity(8)
+            withUnsafeBytes(of: pointerId.littleEndian) { pidBytes.append(contentsOf: $0) }
             for action: UInt32 in [0, 1] {
-                var ev = amirror_input_event_t(
-                    session_id: sid,
-                    kind: AMIRROR_INPUT_TOUCH.rawValue,
-                    action: action,
-                    arg0: iw,
-                    arg1: ih,
-                    x: clamped.x,
-                    y: clamped.y,
-                    data: nil,
-                    len: 0
-                )
-                let rc = core.sendInput(sessionId: sid, &ev)
-                testHook?(AMIRROR_INPUT_TOUCH.rawValue, action, iw, ih, clamped.x, clamped.y, rc)
+                let rc = pidBytes.withUnsafeBufferPointer { ptr -> Int32 in
+                    var ev = amirror_input_event_t(
+                        session_id: sid,
+                        kind: AMIRROR_INPUT_TOUCH.rawValue,
+                        action: action,
+                        arg0: iw,
+                        arg1: ih,
+                        x: clamped.x,
+                        y: clamped.y,
+                        data: ptr.baseAddress,
+                        len: ptr.count
+                    )
+                    return core.sendInput(sessionId: sid, &ev)
+                }
+                pointerHook?(AMIRROR_INPUT_TOUCH.rawValue, action, iw, ih, clamped.x, clamped.y, rc)
+                multiTouchHook?(pointerId, action, iw, ih, clamped.x, clamped.y, rc)
                 if rc != 0 {
                     Self.inputLogger.error("sendInput doubleTap(action=\(action)) failed (sid=\(sid), rc=\(rc))")
                 }

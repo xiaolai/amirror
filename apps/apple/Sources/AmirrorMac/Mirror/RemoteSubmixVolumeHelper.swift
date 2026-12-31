@@ -39,6 +39,15 @@ public enum RemoteSubmixVolumeHelper {
     public static let zeroVolumeWarningMessage =
         "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings."
 
+    public static func shouldRunCheck(
+        audioEnabled: Bool,
+        audioSource: AudioSourcePreset,
+        isCastMode: Bool,
+        audioStreamUnsupported: Bool
+    ) -> Bool {
+        audioEnabled && audioSource == .output && !isCastMode && !audioStreamUnsupported
+    }
+
     public static func dumpsysAudioArgs(serial: String) -> [String] {
         ["-s", serial, "shell", "dumpsys", "audio"]
     }

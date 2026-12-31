@@ -184,4 +184,78 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         XCTAssertEqual(obj["audio_source"] as? String, "playback")
         XCTAssertEqual(obj["audio_dup"] as? Bool, false)
     }
+
+    func testShouldRunCheckSkipsAudioUnsupportedCastAndNonOutput() {
+        XCTAssertTrue(
+            RemoteSubmixVolumeHelper.shouldRunCheck(
+                audioEnabled: true,
+                audioSource: .output,
+                isCastMode: false,
+                audioStreamUnsupported: false
+            )
+        )
+        XCTAssertFalse(
+            RemoteSubmixVolumeHelper.shouldRunCheck(
+                audioEnabled: false,
+                audioSource: .output,
+                isCastMode: false,
+                audioStreamUnsupported: false
+            )
+        )
+        XCTAssertFalse(
+            RemoteSubmixVolumeHelper.shouldRunCheck(
+                audioEnabled: true,
+                audioSource: .playback,
+                isCastMode: false,
+                audioStreamUnsupported: false
+            )
+        )
+        XCTAssertFalse(
+            RemoteSubmixVolumeHelper.shouldRunCheck(
+                audioEnabled: true,
+                audioSource: .output,
+                isCastMode: true,
+                audioStreamUnsupported: false
+            )
+        )
+        XCTAssertFalse(
+            RemoteSubmixVolumeHelper.shouldRunCheck(
+                audioEnabled: true,
+                audioSource: .output,
+                isCastMode: false,
+                audioStreamUnsupported: true
+            )
+        )
+    }
+
+    @MainActor
+    func testMirrorWindowMarksAudioStreamUnsupportedAndResetsOnConnected() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let sid = client.allocMirrorSession()
+        let controller = MirrorWindowController(
+            title: "Audio Flag Test",
+            deviceSerial: "SER_AUDIO_FLAG",
+            displayId: 0,
+            client: client,
+            mirrorSessionId: sid
+        )
+        defer {
+            controller.window?.orderOut(nil)
+            _ = client.releaseMirrorSession(sid)
+        }
+        XCTAssertFalse(controller.audioStreamUnsupported)
+        controller.handleSessionStatusForTesting(
+            event: AmirrorCoreClient.StatusEvent.audioUnsupported.rawValue,
+            message: "opus decode error (1 total, 1 consecutive): bad packet"
+        )
+        XCTAssertTrue(controller.audioStreamUnsupported)
+        controller.handleSessionStatusForTesting(
+            event: AmirrorCoreClient.StatusEvent.connected.rawValue
+        )
+        XCTAssertFalse(controller.audioStreamUnsupported)
+    }
 }

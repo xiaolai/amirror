@@ -197,13 +197,30 @@ public final class AudioOutputEngine {
         lifecycleLock.unlock()
     }
 
-    func handleConfigurationChange() {
+    @discardableResult
+    func handleConfigurationChange(
+        isRunningOverride: Bool? = nil,
+        hasSourceNodeOverride: Bool? = nil,
+        restartAction: (() throws -> Void)? = nil
+    ) -> Bool {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        guard isStarted, !isManualRendering, !engine.isRunning,
-              let format = Self.makeStandardFormat(),
-              let node = sourceNode else {
-            return
+        let running = isRunningOverride ?? engine.isRunning
+        let hasNode = hasSourceNodeOverride ?? (sourceNode != nil)
+        guard isStarted, !isManualRendering, !running, hasNode else {
+            return false
+        }
+        if let restartAction {
+            do {
+                try restartAction()
+                return true
+            } catch {
+                Self.logger.error("AVAudioEngine restart after route change failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        }
+        guard let format = Self.makeStandardFormat(), let node = sourceNode else {
+            return false
         }
         if node.engine !== engine {
             engine.attach(node)
@@ -213,8 +230,10 @@ public final class AudioOutputEngine {
         engine.connect(node, to: engine.mainMixerNode, format: format)
         do {
             try engine.start()
+            return true
         } catch {
             Self.logger.error("AVAudioEngine restart after route change failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -234,8 +253,17 @@ public final class AudioOutputEngine {
         isStarted = true
     }
 
-    func handleConfigurationChangeForTesting() {
-        handleConfigurationChange()
+    @discardableResult
+    func handleConfigurationChangeForTesting(
+        isRunningOverride: Bool? = nil,
+        hasSourceNodeOverride: Bool? = nil,
+        restartAction: (() throws -> Void)? = nil
+    ) -> Bool {
+        handleConfigurationChange(
+            isRunningOverride: isRunningOverride,
+            hasSourceNodeOverride: hasSourceNodeOverride,
+            restartAction: restartAction
+        )
     }
 
     func renderOfflineFramesForTesting(frameCount: AVAudioFrameCount = 512) throws -> AVAudioPCMBuffer {

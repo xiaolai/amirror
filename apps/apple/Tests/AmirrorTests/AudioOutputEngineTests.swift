@@ -184,20 +184,57 @@ final class AudioOutputEngineTests: XCTestCase {
         XCTAssertFalse(audio.isStartedForTesting)
         XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
 
-        // Config change before start is a safe no-op.
-        audio.handleConfigurationChangeForTesting()
+        // Config change before start is a safe no-op (even if stopped with a node).
+        var restarts = 0
+        XCTAssertFalse(
+            audio.handleConfigurationChangeForTesting(
+                isRunningOverride: false,
+                hasSourceNodeOverride: true,
+                restartAction: { restarts += 1 }
+            )
+        )
+        XCTAssertEqual(restarts, 0)
         XCTAssertFalse(audio.isStartedForTesting)
 
-        // Attaching observer sets started state; firing config change without sourceNode is safe.
+        // Attaching observer sets started state; no restart when engine is already running.
         audio.attachConfigurationChangeObserverForTesting()
         XCTAssertTrue(audio.isStartedForTesting)
         XCTAssertTrue(audio.hasConfigurationChangeObserverForTesting)
-        audio.handleConfigurationChangeForTesting()
+        XCTAssertFalse(
+            audio.handleConfigurationChangeForTesting(
+                isRunningOverride: true,
+                hasSourceNodeOverride: true,
+                restartAction: { restarts += 1 }
+            )
+        )
+        XCTAssertEqual(restarts, 0)
 
-        // stop() removes observer and clears started flag cleanly (and is idempotent).
+        // Stopped engine with active sourceNode restarts cleanly on route change.
+        XCTAssertTrue(
+            audio.handleConfigurationChangeForTesting(
+                isRunningOverride: false,
+                hasSourceNodeOverride: true,
+                restartAction: { restarts += 1 }
+            )
+        )
+        XCTAssertEqual(restarts, 1)
+
+        // Without sourceNode, config change is a safe no-op.
+        XCTAssertFalse(audio.handleConfigurationChangeForTesting(isRunningOverride: false))
+        XCTAssertEqual(restarts, 1)
+
+        // stop() removes observer and clears started flag cleanly (no further restarts).
         audio.stop()
         XCTAssertFalse(audio.isStartedForTesting)
         XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
+        XCTAssertFalse(
+            audio.handleConfigurationChangeForTesting(
+                isRunningOverride: false,
+                hasSourceNodeOverride: true,
+                restartAction: { restarts += 1 }
+            )
+        )
+        XCTAssertEqual(restarts, 1)
         audio.stop()
         XCTAssertFalse(audio.hasConfigurationChangeObserverForTesting)
     }

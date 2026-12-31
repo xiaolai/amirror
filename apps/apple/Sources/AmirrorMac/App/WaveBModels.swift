@@ -508,6 +508,8 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public private(set) var anchorY: Double = 0.5
     public private(set) var halfSpan: Double = MirrorMetrics.pinchInitialHalfSpan
     public private(set) var angleRadians: Double = 0.0
+    public private(set) var displayWidth: Double = 1.0
+    public private(set) var displayHeight: Double = 1.0
     private var activeSources: Set<Source> = []
 
     public init() {}
@@ -516,7 +518,13 @@ public struct PinchGestureHelper: Equatable, Sendable {
         begin(anchorX: anchorX, anchorY: anchorY, source: .magnify)
     }
 
-    public mutating func begin(anchorX: Double, anchorY: Double, source: Source) -> [PointerPoint] {
+    public mutating func begin(
+        anchorX: Double,
+        anchorY: Double,
+        source: Source,
+        displayWidth: Double = 1.0,
+        displayHeight: Double = 1.0
+    ) -> [PointerPoint] {
         activeSources.insert(source)
         guard !isActive else {
             return []
@@ -526,6 +534,8 @@ public struct PinchGestureHelper: Equatable, Sendable {
         self.isActive = true
         self.anchorX = clampedX
         self.anchorY = clampedY
+        self.displayWidth = Self.sanitizeDimension(displayWidth)
+        self.displayHeight = Self.sanitizeDimension(displayHeight)
         self.halfSpan = MirrorMetrics.pinchInitialHalfSpan
         self.angleRadians = 0.0
         return symmetricPair(action: 0)
@@ -547,13 +557,17 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public mutating func rotate(
         degrees: Double,
         anchorX: Double? = nil,
-        anchorY: Double? = nil
+        anchorY: Double? = nil,
+        displayWidth: Double? = nil,
+        displayHeight: Double? = nil
     ) -> [PointerPoint] {
         guard degrees.isFinite else { return [] }
         return rotate(
             radians: -degrees * .pi / 180.0,
             anchorX: anchorX,
-            anchorY: anchorY
+            anchorY: anchorY,
+            displayWidth: displayWidth,
+            displayHeight: displayHeight
         )
     }
 
@@ -562,14 +576,26 @@ public struct PinchGestureHelper: Equatable, Sendable {
     public mutating func rotate(
         radians: Double,
         anchorX: Double? = nil,
-        anchorY: Double? = nil
+        anchorY: Double? = nil,
+        displayWidth: Double? = nil,
+        displayHeight: Double? = nil
     ) -> [PointerPoint] {
         guard radians.isFinite else { return [] }
         var output: [PointerPoint] = []
         if !isActive {
-            output.append(contentsOf: begin(anchorX: anchorX ?? 0.5, anchorY: anchorY ?? 0.5, source: .rotate))
+            output.append(
+                contentsOf: begin(
+                    anchorX: anchorX ?? 0.5,
+                    anchorY: anchorY ?? 0.5,
+                    source: .rotate,
+                    displayWidth: displayWidth ?? 1.0,
+                    displayHeight: displayHeight ?? 1.0
+                )
+            )
         } else {
             activeSources.insert(.rotate)
+            if let displayWidth { self.displayWidth = Self.sanitizeDimension(displayWidth) }
+            if let displayHeight { self.displayHeight = Self.sanitizeDimension(displayHeight) }
         }
         angleRadians += radians
         output.append(contentsOf: symmetricPair(action: 2))
@@ -613,11 +639,20 @@ public struct PinchGestureHelper: Equatable, Sendable {
     }
 
     private func pairCoordinates() -> (first: (x: Double, y: Double), second: (x: Double, y: Double)) {
-        let dx = halfSpan * cos(angleRadians)
-        let dy = halfSpan * sin(angleRadians)
+        // Compute rotated separation in pixel space so aspect ratios (e.g. 1080x2400) never cause unintended zoom.
+        let w = displayWidth
+        let h = displayHeight
+        let radiusPx = halfSpan * min(w, h)
+        let dx = (radiusPx * cos(angleRadians)) / w
+        let dy = (radiusPx * sin(angleRadians)) / h
         let p1 = (Self.clampUnit(anchorX - dx), Self.clampUnit(anchorY - dy))
         let p2 = (Self.clampUnit(anchorX + dx), Self.clampUnit(anchorY + dy))
         return (p1, p2)
+    }
+
+    private static func sanitizeDimension(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else { return 1.0 }
+        return value
     }
 
     private static func clampUnit(_ value: Double) -> Double {
