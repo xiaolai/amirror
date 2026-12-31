@@ -412,5 +412,58 @@ final class ClipboardAndFocusTests: XCTestCase {
         bridge.stopAll()
         XCTAssertEqual(bridge.activeSessionCountForTesting(), 0)
         XCTAssertFalse(bridge.isActive(serial: "NON_EXISTENT"))
+
+        // (a) Redundant stop(serial:) must preserve the already-queued Rust cleanup token.
+        let gate = AgentLifecycleGate()
+        let startA = gate.beginStart(serial: "A")
+        let stopA = try XCTUnwrap(gate.markStopped(serial: "A", forceRustStop: true))
+        XCTAssertFalse(gate.isRunCurrent(serial: "A", gen: startA))
+        XCTAssertNil(gate.markStopped(serial: "A", forceRustStop: false))
+        XCTAssertNil(gate.markStopped(serial: "A", forceRustStop: true))
+        XCTAssertTrue(gate.isStopCurrent(serial: "A", gen: stopA))
+        gate.finishStop(serial: "A", gen: stopA)
+
+        // (b) stopAll() queued before beginStart("A") must NOT kill the newly started "A",
+        // while still stopping previously running "B".
+        _ = gate.beginStart(serial: "A")
+        _ = gate.beginStart(serial: "B")
+        let (globalGen, serialStops) = gate.markStoppedAll(activeSerials: ["A", "B"])
+        let stopMap = Dictionary(uniqueKeysWithValues: serialStops.map { ($0.serial, $0.gen) })
+        let oldStopA = try XCTUnwrap(stopMap["A"])
+        let oldStopB = try XCTUnwrap(stopMap["B"])
+        let newStartA = gate.beginStart(serial: "A")
+        XCTAssertFalse(gate.isGlobalStopCurrent(globalGen))
+        XCTAssertTrue(gate.isRunCurrent(serial: "A", gen: newStartA))
+        XCTAssertFalse(gate.isStopCurrent(serial: "A", gen: oldStopA))
+        XCTAssertTrue(gate.isStopCurrent(serial: "B", gen: oldStopB))
+
+        // (c) Final queued events in an inactive poll response (ok:true, active:false) drain before teardown.
+        var timeline: [String] = []
+        bridge.isScreenLocked = { false }
+        bridge.shouldAcceptIncoming = { _ in true }
+        let drainGen = bridge.seedActiveSessionForTesting(
+            serial: "SER_DRAIN",
+            onStateChange: { status in
+                if case .unavailable = status {
+                    timeline.append("state:unavailable")
+                }
+            },
+            onReceiveText: { text in
+                timeline.append("event:\(text)")
+            }
+        )
+        bridge.handlePollResult(
+            .success(AmirrorCoreClient.ClipAgentPollResult(
+                ok: true,
+                events: [.text("final-clip")],
+                active: false,
+                droppedEvents: 0,
+                error: "EOF"
+            )),
+            serial: "SER_DRAIN",
+            generation: drainGen
+        )
+        XCTAssertEqual(timeline, ["event:final-clip", "state:unavailable"])
+        XCTAssertFalse(bridge.hasSession(serial: "SER_DRAIN"))
     }
 }

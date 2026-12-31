@@ -24,16 +24,49 @@ public enum RemoteSubmixVolumeHelper {
         adbPath: String,
         serial: String,
         timeoutMs: UInt64 = 3_000,
-        settleMs: UInt64 = postUnmuteSettleMs
-    ) -> String? {
-        guard let res = try? client.unmuteRemoteSubmix(
-            adbPath: adbPath,
-            serial: serial,
-            timeoutMs: timeoutMs,
-            settleMs: settleMs
-        ), res.ok else {
+        settleMs: UInt64 = postUnmuteSettleMs,
+        isStillEligible: @Sendable () async -> Bool = { true },
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
+    ) async -> String? {
+        await checkAndRemediate(
+            fetchStatus: {
+                try? client.audioSubmixStatus(
+                    adbPath: adbPath,
+                    serial: serial,
+                    timeoutMs: timeoutMs
+                )
+            },
+            performUnmute: {
+                try? client.unmuteRemoteSubmix(
+                    adbPath: adbPath,
+                    serial: serial,
+                    timeoutMs: timeoutMs,
+                    settleMs: settleMs
+                )
+            },
+            isStillEligible: isStillEligible,
+            isCancelled: isCancelled
+        )
+    }
+
+    static func checkAndRemediate(
+        fetchStatus: @Sendable () -> AmirrorCoreClient.AudioSubmixStatusResult?,
+        performUnmute: @Sendable () -> AmirrorCoreClient.UnmuteRemoteSubmixResult?,
+        isStillEligible: @Sendable () async -> Bool = { true },
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
+    ) async -> String? {
+        guard !isCancelled(), let status = fetchStatus(), status.ok, status.found else {
             return nil
         }
-        return res.isRemoteSubmixZero == true ? (res.warning ?? zeroVolumeWarningMessage) : nil
+        if status.shouldAttemptUnmute == true {
+            guard !isCancelled(), await isStillEligible(), !isCancelled() else {
+                return nil
+            }
+            guard let res = performUnmute(), res.ok else {
+                return nil
+            }
+            return res.isRemoteSubmixZero == true ? (res.warning ?? zeroVolumeWarningMessage) : nil
+        }
+        return status.isRemoteSubmixZero == true ? (status.warning ?? zeroVolumeWarningMessage) : nil
     }
 }

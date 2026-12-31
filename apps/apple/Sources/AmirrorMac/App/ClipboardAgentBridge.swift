@@ -94,10 +94,15 @@ public enum ClipboardWireCodec {
     }
 }
 
-private final class AgentLifecycleGate: @unchecked Sendable {
+final class AgentLifecycleGate: @unchecked Sendable {
+    private enum SerialState {
+        case running(UInt64)
+        case stopping(UInt64)
+    }
+
     private let lock = NSLock()
     private var nextGen: UInt64 = 0
-    private var latestBySerial: [String: UInt64] = [:]
+    private var states: [String: SerialState] = [:]
     private var globalStopGen: UInt64 = 0
 
     func beginStart(serial: String) -> UInt64 {
@@ -105,35 +110,79 @@ private final class AgentLifecycleGate: @unchecked Sendable {
         defer { lock.unlock() }
         nextGen &+= 1
         let gen = nextGen
-        latestBySerial[serial] = gen
+        states[serial] = .running(gen)
+        // Advance globalStopGen so any earlier queued wildcard stop cannot kill this start.
+        globalStopGen = gen
         return gen
     }
 
-    func markStopped(serial: String) -> UInt64 {
+    /// Marks `serial` stopping unless a stop is already pending for it (redundant stops must
+    /// never invalidate an already-queued Rust cleanup).
+    func markStopped(serial: String, forceRustStop: Bool) -> UInt64? {
         lock.lock()
         defer { lock.unlock() }
+        if case .stopping = states[serial] {
+            return nil
+        }
+        guard forceRustStop || states[serial] != nil else {
+            return nil
+        }
         nextGen &+= 1
         let gen = nextGen
-        latestBySerial[serial] = gen
+        states[serial] = .stopping(gen)
         return gen
     }
 
-    func markStoppedAll() -> (globalGen: UInt64, serials: [String]) {
+    /// Captures per-serial stop tokens for every currently running serial so a later
+    /// `beginStart` for one serial survives while other prior serials still stop cleanly.
+    func markStoppedAll(activeSerials: [String]) -> (globalGen: UInt64, serialStops: [(serial: String, gen: UInt64)]) {
         lock.lock()
         defer { lock.unlock() }
         nextGen &+= 1
         globalStopGen = nextGen
-        let serials = Array(latestBySerial.keys)
-        for serial in serials {
-            latestBySerial[serial] = globalStopGen
+        var targets = Set(activeSerials)
+        for (serial, state) in states {
+            if case .running = state {
+                targets.insert(serial)
+            }
         }
-        return (globalStopGen, serials)
+        var stops: [(serial: String, gen: UInt64)] = []
+        for serial in targets.sorted() {
+            if case .stopping = states[serial] {
+                continue
+            }
+            nextGen &+= 1
+            let gen = nextGen
+            states[serial] = .stopping(gen)
+            stops.append((serial: serial, gen: gen))
+        }
+        return (globalStopGen, stops)
     }
 
-    func isCurrent(serial: String, gen: UInt64) -> Bool {
+    func finishStop(serial: String, gen: UInt64) {
         lock.lock()
         defer { lock.unlock() }
-        return latestBySerial[serial] == gen
+        if case let .stopping(cur) = states[serial], cur == gen {
+            states.removeValue(forKey: serial)
+        }
+    }
+
+    func isRunCurrent(serial: String, gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if case let .running(cur) = states[serial] {
+            return cur == gen
+        }
+        return false
+    }
+
+    func isStopCurrent(serial: String, gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if case let .stopping(cur) = states[serial] {
+            return cur == gen
+        }
+        return false
     }
 
     func isGlobalStopCurrent(_ gen: UInt64) -> Bool {
@@ -324,7 +373,7 @@ public final class ClipboardAgentBridge {
         let suppressionMs = UInt64(Self.defaultSuppressionSeconds * 1_000)
         let gate = lifecycleGate
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard gate.isCurrent(serial: serial, gen: generation) else { return }
+            guard gate.isRunCurrent(serial: serial, gen: generation) else { return }
             let outcome: Result<AmirrorCoreClient.ClipAgentStartResult, Error>
             do {
                 let res = try client.clipAgentStart(
@@ -354,11 +403,13 @@ public final class ClipboardAgentBridge {
                     self.sessions.removeValue(forKey: serial)
                     self.inFlightPolls.remove(serial)
                     self.stopPollerIfIdle()
+                    _ = self.lifecycleGate.markStopped(serial: serial, forceRustStop: false)
                     current.onStateChange(.unavailable(res.error ?? "ClipboardAgent start failed"))
                 case let .failure(error):
                     self.sessions.removeValue(forKey: serial)
                     self.inFlightPolls.remove(serial)
                     self.stopPollerIfIdle()
+                    _ = self.lifecycleGate.markStopped(serial: serial, forceRustStop: false)
                     current.onStateChange(.unavailable(error.localizedDescription))
                 }
             }
@@ -368,28 +419,33 @@ public final class ClipboardAgentBridge {
     public func stop(serial: String) {
         let hadSession = sessions.removeValue(forKey: serial) != nil
         inFlightPolls.remove(serial)
-        let stopGen = lifecycleGate.markStopped(serial: serial)
         stopPollerIfIdle()
-        guard hadSession, let client = coreClient else { return }
+        guard let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: hadSession),
+              let client = coreClient else {
+            return
+        }
         let gate = lifecycleGate
         DispatchQueue.global(qos: .utility).async {
-            // Skip if a newer start() for this serial already superseded this stop().
-            guard gate.isCurrent(serial: serial, gen: stopGen) else { return }
+            guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
             _ = try? client.clipAgentStop(serial: serial)
+            gate.finishStop(serial: serial, gen: stopGen)
         }
     }
 
     public func stopAll() {
-        let hadSessions = !sessions.isEmpty
+        let activeSerials = Array(sessions.keys)
         sessions.removeAll()
         inFlightPolls.removeAll()
-        let (globalGen, _) = lifecycleGate.markStoppedAll()
         stopPollerIfIdle()
-        guard hadSessions, let client = coreClient else { return }
+        let (_, serialStops) = lifecycleGate.markStoppedAll(activeSerials: activeSerials)
+        guard !serialStops.isEmpty, let client = coreClient else { return }
         let gate = lifecycleGate
         DispatchQueue.global(qos: .utility).async {
-            guard gate.isGlobalStopCurrent(globalGen) else { return }
-            _ = try? client.clipAgentStop(serial: nil)
+            for stop in serialStops {
+                guard gate.isStopCurrent(serial: stop.serial, gen: stop.gen) else { continue }
+                _ = try? client.clipAgentStop(serial: stop.serial)
+                gate.finishStop(serial: stop.serial, gen: stop.gen)
+            }
         }
     }
 
@@ -438,10 +494,99 @@ public final class ClipboardAgentBridge {
             let gen = session.generation
             let gate = lifecycleGate
             DispatchQueue.global(qos: .utility).async {
-                guard gate.isCurrent(serial: serial, gen: gen) else { return }
+                guard gate.isRunCurrent(serial: serial, gen: gen) else { return }
                 _ = try? client.clipAgentSendText(serial: serial, text: text)
             }
         }
+    }
+
+    private func deliverEvents(
+        _ events: [AmirrorCoreClient.ClipAgentEvent],
+        allowImages: Bool,
+        onReceiveText: (@MainActor (String) -> Void)?,
+        onReceivePng: (@MainActor (Data) -> Void)?
+    ) {
+        for event in events {
+            switch event {
+            case let .text(text):
+                _ = evaluateIncomingText(Data(text.utf8), onAccept: onReceiveText)
+            case let .imagePng(png):
+                guard allowImages else { continue }
+                _ = evaluateIncomingPng(png, onAccept: onReceivePng)
+            case .uriClip:
+                continue
+            }
+        }
+    }
+
+    func handlePollResult(
+        _ pollRes: Result<AmirrorCoreClient.ClipAgentPollResult, Error>,
+        serial: String,
+        generation gen: UInt64
+    ) {
+        guard let current = sessions[serial], current.generation == gen else {
+            return
+        }
+        switch pollRes {
+        case let .success(res):
+            // Drain final queued events BEFORE EOF/inactive teardown.
+            if res.ok {
+                deliverEvents(
+                    res.events,
+                    allowImages: current.allowImages,
+                    onReceiveText: current.onReceiveText,
+                    onReceivePng: current.onReceivePng
+                )
+            }
+            guard sessions[serial]?.generation == gen else { return }
+            if !res.ok || !res.active {
+                sessions.removeValue(forKey: serial)
+                stopPollerIfIdle()
+                if let client = coreClient,
+                   let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
+                    let gate = lifecycleGate
+                    DispatchQueue.global(qos: .utility).async {
+                        guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
+                        _ = try? client.clipAgentStop(serial: serial)
+                        gate.finishStop(serial: serial, gen: stopGen)
+                    }
+                }
+                current.onStateChange(.unavailable(res.error ?? "ClipboardAgent disconnected"))
+            }
+        case let .failure(error):
+            sessions.removeValue(forKey: serial)
+            stopPollerIfIdle()
+            if let client = coreClient,
+               let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
+                let gate = lifecycleGate
+                DispatchQueue.global(qos: .utility).async {
+                    guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
+                    _ = try? client.clipAgentStop(serial: serial)
+                    gate.finishStop(serial: serial, gen: stopGen)
+                }
+            }
+            current.onStateChange(.unavailable(error.localizedDescription))
+        }
+    }
+
+    func seedActiveSessionForTesting(
+        serial: String,
+        allowImages: Bool = false,
+        onStateChange: @escaping @MainActor (ClipboardAgentStatus) -> Void,
+        onReceiveText: (@MainActor (String) -> Void)? = nil,
+        onReceivePng: (@MainActor (Data) -> Void)? = nil
+    ) -> UInt64 {
+        let gen = lifecycleGate.beginStart(serial: serial)
+        sessions[serial] = SessionEntry(
+            serial: serial,
+            allowImages: allowImages,
+            generation: gen,
+            verifiedActive: true,
+            onStateChange: onStateChange,
+            onReceiveText: onReceiveText,
+            onReceivePng: onReceivePng
+        )
+        return gen
     }
 
     private func pollRemoteEventsOnce() {
@@ -453,46 +598,12 @@ public final class ClipboardAgentBridge {
             guard inFlightPolls.insert(serial).inserted else { continue }
             let gate = lifecycleGate
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard gate.isCurrent(serial: serial, gen: gen) else { return }
+                guard gate.isRunCurrent(serial: serial, gen: gen) else { return }
                 let pollRes = Result { try client.clipAgentPoll(serial: serial, maxItems: 64) }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.inFlightPolls.remove(serial)
-                    guard let current = self.sessions[serial], current.generation == gen else {
-                        return
-                    }
-                    switch pollRes {
-                    case let .success(res) where res.ok && res.active:
-                        for event in res.events {
-                            switch event {
-                            case let .text(text):
-                                _ = self.evaluateIncomingText(Data(text.utf8), onAccept: current.onReceiveText)
-                            case let .imagePng(png):
-                                guard current.allowImages else { continue }
-                                _ = self.evaluateIncomingPng(png, onAccept: current.onReceivePng)
-                            case .uriClip:
-                                continue
-                            }
-                        }
-                    case let .success(res):
-                        self.sessions.removeValue(forKey: serial)
-                        self.stopPollerIfIdle()
-                        let stopGen = self.lifecycleGate.markStopped(serial: serial)
-                        DispatchQueue.global(qos: .utility).async {
-                            guard gate.isCurrent(serial: serial, gen: stopGen) else { return }
-                            _ = try? client.clipAgentStop(serial: serial)
-                        }
-                        current.onStateChange(.unavailable(res.error ?? "ClipboardAgent disconnected"))
-                    case let .failure(error):
-                        self.sessions.removeValue(forKey: serial)
-                        self.stopPollerIfIdle()
-                        let stopGen = self.lifecycleGate.markStopped(serial: serial)
-                        DispatchQueue.global(qos: .utility).async {
-                            guard gate.isCurrent(serial: serial, gen: stopGen) else { return }
-                            _ = try? client.clipAgentStop(serial: serial)
-                        }
-                        current.onStateChange(.unavailable(error.localizedDescription))
-                    }
+                    self.handlePollResult(pollRes, serial: serial, generation: gen)
                 }
             }
         }

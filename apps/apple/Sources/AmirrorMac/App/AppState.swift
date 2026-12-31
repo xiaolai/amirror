@@ -1697,10 +1697,11 @@ public final class AppState {
                 await clearTask()
                 return
             }
-            let warning = RemoteSubmixVolumeHelper.checkAndRemediate(
+            let warning = await RemoteSubmixVolumeHelper.checkAndRemediate(
                 client: client,
                 adbPath: adbPath,
-                serial: serial
+                serial: serial,
+                isStillEligible: isEligible
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }

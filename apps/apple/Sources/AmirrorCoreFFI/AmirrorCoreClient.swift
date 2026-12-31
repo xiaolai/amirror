@@ -426,7 +426,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
     public struct UnmuteRemoteSubmixResult: Equatable, Sendable, Decodable {
         public let ok: Bool
         public let found: Bool?
-        public let unmuteAttempted: Bool
+        public let unmuteAttempted: Bool?
         public let unmuted: Bool
         public let muted: Bool?
         public let min: Int?
@@ -591,6 +591,20 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let active: Bool
         public let droppedEvents: UInt64
         public let error: String?
+
+        public init(
+            ok: Bool,
+            events: [ClipAgentEvent],
+            active: Bool,
+            droppedEvents: UInt64,
+            error: String? = nil
+        ) {
+            self.ok = ok
+            self.events = events
+            self.active = active
+            self.droppedEvents = droppedEvents
+            self.error = error
+        }
     }
 
     private typealias AbiVersionFn = @convention(c) () -> UInt32

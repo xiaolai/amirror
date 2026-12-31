@@ -108,18 +108,16 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         XCTAssertFalse(try client.audioSubmixStatus(dumpsysStdout: "- STREAM_MUSIC:\n   Devices: speaker\n").found)
     }
 
-    func testRustUnmuteRemoteSubmixDispatchesKeycode164OnceAndWarnsWhenZero() throws {
+    func testRustUnmuteRemoteSubmixDispatchesKeycode164OnceAndWarnsWhenZero() async throws {
         let client = try requireCoreClient()
 
         // Case 1: muted with speaker=18, stays remote_submix=0 after keyevent 164 -> warns once.
         let stub1 = try makeStubAdbScript(body: """
-        STATE="$LOG.count"
+        UNMUTED="$LOG.unmuted"
         printf '%s\\n' "$*" >> "$LOG"
         case "$*" in
           *"dumpsys audio"*)
-            C=$(cat "$STATE" 2>/dev/null || echo 0)
-            echo $((C + 1)) > "$STATE"
-            if [ "$C" -eq 0 ]; then
+            if [ ! -f "$UNMUTED" ]; then
               cat <<'EOF'
         \(mutedWithSpeakerAndZeroSubmix)
         EOF
@@ -130,6 +128,7 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
             fi
             ;;
           *"input keyevent 164"*)
+            echo 1 > "$UNMUTED"
             exit 0
             ;;
           *)
@@ -139,7 +138,7 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         """)
         defer { try? FileManager.default.removeItem(at: stub1.dir) }
 
-        let warn1 = RemoteSubmixVolumeHelper.checkAndRemediate(
+        let warn1 = await RemoteSubmixVolumeHelper.checkAndRemediate(
             client: client,
             adbPath: stub1.script.path,
             serial: "SER1",
@@ -159,7 +158,7 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         EOF
         """)
         defer { try? FileManager.default.removeItem(at: stub2.dir) }
-        let warn2 = RemoteSubmixVolumeHelper.checkAndRemediate(
+        let warn2 = await RemoteSubmixVolumeHelper.checkAndRemediate(
             client: client,
             adbPath: stub2.script.path,
             serial: "SER1",
@@ -177,14 +176,62 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         EOF
         """)
         defer { try? FileManager.default.removeItem(at: stub3.dir) }
-        XCTAssertNil(RemoteSubmixVolumeHelper.checkAndRemediate(
+        let warn3 = await RemoteSubmixVolumeHelper.checkAndRemediate(
             client: client,
             adbPath: stub3.script.path,
             serial: "SER1",
             settleMs: 0
-        ))
+        )
+        XCTAssertNil(warn3)
         let log3 = try String(contentsOf: stub3.log, encoding: .utf8)
         XCTAssertFalse(log3.contains("input keyevent"))
+
+        // Case 4: cancelled task or ineligible session after status read MUST NEVER call unmuteRemoteSubmix.
+        final class CallCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            var unmuteCalls = 0
+            func inc() {
+                lock.lock()
+                unmuteCalls += 1
+                lock.unlock()
+            }
+        }
+        let counter = CallCounter()
+        let mutedSample = mutedWithSpeakerAndZeroSubmix
+        let cancelledWarn = await RemoteSubmixVolumeHelper.checkAndRemediate(
+            fetchStatus: {
+                try? client.audioSubmixStatus(dumpsysStdout: mutedSample)
+            },
+            performUnmute: {
+                counter.inc()
+                return nil
+            },
+            isStillEligible: { false },
+            isCancelled: { false }
+        )
+        XCTAssertNil(cancelledWarn)
+        XCTAssertEqual(counter.unmuteCalls, 0)
+
+        let taskCancelledWarn = await RemoteSubmixVolumeHelper.checkAndRemediate(
+            fetchStatus: {
+                XCTFail("fetchStatus must not run when already cancelled")
+                return nil
+            },
+            performUnmute: {
+                counter.inc()
+                return nil
+            },
+            isStillEligible: { true },
+            isCancelled: { true }
+        )
+        XCTAssertNil(taskCancelledWarn)
+        XCTAssertEqual(counter.unmuteCalls, 0)
+
+        // Serial-validation error JSON omits `unmute_attempted` and must decode cleanly.
+        let badSerialRes = try client.unmuteRemoteSubmix(adbPath: stub3.script.path, serial: "--bad")
+        XCTAssertFalse(badSerialRes.ok)
+        XCTAssertFalse(badSerialRes.unmuted)
+        XCTAssertNil(badSerialRes.unmuteAttempted)
     }
 
     @MainActor
