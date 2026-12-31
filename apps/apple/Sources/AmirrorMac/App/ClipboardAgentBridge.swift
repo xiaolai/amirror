@@ -424,14 +424,30 @@ public final class ClipboardAgentBridge {
         }
     }
 
+    var stopDispatchOverrideForTesting: ((_ serial: String, _ expectedGen: UInt64?) -> Void)?
+
     public func stop(serial: String) {
         let removed = sessions.removeValue(forKey: serial)
         let hadSession = removed != nil
         let expectedGen = removed?.rustGen
         inFlightPolls.remove(serial)
         stopPollerIfIdle()
-        guard let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: hadSession),
-              let client = coreClient else {
+        guard let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: hadSession) else {
+            return
+        }
+        // Pending starts (rustGen == nil) must NOT emit an unconditional Rust stop that could
+        // race and kill a replacement start; the in-flight start completion stops its own `res.gen`.
+        guard let expectedGen else {
+            lifecycleGate.finishStop(serial: serial, gen: stopGen)
+            return
+        }
+        if let override = stopDispatchOverrideForTesting {
+            override(serial, expectedGen)
+            lifecycleGate.finishStop(serial: serial, gen: stopGen)
+            return
+        }
+        guard let client = coreClient else {
+            lifecycleGate.finishStop(serial: serial, gen: stopGen)
             return
         }
         let gate = lifecycleGate
@@ -449,12 +465,34 @@ public final class ClipboardAgentBridge {
         inFlightPolls.removeAll()
         stopPollerIfIdle()
         let (_, serialStops) = lifecycleGate.markStoppedAll(activeSerials: activeSerials)
-        guard !serialStops.isEmpty, let client = coreClient else { return }
+        guard !serialStops.isEmpty else { return }
         let gate = lifecycleGate
+        let targetedStops: [(serial: String, gen: UInt64, rustGen: UInt64)] = serialStops.compactMap { stop in
+            guard let rustGen = expectedGens[stop.serial] else {
+                // Pending start completion stops its own `res.gen` without risking a replacement start.
+                gate.finishStop(serial: stop.serial, gen: stop.gen)
+                return nil
+            }
+            return (serial: stop.serial, gen: stop.gen, rustGen: rustGen)
+        }
+        guard !targetedStops.isEmpty else { return }
+        if let override = stopDispatchOverrideForTesting {
+            for stop in targetedStops {
+                override(stop.serial, stop.rustGen)
+                gate.finishStop(serial: stop.serial, gen: stop.gen)
+            }
+            return
+        }
+        guard let client = coreClient else {
+            for stop in targetedStops {
+                gate.finishStop(serial: stop.serial, gen: stop.gen)
+            }
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
-            for stop in serialStops {
+            for stop in targetedStops {
                 guard gate.isStopCurrent(serial: stop.serial, gen: stop.gen) else { continue }
-                _ = try? client.clipAgentStop(serial: stop.serial, expectedGen: expectedGens[stop.serial])
+                _ = try? client.clipAgentStop(serial: stop.serial, expectedGen: stop.rustGen)
                 gate.finishStop(serial: stop.serial, gen: stop.gen)
             }
         }
@@ -554,13 +592,16 @@ public final class ClipboardAgentBridge {
                 let expectedGen = currentAfter.rustGen
                 sessions.removeValue(forKey: serial)
                 stopPollerIfIdle()
-                if let client = coreClient,
-                   let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
-                    let gate = lifecycleGate
-                    DispatchQueue.global(qos: .utility).async {
-                        guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
-                        _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
-                        gate.finishStop(serial: serial, gen: stopGen)
+                if let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
+                    if let expectedGen, let client = coreClient {
+                        let gate = lifecycleGate
+                        DispatchQueue.global(qos: .utility).async {
+                            guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
+                            _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
+                            gate.finishStop(serial: serial, gen: stopGen)
+                        }
+                    } else {
+                        lifecycleGate.finishStop(serial: serial, gen: stopGen)
                     }
                 }
                 current.onStateChange(.unavailable(res.error ?? "ClipboardAgent disconnected"))
@@ -569,13 +610,16 @@ public final class ClipboardAgentBridge {
             let expectedGen = current.rustGen
             sessions.removeValue(forKey: serial)
             stopPollerIfIdle()
-            if let client = coreClient,
-               let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
-                let gate = lifecycleGate
-                DispatchQueue.global(qos: .utility).async {
-                    guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
-                    _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
-                    gate.finishStop(serial: serial, gen: stopGen)
+            if let stopGen = lifecycleGate.markStopped(serial: serial, forceRustStop: true) {
+                if let expectedGen, let client = coreClient {
+                    let gate = lifecycleGate
+                    DispatchQueue.global(qos: .utility).async {
+                        guard gate.isStopCurrent(serial: serial, gen: stopGen) else { return }
+                        _ = try? client.clipAgentStop(serial: serial, expectedGen: expectedGen)
+                        gate.finishStop(serial: serial, gen: stopGen)
+                    }
+                } else {
+                    lifecycleGate.finishStop(serial: serial, gen: stopGen)
                 }
             }
             current.onStateChange(.unavailable(error.localizedDescription))

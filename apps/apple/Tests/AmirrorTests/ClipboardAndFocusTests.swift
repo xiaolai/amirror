@@ -486,5 +486,21 @@ final class ClipboardAndFocusTests: XCTestCase {
         )
         XCTAssertEqual(timeline, ["event:final-clip", "state:unavailable"])
         XCTAssertFalse(bridge.hasSession(serial: "SER_DRAIN"))
+
+        // (d) stop()/stopAll() while a start is pending (rustGen == nil) must NEVER emit an
+        // unconditional Rust stop; active sessions with rustGen only stop their own generation.
+        var dispatchedStops: [(serial: String, expectedGen: UInt64?)] = []
+        bridge.stopDispatchOverrideForTesting = { serial, expectedGen in
+            dispatchedStops.append((serial: serial, expectedGen: expectedGen))
+        }
+        _ = bridge.seedActiveSessionForTesting(serial: "PENDING_1", rustGen: nil, onStateChange: { _ in })
+        bridge.stop(serial: "PENDING_1")
+        XCTAssertTrue(dispatchedStops.isEmpty)
+        _ = bridge.seedActiveSessionForTesting(serial: "PENDING_2", rustGen: nil, onStateChange: { _ in })
+        _ = bridge.seedActiveSessionForTesting(serial: "ACTIVE_42", rustGen: 42, onStateChange: { _ in })
+        bridge.stopAll()
+        XCTAssertEqual(dispatchedStops.count, 1)
+        XCTAssertEqual(dispatchedStops[0].serial, "ACTIVE_42")
+        XCTAssertEqual(dispatchedStops[0].expectedGen, 42)
     }
 }

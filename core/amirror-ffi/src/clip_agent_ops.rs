@@ -22,8 +22,16 @@ type AgentKey = (u64, String);
 struct AgentRegistry {
     next_gen: u64,
     handle_epoch: BTreeMap<u64, u64>,
+    handle_stop_epoch: BTreeMap<u64, u64>,
+    handle_last_gen: BTreeMap<u64, u64>,
     key_gen: BTreeMap<AgentKey, u64>,
     sessions: BTreeMap<AgentKey, Arc<ClipboardAgentSession>>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static STOP_UNDER_LOCK_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn agent_registry() -> &'static Mutex<AgentRegistry> {
@@ -31,28 +39,47 @@ fn agent_registry() -> &'static Mutex<AgentRegistry> {
     REG.get_or_init(|| Mutex::new(AgentRegistry::default()))
 }
 
-fn begin_agent_start(
-    key: &AgentKey,
-) -> Result<(u64, u64, Option<Arc<ClipboardAgentSession>>), i32> {
+struct StartTicket {
+    stop_epoch: u64,
+    epoch: u64,
+    gen: u64,
+    prev: Option<Arc<ClipboardAgentSession>>,
+}
+
+fn begin_agent_start(key: &AgentKey) -> Result<StartTicket, i32> {
     let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
-    let epoch = reg.handle_epoch.get(&key.0).copied().unwrap_or(0);
+    let stop_epoch = reg.handle_stop_epoch.get(&key.0).copied().unwrap_or(0);
+    let epoch = reg
+        .handle_epoch
+        .get(&key.0)
+        .copied()
+        .unwrap_or(0)
+        .wrapping_add(1);
+    reg.handle_epoch.insert(key.0, epoch);
     reg.next_gen = reg.next_gen.wrapping_add(1);
     let gen = reg.next_gen;
     reg.key_gen.insert(key.clone(), gen);
+    reg.handle_last_gen.insert(key.0, gen);
     let prev = reg.sessions.remove(key);
-    Ok((epoch, gen, prev))
+    Ok(StartTicket {
+        stop_epoch,
+        epoch,
+        gen,
+        prev,
+    })
 }
 
 fn finish_agent_start(
     key: AgentKey,
+    start_stop_epoch: u64,
     start_epoch: u64,
     start_gen: u64,
     session: ClipboardAgentSession,
 ) -> Result<Result<Value, String>, i32> {
     let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
-    let cur_epoch = reg.handle_epoch.get(&key.0).copied().unwrap_or(0);
+    let cur_stop_epoch = reg.handle_stop_epoch.get(&key.0).copied().unwrap_or(0);
     let cur_gen = reg.key_gen.get(&key).copied();
-    if cur_epoch != start_epoch || cur_gen != Some(start_gen) {
+    if cur_stop_epoch != start_stop_epoch || cur_gen != Some(start_gen) {
         drop(reg);
         session.stop();
         return Ok(Err(
@@ -67,6 +94,14 @@ fn finish_agent_start(
 pub(crate) fn stop_agents_for_handle(handle_session_id: u64) {
     let removed: Vec<Arc<ClipboardAgentSession>> = match agent_registry().lock() {
         Ok(mut reg) => {
+            let next_stop_epoch = reg
+                .handle_stop_epoch
+                .get(&handle_session_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            reg.handle_stop_epoch
+                .insert(handle_session_id, next_stop_epoch);
             let next_epoch = reg
                 .handle_epoch
                 .get(&handle_session_id)
@@ -74,6 +109,7 @@ pub(crate) fn stop_agents_for_handle(handle_session_id: u64) {
                 .unwrap_or(0)
                 .wrapping_add(1);
             reg.handle_epoch.insert(handle_session_id, next_epoch);
+            reg.handle_last_gen.remove(&handle_session_id);
             reg.key_gen.retain(|(sid, _), _| *sid != handle_session_id);
             let keys: Vec<AgentKey> = reg
                 .sessions
@@ -213,7 +249,12 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .unwrap_or(DEFAULT_ECHO_SUPPRESSION_MS);
 
     let key = (h.session_id, serial.clone());
-    let (start_epoch, start_gen, prev) = begin_agent_start(&key)?;
+    let StartTicket {
+        stop_epoch: start_stop_epoch,
+        epoch: start_epoch,
+        gen: start_gen,
+        prev,
+    } = begin_agent_start(&key)?;
     if let Some(old) = prev {
         old.stop();
     }
@@ -228,10 +269,12 @@ fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         suppression_ms,
     };
     match ClipboardAgentSession::start(Arc::clone(&h.adb), cfg) {
-        Ok(session) => match finish_agent_start(key, start_epoch, start_gen, session)? {
-            Ok(val) => Ok(val),
-            Err(error) => Ok(json!({ "ok": false, "aborted": true, "error": error })),
-        },
+        Ok(session) => {
+            match finish_agent_start(key, start_stop_epoch, start_epoch, start_gen, session)? {
+                Ok(val) => Ok(val),
+                Err(error) => Ok(json!({ "ok": false, "aborted": true, "error": error })),
+            }
+        }
         Err(error) => Ok(json!({ "ok": false, "error": error })),
     }
 }
@@ -250,23 +293,43 @@ fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i
     let (removed, stale): (Vec<Arc<ClipboardAgentSession>>, bool) = {
         let mut reg = agent_registry().lock().map_err(|_| ERR_PANIC)?;
         let cur_epoch = reg.handle_epoch.get(&h.session_id).copied().unwrap_or(0);
-        if expected_epoch.is_some_and(|exp_ep| cur_epoch != exp_ep) {
+        let res = if expected_epoch.is_some_and(|exp_ep| cur_epoch != exp_ep) {
             (Vec::new(), true)
         } else if let Some(serial) = serial_opt.filter(|s| !s.is_empty()) {
             let key = (h.session_id, serial.to_string());
             if expected_gen.is_some_and(|exp_gen| reg.key_gen.get(&key).copied() != Some(exp_gen)) {
                 (Vec::new(), true)
             } else {
+                #[cfg(test)]
+                if let Some(hook) = STOP_UNDER_LOCK_HOOK.with(|slot| slot.borrow_mut().take()) {
+                    hook();
+                }
                 reg.next_gen = reg.next_gen.wrapping_add(1);
                 let gen = reg.next_gen;
                 reg.key_gen.insert(key.clone(), gen);
+                reg.handle_last_gen.insert(h.session_id, gen);
                 (reg.sessions.remove(&key).into_iter().collect(), false)
             }
-        } else if expected_gen.is_some_and(|exp_gen| reg.next_gen != exp_gen) {
+        } else if expected_gen
+            .is_some_and(|exp_gen| reg.handle_last_gen.get(&h.session_id).copied() != Some(exp_gen))
+        {
             (Vec::new(), true)
         } else {
+            #[cfg(test)]
+            if let Some(hook) = STOP_UNDER_LOCK_HOOK.with(|slot| slot.borrow_mut().take()) {
+                hook();
+            }
+            let next_stop_epoch = reg
+                .handle_stop_epoch
+                .get(&h.session_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            reg.handle_stop_epoch
+                .insert(h.session_id, next_stop_epoch);
             let next_epoch = cur_epoch.wrapping_add(1);
             reg.handle_epoch.insert(h.session_id, next_epoch);
+            reg.handle_last_gen.remove(&h.session_id);
             reg.key_gen.retain(|(sid, _), _| *sid != h.session_id);
             let keys: Vec<AgentKey> = reg
                 .sessions
@@ -280,7 +343,8 @@ fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i
                     .collect(),
                 false,
             )
-        }
+        };
+        res
     };
     let count = removed.len();
     for session in removed {
@@ -566,7 +630,12 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(80));
             });
             let race_key = (sid, "SER_RACE".to_string());
-            let (ep1, gen1, _) = begin_agent_start(&race_key).expect("begin1");
+            let StartTicket {
+                stop_epoch: sep1,
+                epoch: ep1,
+                gen: gen1,
+                ..
+            } = begin_agent_start(&race_key).expect("begin1");
             let race_sess = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn2");
             // Concurrent stop for SER_RACE bumps key_gen before finish_agent_start.
             let stop_race = call_dispatch(
@@ -574,7 +643,7 @@ mod tests {
                 &json!({ "op": "clip_agent_stop", "serial": "SER_RACE" }),
             );
             assert_eq!(stop_race["ok"], true);
-            let aborted = finish_agent_start(race_key.clone(), ep1, gen1, race_sess)
+            let aborted = finish_agent_start(race_key.clone(), sep1, ep1, gen1, race_sess)
                 .expect("finish ok");
             assert!(aborted.is_err(), "concurrent stop must abort start publication");
             let after_race = call_dispatch(
@@ -598,10 +667,15 @@ mod tests {
                 ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping3");
                 std::thread::sleep(std::time::Duration::from_millis(80));
             });
-            let (ep2, gen2, _) = begin_agent_start(&race_key).expect("begin2");
+            let StartTicket {
+                stop_epoch: sep2,
+                epoch: ep2,
+                gen: gen2,
+                ..
+            } = begin_agent_start(&race_key).expect("begin2");
             let race_sess2 = ClipboardAgentSession::connect_loopback(p3, false, 2_500).expect("conn3");
             stop_agents_for_handle(sid);
-            let aborted2 = finish_agent_start(race_key, ep2, gen2, race_sess2)
+            let aborted2 = finish_agent_start(race_key, sep2, ep2, gen2, race_sess2)
                 .expect("finish2 ok");
             assert!(aborted2.is_err(), "handle-wide stop must abort in-flight start");
             srv3.join().expect("srv3 join");
@@ -621,14 +695,14 @@ mod tests {
             let ping = ClipboardWireCodec::read_from(&mut sock).expect("ping");
             assert_eq!(ping.frame_type, 5);
             ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping");
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            std::thread::sleep(std::time::Duration::from_millis(120));
         });
         (port, thr)
     }
 
     #[test]
     fn clip_agent_stop_rejects_stale_expected_gen_atomically() {
-        use std::sync::Barrier;
+        use std::sync::{Barrier, TryLockError};
 
         let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
         let mut open_buf = SpinaBuf {
@@ -664,60 +738,133 @@ mod tests {
             );
             spina_buf_free(out);
 
-            // Start generation g1, then supersede with active g2.
+            // Start generation g1, verify validate->mutate holds agent_registry() mutex deterministically,
+            // then prove concurrent stop(g1) vs restart(g2) keeps g2 active regardless of ordering.
+            let (p0, s0) = spawn_ping_echo_server();
+            let StartTicket {
+                stop_epoch: sep0,
+                epoch: ep0,
+                gen: g0,
+                ..
+            } = begin_agent_start(&key).expect("begin g0");
+            let sess0 = ClipboardAgentSession::connect_loopback(p0, false, 2_500).expect("conn g0");
+            assert!(finish_agent_start(key.clone(), sep0, ep0, g0, sess0)
+                .expect("fin0 ok")
+                .is_ok());
+            let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let hook_flag = Arc::clone(&hook_ran);
+            STOP_UNDER_LOCK_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    assert!(
+                        matches!(agent_registry().try_lock(), Err(TryLockError::WouldBlock)),
+                        "agent_registry mutex must stay locked between validation and removal"
+                    );
+                    hook_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }));
+            });
+            let det_stop = call_dispatch(
+                handle,
+                &json!({
+                    "op": "clip_agent_stop",
+                    "serial": "SER_ATOMIC",
+                    "expected_gen": g0
+                }),
+            );
+            assert_eq!(det_stop["stopped_count"], 1);
+            assert_eq!(det_stop["stale"], false);
+            assert!(hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+            s0.join().expect("s0 join");
+
             let (p1, s1) = spawn_ping_echo_server();
-            let (ep1, g1, _) = begin_agent_start(&key).expect("begin g1");
+            let StartTicket {
+                stop_epoch: sep1,
+                epoch: ep1,
+                gen: g1,
+                ..
+            } = begin_agent_start(&key).expect("begin g1");
             let sess1 = ClipboardAgentSession::connect_loopback(p1, false, 2_500).expect("conn g1");
-            let fin1 = finish_agent_start(key.clone(), ep1, g1, sess1)
+            let fin1 = finish_agent_start(key.clone(), sep1, ep1, g1, sess1)
                 .expect("fin1 ok")
                 .expect("fin1 published");
             assert_eq!(fin1["gen"].as_u64(), Some(g1));
             assert_eq!(fin1["epoch"].as_u64(), Some(ep1));
 
             let (p2, s2) = spawn_ping_echo_server();
-            let (ep2, g2, prev) = begin_agent_start(&key).expect("begin g2");
-            if let Some(old) = prev {
-                old.stop();
-            }
-            assert_ne!(g1, g2);
             let sess2 = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn g2");
-            let fin2 = finish_agent_start(key, ep2, g2, sess2)
-                .expect("fin2 ok")
-                .expect("fin2 published");
-            assert_eq!(fin2["gen"].as_u64(), Some(g2));
-
-            // Race stale stop(expected_gen = g1) against active g2 verification using a barrier.
-            let start_barrier = Arc::new(Barrier::new(2));
-            let done_barrier = Arc::new(Barrier::new(2));
-            let sb = Arc::clone(&start_barrier);
-            let db = Arc::clone(&done_barrier);
+            let race_barrier = Arc::new(Barrier::new(2));
+            let b_stop = Arc::clone(&race_barrier);
             let handle_addr = handle as usize;
-            let stale_worker = std::thread::spawn(move || {
-                sb.wait();
-                let res = call_dispatch(
+            let stop_thr = std::thread::spawn(move || {
+                STOP_UNDER_LOCK_HOOK.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(|| {
+                        assert!(
+                            matches!(agent_registry().try_lock(), Err(TryLockError::WouldBlock)),
+                            "agent_registry mutex must stay locked between validation and removal"
+                        );
+                    }));
+                });
+                b_stop.wait();
+                call_dispatch(
                     handle_addr as *mut SpinaKernelHandle,
                     &json!({
                         "op": "clip_agent_stop",
                         "serial": "SER_ATOMIC",
                         "expected_gen": g1
                     }),
-                );
-                db.wait();
-                res
+                )
             });
 
-            start_barrier.wait();
-            done_barrier.wait();
-            let stale_res = stale_worker.join().expect("stale worker join");
-            assert_eq!(stale_res["ok"], true);
-            assert_eq!(stale_res["stopped_count"], 0);
-            assert_eq!(stale_res["stale"], true);
+            race_barrier.wait();
+            let StartTicket {
+                stop_epoch: sep2,
+                epoch: ep2,
+                gen: g2,
+                prev,
+            } = begin_agent_start(&key).expect("begin g2");
+            if let Some(old) = prev {
+                old.stop();
+            }
+            assert_ne!(g1, g2);
+            assert_ne!(ep1, ep2);
+            let fin2 = finish_agent_start(key.clone(), sep2, ep2, g2, sess2)
+                .expect("fin2 ok")
+                .expect("fin2 published");
+            assert_eq!(fin2["gen"].as_u64(), Some(g2));
 
+            let race_res = stop_thr.join().expect("stop_thr join");
+            assert_eq!(race_res["ok"], true);
+            if race_res["stale"] == true {
+                assert_eq!(race_res["stopped_count"], 0);
+            } else {
+                assert_eq!(race_res["stopped_count"], 1);
+            }
+
+            // Regardless of race winner, g2 MUST remain active.
             let still_active = call_dispatch(
                 handle,
                 &json!({ "op": "clip_agent_status", "serial": "SER_ATOMIC" }),
             );
             assert_eq!(still_active["active"], true);
+
+            // Explicit stale stop(g1) after g2 is published must be rejected without mutating g2.
+            let stale_res = call_dispatch(
+                handle,
+                &json!({
+                    "op": "clip_agent_stop",
+                    "serial": "SER_ATOMIC",
+                    "expected_gen": g1
+                }),
+            );
+            assert_eq!(stale_res["ok"], true);
+            assert_eq!(stale_res["stopped_count"], 0);
+            assert_eq!(stale_res["stale"], true);
+            assert_eq!(
+                call_dispatch(
+                    handle,
+                    &json!({ "op": "clip_agent_status", "serial": "SER_ATOMIC" }),
+                )["active"],
+                true
+            );
 
             // Matching expected_gen stops g2 cleanly.
             let stop_g2 = call_dispatch(
@@ -746,22 +893,34 @@ mod tests {
 
     #[test]
     fn clip_agent_stop_all_rejects_stale_expected_epoch_and_gen_atomically() {
-        use std::sync::Barrier;
+        use std::sync::{Barrier, TryLockError};
 
-        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
-        let mut open_buf = SpinaBuf {
+        let mut handle_a: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut handle_b: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_a = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut open_b = SpinaBuf {
             ptr: ptr::null_mut(),
             len: 0,
             cap: 0,
         };
         unsafe {
             assert_eq!(
-                spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf),
+                spina_kernel_open(ptr::null(), 0, &mut handle_a, &mut open_a),
                 OK
             );
-            spina_buf_free(open_buf);
+            spina_buf_free(open_a);
+            assert_eq!(
+                spina_kernel_open(ptr::null(), 0, &mut handle_b, &mut open_b),
+                OK
+            );
+            spina_buf_free(open_b);
 
-            let sid = (*handle).session_id;
+            let sid_a = (*handle_a).session_id;
+            let sid_b = (*handle_b).session_id;
             let bad_arg = json!({
                 "op": "clip_agent_stop",
                 "expected_epoch": -1
@@ -774,92 +933,178 @@ mod tests {
                 cap: 0,
             };
             assert_eq!(
-                spina_kernel_dispatch(handle, bad_arg.as_ptr(), bad_arg.len(), &mut out),
+                spina_kernel_dispatch(handle_a, bad_arg.as_ptr(), bad_arg.len(), &mut out),
                 ERR_INVALID_ARG
             );
             spina_buf_free(out);
 
-            // Start session A at epoch_a / gen_a, then stopAll to advance epoch.
+            // 1. Epoch-only stale stopAll must be rejected after a restart WITHOUT an intervening stopAll.
             let (p1, s1) = spawn_ping_echo_server();
-            let key_a = (sid, "SER_ALL_A".to_string());
-            let (ep_a, gen_a, _) = begin_agent_start(&key_a).expect("begin a");
-            let sess_a = ClipboardAgentSession::connect_loopback(p1, false, 2_500).expect("conn a");
-            let fin_a = finish_agent_start(key_a, ep_a, gen_a, sess_a)
-                .expect("fin a ok")
-                .expect("fin a published");
-            assert_eq!(fin_a["epoch"].as_u64(), Some(ep_a));
-            assert_eq!(fin_a["gen"].as_u64(), Some(gen_a));
+            let key_a1 = (sid_a, "SER_ALL_A".to_string());
+            let StartTicket {
+                stop_epoch: sep_a1,
+                epoch: ep_a1,
+                gen: gen_a1,
+                ..
+            } = begin_agent_start(&key_a1).expect("begin a1");
+            let sess_a1 = ClipboardAgentSession::connect_loopback(p1, false, 2_500).expect("conn a1");
+            let fin_a1 = finish_agent_start(key_a1.clone(), sep_a1, ep_a1, gen_a1, sess_a1)
+                .expect("fin a1 ok")
+                .expect("fin a1 published");
+            assert_eq!(fin_a1["epoch"].as_u64(), Some(ep_a1));
+            assert_eq!(fin_a1["gen"].as_u64(), Some(gen_a1));
 
-            let stop_first = call_dispatch(handle, &json!({ "op": "clip_agent_stop" }));
-            assert_eq!(stop_first["ok"], true);
-            assert_eq!(stop_first["stopped_count"], 1);
-            assert_eq!(stop_first["stale"], false);
+            // Concurrent start on another serial of the same handle must not abort in-flight a1.
+            let (p_conc_1, s_conc_1) = spawn_ping_echo_server();
+            let (p_conc_2, s_conc_2) = spawn_ping_echo_server();
+            let key_c1 = (sid_a, "SER_CONC_1".to_string());
+            let key_c2 = (sid_a, "SER_CONC_2".to_string());
+            let StartTicket {
+                stop_epoch: sep_c1,
+                epoch: ep_c1,
+                gen: gen_c1,
+                ..
+            } = begin_agent_start(&key_c1).expect("begin c1");
+            let StartTicket {
+                stop_epoch: sep_c2,
+                epoch: ep_c2,
+                gen: gen_c2,
+                ..
+            } = begin_agent_start(&key_c2).expect("begin c2");
+            let sess_c1 =
+                ClipboardAgentSession::connect_loopback(p_conc_1, false, 2_500).expect("conn c1");
+            let sess_c2 =
+                ClipboardAgentSession::connect_loopback(p_conc_2, false, 2_500).expect("conn c2");
+            assert!(finish_agent_start(key_c1, sep_c1, ep_c1, gen_c1, sess_c1)
+                .expect("fin c1")
+                .is_ok());
+            assert!(finish_agent_start(key_c2, sep_c2, ep_c2, gen_c2, sess_c2)
+                .expect("fin c2")
+                .is_ok());
+            assert_ne!(ep_c1, ep_c2);
 
-            // Start session B under the new epoch_b / gen_b.
+            // Epoch-only stopAll(ep_a1) must be stale because c1/c2 started after a1 with no stopAll.
+            let stale_ep_only = call_dispatch(
+                handle_a,
+                &json!({ "op": "clip_agent_stop", "expected_epoch": ep_a1 }),
+            );
+            assert_eq!(stale_ep_only["ok"], true);
+            assert_eq!(stale_ep_only["stopped_count"], 0);
+            assert_eq!(stale_ep_only["stale"], true);
+            assert_eq!(
+                call_dispatch(
+                    handle_a,
+                    &json!({ "op": "clip_agent_status", "serial": "SER_CONC_2" }),
+                )["active"],
+                true
+            );
+
+            // 2. Independent handle B activity must NOT stale handle A's matching stopAll(expected_gen).
+            let (p_b, s_b) = spawn_ping_echo_server();
+            let key_b = (sid_b, "SER_OTHER_HANDLE".to_string());
+            let StartTicket {
+                stop_epoch: sep_b,
+                epoch: ep_b,
+                gen: gen_b,
+                ..
+            } = begin_agent_start(&key_b).expect("begin b");
+            let sess_b = ClipboardAgentSession::connect_loopback(p_b, false, 2_500).expect("conn b");
+            assert!(finish_agent_start(key_b, sep_b, ep_b, gen_b, sess_b)
+                .expect("fin b")
+                .is_ok());
+            let stop_b_serial = call_dispatch(
+                handle_b,
+                &json!({ "op": "clip_agent_stop", "serial": "SER_OTHER_HANDLE" }),
+            );
+            assert_eq!(stop_b_serial["stopped_count"], 1);
+
+            let all_hook_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let all_hook_flag = Arc::clone(&all_hook_ran);
+            STOP_UNDER_LOCK_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    assert!(
+                        matches!(agent_registry().try_lock(), Err(TryLockError::WouldBlock)),
+                        "agent_registry mutex must stay locked during wildcard stop"
+                    );
+                    all_hook_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }));
+            });
+            let matching_gen_stop_a = call_dispatch(
+                handle_a,
+                &json!({ "op": "clip_agent_stop", "expected_gen": gen_c2 }),
+            );
+            assert_eq!(matching_gen_stop_a["ok"], true);
+            assert_eq!(matching_gen_stop_a["stopped_count"], 3);
+            assert_eq!(matching_gen_stop_a["stale"], false);
+            assert!(all_hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+
+            // 3. Concurrent race: stopAll(ep_a1 / gen_a1) vs new start A2 with mutex-span proof.
             let (p2, s2) = spawn_ping_echo_server();
-            let key_b = (sid, "SER_ALL_B".to_string());
-            let (ep_b, gen_b, _) = begin_agent_start(&key_b).expect("begin b");
-            assert_eq!(ep_b, ep_a.wrapping_add(1));
-            let sess_b = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn b");
-            let fin_b = finish_agent_start(key_b, ep_b, gen_b, sess_b)
-                .expect("fin b ok")
-                .expect("fin b published");
-            assert_eq!(fin_b["epoch"].as_u64(), Some(ep_b));
-
-            // Concurrent stale wildcard stops using ep_a and gen_a must both reject without stopping B.
-            let barrier = Arc::new(Barrier::new(3));
-            let handle_addr = handle as usize;
-            let b_ep = Arc::clone(&barrier);
-            let stale_ep_thr = std::thread::spawn(move || {
-                b_ep.wait();
+            let sess_a2 = ClipboardAgentSession::connect_loopback(p2, false, 2_500).expect("conn a2");
+            let race_barrier = Arc::new(Barrier::new(2));
+            let b_thr = Arc::clone(&race_barrier);
+            let ha_addr = handle_a as usize;
+            let stop_all_thr = std::thread::spawn(move || {
+                STOP_UNDER_LOCK_HOOK.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(|| {
+                        assert!(
+                            matches!(agent_registry().try_lock(), Err(TryLockError::WouldBlock)),
+                            "agent_registry mutex must stay locked during wildcard stop"
+                        );
+                    }));
+                });
+                b_thr.wait();
                 call_dispatch(
-                    handle_addr as *mut SpinaKernelHandle,
-                    &json!({ "op": "clip_agent_stop", "expected_epoch": ep_a }),
+                    ha_addr as *mut SpinaKernelHandle,
+                    &json!({ "op": "clip_agent_stop", "expected_epoch": ep_c2 }),
                 )
             });
-            let b_gen = Arc::clone(&barrier);
-            let stale_gen_thr = std::thread::spawn(move || {
-                b_gen.wait();
+
+            race_barrier.wait();
+            let StartTicket {
+                stop_epoch: sep_a2,
+                epoch: ep_a2,
+                gen: gen_a2,
+                ..
+            } = begin_agent_start(&key_a1).expect("begin a2");
+            let fin_a2 = finish_agent_start(key_a1, sep_a2, ep_a2, gen_a2, sess_a2)
+                .expect("fin a2 ok")
+                .expect("fin a2 published");
+            assert_eq!(fin_a2["epoch"].as_u64(), Some(ep_a2));
+
+            let race_all_res = stop_all_thr.join().expect("stop_all_thr join");
+            assert_eq!(race_all_res["ok"], true);
+            assert_eq!(race_all_res["stopped_count"], 0);
+            assert_eq!(
                 call_dispatch(
-                    handle_addr as *mut SpinaKernelHandle,
-                    &json!({ "op": "clip_agent_stop", "expected_gen": gen_a }),
-                )
-            });
-            barrier.wait();
-            let stale_ep_res = stale_ep_thr.join().expect("stale ep join");
-            let stale_gen_res = stale_gen_thr.join().expect("stale gen join");
-
-            assert_eq!(stale_ep_res["ok"], true);
-            assert_eq!(stale_ep_res["stopped_count"], 0);
-            assert_eq!(stale_ep_res["stale"], true);
-            assert_eq!(stale_gen_res["ok"], true);
-            assert_eq!(stale_gen_res["stopped_count"], 0);
-            assert_eq!(stale_gen_res["stale"], true);
-
-            let still_b = call_dispatch(
-                handle,
-                &json!({ "op": "clip_agent_status", "serial": "SER_ALL_B" }),
+                    handle_a,
+                    &json!({ "op": "clip_agent_status", "serial": "SER_ALL_A" }),
+                )["active"],
+                true
             );
-            assert_eq!(still_b["active"], true);
 
-            // Matching expected_epoch stops B cleanly.
-            let stop_b = call_dispatch(
-                handle,
-                &json!({ "op": "clip_agent_stop", "expected_epoch": ep_b }),
+            // Matching expected_epoch stops A2 cleanly.
+            let stop_a2 = call_dispatch(
+                handle_a,
+                &json!({ "op": "clip_agent_stop", "expected_epoch": ep_a2 }),
             );
-            assert_eq!(stop_b["ok"], true);
-            assert_eq!(stop_b["stopped_count"], 1);
-            assert_eq!(stop_b["stale"], false);
+            assert_eq!(stop_a2["ok"], true);
+            assert_eq!(stop_a2["stopped_count"], 1);
+            assert_eq!(stop_a2["stale"], false);
 
-            let after_b = call_dispatch(
-                handle,
-                &json!({ "op": "clip_agent_status", "serial": "SER_ALL_B" }),
+            let after_a2 = call_dispatch(
+                handle_a,
+                &json!({ "op": "clip_agent_status", "serial": "SER_ALL_A" }),
             );
-            assert_eq!(after_b["active"], false);
+            assert_eq!(after_a2["active"], false);
 
             s1.join().expect("s1 join");
+            s_conc_1.join().expect("s_conc_1 join");
+            s_conc_2.join().expect("s_conc_2 join");
+            s_b.join().expect("s_b join");
             s2.join().expect("s2 join");
-            spina_kernel_close(handle);
+            spina_kernel_close(handle_a);
+            spina_kernel_close(handle_b);
         }
     }
 }

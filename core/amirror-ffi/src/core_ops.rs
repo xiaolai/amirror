@@ -1677,7 +1677,14 @@ exit 1
             let step1_check = step1_exited.clone();
 
             let canceller = std::thread::spawn(move || {
+                struct ReleaseOnDrop(Arc<Barrier>);
+                impl Drop for ReleaseOnDrop {
+                    fn drop(&mut self) {
+                        self.0.wait();
+                    }
+                }
                 b1.wait();
+                let _release = ReleaseOnDrop(b2);
                 assert!(
                     step1_check.exists(),
                     "Step 1 dumpsys must have exited cleanly before cancel fires"
@@ -1686,7 +1693,6 @@ exit 1
                 let res = call_dispatch(h_ptr, &json!({ "op": "adb_cancel", "request_id": req_id }));
                 assert_eq!(res["ok"], true);
                 assert_eq!(res["cancelled"], true);
-                b2.wait();
             });
 
             AFTER_DUMPSYS_HOOK.with(|slot| {
