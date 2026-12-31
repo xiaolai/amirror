@@ -137,7 +137,8 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         out uint pnumMFTActivate);
 
     private readonly object _gate = new();
-    private bool _comInitialized;
+    private System.Collections.Concurrent.BlockingCollection<Action>? _comQueue;
+    private Thread? _comThread;
     private bool _mfStarted;
     private bool _disposed;
     private IntPtr _transform;
@@ -182,32 +183,48 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             return new CodecProbeResult(false, false, "Media Foundation unavailable on non-Windows host");
         }
 
-        var comHr = CoInitializeEx(IntPtr.Zero, COINIT_MULTITHREADED);
-        var didCoInit = comHr is S_OK or S_FALSE;
-        var mfHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
-        if (mfHr < 0)
-        {
-            if (didCoInit) CoUninitialize();
-            return new CodecProbeResult(false, false, $"MFStartup failed (0x{mfHr:X8})");
-        }
-
         try
         {
-            var h264 = CanInstantiateDecoder(VideoCodec.H264);
-            var hevc = CanInstantiateDecoder(VideoCodec.Hevc);
-            var summary = (h264, hevc) switch
+            var comHr = CoInitializeEx(IntPtr.Zero, COINIT_MULTITHREADED);
+            var didCoInit = comHr is S_OK or S_FALSE;
+            int mfHr;
+            try
             {
-                (true, true) => "H.264 (msmpeg2vdec) + HEVC (HEVCVideoExtension) available",
-                (true, false) => "H.264 (msmpeg2vdec) available; HEVC unavailable (install HEVC Video Extension)",
-                (false, true) => "HEVC available; H.264 MFT unavailable",
-                _ => "No H.264/HEVC Media Foundation decoder available",
-            };
-            return new CodecProbeResult(h264, hevc, summary);
+                mfHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                if (didCoInit) CoUninitialize();
+                return new CodecProbeResult(false, false, $"Media Foundation unavailable ({ex.GetType().Name}: missing mfplat.dll / Windows Media Feature Pack)");
+            }
+            if (mfHr < 0)
+            {
+                if (didCoInit) CoUninitialize();
+                return new CodecProbeResult(false, false, $"MFStartup failed (0x{mfHr:X8})");
+            }
+
+            try
+            {
+                var h264 = CanInstantiateDecoder(VideoCodec.H264);
+                var hevc = CanInstantiateDecoder(VideoCodec.Hevc);
+                var summary = (h264, hevc) switch
+                {
+                    (true, true) => "H.264 (msmpeg2vdec) + HEVC (HEVCVideoExtension) available",
+                    (true, false) => "H.264 (msmpeg2vdec) available; HEVC unavailable (install HEVC Video Extension)",
+                    (false, true) => "HEVC available; H.264 MFT unavailable",
+                    _ => "No H.264/HEVC Media Foundation decoder available",
+                };
+                return new CodecProbeResult(h264, hevc, summary);
+            }
+            finally
+            {
+                MFShutdown();
+                if (didCoInit) CoUninitialize();
+            }
         }
-        finally
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            MFShutdown();
-            if (didCoInit) CoUninitialize();
+            return new CodecProbeResult(false, false, $"Media Foundation unavailable ({ex.GetType().Name})");
         }
     }
 
@@ -225,82 +242,177 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         }
     }
 
-    public bool TryInitialize(VideoCodec codec, uint initialWidth, uint initialHeight, out string message)
+    private T RunOnComThread<T>(Func<T> action)
     {
+        System.Collections.Concurrent.BlockingCollection<Action>? queue;
         lock (_gate)
         {
             if (_disposed)
             {
-                message = "Decoder disposed";
-                return false;
+                throw new ObjectDisposedException(nameof(MediaFoundationDecoder));
             }
-            if (!IsSupportedPlatform)
+            if (_comThread is null || _comQueue is null)
             {
-                message = DecoderStatus = "Media Foundation requires Windows";
-                return false;
+                var q = new System.Collections.Concurrent.BlockingCollection<Action>();
+                var t = new Thread(() =>
+                {
+                    var comHr = CoInitializeEx(IntPtr.Zero, COINIT_MULTITHREADED);
+                    var didCoInit = comHr is S_OK or S_FALSE;
+                    try
+                    {
+                        foreach (var work in q.GetConsumingEnumerable())
+                        {
+                            work();
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseDecoderTransform(clearSpsPps: true);
+                        if (_mfStarted)
+                        {
+                            try { MFShutdown(); } catch { }
+                            _mfStarted = false;
+                        }
+                        if (didCoInit)
+                        {
+                            try { CoUninitialize(); } catch { }
+                        }
+                    }
+                })
+                {
+                    IsBackground = true,
+                    Name = "Amirror.MediaFoundation.COM",
+                };
+                _comQueue = q;
+                _comThread = t;
+                t.Start();
             }
-            if (codec == VideoCodec.Jpeg)
+            queue = _comQueue;
+        }
+
+        if (Thread.CurrentThread == _comThread)
+        {
+            return action();
+        }
+
+        using var done = new ManualResetEventSlim(false);
+        T result = default!;
+        Exception? failure = null;
+        queue.Add(() =>
+        {
+            try
             {
-                message = DecoderStatus = "JPEG packets do not use Media Foundation H.264/HEVC decoder";
-                return false;
+                result = action();
             }
-
-            if (!EnsureRuntimeStarted(out message))
+            catch (Exception ex)
             {
-                DecoderStatus = message;
-                return false;
+                failure = ex;
             }
+            finally
+            {
+                done.Set();
+            }
+        });
+        done.Wait();
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+        return result;
+    }
 
-            ReleaseDecoderTransform();
-            _activeCodec = codec;
-            _codedWidth = initialWidth > 0 ? initialWidth : 1280;
-            _codedHeight = initialHeight > 0 ? initialHeight : 720;
-            _displayWidth = _codedWidth;
-            _displayHeight = _codedHeight;
-            _cropX = 0;
-            _cropY = 0;
-            _defaultStride = 0;
+    public bool TryInitialize(VideoCodec codec, uint initialWidth, uint initialHeight, out string message)
+    {
+        if (_disposed)
+        {
+            message = "Decoder disposed";
+            return false;
+        }
+        if (!IsSupportedPlatform)
+        {
+            message = DecoderStatus = "Media Foundation requires Windows";
+            return false;
+        }
+        var res = RunOnComThread(() =>
+        {
+            var ok = TryInitializeOnComThread(codec, initialWidth, initialHeight, clearSpsPps: codec != _activeCodec, out var msg);
+            return (ok, msg);
+        });
+        message = res.msg;
+        return res.ok;
+    }
 
+    private bool TryInitializeOnComThread(VideoCodec codec, uint initialWidth, uint initialHeight, bool clearSpsPps, out string message)
+    {
+        if (codec == VideoCodec.Jpeg)
+        {
+            message = DecoderStatus = "JPEG packets do not use Media Foundation H.264/HEVC decoder";
+            return false;
+        }
+
+        if (!EnsureRuntimeStarted(out message))
+        {
+            DecoderStatus = message;
+            return false;
+        }
+
+        ReleaseDecoderTransform(clearSpsPps: clearSpsPps);
+        _activeCodec = codec;
+        _codedWidth = initialWidth > 0 ? initialWidth : 1280;
+        _codedHeight = initialHeight > 0 ? initialHeight : 720;
+        _displayWidth = _codedWidth;
+        _displayHeight = _codedHeight;
+        _cropX = 0;
+        _cropY = 0;
+        _defaultStride = 0;
+
+        try
+        {
             _transform = TryCreateDecoderMft(codec, out var createErr);
             if (_transform == IntPtr.Zero)
             {
                 message = DecoderStatus = createErr;
                 return false;
             }
-
-            var streamHr = ResolveStreamIds(_transform, out _inputStreamId, out _outputStreamId);
-            if (streamHr < 0)
-            {
-                ReleaseDecoderTransform();
-                message = DecoderStatus = $"GetStreamIDs failed (0x{streamHr:X8})";
-                return false;
-            }
-
-            var hr = ConfigureInputType(codec, _codedWidth, _codedHeight);
-            if (hr < 0)
-            {
-                ReleaseDecoderTransform();
-                message = DecoderStatus = $"SetInputType({codec}) failed (0x{hr:X8})";
-                return false;
-            }
-
-            hr = NegotiateOutputType(out var outErr);
-            if (hr < 0)
-            {
-                ReleaseDecoderTransform();
-                message = DecoderStatus = outErr;
-                return false;
-            }
-
-            ProcessMessage(_transform, MFT_MESSAGE_COMMAND_FLUSH, 0);
-            ProcessMessage(_transform, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-            ProcessMessage(_transform, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-
-            _streamInitialized = true;
-            _needsReset = false;
-            message = DecoderStatus = $"{codec} MFT ready ({OutputWidth}x{OutputHeight}, {FourCcLabel(_outputSubtype)})";
-            return true;
         }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            message = DecoderStatus = $"Media Foundation unavailable ({ex.GetType().Name})";
+            return false;
+        }
+
+        var streamHr = ResolveStreamIds(_transform, out _inputStreamId, out _outputStreamId);
+        if (streamHr < 0)
+        {
+            ReleaseDecoderTransform(clearSpsPps: false);
+            message = DecoderStatus = $"GetStreamIDs failed (0x{streamHr:X8})";
+            return false;
+        }
+
+        var hr = ConfigureInputType(codec, _codedWidth, _codedHeight);
+        if (hr < 0)
+        {
+            ReleaseDecoderTransform(clearSpsPps: false);
+            message = DecoderStatus = $"SetInputType({codec}) failed (0x{hr:X8})";
+            return false;
+        }
+
+        hr = NegotiateOutputType(out var outErr);
+        if (hr < 0)
+        {
+            ReleaseDecoderTransform(clearSpsPps: false);
+            message = DecoderStatus = outErr;
+            return false;
+        }
+
+        ProcessMessage(_transform, MFT_MESSAGE_COMMAND_FLUSH, 0);
+        ProcessMessage(_transform, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+        ProcessMessage(_transform, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+        _streamInitialized = true;
+        _needsReset = false;
+        message = DecoderStatus = $"{codec} MFT ready ({OutputWidth}x{OutputHeight}, {FourCcLabel(_outputSubtype)})";
+        return true;
     }
 
     public void NotifyResolutionOrCodecChange(VideoCodec codec, uint width, uint height)
@@ -319,7 +431,8 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
 
     public void Reset()
     {
-        lock (_gate)
+        if (_disposed || !IsSupportedPlatform || _comThread is null) return;
+        _ = RunOnComThread(() =>
         {
             if (_transform != IntPtr.Zero)
             {
@@ -328,7 +441,8 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
                 ProcessMessage(_transform, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
             }
             _needsReset = false;
-        }
+            return 0;
+        });
     }
 
     /// <summary>
@@ -347,41 +461,44 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         bool isConfig,
         bool drainAfterInput = false)
     {
-        lock (_gate)
+        if (_disposed || annexBData.IsEmpty || !IsSupportedPlatform)
         {
-            if (_disposed || annexBData.IsEmpty || !IsSupportedPlatform)
-            {
-                return [];
-            }
+            return [];
+        }
 
+        var packetCopy = annexBData.ToArray();
+        return RunOnComThread(() =>
+        {
+            var data = packetCopy.AsSpan();
+            var codecChanged = codec != _activeCodec;
             if (isConfig)
             {
-                _cachedSpsPps = annexBData.ToArray();
+                _cachedSpsPps = packetCopy;
             }
 
-            var codecChanged = codec != _activeCodec;
             var resChanged = hintedWidth > 0 && hintedHeight > 0 &&
                              _codedWidth > 0 && _codedHeight > 0 &&
                              (hintedWidth != _codedWidth || hintedHeight != _codedHeight);
             if (!_streamInitialized || _needsReset || codecChanged || (resChanged && isConfig))
             {
-                if (!TryInitialize(codec, hintedWidth > 0 ? hintedWidth : _codedWidth, hintedHeight > 0 ? hintedHeight : _codedHeight, out _))
+                // Preserve cached SPS/PPS across same-codec initialization so split config + IDR streams decode cleanly.
+                if (!TryInitializeOnComThread(codec, hintedWidth > 0 ? hintedWidth : _codedWidth, hintedHeight > 0 ? hintedHeight : _codedHeight, clearSpsPps: codecChanged, out _))
                 {
                     return [];
                 }
             }
 
             byte[]? combined = null;
-            ReadOnlySpan<byte> payload = annexBData;
-            if (!isConfig && _cachedSpsPps is not null && !StartsWithSps(annexBData, codec))
+            ReadOnlySpan<byte> payload = data;
+            if (!isConfig && _cachedSpsPps is not null && !StartsWithSps(data, codec))
             {
-                combined = new byte[_cachedSpsPps.Length + annexBData.Length];
+                combined = new byte[_cachedSpsPps.Length + data.Length];
                 _cachedSpsPps.CopyTo(combined, 0);
-                annexBData.CopyTo(combined.AsSpan(_cachedSpsPps.Length));
+                data.CopyTo(combined.AsSpan(_cachedSpsPps.Length));
                 payload = combined;
                 _cachedSpsPps = null;
             }
-            else if (isConfig && !ContainsSlice(annexBData, codec))
+            else if (isConfig && !ContainsSlice(data, codec))
             {
                 return [];
             }
@@ -442,15 +559,19 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             }
 
             return frames;
-        }
+        });
     }
 
     public IReadOnlyList<DecodedVideoFrame> Drain(ColorMatrix colorMatrix = ColorMatrix.Bt709, ColorRange colorRange = ColorRange.Limited)
     {
-        lock (_gate)
+        if (_disposed || !IsSupportedPlatform || _comThread is null)
+        {
+            return [];
+        }
+        return RunOnComThread(() =>
         {
             var frames = new List<DecodedVideoFrame>();
-            if (_disposed || _transform == IntPtr.Zero || !_streamInitialized)
+            if (_transform == IntPtr.Zero || !_streamInitialized)
             {
                 return frames;
             }
@@ -459,7 +580,7 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             ProcessMessage(_transform, MFT_MESSAGE_COMMAND_DRAIN, 0);
             DrainAvailableOutputs(frames, _activeCodec, colorMatrix, colorRange, 0);
             return frames;
-        }
+        });
     }
 
     private void DrainAvailableOutputs(
@@ -545,23 +666,18 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
 
     private bool EnsureRuntimeStarted(out string message)
     {
-        if (!_comInitialized)
-        {
-            var comHr = CoInitializeEx(IntPtr.Zero, COINIT_MULTITHREADED);
-            if (comHr is S_OK or S_FALSE)
-            {
-                _comInitialized = true;
-            }
-            else if (comHr != RPC_E_CHANGED_MODE)
-            {
-                message = $"CoInitializeEx failed (0x{comHr:X8})";
-                return false;
-            }
-        }
-
         if (!_mfStarted)
         {
-            var mfHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+            int mfHr;
+            try
+            {
+                mfHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                message = $"Media Foundation unavailable ({ex.GetType().Name})";
+                return false;
+            }
             if (mfHr < 0)
             {
                 message = $"MFStartup failed (0x{mfHr:X8})";
@@ -1169,7 +1285,7 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
         return g.ToString("N")[..8];
     }
 
-    private void ReleaseDecoderTransform()
+    private void ReleaseDecoderTransform(bool clearSpsPps)
     {
         if (_transform != IntPtr.Zero)
         {
@@ -1177,26 +1293,34 @@ public sealed unsafe class MediaFoundationDecoder : IDisposable
             ReleaseCom(ref _transform);
         }
         _streamInitialized = false;
-        _cachedSpsPps = null;
+        if (clearSpsPps)
+        {
+            _cachedSpsPps = null;
+        }
     }
 
     public void Dispose()
     {
+        System.Collections.Concurrent.BlockingCollection<Action>? queue;
+        Thread? thread;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
-            ReleaseDecoderTransform();
-            if (_mfStarted)
+            queue = _comQueue;
+            thread = _comThread;
+            _comQueue = null;
+            _comThread = null;
+        }
+
+        if (queue is not null)
+        {
+            queue.CompleteAdding();
+            if (thread is not null && thread != Thread.CurrentThread)
             {
-                MFShutdown();
-                _mfStarted = false;
+                thread.Join(TimeSpan.FromSeconds(3));
             }
-            if (_comInitialized)
-            {
-                CoUninitialize();
-                _comInitialized = false;
-            }
+            queue.Dispose();
         }
     }
 

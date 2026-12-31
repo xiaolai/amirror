@@ -191,7 +191,46 @@ public sealed class MediaFoundationDecoderTests
         Assert.True(frames.Count >= 1, $"HEVC MFT reported available but decoded 0 frames: {decoder.DecoderStatus}");
         Assert.Equal(320u, frames[0].Width);
         Assert.Equal(240u, frames[0].Height);
-        Assert.Contains(frames[0].BgraPixels, b => b != 0 && b != 255);
+        var distinct = frames[0].BgraPixels.Distinct().Count();
+        Assert.True(distinct >= 4, $"Expected varied decoded HEVC pixel values (distinctBytes>=4), got {distinct}");
+    }
+
+    [WindowsOnlyFact]
+    public void RealH264_SplitConfigAndIdrPackets_DecodeCleanly()
+    {
+        var path = FixturePath("test_idr_320x240.h264");
+        Assert.True(File.Exists(path), $"Missing H.264 fixture at {path}");
+        var full = File.ReadAllBytes(path);
+
+        // Locate start code of the IDR slice (NAL type 5) to mimic scrcpy split config + IDR packets.
+        var splitAt = -1;
+        for (var i = 0; i + 4 < full.Length; i++)
+        {
+            var is4 = full[i] == 0 && full[i + 1] == 0 && full[i + 2] == 0 && full[i + 3] == 1;
+            var is3 = !is4 && full[i] == 0 && full[i + 1] == 0 && full[i + 2] == 1;
+            if (!is4 && !is3) continue;
+            var nalOff = is4 ? i + 4 : i + 3;
+            if (nalOff < full.Length && (full[nalOff] & 0x1F) == 5)
+            {
+                splitAt = i;
+                break;
+            }
+        }
+        Assert.True(splitAt > 0, "Expected IDR NAL type 5 inside test_idr_320x240.h264");
+
+        var config = full[..splitAt];
+        var idr = full[splitAt..];
+
+        using var decoder = new MediaFoundationDecoder();
+        var cfgFrames = decoder.DecodePacket(config, VideoCodec.H264, 320, 240, ColorMatrix.Bt709, ColorRange.Limited, 0, isConfig: true, drainAfterInput: false);
+        Assert.Empty(cfgFrames);
+
+        var idrFrames = decoder.DecodePacket(idr, VideoCodec.H264, 320, 240, ColorMatrix.Bt709, ColorRange.Limited, 33_333, isConfig: false, drainAfterInput: false);
+        var frames = idrFrames.Count > 0 ? idrFrames : decoder.Drain(ColorMatrix.Bt709, ColorRange.Limited);
+        Assert.True(frames.Count >= 1, $"Split config + IDR failed to decode: {decoder.DecoderStatus}");
+        Assert.Equal(320u, frames[0].Width);
+        Assert.Equal(240u, frames[0].Height);
+        Assert.True(frames[0].BgraPixels.Distinct().Count() >= 4);
     }
 
     [Fact]

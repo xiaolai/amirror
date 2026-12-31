@@ -24,7 +24,7 @@
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
                     Click="OnMirrorActionClick"
-                    IsEnabled="{x:Bind ViewModel.HasSelectedOnlineDevice, Mode=OneWay}"
+                    IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
                     AutomationProperties.AutomationId="StartStopMirrorButton"
                     AutomationProperties.Name="Start or stop mirroring">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">

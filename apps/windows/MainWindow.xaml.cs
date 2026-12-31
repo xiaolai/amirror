@@ -49,7 +49,8 @@ public sealed partial class MainWindow : Window
         if (hwnd != IntPtr.Zero)
         {
             _hwndHook.Attach(hwnd, HandleWin32Message);
-            ViewModel.ClipboardBridge.AttachListener(hwnd);
+            var attached = ViewModel.ClipboardBridge.AttachListener(hwnd);
+            ViewModel.SetClipboardListenerStatus(attached, ViewModel.ClipboardBridge.LastPrivacyVerdict);
             if (string.IsNullOrWhiteSpace(launchOptions.ScreenshotOutputPath))
             {
                 _trayIcon.Attach(hwnd, "amirror");
@@ -100,6 +101,18 @@ public sealed partial class MainWindow : Window
         {
             _ = ViewModel.ClipboardBridge.OnClipboardUpdateAsync(ViewModel.CoreSession, ViewModel.ClipboardSyncMode);
             return true;
+        }
+        if (msg == HwndMessageHook.WM_IME_COMPOSITION &&
+            ViewModel.IsMirrorSessionActive &&
+            ViewModel.IsMirrorSurfaceFocused)
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var committed = HwndMessageHook.TryReadImeResultString(hwnd, lParam);
+            if (!string.IsNullOrEmpty(committed))
+            {
+                DispatcherQueue.TryEnqueue(() => ViewModel.SendTextCommit(committed));
+                return true;
+            }
         }
         return _trayIcon.HandleWindowMessage(msg, lParam);
     }

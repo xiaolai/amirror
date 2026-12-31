@@ -223,13 +223,25 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
                 return;
             }
 
+            // Drain stale buffered PCM from muted periods before playback so unmute does not play ~170ms backlog.
+            var drainBuf = new float[960 * Channels];
+            for (var i = 0; i < 64 && !ct.IsCancellationRequested; i++)
+            {
+                if (core.ReadAudioFrames(drainBuf) == 0)
+                {
+                    break;
+                }
+            }
+
             SetState(AudioBridgeState.RawPcmActive, expectedGen: myGen);
 
             var scratch = new float[bufferFrames * Channels];
             while (!ct.IsCancellationRequested)
             {
-                if (GetCurrentPadding(audioClient, out var padding) < 0)
+                var padHr = GetCurrentPadding(audioClient, out var padding);
+                if (padHr < 0)
                 {
+                    SetState(AudioBridgeState.Unavailable, $"WASAPI audio endpoint lost (GetCurrentPadding 0x{padHr:X8})", myGen);
                     break;
                 }
 
@@ -249,15 +261,21 @@ public sealed unsafe class WasapiAudioBridge : IDisposable
                 var span = scratch.AsSpan(0, neededFloats);
                 span.Clear();
                 var got = core.ReadAudioFrames(span);
-                if (GetRenderBuffer(renderClient, avail, out var dstPtr) < 0 || dstPtr == null)
+                var bufHr = GetRenderBuffer(renderClient, avail, out var dstPtr);
+                if (bufHr < 0 || dstPtr == null)
                 {
-                    ct.WaitHandle.WaitOne(5);
-                    continue;
+                    SetState(AudioBridgeState.Unavailable, $"WASAPI audio endpoint lost (GetBuffer 0x{bufHr:X8})", myGen);
+                    break;
                 }
 
                 var dstSpan = new Span<float>(dstPtr, neededFloats);
                 span.CopyTo(dstSpan);
-                ReleaseRenderBuffer(renderClient, avail, got == 0 ? 2u /* AUDCLNT_BUFFERFLAGS_SILENT */ : 0u);
+                var relHr = ReleaseRenderBuffer(renderClient, avail, got == 0 ? 2u /* AUDCLNT_BUFFERFLAGS_SILENT */ : 0u);
+                if (relHr < 0)
+                {
+                    SetState(AudioBridgeState.Unavailable, $"WASAPI audio endpoint lost (ReleaseBuffer 0x{relHr:X8})", myGen);
+                    break;
+                }
                 FramesWritten += avail;
                 if (got == 0)
                 {

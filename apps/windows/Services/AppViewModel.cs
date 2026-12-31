@@ -27,6 +27,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _firstDecodedNotified;
     private bool _previewStreamActive;
     private bool _sessionStartedWithAudio;
+    private bool _startingMirror;
+
+    public bool IsMirrorSurfaceFocused { get; set; }
 
     public NavigationState Navigation { get; } = new();
     public AppSettingsModel Settings { get; } = new();
@@ -69,6 +72,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _mirrorConnected;
     [ObservableProperty] private bool _isMirrorSessionActive;
     [ObservableProperty] private bool _hasAdbExecutable;
+    [ObservableProperty] private bool _clipboardListenerAttached;
+    [ObservableProperty] private string _clipboardListenerDescription = "Win32 AddClipboardFormatListener idle. Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.";
 
     // Bindable settings properties synced to Settings model
     [ObservableProperty] private string _videoQuality = "Balanced";
@@ -86,8 +91,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string ClipboardDisplayLabel => ClipboardPrivacyPolicy.DisplayLabel(ClipboardSyncMode);
     public string DeviceCountLabel => Devices.Count == 1 ? "1 device" : $"{Devices.Count} devices";
     public bool HasSelectedOnlineDevice => SelectedDevice?.Online == true;
-    public bool CanStartMirror => HasSelectedOnlineDevice && CoreAvailable && !IsMirrorSessionActive;
+    public bool CanStartMirror => HasSelectedOnlineDevice && CoreAvailable && !IsMirrorSessionActive && !_startingMirror;
     public bool CanStopMirror => IsMirrorSessionActive;
+    public bool CanToggleMirror => IsMirrorSessionActive || (HasSelectedOnlineDevice && CoreAvailable && !_startingMirror);
     public bool CanPushFiles => HasSelectedOnlineDevice && HasAdbExecutable && CoreAvailable;
     public bool ShowClipboardAgentWarning => !ClipboardBridge.IsAgentActive && ClipboardSyncMode != "off";
     public string AudioBridgeSummary => AudioBridge.StatusSummary;
@@ -238,11 +244,26 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     partial void OnNotificationAllowedAppsChanged(string value) => Settings.NotificationAllowedApps = value;
     partial void OnKeepRunningInTrayChanged(bool value) => Settings.KeepRunningInTray = value;
 
+    public void SetClipboardListenerStatus(bool attached, string detail)
+    {
+        ClipboardListenerAttached = attached;
+        var prefix = attached
+            ? "Win32 AddClipboardFormatListener active."
+            : $"Win32 AddClipboardFormatListener inactive ({detail}).";
+        ClipboardListenerDescription = $"{prefix} Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.";
+    }
+
     partial void OnIsMirrorSessionActiveChanged(bool value)
     {
         OnPropertyChanged(nameof(CanStartMirror));
         OnPropertyChanged(nameof(CanStopMirror));
+        OnPropertyChanged(nameof(CanToggleMirror));
         OnPropertyChanged(nameof(MirrorActionLabel));
+    }
+
+    partial void OnMirrorConnectedChanged(bool value)
+    {
+        UpdateBannerState();
     }
 
     partial void OnClipboardSyncModeChanged(string value)
@@ -272,6 +293,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(FilesEmptyDetail));
         OnPropertyChanged(nameof(HasSelectedOnlineDevice));
         OnPropertyChanged(nameof(CanStartMirror));
+        OnPropertyChanged(nameof(CanToggleMirror));
         OnPropertyChanged(nameof(CanPushFiles));
         FilesStatus = !HasAdbExecutable
             ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
@@ -302,15 +324,20 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private void UpdateBannerState()
     {
-        if (_previewStreamActive)
+        if (_previewStreamActive && MirrorConnected)
         {
             BannerTitle = "Decoded H.264 Preview";
             BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
         }
-        else if (IsMirrorSessionActive)
+        else if (IsMirrorSessionActive && MirrorConnected)
         {
             BannerTitle = "Mirroring Active";
             BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success;
+        }
+        else if (IsMirrorSessionActive || _startingMirror)
+        {
+            BannerTitle = "Connecting…";
+            BannerSeverity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
         }
         else if (IsPreviewFixtureMode)
         {
@@ -434,14 +461,26 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
 
             var frame = frames[0];
-            LatestDecodedFrame = frame;
-            _previewStreamActive = true;
             EnqueueUi(() =>
             {
-                MirrorConnected = true;
-                StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height} via Media Foundation";
-                DeviceBannerMessage = $"Real H.264 Annex-B file decoded by inbox Media Foundation MFT and uploaded via D3D11 CPU-upload ID3D11Texture2D ({frame.Width}x{frame.Height}).";
-                _mirrorSurface?.PresentDecodedFrame(frame);
+                var presented = _mirrorSurface?.PresentDecodedFrame(frame) ?? false;
+                if (presented)
+                {
+                    LatestDecodedFrame = frame;
+                    _previewStreamActive = true;
+                    MirrorConnected = true;
+                    StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height} via Media Foundation";
+                    DeviceBannerMessage = $"Real H.264 Annex-B file decoded by inbox Media Foundation MFT and uploaded via D3D11 CPU-upload ID3D11Texture2D ({frame.Width}x{frame.Height}).";
+                }
+                else
+                {
+                    LatestDecodedFrame = null;
+                    _previewStreamActive = false;
+                    MirrorConnected = false;
+                    MirrorStageTitle = "D3D11 Presentation Pending";
+                    MirrorStageDetail = _mirrorSurface?.PresenterStatus ?? "SwapChainPanel surface not yet attached for GPU upload.";
+                    StatusMessage = $"Decoded H.264 frame {frame.Width}x{frame.Height}; D3D11 upload pending/failed";
+                }
                 UpdateBannerState();
             });
         }
@@ -469,6 +508,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task StartMirrorAsync()
     {
+        if (_startingMirror || IsMirrorSessionActive)
+        {
+            return;
+        }
         var core = _core;
         var dev = SelectedDevice;
         if (core is null || dev is null || !dev.Online)
@@ -495,8 +538,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return;
         }
 
+        _startingMirror = true;
+        OnPropertyChanged(nameof(CanStartMirror));
+        OnPropertyChanged(nameof(CanToggleMirror));
+        var sessionAudio = AudioEnabled;
         _previewStreamActive = false;
         _firstDecodedNotified = false;
+        LatestDecodedFrame = null;
+        MirrorConnected = false;
         EnsureDecodeWorkerStarted();
 
         core.SetVideoCallback(OnNativeVideoPacket);
@@ -513,33 +562,44 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             max_size = maxSize,
             max_fps = TargetFps,
             video_bit_rate = bitRate,
-            audio_enabled = AudioEnabled,
+            audio_enabled = sessionAudio,
             clipboard_autosync = false, // Privacy-safe default until ClipboardAgent verified
             stay_awake = KeepScreenAwake,
             auto_reconnect = AutoReconnect,
         };
 
-        var rc = await Task.Run(() => core.StartMirrorSession(cfg));
-        if (rc != 0)
+        try
         {
-            StopDecodeWorker();
-            StatusMessage = $"Session start failed (code {rc})";
-            DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
-            HasScanError = true;
-            UpdateBannerState();
-            return;
-        }
+            var rc = await Task.Run(() => core.StartMirrorSession(cfg));
+            if (rc != 0)
+            {
+                StopDecodeWorker();
+                core.SetVideoCallback(null);
+                core.SetStatusCallback(null);
+                StatusMessage = $"Session start failed (code {rc})";
+                DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
+                HasScanError = true;
+                UpdateBannerState();
+                return;
+            }
 
-        _sessionStartedWithAudio = AudioEnabled;
-        IsMirrorSessionActive = true;
-        MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
-        MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
-        if (_sessionStartedWithAudio)
-        {
-            AudioBridge.Start(core);
-            AudioStatus = AudioBridge.StatusSummary;
+            _sessionStartedWithAudio = sessionAudio;
+            IsMirrorSessionActive = true;
+            MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
+            MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
+            if (_sessionStartedWithAudio)
+            {
+                AudioBridge.Start(core);
+                AudioStatus = AudioBridge.StatusSummary;
+            }
+            UpdateBannerState();
         }
-        UpdateBannerState();
+        finally
+        {
+            _startingMirror = false;
+            OnPropertyChanged(nameof(CanStartMirror));
+            OnPropertyChanged(nameof(CanToggleMirror));
+        }
     }
 
     public async Task StopMirrorAsync()
@@ -709,21 +769,37 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 case StatusEvent.Connecting:
                     StatusMessage = "Connecting to Android device...";
+                    UpdateBannerState();
                     break;
                 case StatusEvent.Connected:
+                    _firstDecodedNotified = false;
+                    IsMirrorSessionActive = true;
+                    if (_videoChannel is null)
+                    {
+                        EnsureDecodeWorkerStarted();
+                    }
+                    if (_sessionStartedWithAudio && AudioEnabled)
+                    {
+                        AudioBridge.Start(_core);
+                        AudioStatus = AudioBridge.StatusSummary;
+                    }
                     StatusMessage = "Connected — awaiting first decoded frame";
+                    UpdateBannerState();
                     break;
                 case StatusEvent.Reconnecting:
                     StatusMessage = $"Reconnecting ({evt.Message})...";
+                    UpdateBannerState();
                     break;
                 case StatusEvent.AudioUnsupported:
-                    AudioStatus = "Audio unavailable on device (raw PCM fallback active; Opus UNSUPPORTED)";
+                    AudioBridge.Stop();
+                    AudioStatus = "Device audio unsupported — video only";
                     break;
                 case StatusEvent.Undecodable:
                     StatusMessage = $"Undecodable video packet: {evt.Message}";
                     break;
                 case StatusEvent.Disconnected:
-                    _sessionStartedWithAudio = false;
+                    _firstDecodedNotified = false;
+                    StopDecodeWorker();
                     AudioBridge.Stop();
                     AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;

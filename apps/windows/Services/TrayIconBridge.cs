@@ -3,12 +3,14 @@ using System.Runtime.InteropServices;
 namespace Amirror.Windows.Services;
 
 /// <summary>
-/// Real Win32 `Shell_NotifyIconW` system tray icon with context menu (Show / Status / Quit)
-/// and clean `NIM_DELETE` teardown on exit.
+/// Real Win32 `Shell_NotifyIconW` system tray icon with full Win11 `NOTIFYICONDATAW` (976 bytes on 64-bit),
+/// Explorer `TaskbarCreated` re-registration, `WM_NULL` post after `TrackPopupMenu`,
+/// context menu (Show / Status / Quit), and clean `NIM_DELETE` teardown on exit.
 /// </summary>
 public sealed class TrayIconBridge : IDisposable
 {
     public const uint WM_TRAYICON = 0x8001; // WM_APP + 1
+    private const uint WM_NULL = 0x0000;
     private const uint WM_RBUTTONUP = 0x0205;
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_CONTEXTMENU = 0x007B;
@@ -31,8 +33,11 @@ public sealed class TrayIconBridge : IDisposable
     private const int CmdQuit = 1002;
     private const int IDI_APPLICATION = 32512;
 
+    /// <summary>
+    /// Full Windows Vista/10/11 `NOTIFYICONDATAW` layout (976 bytes on 64-bit Windows).
+    /// </summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct NOTIFYICONDATAW
+    public struct NOTIFYICONDATAW
     {
         public uint cbSize;
         public IntPtr hWnd;
@@ -42,6 +47,16 @@ public sealed class TrayIconBridge : IDisposable
         public IntPtr hIcon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
         public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -58,6 +73,9 @@ public sealed class TrayIconBridge : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadIconW(IntPtr hInstance, IntPtr lpIconName);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();
 
@@ -67,6 +85,10 @@ public sealed class TrayIconBridge : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -82,7 +104,9 @@ public sealed class TrayIconBridge : IDisposable
 
     private IntPtr _hwnd;
     private bool _added;
+    private uint _taskbarCreatedMsg;
     private string _statusText = "No Android device connected";
+    private string _baseTip = "amirror";
     private readonly Action _onShow;
     private readonly Action _onQuit;
 
@@ -99,18 +123,27 @@ public sealed class TrayIconBridge : IDisposable
         if (hwnd == IntPtr.Zero) return false;
         Detach();
         _hwnd = hwnd;
+        _baseTip = string.IsNullOrWhiteSpace(tip) ? "amirror" : tip;
+        if (OperatingSystem.IsWindows())
+        {
+            _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
+        }
+        return AddIcon();
+    }
 
+    private bool AddIcon()
+    {
+        if (_hwnd == IntPtr.Zero) return false;
         var data = new NOTIFYICONDATAW
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
-            hWnd = hwnd,
+            hWnd = _hwnd,
             uID = 1,
             uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage = WM_TRAYICON,
             hIcon = LoadIconW(IntPtr.Zero, (IntPtr)IDI_APPLICATION),
-            szTip = TruncateTip(tip),
+            szTip = TruncateTip(_baseTip),
         };
-
         _added = Shell_NotifyIconW(NIM_ADD, ref data);
         return _added;
     }
@@ -126,13 +159,24 @@ public sealed class TrayIconBridge : IDisposable
             hWnd = _hwnd,
             uID = 1,
             uFlags = NIF_TIP,
-            szTip = TruncateTip($"amirror — {_statusText}"),
+            szTip = TruncateTip($"{_baseTip} — {_statusText}"),
         };
         _ = Shell_NotifyIconW(NIM_MODIFY, ref data);
     }
 
     public bool HandleWindowMessage(uint msg, IntPtr lParam)
     {
+        if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg && _hwnd != IntPtr.Zero)
+        {
+            // Explorer restarted: re-register the notification icon and restore its tooltip.
+            _added = false;
+            if (AddIcon())
+            {
+                UpdateStatus(_statusText);
+            }
+            return true;
+        }
+
         if (msg != WM_TRAYICON) return false;
         var evt = (uint)(lParam.ToInt64() & 0xFFFF);
         if (evt == WM_LBUTTONDBLCLK)
@@ -162,6 +206,8 @@ public sealed class TrayIconBridge : IDisposable
             GetCursorPos(out var pt);
             SetForegroundWindow(_hwnd);
             var cmd = (int)TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.X, pt.Y, 0, _hwnd, IntPtr.Zero);
+            // Microsoft KB135788: post WM_NULL after TrackPopupMenu so subsequent tray clicks do not dismiss immediately.
+            PostMessageW(_hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero);
             if (cmd == CmdShow)
             {
                 _onShow();

@@ -3,12 +3,15 @@ using System.Runtime.InteropServices;
 namespace Amirror.Windows.Services;
 
 /// <summary>
-/// Subclasses the WinUI 3 main window HWND safely to receive Win32 `WM_CLIPBOARDUPDATE`
-/// and `Shell_NotifyIconW` callback messages, restoring the original WndProc on dispose.
+/// Subclasses the WinUI 3 main window HWND safely to receive Win32 `WM_CLIPBOARDUPDATE`,
+/// `WM_IME_COMPOSITION` (`GCS_RESULTSTR`), and `Shell_NotifyIconW` callback messages,
+/// restoring the original WndProc on dispose.
 /// </summary>
 public sealed class HwndMessageHook : IDisposable
 {
     private const int GWLP_WNDPROC = -4;
+    public const uint WM_IME_COMPOSITION = 0x010F;
+    private const int GCS_RESULTSTR = 0x0800;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -17,6 +20,57 @@ public sealed class HwndMessageHook : IDisposable
 
     [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
     private static extern IntPtr CallWindowProcW(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("imm32.dll")]
+    private static extern IntPtr ImmGetContext(IntPtr hWnd);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
+
+    [DllImport("imm32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ImmGetCompositionStringW(IntPtr hIMC, int dwIndex, IntPtr lpBuf, int dwBufLen);
+
+    public static string? TryReadImeResultString(IntPtr hwnd, IntPtr lParam)
+    {
+        if (hwnd == IntPtr.Zero || ((int)lParam.ToInt64() & GCS_RESULTSTR) == 0)
+        {
+            return null;
+        }
+
+        var himc = ImmGetContext(hwnd);
+        if (himc == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            var byteLen = ImmGetCompositionStringW(himc, GCS_RESULTSTR, IntPtr.Zero, 0);
+            if (byteLen <= 0)
+            {
+                return null;
+            }
+            var buffer = Marshal.AllocHGlobal(byteLen);
+            try
+            {
+                var read = ImmGetCompositionStringW(himc, GCS_RESULTSTR, buffer, byteLen);
+                if (read <= 0)
+                {
+                    return null;
+                }
+                return Marshal.PtrToStringUni(buffer, read / 2);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        finally
+        {
+            ImmReleaseContext(hwnd, himc);
+        }
+    }
 
     private IntPtr _hwnd;
     private IntPtr _prevWndProc;

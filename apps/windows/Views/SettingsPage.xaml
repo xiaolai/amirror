@@ -109,7 +109,7 @@
                 Title="ClipboardAgent Not Active"
                 Message="{x:Bind ViewModel.ClipboardStatus, Mode=OneWay}" />
 
-            <controls:SettingsCard Header="Default sync mode" Description="Win32 AddClipboardFormatListener active. Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.">
+            <controls:SettingsCard Header="Default sync mode" Description="{x:Bind ViewModel.ClipboardListenerDescription, Mode=OneWay}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE77F;" />
                 </controls:SettingsCard.HeaderIcon>

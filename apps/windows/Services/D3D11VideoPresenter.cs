@@ -26,6 +26,8 @@ public sealed unsafe class D3D11VideoPresenter : IDisposable
     private const uint D3D11_USAGE_DEFAULT = 0;
     private const uint D3D11_BIND_SHADER_RESOURCE = 0x8;
     private const uint D3D11_BIND_RENDER_TARGET = 0x20;
+    private const int DXGI_ERROR_DEVICE_REMOVED = unchecked((int)0x887A0005);
+    private const int DXGI_ERROR_DEVICE_RESET = unchecked((int)0x887A0007);
 
     private static readonly Guid IID_IDXGIDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     private static readonly Guid IID_IDXGIFactory2 = new("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
@@ -215,7 +217,15 @@ public sealed unsafe class D3D11VideoPresenter : IDisposable
             var bufHr = GetSwapChainBuffer(_swapChain, 0, IID_ID3D11Texture2D, out var backBuffer);
             if (bufHr < 0 || backBuffer == IntPtr.Zero)
             {
-                error = $"SwapChain GetBuffer failed (0x{bufHr:X8})";
+                if (IsDeviceLost(bufHr))
+                {
+                    ResetGraphicsResourcesLocked();
+                    error = $"D3D11 device lost (0x{bufHr:X8}); resetting for next frame";
+                }
+                else
+                {
+                    error = $"SwapChain GetBuffer failed (0x{bufHr:X8})";
+                }
                 return false;
             }
 
@@ -232,7 +242,15 @@ public sealed unsafe class D3D11VideoPresenter : IDisposable
             var presentHr = PresentSwapChain(_swapChain, 0, 0);
             if (presentHr < 0)
             {
-                error = $"SwapChain Present failed (0x{presentHr:X8})";
+                if (IsDeviceLost(presentHr))
+                {
+                    ResetGraphicsResourcesLocked();
+                    error = $"D3D11 device lost (0x{presentHr:X8}); resetting for next frame";
+                }
+                else
+                {
+                    error = $"SwapChain Present failed (0x{presentHr:X8})";
+                }
                 return false;
             }
 
@@ -240,6 +258,36 @@ public sealed unsafe class D3D11VideoPresenter : IDisposable
             StatusSummary = $"D3D11 {backend} CPU-upload ({width}x{height})";
             return true;
         }
+    }
+
+    private static bool IsDeviceLost(int hr) =>
+        hr is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET;
+
+    private void ResetGraphicsResourcesLocked()
+    {
+        if (_panel is not null)
+        {
+            try
+            {
+                var objPtr = ((IWinRTObject)_panel).NativeObject.ThisPtr;
+                if (QueryInterface(objPtr, IID_ISwapChainPanelNative, out var panelNative) >= 0 && panelNative != IntPtr.Zero)
+                {
+                    SetSwapChain(panelNative, IntPtr.Zero);
+                    ReleaseCom(ref panelNative);
+                }
+            }
+            catch
+            {
+                // Best-effort detach during device loss.
+            }
+        }
+        ReleaseCom(ref _uploadTexture);
+        ReleaseCom(ref _swapChain);
+        ReleaseCom(ref _context);
+        ReleaseCom(ref _device);
+        _textureWidth = 0;
+        _textureHeight = 0;
+        StatusSummary = "D3D11 device reset — awaiting next frame";
     }
 
     private bool EnsureDevice(out string status)

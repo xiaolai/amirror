@@ -61,30 +61,54 @@ public sealed class ClipboardPrivacyBridge : IDisposable
 
     public ClipboardPrivacyEvaluation EvaluateCurrentClipboard(string configuredMode, bool isImage, bool isAutoSync = true)
     {
-        var excluded = false;
-        var cloudDisallowed = false;
-
+        DataPackageView? content = null;
         try
         {
-            var content = Clipboard.GetContent();
-            var props = content.Properties;
-            if (props.TryGetValue("CanIncludeInClipboardHistory", out var canHistory) && canHistory is bool h && !h)
-            {
-                excluded = true;
-            }
-            if (props.TryGetValue("CanUploadToCloudClipboard", out var canCloud) && canCloud is bool c && !c)
-            {
-                cloudDisallowed = true;
-            }
-            if (props.TryGetValue("ExcludeClipboardContentFromMonitorProcessing", out var excl) && excl is bool e && e)
-            {
-                excluded = true;
-            }
+            content = Clipboard.GetContent();
         }
         catch
         {
-            // If clipboard metadata cannot be read cleanly, fail closed.
+            // Fall through with null snapshot -> fail closed inside EvaluateSnapshot.
+        }
+        return EvaluateSnapshot(content, configuredMode, isImage, isAutoSync);
+    }
+
+    public ClipboardPrivacyEvaluation EvaluateSnapshot(
+        DataPackageView? content,
+        string configuredMode,
+        bool isImage,
+        bool isAutoSync = true)
+    {
+        var excluded = false;
+        var cloudDisallowed = false;
+
+        if (content is null)
+        {
             excluded = true;
+        }
+        else
+        {
+            try
+            {
+                var props = content.Properties;
+                if (props.TryGetValue("CanIncludeInClipboardHistory", out var canHistory) && canHistory is bool h && !h)
+                {
+                    excluded = true;
+                }
+                if (props.TryGetValue("CanUploadToCloudClipboard", out var canCloud) && canCloud is bool c && !c)
+                {
+                    cloudDisallowed = true;
+                }
+                if (props.TryGetValue("ExcludeClipboardContentFromMonitorProcessing", out var excl) && excl is bool e && e)
+                {
+                    excluded = true;
+                }
+            }
+            catch
+            {
+                // If clipboard metadata cannot be read cleanly, fail closed.
+                excluded = true;
+            }
         }
 
         var eval = ClipboardPrivacyPolicy.Evaluate(
@@ -106,12 +130,12 @@ public sealed class ClipboardPrivacyBridge : IDisposable
             return;
         }
 
-        bool isImage = false;
         try
         {
+            // Capture a single DataPackageView snapshot for both privacy check and payload read (no TOCTOU race).
             var content = Clipboard.GetContent();
-            isImage = !content.Contains(StandardDataFormats.Text) && content.Contains(StandardDataFormats.Bitmap);
-            var eval = EvaluateCurrentClipboard(configuredMode, isImage, isAutoSync: true);
+            var isImage = !content.Contains(StandardDataFormats.Text) && content.Contains(StandardDataFormats.Bitmap);
+            var eval = EvaluateSnapshot(content, configuredMode, isImage, isAutoSync: true);
             if (!eval.Allowed || isImage)
             {
                 return;

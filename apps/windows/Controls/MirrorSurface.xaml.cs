@@ -58,7 +58,16 @@ public sealed partial class MirrorSurface : UserControl
         InitializeComponent();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        GotFocus += OnGotFocus;
         LostFocus += OnLostFocus;
+    }
+
+    private void OnGotFocus(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not null)
+        {
+            ViewModel.IsMirrorSurfaceFocused = true;
+        }
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -77,6 +86,10 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (ViewModel is not null)
+        {
+            ViewModel.IsMirrorSurfaceFocused = false;
+        }
         FlushPressedKeys();
         ViewModel?.DetachMirrorSurface(this);
         _presenter.Dispose();
@@ -84,6 +97,10 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnLostFocus(object sender, RoutedEventArgs e)
     {
+        if (ViewModel is not null)
+        {
+            ViewModel.IsMirrorSurfaceFocused = false;
+        }
         FlushPressedKeys();
     }
 
@@ -126,10 +143,19 @@ public sealed partial class MirrorSurface : UserControl
             var backend = _presenter.UsingWarpFallback ? "WARP" : "D3D11";
             LiveStreamBadgeText.Text = $"{frame.Codec} {frame.Width}x{frame.Height} · {backend} CPU-upload";
         }
-        else if (!string.IsNullOrWhiteSpace(err))
+        else
         {
-            LiveStreamBadge.Visibility = Visibility.Visible;
-            LiveStreamBadgeText.Text = err;
+            VideoSwapChainPanel.Visibility = Visibility.Collapsed;
+            EmptyOverlay.Visibility = Visibility.Visible;
+            if (!string.IsNullOrWhiteSpace(err))
+            {
+                LiveStreamBadge.Visibility = Visibility.Visible;
+                LiveStreamBadgeText.Text = err;
+            }
+            else
+            {
+                LiveStreamBadge.Visibility = Visibility.Collapsed;
+            }
         }
         return ok;
     }
@@ -174,6 +200,11 @@ public sealed partial class MirrorSurface : UserControl
         }
         else if (props.IsLeftButtonPressed)
         {
+            // Ignore secondary touch/pointer presses while a primary drag is already captured.
+            if (_leftButtonDown)
+            {
+                return;
+            }
             button = MirrorMouseButton.Left;
         }
         else
@@ -243,9 +274,13 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnSurfacePointerCanceled(object sender, PointerRoutedEventArgs e)
     {
-        if (_leftButtonDown && ViewModel is not null && LastWidth > 0 && LastHeight > 0)
+        var pt = e.GetCurrentPoint(StageContainer);
+        if (!_leftButtonDown || pt.PointerId != _activePointerId)
         {
-            var pt = e.GetCurrentPoint(StageContainer);
+            return;
+        }
+        if (ViewModel is not null && LastWidth > 0 && LastHeight > 0)
+        {
             ViewModel.SendPointerEvent(
                 MirrorMouseButton.Left,
                 InputMapping.TouchActionUp,
@@ -280,11 +315,12 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnSurfaceKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (ViewModel is null) return;
+        if (ViewModel is null || !ViewModel.IsMirrorSessionActive) return;
         var vk = (int)e.Key;
         var keycode = InputMapping.MapVirtualKeyToAndroidKeycode(vk);
         if (keycode == 0) return;
 
+        // Preserve keyboard Tab / Shift+Tab focus traversal when no mirror session is active.
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);

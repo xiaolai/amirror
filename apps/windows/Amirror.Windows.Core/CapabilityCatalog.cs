@@ -68,7 +68,7 @@ public static class CapabilityCatalog
             "Pointer, Scroll, Keys & Latin Text",
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
-            "Left pointer down/move/up, wheel scroll, right-click Back, middle-click Home, keycodes (with KeyPressTracker), and Latin/non-IME CharacterReceived wired to amirror_send_input. CJK / TSF IME composition is PHASE-2 / UNSUPPORTED."),
+            "Left pointer down/move/up, wheel scroll, right-click Back, middle-click Home, keycodes (with KeyPressTracker), Latin CharacterReceived, and Win32 WM_IME_COMPOSITION (GCS_RESULTSTR) wired to amirror_send_input. Live handset CJK IME verification is HARDWARE-PENDING."),
         new(
             "clipboard.privacy",
             "Clipboard Privacy Listener",

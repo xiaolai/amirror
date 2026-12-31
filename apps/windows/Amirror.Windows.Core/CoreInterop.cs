@@ -487,7 +487,22 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public IReadOnlyList<RemoteQueueTransferItem> GetFilesQueueSnapshot()
     {
         var raw = DispatchJson(new { op = "files_queue_status" });
-        using var doc = JsonDocument.Parse(raw);
+        return ParseFilesQueueStatusJson(raw);
+    }
+
+    /// <summary>
+    /// Parses Rust `amirror-files::FileTransferItem` JSON where `status` is tagged as
+    /// `{ "state": "queued"|"running"|"completed"|"cancelled"|"failed", "reason"?: "..." }`,
+    /// with fallback to legacy top-level `state`/`error` fields.
+    /// </summary>
+    public static IReadOnlyList<RemoteQueueTransferItem> ParseFilesQueueStatusJson(string rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return [];
+        }
+
+        using var doc = JsonDocument.Parse(rawJson);
         var root = doc.RootElement;
         if (!(root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array))
         {
@@ -497,6 +512,29 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         var list = new List<RemoteQueueTransferItem>();
         foreach (var el in items.EnumerateArray())
         {
+            var state = "queued";
+            string? reason = null;
+            if (el.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.Object)
+            {
+                if (statusEl.TryGetProperty("state", out var nestedState) && nestedState.ValueKind == JsonValueKind.String)
+                {
+                    state = nestedState.GetString() ?? "queued";
+                }
+                if (statusEl.TryGetProperty("reason", out var nestedReason) && nestedReason.ValueKind == JsonValueKind.String)
+                {
+                    reason = nestedReason.GetString();
+                }
+            }
+            else if (el.TryGetProperty("state", out var topState) && topState.ValueKind == JsonValueKind.String)
+            {
+                state = topState.GetString() ?? "queued";
+            }
+
+            if (reason is null && el.TryGetProperty("error", out var topErr) && topErr.ValueKind == JsonValueKind.String)
+            {
+                reason = topErr.GetString();
+            }
+
             list.Add(new RemoteQueueTransferItem(
                 el.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "",
                 el.TryGetProperty("direction", out var dEl) ? dEl.GetString() ?? "" : "",
@@ -505,8 +543,8 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
                 el.TryGetProperty("local_path", out var lpEl) ? lpEl.GetString() ?? "" : "",
                 el.TryGetProperty("total_bytes", out var tbEl) && tbEl.ValueKind == JsonValueKind.Number ? tbEl.GetUInt64() : 0,
                 el.TryGetProperty("transferred_bytes", out var xbEl) && xbEl.ValueKind == JsonValueKind.Number ? xbEl.GetUInt64() : 0,
-                el.TryGetProperty("state", out var sEl) ? sEl.GetString() ?? "queued" : "queued",
-                el.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : null));
+                state,
+                reason));
         }
         return list;
     }

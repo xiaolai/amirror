@@ -51,6 +51,39 @@ public sealed class InteropLayoutTests
     }
 
     [Fact]
+    public void NotifyIconDataW_Matches_Win64_976Bytes()
+    {
+        Assert.Equal(976, Marshal.SizeOf<Amirror.Windows.Services.TrayIconBridge.NOTIFYICONDATAW>());
+    }
+
+    [Fact]
+    public void ParseFilesQueueStatusJson_ReadsNestedRustTransferStatus()
+    {
+        const string json = """
+        {
+          "ok": true,
+          "quit_locked": false,
+          "items": [
+            { "id": "j1", "direction": "push", "name": "a.txt", "remote_folder": "Download", "local_path": "C:\\a.txt", "total_bytes": 100, "transferred_bytes": 0, "status": { "state": "queued" } },
+            { "id": "j2", "direction": "push", "name": "b.txt", "remote_folder": "Download", "local_path": "C:\\b.txt", "total_bytes": 100, "transferred_bytes": 40, "status": { "state": "running" } },
+            { "id": "j3", "direction": "pull", "name": "c.txt", "remote_folder": "Download", "local_path": "C:\\c.txt", "total_bytes": 100, "transferred_bytes": 100, "status": { "state": "completed" } },
+            { "id": "j4", "direction": "pull", "name": "d.txt", "remote_folder": "Download", "local_path": "C:\\d.txt", "total_bytes": 100, "transferred_bytes": 10, "status": { "state": "failed", "reason": "adb exited 1" } },
+            { "id": "j5", "direction": "push", "name": "e.txt", "remote_folder": "Download", "local_path": "C:\\e.txt", "total_bytes": 100, "transferred_bytes": 0, "status": { "state": "cancelled" } }
+          ]
+        }
+        """;
+
+        var items = AmirrorCoreSession.ParseFilesQueueStatusJson(json);
+        Assert.Equal(5, items.Count);
+        Assert.Equal("queued", items[0].State);
+        Assert.Equal("running", items[1].State);
+        Assert.Equal("completed", items[2].State);
+        Assert.Equal("failed", items[3].State);
+        Assert.Equal("adb exited 1", items[3].FailureReason);
+        Assert.Equal("cancelled", items[4].State);
+    }
+
+    [Fact]
     public void MediaEnums_And_SpinaDefaults_MatchContract()
     {
         Assert.Equal(1u, SpinaKernelBridge.ExpectedAbiVersion);
