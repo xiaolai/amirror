@@ -163,7 +163,7 @@ public enum ClipboardWireCodec {
     }
 }
 
-private final class BridgeSessionState: @unchecked Sendable {
+final class BridgeSessionState: @unchecked Sendable {
     let serial: String
     let adbPath: String
     let socketName: String
@@ -173,6 +173,7 @@ private final class BridgeSessionState: @unchecked Sendable {
     private var process: Process?
     private var localPort: UInt16?
     private var socketFd: Int32 = -1
+    private var socketFdRefs: Int = 0
     private var stderrTail = Data()
     private var stopped = false
     let writeQueue: DispatchQueue
@@ -233,6 +234,8 @@ private final class BridgeSessionState: @unchecked Sendable {
     }
 
     func setSocketFd(_ fd: Int32) -> Bool {
+        var oldToShutdown: Int32 = -1
+        var oldShouldClose = false
         lock.lock()
         if stopped {
             lock.unlock()
@@ -240,35 +243,65 @@ private final class BridgeSessionState: @unchecked Sendable {
             return false
         }
         if socketFd >= 0 {
-            let old = socketFd
-            socketFd = fd
-            lock.unlock()
-            Darwin.shutdown(old, SHUT_RDWR)
-            Darwin.close(old)
-            return true
+            oldToShutdown = socketFd
+            socketFdRefs = max(0, socketFdRefs - 1)
+            oldShouldClose = (socketFdRefs == 0)
         }
         socketFd = fd
+        socketFdRefs = 1
         lock.unlock()
+        if oldToShutdown >= 0 {
+            closeOwnedFd(oldToShutdown, closeNow: oldShouldClose)
+        }
         return true
     }
 
-    func activeSocketFd() -> Int32 {
+    func acquireReadLoopFd(_ expected: Int32) -> Bool {
         lock.lock()
-        let fd = socketFd
+        let ok = !stopped && socketFd == expected
+        if ok {
+            socketFdRefs += 1
+        }
         lock.unlock()
-        return fd
+        return ok
+    }
+
+    func releaseReadLoopFd(_ expected: Int32) {
+        lock.lock()
+        socketFdRefs = max(0, socketFdRefs - 1)
+        let shouldClose = (socketFdRefs == 0 && socketFd != expected)
+        lock.unlock()
+        if shouldClose {
+            writeQueue.async {
+                Darwin.close(expected)
+            }
+        }
+    }
+
+    func enqueueWrite(_ data: Data) {
+        writeQueue.async { [self] in
+            lock.lock()
+            let activeFd = stopped ? -1 : socketFd
+            lock.unlock()
+            guard activeFd >= 0 else { return }
+            _ = ClipboardAgentBridge.writeAll(fd: activeFd, data: data)
+        }
     }
 
     func clearSocketFdIfMatching(_ expected: Int32) {
+        var shouldClose = false
+        var matched = false
         lock.lock()
         if socketFd == expected {
             socketFd = -1
-            lock.unlock()
-            Darwin.shutdown(expected, SHUT_RDWR)
-            Darwin.close(expected)
-            return
+            socketFdRefs = max(0, socketFdRefs - 1)
+            shouldClose = (socketFdRefs == 0)
+            matched = true
         }
         lock.unlock()
+        if matched {
+            closeOwnedFd(expected, closeNow: shouldClose)
+        }
     }
 
     func isStopped() -> Bool {
@@ -278,7 +311,7 @@ private final class BridgeSessionState: @unchecked Sendable {
         return s
     }
 
-    func markStoppedAndExtract() -> (process: Process?, port: UInt16?, fd: Int32) {
+    func markStoppedAndExtract() -> (process: Process?, port: UInt16?, fd: Int32, shouldCloseFd: Bool) {
         lock.lock()
         stopped = true
         let proc = process
@@ -286,9 +319,23 @@ private final class BridgeSessionState: @unchecked Sendable {
         let port = localPort
         localPort = nil
         let fd = socketFd
-        socketFd = -1
+        var shouldClose = false
+        if fd >= 0 {
+            socketFd = -1
+            socketFdRefs = max(0, socketFdRefs - 1)
+            shouldClose = (socketFdRefs == 0)
+        }
         lock.unlock()
-        return (proc, port, fd)
+        return (proc, port, fd, shouldClose)
+    }
+
+    func closeOwnedFd(_ fd: Int32, closeNow: Bool) {
+        Darwin.shutdown(fd, SHUT_RDWR)
+        if closeNow {
+            writeQueue.async {
+                Darwin.close(fd)
+            }
+        }
     }
 }
 
@@ -453,13 +500,17 @@ public final class ClipboardAgentBridge {
             await MainActor.run { [weak self] in
                 guard let self, self.sessions[serial]?.generation == generation else {
                     if case let .success(fd) = result {
-                        Darwin.shutdown(fd, SHUT_RDWR)
-                        Darwin.close(fd)
+                        // Session owns fd once setSocketFd succeeded; clear idempotently to prevent double-close.
+                        session.clearSocketFdIfMatching(fd)
                     }
                     return
                 }
                 switch result {
                 case let .success(fd):
+                    guard !session.isStopped(), session.acquireReadLoopFd(fd) else {
+                        session.clearSocketFdIfMatching(fd)
+                        return
+                    }
                     Self.setReceiveTimeout(fd: fd, seconds: 0)
                     session.verifiedActive = true
                     self.startPasteboardPollerIfNeeded()
@@ -503,8 +554,7 @@ public final class ClipboardAgentBridge {
         session.verifiedActive = false
         let extracted = session.markStoppedAndExtract()
         if extracted.fd >= 0 {
-            Darwin.shutdown(extracted.fd, SHUT_RDWR)
-            Darwin.close(extracted.fd)
+            session.closeOwnedFd(extracted.fd, closeNow: extracted.shouldCloseFd)
         }
         if let proc = extracted.process, proc.isRunning {
             proc.terminate()
@@ -568,6 +618,7 @@ public final class ClipboardAgentBridge {
                 }
             }
             session.clearSocketFdIfMatching(fd)
+            session.releaseReadLoopFd(fd)
             guard let reason = disconnectReason else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.sessions[serial]?.generation == generation else { return }
@@ -622,12 +673,7 @@ public final class ClipboardAgentBridge {
         }
         suppressIncomingData(utf8, duration: Self.defaultSuppressionSeconds)
         for session in activeSessions {
-            let fd = session.activeSocketFd()
-            guard fd >= 0 else { continue }
-            session.writeQueue.async {
-                guard !session.isStopped() else { return }
-                _ = Self.writeAll(fd: fd, data: frame)
-            }
+            session.enqueueWrite(frame)
         }
     }
 
@@ -808,7 +854,7 @@ public final class ClipboardAgentBridge {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     }
 
-    private nonisolated static func writeAll(fd: Int32, data: Data) -> Bool {
+    nonisolated static func writeAll(fd: Int32, data: Data) -> Bool {
         data.withUnsafeBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return true }
             var offset = 0

@@ -229,4 +229,53 @@ final class ClipboardAndFocusTests: XCTestCase {
         XCTAssertFalse(bundledState.clipboardAgentAvailable)
         XCTAssertEqual(bundledState.clipboardAgentStatus, .bundledIdle)
     }
+
+    func testBridgeSessionSingleOwnershipPreventsDoubleCloseAndStaleWrites() {
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let sockFd = fds[0]
+        let peerFd = fds[1]
+        defer { Darwin.close(peerFd) }
+
+        let session = BridgeSessionState(
+            serial: "SER_FD",
+            adbPath: "/usr/bin/adb",
+            socketName: "amirror_clip_test0001",
+            allowImages: false,
+            generation: UUID()
+        )
+        XCTAssertTrue(session.setSocketFd(sockFd))
+        XCTAssertTrue(session.acquireReadLoopFd(sockFd))
+
+        // Stopping while the read loop holds a ref shuts down the socket without closing prematurely.
+        let extracted = session.markStoppedAndExtract()
+        XCTAssertEqual(extracted.fd, sockFd)
+        XCTAssertFalse(extracted.shouldCloseFd)
+        session.closeOwnedFd(extracted.fd, closeNow: extracted.shouldCloseFd)
+        XCTAssertNotEqual(fcntl(sockFd, F_GETFD), -1, "fd MUST remain open until read loop releases its ref")
+
+        // Stale generation clear and writes after stop are safe no-ops.
+        session.clearSocketFdIfMatching(sockFd)
+        session.enqueueWrite(Data([5, 0, 0, 0, 0]))
+
+        // Releasing the read loop ref closes sockFd strictly once on writeQueue.
+        session.releaseReadLoopFd(sockFd)
+        session.writeQueue.sync {}
+        XCTAssertEqual(fcntl(sockFd, F_GETFD), -1, "sockFd MUST be closed once after final ref release")
+
+        // Duplicate clear after final close must not touch a newly allocated fd reusing the number.
+        let replacement = Darwin.dup(peerFd)
+        XCTAssertGreaterThanOrEqual(replacement, 0)
+        defer { Darwin.close(replacement) }
+        session.clearSocketFdIfMatching(sockFd)
+        session.enqueueWrite(Data([5, 0, 0, 0, 0]))
+        session.writeQueue.sync {}
+        XCTAssertNotEqual(fcntl(replacement, F_GETFD), -1, "unrelated replacement fd MUST stay open")
+
+        // Calling setSocketFd on an already-stopped session closes the passed fd once and returns false.
+        let lateFd = Darwin.dup(peerFd)
+        XCTAssertGreaterThanOrEqual(lateFd, 0)
+        XCTAssertFalse(session.setSocketFd(lateFd))
+        XCTAssertEqual(fcntl(lateFd, F_GETFD), -1)
+    }
 }
