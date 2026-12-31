@@ -5,6 +5,7 @@
 #include <KIconTheme>
 #include <KLocalizedString>
 #include <QApplication>
+#include <QClipboard>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QColor>
@@ -73,6 +74,7 @@ void applyColorSchemePalette(QApplication& app, const QString& scheme) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    Q_INIT_RESOURCE(amirror_video_shaders);
     KIconTheme::initTheme();
     QApplication app(argc, argv);
     KLocalizedString::setApplicationDomain("amirror");
@@ -88,6 +90,7 @@ int main(int argc, char* argv[]) {
     parser.setApplicationDescription(QStringLiteral("amirror v2 — KDE Plasma native shell"));
     parser.addHelpOption();
     QCommandLineOption demoOpt(QStringLiteral("demo"), QStringLiteral("Populate demo Android devices"));
+    QCommandLineOption demoH264Opt(QStringLiteral("demo-h264"), QStringLiteral("Decode real H.264 Annex-B fixture into VideoRhiItem"), QStringLiteral("path"));
     QCommandLineOption pageOpt(QStringLiteral("page"), QStringLiteral("Initial page (devices|settings)"), QStringLiteral("page"), QStringLiteral("devices"));
     QCommandLineOption schemeOpt(QStringLiteral("color-scheme"), QStringLiteral("Force palette (light|dark)"), QStringLiteral("scheme"));
     QCommandLineOption togglesOpt(QStringLiteral("all-toggles-on"), QStringLiteral("Enable all preference toggles"));
@@ -95,7 +98,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption heightOpt(QStringLiteral("height"), QStringLiteral("Initial window height"), QStringLiteral("px"), QStringLiteral("720"));
     QCommandLineOption selectOpt(QStringLiteral("select-device"), QStringLiteral("Initial device index"), QStringLiteral("idx"), QStringLiteral("0"));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Capture window PNG and exit"), QStringLiteral("path"));
-    parser.addOptions({demoOpt, pageOpt, schemeOpt, togglesOpt, widthOpt, heightOpt, selectOpt, shotOpt});
+    parser.addOptions({demoOpt, demoH264Opt, pageOpt, schemeOpt, togglesOpt, widthOpt, heightOpt, selectOpt, shotOpt});
     parser.process(app);
 
     const QString scheme = parser.value(schemeOpt).toLower();
@@ -109,6 +112,7 @@ int main(int argc, char* argv[]) {
     }
 
     qmlRegisterType<amirror::kde::VideoRhiItem>("app.amirror.ui", 1, 0, "VideoRhiItem");
+    qmlRegisterType<amirror::kde::VideoSwItem>("app.amirror.ui", 1, 0, "VideoSwItem");
 
     amirror::kde::AmirrorBackend backend(parser.isSet(demoOpt));
     if (parser.isSet(togglesOpt)) {
@@ -133,6 +137,10 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (auto* clipboard = app.clipboard()) {
+        QObject::connect(clipboard, &QClipboard::dataChanged, &backend, &amirror::kde::AmirrorBackend::onHostClipboardChanged);
+    }
+
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral(":/"));
     engine.rootContext()->setContextProperty(QStringLiteral("amirrorBackend"), &backend);
@@ -145,18 +153,31 @@ int main(int argc, char* argv[]) {
         &engine,
         &QQmlApplicationEngine::objectCreated,
         &app,
-        [mainUrl](QObject* obj, const QUrl& objUrl) {
+        [mainUrl, &backend](QObject* obj, const QUrl& objUrl) {
             if (!obj && objUrl == mainUrl) {
                 QCoreApplication::exit(-1);
+                return;
+            }
+            if (auto* win = qobject_cast<QQuickWindow*>(obj)) {
+                QObject::connect(win, &QQuickWindow::activeChanged, &backend, [win, &backend]() {
+                    backend.setWindowFocused(win->isActive());
+                });
             }
         },
         Qt::QueuedConnection
     );
     engine.load(mainUrl);
 
+    const QString demoH264Path = parser.value(demoH264Opt);
+    if (!demoH264Path.isEmpty()) {
+        QTimer::singleShot(250, &app, [&backend, demoH264Path]() {
+            backend.loadDemoH264(demoH264Path);
+        });
+    }
+
     const QString shotPath = parser.value(shotOpt);
     if (!shotPath.isEmpty()) {
-        QTimer::singleShot(1200, &app, [&engine, &app, shotPath]() {
+        QTimer::singleShot(1400, &app, [&engine, &app, shotPath]() {
             const auto roots = engine.rootObjects();
             if (roots.isEmpty()) {
                 qCritical("Failed to capture screenshot: no root QML object.");

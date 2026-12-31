@@ -1,5 +1,7 @@
 #include "device_model.hpp"
 
+#include "input_map.hpp"
+
 #include <QRegularExpression>
 #include <QStringList>
 
@@ -19,6 +21,8 @@ QVariant DeviceModel::data(const QModelIndex& index, int role) const {
     switch (role) {
         case SerialRole:
             return entry.serial;
+        case HardwareSerialRole:
+            return entry.hardwareSerial;
         case DisplayNameRole:
         case Qt::DisplayRole:
             return entry.displayName;
@@ -28,6 +32,10 @@ QVariant DeviceModel::data(const QModelIndex& index, int role) const {
             return entry.online;
         case ResolutionRole:
             return entry.resolution;
+        case BatteryLevelRole:
+            return entry.batteryLevel;
+        case BatteryChargingRole:
+            return entry.batteryCharging;
         default:
             return {};
     }
@@ -36,10 +44,13 @@ QVariant DeviceModel::data(const QModelIndex& index, int role) const {
 QHash<int, QByteArray> DeviceModel::roleNames() const {
     return {
         {SerialRole, "serial"},
+        {HardwareSerialRole, "hardwareSerial"},
         {DisplayNameRole, "displayName"},
         {TransportLabelRole, "transportLabel"},
         {OnlineRole, "online"},
         {ResolutionRole, "resolution"},
+        {BatteryLevelRole, "batteryLevel"},
+        {BatteryChargingRole, "batteryCharging"},
     };
 }
 
@@ -48,6 +59,36 @@ void DeviceModel::setDevices(QVector<DeviceEntry> entries) {
     entries_ = std::move(entries);
     endResetModel();
     emit countChanged();
+}
+
+bool DeviceModel::updateDeviceMeta(
+    const QString& serial,
+    const QString& hwSerial,
+    int batteryLevel,
+    bool batteryCharging
+) {
+    for (int i = 0; i < entries_.size(); ++i) {
+        auto& e = entries_[i];
+        if (e.serial != serial) {
+            continue;
+        }
+        bool changed = false;
+        if (!hwSerial.isEmpty() && e.hardwareSerial != hwSerial) {
+            e.hardwareSerial = hwSerial;
+            changed = true;
+        }
+        if (batteryLevel >= 0 && (e.batteryLevel != batteryLevel || e.batteryCharging != batteryCharging)) {
+            e.batteryLevel = batteryLevel;
+            e.batteryCharging = batteryCharging;
+            changed = true;
+        }
+        if (changed) {
+            const QModelIndex idx = index(i, 0);
+            emit dataChanged(idx, idx, {HardwareSerialRole, BatteryLevelRole, BatteryChargingRole});
+        }
+        return changed;
+    }
+    return false;
 }
 
 const DeviceEntry* DeviceModel::entryAt(int row) const {
@@ -106,10 +147,13 @@ QVector<DeviceEntry> DeviceModel::parseAdbDevices(const QString& output) {
         }
         out.push_back(DeviceEntry{
             .serial = serial,
+            .hardwareSerial = isValidHardwareSerial(serial) ? serial : QString(),
             .displayName = model,
             .transportLabel = transport,
             .online = online,
             .resolution = online ? QStringLiteral("Unknown") : state,
+            .batteryLevel = -1,
+            .batteryCharging = false,
         });
     }
     return out;
@@ -119,24 +163,33 @@ QVector<DeviceEntry> DeviceModel::demoDevices() {
     return {
         DeviceEntry{
             .serial = QStringLiteral("4B190DLHN00214"),
+            .hardwareSerial = QStringLiteral("4B190DLHN00214"),
             .displayName = QStringLiteral("Pixel 10a"),
             .transportLabel = QStringLiteral("USB"),
             .online = true,
             .resolution = QStringLiteral("1080 × 2424"),
+            .batteryLevel = 84,
+            .batteryCharging = true,
         },
         DeviceEntry{
             .serial = QStringLiteral("R3CX402ABCD"),
+            .hardwareSerial = QStringLiteral("R3CX402ABCD"),
             .displayName = QStringLiteral("Galaxy S25 Ultra"),
             .transportLabel = QStringLiteral("Wi-Fi"),
             .online = true,
             .resolution = QStringLiteral("1440 × 3120"),
+            .batteryLevel = 62,
+            .batteryCharging = false,
         },
         DeviceEntry{
             .serial = QStringLiteral("ZY22K98MNP"),
+            .hardwareSerial = QStringLiteral("ZY22K98MNP"),
             .displayName = QStringLiteral("Razr 50 Ultra"),
             .transportLabel = QStringLiteral("Offline"),
             .online = false,
             .resolution = QStringLiteral("offline"),
+            .batteryLevel = -1,
+            .batteryCharging = false,
         },
     };
 }

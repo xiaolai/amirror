@@ -1,24 +1,44 @@
 //! Native GNOME Hub & Mirror window (`AdwApplicationWindow` + `AdwOverlaySplitView`
 //! + `AdwBreakpoint` + `AdwHeaderBar` + `AdwToastOverlay` + `AdwStatusPage`).
 
-use crate::core_ffi::{pipewire_audio_available, pipewire_audio_running, CoreKernel};
+use crate::core_ffi::{
+    find_scrcpy_server_jar, pipewire_audio_available, pipewire_audio_running,
+    pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
+    AMIRROR_INPUT_DISPLAY_ACTION, AMIRROR_INPUT_KEYCODE, AMIRROR_INPUT_SCROLL, AMIRROR_INPUT_TOUCH,
+    AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_CONNECTED, AMIRROR_STATUS_DISCONNECTED,
+    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE,
+};
 use crate::ds_tokens;
-use crate::model::{demo_devices, parse_adb_devices, AppPreferences, DeviceRow, LaunchOptions};
-use crate::portal::{detect_display_server, DisplayServer, WAYLAND_CLIPBOARD_NOTICE};
+use crate::ffmpeg::{decode_annexb_file, VideoCodecKind};
+use crate::model::{
+    demo_devices, parse_adb_devices, AppPreferences, BatteryInfo, DeviceRow, LaunchOptions,
+};
+use crate::portal::{
+    detect_display_server, evaluate_clipboard_policy, open_file_transfer_dialog,
+    ClipboardAccessDecision, DisplayServer, WAYLAND_CLIPBOARD_NOTICE,
+};
+use crate::session::{describe_status_kind, LiveMirrorSession, SessionUiEvent};
 use crate::settings_dialog::present_preferences_dialog;
-use crate::video_surface::build_video_stage;
+use crate::video_surface::{StageInputEvent, VideoStage};
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-type RefreshHandler = Box<dyn Fn(Result<String, String>)>;
+type MainUiCb<T> = Box<dyn Fn(T)>;
 
 thread_local! {
-    static REFRESH_HANDLER: RefCell<Option<RefreshHandler>> = const { RefCell::new(None) };
+    static REFRESH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
+    static BATTERY_HANDLER: RefCell<Option<MainUiCb<(String, Option<String>, Option<BatteryInfo>)>>> = const { RefCell::new(None) };
+    static PUSH_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
+    static TEXT_HANDLER: RefCell<Option<MainUiCb<Result<(), String>>>> = const { RefCell::new(None) };
 }
+
+static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
     std::thread::spawn(move || {
@@ -33,15 +53,42 @@ fn spawn_async_adb_refresh(kernel: Arc<CoreKernel>) {
     });
 }
 
+fn spawn_device_probe(kernel: Arc<CoreKernel>, serial: String, need_hw_serial: bool) {
+    std::thread::spawn(move || {
+        let hw = if need_hw_serial {
+            kernel.query_hardware_serial(&serial)
+        } else {
+            None
+        };
+        let bat = kernel.query_battery(&serial);
+        gtk::glib::idle_add_once(move || {
+            BATTERY_HANDLER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb((serial, hw, bat));
+                }
+            });
+        });
+    });
+}
+
 struct AppUiState {
     devices: Vec<DeviceRow>,
     selected_index: Option<usize>,
     pending_initial_select: Option<usize>,
     prefs: Rc<RefCell<AppPreferences>>,
     status_line: String,
+    decoder_status: String,
+    mirror_active: bool,
+    session: Option<LiveMirrorSession>,
+    last_local_clip: String,
+    window_focused: bool,
 }
 
-pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: Option<Arc<CoreKernel>>) {
+pub fn build_main_window(
+    app: &adw::Application,
+    opts: &LaunchOptions,
+    kernel: Option<Arc<CoreKernel>>,
+) {
     let style_mgr = adw::StyleManager::default();
     match opts.color_scheme.as_deref() {
         Some("dark") => style_mgr.set_color_scheme(adw::ColorScheme::ForceDark),
@@ -58,7 +105,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         (
             demo_devices(),
             format!(
-                "Core ABI v{} ready • PipeWire {} • Adw 1.{}",
+                "Core ABI v{} • PipeWire {} • Adw 1.{}",
                 kernel.as_ref().map(|k| k.abi_version).unwrap_or(0),
                 if pipewire_audio_available() { "linked" } else { "unavailable" },
                 adw::minor_version()
@@ -82,8 +129,14 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         pending_initial_select,
         prefs: Rc::new(RefCell::new(initial_prefs)),
         status_line: initial_status,
+        decoder_status: "Decoder: FFmpeg 9 ready (VA-API / CPU fallback)".to_string(),
+        mirror_active: false,
+        session: None,
+        last_local_clip: String::new(),
+        window_focused: true,
     }));
     let rebuilding = Rc::new(Cell::new(false));
+    let suppress_persist = Rc::new(Cell::new(false));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -102,7 +155,6 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .max_sidebar_width(340.0)
         .build();
 
-    // Adaptive breakpoint: collapse sidebar smoothly at narrow widths (half-screen tiling).
     let condition = adw::BreakpointCondition::parse("max-width: 680sp")
         .expect("valid breakpoint condition");
     let breakpoint = adw::Breakpoint::new(condition);
@@ -130,13 +182,12 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .build();
     sidebar_box.append(&sidebar_scroll);
 
-    // Sidebar footer showing honest Wayland notice.
     let wayland_note_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(ds_tokens::SPACE_SM)
         .margin_start(ds_tokens::SPACE_MD)
         .margin_end(ds_tokens::SPACE_MD)
-        .margin_top(ds_tokens::SPACE_10)
+        .margin_top(ds_tokens::SPACE_SM)
         .margin_bottom(ds_tokens::SPACE_MD)
         .build();
     let lock_icon = gtk::Image::builder()
@@ -146,8 +197,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     lock_icon.add_css_class("dim-label");
     let wayland_note = gtk::Label::builder()
         .label(match detect_display_server() {
-            DisplayServer::Wayland => "Clipboard sync arrives in Phase 2.",
-            DisplayServer::X11 => "X11 session: privacy rules active.",
+            DisplayServer::Wayland => WAYLAND_CLIPBOARD_NOTICE,
+            DisplayServer::X11 => "X11 session: clipboard privacy rules active.",
             DisplayServer::Unknown => WAYLAND_CLIPBOARD_NOTICE,
         })
         .wrap(true)
@@ -173,7 +224,8 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .active(true)
         .build();
     sidebar_toggle.update_property(&[gtk::accessible::Property::Label("Toggle device sidebar")]);
-    sidebar_toggle.bind_property("active", &split_view, "show-sidebar")
+    sidebar_toggle
+        .bind_property("active", &split_view, "show-sidebar")
         .bidirectional()
         .sync_create()
         .build();
@@ -187,12 +239,14 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         .tooltip_text("Refresh Android devices (Ctrl+R)")
         .build();
     refresh_btn.update_property(&[gtk::accessible::Property::Label("Refresh Android devices")]);
+
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
-        .tooltip_text("PHASE-2: Staged ADB file transfer queue not yet wired on Linux")
+        .tooltip_text("Transfer a file to Android /sdcard/Download")
         .sensitive(false)
         .build();
-    send_file_btn.update_property(&[gtk::accessible::Property::Label("Send file (unavailable)")]);
+    send_file_btn.update_property(&[gtk::accessible::Property::Label("Transfer file")]);
+
     let prefs_btn = gtk::Button::builder()
         .icon_name("preferences-system-symbolic")
         .tooltip_text("Preferences (Ctrl+,)")
@@ -201,6 +255,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
 
     let menu = gtk::gio::Menu::new();
     menu.append(Some("Send Text (Focused Window)"), Some("win.send-text"));
+    menu.append(Some("Transfer File..."), Some("win.transfer-file"));
     menu.append(Some("Preferences"), Some("win.preferences"));
     menu.append(Some("About amirror"), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
@@ -215,156 +270,345 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     content_header.pack_end(&send_file_btn);
     content_header.pack_end(&refresh_btn);
 
-    let content_container = gtk::Box::builder()
+    // Persistent stack switching between empty AdwStatusPage and live detail view.
+    let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+
+    let empty_status = adw::StatusPage::builder()
+        .icon_name("phone-symbolic")
+        .title("No Android Devices")
+        .description(&state.borrow().status_line)
+        .vexpand(true)
+        .build();
+    let open_prefs_empty = gtk::Button::builder()
+        .label("Open Preferences")
+        .halign(gtk::Align::Center)
+        .build();
+    open_prefs_empty.add_css_class("pill");
+    empty_status.set_child(Some(&open_prefs_empty));
+    stack.add_named(&empty_status, Some("empty"));
+
+    // Persistent detail widgets (VideoStage stays mounted across status/prefs updates).
+    let detail_body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
+        .spacing(ds_tokens::SPACE_SM)
+        .margin_start(ds_tokens::SPACE_LG)
+        .margin_end(ds_tokens::SPACE_LG)
+        .margin_top(ds_tokens::SPACE_SM)
+        .margin_bottom(ds_tokens::SPACE_MD)
         .hexpand(true)
         .vexpand(true)
         .build();
 
+    let chips_box = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(false)
+        .column_spacing(ds_tokens::SPACE_SM as u32)
+        .row_spacing(ds_tokens::SPACE_SM as u32)
+        .max_children_per_line(6)
+        .halign(gtk::Align::Center)
+        .build();
+    detail_body.append(&chips_box);
+
+    let kernel_for_input = kernel.clone();
+    let video_stage = VideoStage::new(move |ev| {
+        let Some(ref k) = kernel_for_input else {
+            return;
+        };
+        let sid = k.session_id;
+        let evt = match ev {
+            StageInputEvent::Touch {
+                action,
+                frame_w,
+                frame_h,
+                nx,
+                ny,
+            } => AmirrorInputEvent {
+                session_id: sid,
+                kind: AMIRROR_INPUT_TOUCH,
+                action,
+                arg0: frame_w as i32,
+                arg1: frame_h as i32,
+                x: nx,
+                y: ny,
+                data: std::ptr::null(),
+                len: 0,
+            },
+            StageInputEvent::Scroll {
+                frame_w,
+                frame_h,
+                dx,
+                dy,
+            } => AmirrorInputEvent {
+                session_id: sid,
+                kind: AMIRROR_INPUT_SCROLL,
+                action: 0,
+                arg0: frame_w as i32,
+                arg1: frame_h as i32,
+                x: dx,
+                y: dy,
+                data: std::ptr::null(),
+                len: 0,
+            },
+            StageInputEvent::DisplayAction { action } => AmirrorInputEvent {
+                session_id: sid,
+                kind: AMIRROR_INPUT_DISPLAY_ACTION,
+                action,
+                arg0: 0,
+                arg1: 0,
+                x: 0.0,
+                y: 0.0,
+                data: std::ptr::null(),
+                len: 0,
+            },
+            StageInputEvent::Key {
+                action,
+                android_keycode,
+                meta_state,
+            } => AmirrorInputEvent {
+                session_id: sid,
+                kind: AMIRROR_INPUT_KEYCODE,
+                action,
+                arg0: android_keycode,
+                arg1: meta_state,
+                x: 0.0,
+                y: 0.0,
+                data: std::ptr::null(),
+                len: 0,
+            },
+        };
+        let _ = k.send_input(&evt);
+    });
+    detail_body.append(&video_stage.root);
+
+    let actions_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(ds_tokens::SPACE_SM)
+        .halign(gtk::Align::Center)
+        .build();
+
+    let start_btn = gtk::Button::builder().label("Start Mirroring").build();
+    start_btn.add_css_class("pill");
+    start_btn.add_css_class("suggested-action");
+
+    let files_btn = gtk::Button::builder().label("Transfer Files").build();
+    files_btn.add_css_class("pill");
+
+    let clip_btn = gtk::Button::builder().label("Send Text").build();
+    clip_btn.add_css_class("pill");
+
+    actions_box.append(&start_btn);
+    actions_box.append(&files_btn);
+    actions_box.append(&clip_btn);
+    detail_body.append(&actions_box);
+
+    let status_label = gtk::Label::builder()
+        .label("")
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+    status_label.add_css_class("caption");
+    status_label.add_css_class("dim-label");
+    detail_body.append(&status_label);
+
+    let detail_scroll = gtk::ScrolledWindow::builder()
+        .child(&detail_body)
+        .hexpand(true)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    stack.add_named(&detail_scroll, Some("detail"));
+
     content_toolbar.add_top_bar(&content_header);
-    content_toolbar.set_content(Some(&content_container));
+    content_toolbar.set_content(Some(&stack));
     split_view.set_content(Some(&content_toolbar));
 
     toast_overlay.set_child(Some(&split_view));
     window.set_content(Some(&toast_overlay));
 
-    // Shared render helper
+    // Persistence helper
+    let persist_current_profile: Rc<dyn Fn()> = {
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let suppress = Rc::clone(&suppress_persist);
+        Rc::new(move || {
+            if suppress.get() {
+                return;
+            }
+            let Some(ref k) = kernel else {
+                return;
+            };
+            let (key, prof_json, mirror_active, sync_mode) = {
+                let st = state.borrow();
+                let key = st
+                    .selected_index
+                    .and_then(|i| st.devices.get(i))
+                    .and_then(|d| d.profile_key().map(ToString::to_string));
+                let prefs = st.prefs.borrow();
+                (
+                    key,
+                    prefs.to_profile_json(),
+                    st.mirror_active,
+                    prefs.clipboard_sync_mode.clone(),
+                )
+            };
+            if let Some(hw) = key {
+                let _ = k.profile_set(&hw, &prof_json);
+            }
+            if mirror_active {
+                let _ = k.set_clipboard_privacy(&sync_mode, false);
+            }
+        })
+    };
+
+    // Load persisted profile on device change
+    let load_selected_profile: Rc<dyn Fn()> = {
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let suppress = Rc::clone(&suppress_persist);
+        let demo = opts.demo;
+        let all_toggles_on = opts.all_toggles_on;
+        Rc::new(move || {
+            if demo || all_toggles_on {
+                return;
+            }
+            let Some(ref k) = kernel else {
+                return;
+            };
+            let key = {
+                let st = state.borrow();
+                st.selected_index
+                    .and_then(|i| st.devices.get(i))
+                    .and_then(|d| d.profile_key().map(ToString::to_string))
+            };
+            if let Some(hw) = key {
+                if let Ok(prof) = k.profile_get(&hw) {
+                    suppress.set(true);
+                    state.borrow().prefs.borrow_mut().apply_profile_json(&prof);
+                    suppress.set(false);
+                }
+            }
+        })
+    };
+
+    // Send/transfer action refs updated dynamically inside render_detail
+    let send_text_action = gtk::gio::SimpleAction::new("send-text", None);
+    let transfer_action = gtk::gio::SimpleAction::new("transfer-file", None);
+
     let render_detail: Rc<dyn Fn()> = {
         let state = Rc::clone(&state);
-        let content_container = content_container.clone();
+        let stack = stack.clone();
+        let empty_status = empty_status.clone();
         let window_title = window_title.clone();
-        let win_weak = window.downgrade();
+        let chips_box = chips_box.clone();
+        let video_stage = video_stage.clone();
+        let start_btn = start_btn.clone();
+        let files_btn = files_btn.clone();
+        let clip_btn = clip_btn.clone();
+        let send_file_btn = send_file_btn.clone();
+        let status_label = status_label.clone();
+        let send_text_action = send_text_action.clone();
+        let transfer_action = transfer_action.clone();
 
         Rc::new(move || {
-            while let Some(child) = content_container.first_child() {
-                content_container.remove(&child);
-            }
             let st = state.borrow();
             let selected = st.selected_index.and_then(|i| st.devices.get(i)).cloned();
             let prefs = st.prefs.borrow().clone();
 
             if let Some(device) = selected {
+                stack.set_visible_child_name("detail");
                 window_title.set_title(&device.display_name);
                 window_title.set_subtitle(&format!(
                     "{} • {} fps • {}",
                     device.transport_label, prefs.target_fps, prefs.video_quality
                 ));
 
-                let body = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(ds_tokens::SPACE_MD)
-                    .margin_start(ds_tokens::SPACE_XL)
-                    .margin_end(ds_tokens::SPACE_XL)
-                    .margin_top(ds_tokens::SPACE_LG)
-                    .margin_bottom(ds_tokens::SPACE_LG)
-                    .hexpand(true)
-                    .vexpand(true)
-                    .build();
+                while let Some(child) = chips_box.first_child() {
+                    chips_box.remove(&child);
+                }
+                chips_box.insert(&make_chip(if st.mirror_active {
+                    "Mirroring"
+                } else if device.online {
+                    "Connected"
+                } else {
+                    "Offline"
+                }), -1);
+                chips_box.insert(&make_chip(&device.transport_label), -1);
+                chips_box.insert(&make_chip(&format!("{} fps", prefs.target_fps)), -1);
+                if let Some(bat) = device.battery {
+                    chips_box.insert(&make_chip(&bat.label()), -1);
+                }
+                chips_box.insert(&make_chip(&format!("Clipboard: {}", prefs.clipboard_mode_label())), -1);
 
-                // Top status strip
-                let chips = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(ds_tokens::SPACE_SM)
-                    .halign(gtk::Align::Center)
-                    .build();
-                chips.append(&make_chip(if device.online { "Connected" } else { "Offline" }));
-                chips.append(&make_chip(&device.transport_label));
-                chips.append(&make_chip(&format!("{} fps", prefs.target_fps)));
-                chips.append(&make_chip("Clipboard: PHASE-2"));
-                body.append(&chips);
-
-                // Stage viewport
-                let stage = build_video_stage(
+                video_stage.update_placeholder(
                     Some(&device),
                     prefs.target_fps,
                     &prefs.video_quality,
                     prefs.audio_enabled,
                     pipewire_audio_running(),
+                    &st.decoder_status,
                 );
-                body.append(&stage);
 
-                // Primary action bar (honestly fail-closed while PHASE-2 live session wiring is pending)
-                let actions = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(ds_tokens::SPACE_10)
-                    .halign(gtk::Align::Center)
-                    .build();
+                start_btn.set_sensitive(device.online || st.mirror_active);
+                if st.mirror_active {
+                    start_btn.set_label("Stop Mirroring");
+                    start_btn.remove_css_class("suggested-action");
+                    start_btn.add_css_class("destructive-action");
+                } else {
+                    start_btn.set_label("Start Mirroring");
+                    start_btn.remove_css_class("destructive-action");
+                    start_btn.add_css_class("suggested-action");
+                }
+                start_btn.set_tooltip_text(Some(if device.online {
+                    "Start/stop live scrcpy + FFmpeg 9 mirroring session"
+                } else {
+                    "Connect this Android device to start mirroring"
+                }));
 
-                let start_btn = gtk::Button::builder()
-                    .label("Start Mirroring")
-                    .sensitive(false)
-                    .tooltip_text("PHASE-2: live scrcpy-server streaming is not yet wired on Linux")
-                    .build();
-                start_btn.add_css_class("pill");
+                files_btn.set_sensitive(device.online);
+                send_file_btn.set_sensitive(device.online);
+                transfer_action.set_enabled(device.online);
+                clip_btn.set_sensitive(device.online);
+                send_text_action.set_enabled(device.online);
 
-                let files_btn = gtk::Button::builder()
-                    .label("Transfer Files")
-                    .sensitive(false)
-                    .tooltip_text("PHASE-2: staged ADB file transfer queue is not yet wired on Linux")
-                    .build();
-                files_btn.add_css_class("pill");
-
-                let clip_btn = gtk::Button::builder()
-                    .label("Send Text")
-                    .sensitive(false)
-                    .tooltip_text("PHASE-2: live control-socket text injection is not yet wired on Linux")
-                    .build();
-                clip_btn.add_css_class("pill");
-
-                actions.append(&start_btn);
-                actions.append(&files_btn);
-                actions.append(&clip_btn);
-                body.append(&actions);
-
-                // Runtime status footer
-                let status_label = gtk::Label::builder()
-                    .label(&format!(
-                        "{} • Serial {}",
-                        st.status_line, device.serial
-                    ))
-                    .wrap(true)
-                    .justify(gtk::Justification::Center)
-                    .build();
-                status_label.add_css_class("caption");
-                status_label.add_css_class("dim-label");
-                body.append(&status_label);
-
-                let detail_scroll = gtk::ScrolledWindow::builder()
-                    .child(&body)
-                    .hexpand(true)
-                    .vexpand(true)
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .build();
-                content_container.append(&detail_scroll);
+                status_label.set_label(&format!("{} • Serial {}", st.status_line, device.serial));
             } else {
+                stack.set_visible_child_name("empty");
                 window_title.set_title("amirror");
                 window_title.set_subtitle("No device selected");
-
-                let status_page = adw::StatusPage::builder()
-                    .icon_name("phone-symbolic")
-                    .title("No Android Devices")
-                    .description(&st.status_line)
-                    .vexpand(true)
-                    .build();
-                let open_prefs = gtk::Button::builder()
-                    .label("Open Preferences")
-                    .halign(gtk::Align::Center)
-                    .build();
-                open_prefs.add_css_class("pill");
-                let win_weak = win_weak.clone();
-                let prefs_ref = Rc::clone(&st.prefs);
-                open_prefs.connect_clicked(move |_| {
-                    if let Some(win) = win_weak.upgrade() {
-                        present_preferences_dialog(&win, Rc::clone(&prefs_ref), || {});
-                    }
-                });
-                status_page.set_child(Some(&open_prefs));
-                content_container.append(&status_page);
+                empty_status.set_description(Some(&st.status_line));
+                send_file_btn.set_sensitive(false);
+                send_text_action.set_enabled(false);
+                transfer_action.set_enabled(false);
             }
         })
     };
 
-    // Populate sidebar rows
+    // Apply --demo-h264=<path> real FFmpeg decoded frame if supplied
+    if let Some(ref h264_path) = opts.demo_h264 {
+        match decode_annexb_file(Path::new(h264_path), VideoCodecKind::H264, true) {
+            Ok(frame) => {
+                let backend = frame.backend_name.clone();
+                let path_used = video_stage.present_frame(&frame);
+                let mut st = state.borrow_mut();
+                st.mirror_active = true;
+                st.decoder_status = format!(
+                    "Decoded {}×{} H.264 via {} ({})",
+                    frame.width, frame.height, backend, path_used
+                );
+                st.status_line = format!(
+                    "Real H.264 frame decoded ({}×{}, {}, {})",
+                    frame.width, frame.height, backend, path_used
+                );
+            }
+            Err(err) => {
+                state.borrow_mut().status_line = format!("Failed to decode H.264 fixture: {err}");
+            }
+        }
+    }
+
+    // Sidebar population
     let rebuild_sidebar: Rc<dyn Fn()> = {
         let state = Rc::clone(&state);
         let device_list = device_list.clone();
@@ -407,13 +651,14 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     .orientation(gtk::Orientation::Vertical)
                     .spacing(ds_tokens::SPACE_2XS)
                     .build();
-                let title = gtk::Label::builder()
-                    .label(&dev.display_name)
-                    .xalign(0.0)
-                    .build();
+                let title = gtk::Label::builder().label(&dev.display_name).xalign(0.0).build();
                 title.add_css_class("heading");
+                let mut sub_parts = vec![dev.transport_label.clone(), dev.resolution.clone()];
+                if let Some(bat) = dev.battery {
+                    sub_parts.push(format!("{}%", bat.level));
+                }
                 let sub = gtk::Label::builder()
-                    .label(&format!("{} • {}", dev.transport_label, dev.resolution))
+                    .label(&sub_parts.join(" • "))
                     .xalign(0.0)
                     .build();
                 sub.add_css_class("caption");
@@ -440,6 +685,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     {
         let state = Rc::clone(&state);
         let render_detail = Rc::clone(&render_detail);
+        let load_prof = Rc::clone(&load_selected_profile);
         let rebuilding = Rc::clone(&rebuilding);
         device_list.connect_row_selected(move |_, maybe_row| {
             if rebuilding.get() {
@@ -447,29 +693,385 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
             }
             let next_idx = maybe_row.map(|r| r.index().max(0) as usize);
             state.borrow_mut().selected_index = next_idx;
+            load_prof();
             render_detail();
         });
     }
 
-    // Actions & keyboard shortcuts
+    // Start / Stop live mirroring
+    {
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let overlay = toast_overlay.clone();
+        let render = Rc::clone(&render_detail);
+        let stage = video_stage.clone();
+        let demo_h264 = opts.demo_h264.clone();
+        start_btn.connect_clicked(move |_| {
+            let currently_active = state.borrow().mirror_active;
+            if currently_active {
+                let mut st = state.borrow_mut();
+                if let Some(mut sess) = st.session.take() {
+                    sess.stop();
+                } else {
+                    pipewire_audio_stop();
+                }
+                st.mirror_active = false;
+                st.status_line = "Mirroring stopped".to_string();
+                drop(st);
+                stage.clear_frame();
+                render();
+                overlay.add_toast(adw::Toast::new("Mirroring stopped."));
+                return;
+            }
+
+            if let Some(ref h264_path) = demo_h264 {
+                if let Ok(frame) = decode_annexb_file(Path::new(h264_path), VideoCodecKind::H264, true) {
+                    let backend = frame.backend_name.clone();
+                    stage.present_frame(&frame);
+                    let mut st = state.borrow_mut();
+                    st.mirror_active = true;
+                    st.decoder_status = format!("Decoded {}×{} H.264 via {backend}", frame.width, frame.height);
+                    drop(st);
+                    render();
+                }
+                return;
+            }
+
+            let Some(ref k) = kernel else {
+                overlay.add_toast(adw::Toast::new("Core kernel unavailable."));
+                return;
+            };
+            let device = {
+                let st = state.borrow();
+                st.selected_index.and_then(|i| st.devices.get(i)).cloned()
+            };
+            let Some(device) = device.filter(|d| d.online) else {
+                overlay.add_toast(adw::Toast::new("Select an online Android device first."));
+                return;
+            };
+            let Some(jar_path) = find_scrcpy_server_jar() else {
+                let msg = "scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.";
+                state.borrow_mut().status_line = msg.to_string();
+                render();
+                overlay.add_toast(adw::Toast::new(msg));
+                return;
+            };
+
+            let prefs = state.borrow().prefs.borrow().clone();
+            let (max_size, bit_rate) = prefs.quality_preset_params();
+            // Honest wire boundary: stock scrcpy-server 5.0.1 carries no IS_SENSITIVE metadata,
+            // so keep clipboard_autosync false until a verified ClipboardAgent is active.
+            let cfg = serde_json::json!({
+                "adb_path": "adb",
+                "port": 5037,
+                "serial": device.serial,
+                "server_jar_path": jar_path.to_string_lossy(),
+                "video_codec": "h264",
+                "max_size": max_size,
+                "max_fps": prefs.target_fps.max(1),
+                "video_bit_rate": bit_rate,
+                "audio_enabled": prefs.audio_enabled,
+                "clipboard_autosync": false,
+                "display_id": 0,
+                "stay_awake": prefs.keep_phone_screen_awake,
+                "auto_reconnect": prefs.auto_reconnect,
+            });
+
+            let st_cb = Rc::clone(&state);
+            let render_cb = Rc::clone(&render);
+            let stage_cb = stage.clone();
+            let overlay_cb = overlay.clone();
+            let k_cb = Arc::clone(k);
+            let audio_on = prefs.audio_enabled;
+            let sync_mode = prefs.clipboard_sync_mode.clone();
+
+            match LiveMirrorSession::start(Arc::clone(k), cfg, audio_on, move |ev| match ev {
+                SessionUiEvent::FrameReady => {
+                    let frame_opt = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame());
+                    if let Some(frame) = frame_opt {
+                        stage_cb.present_frame(&frame);
+                    }
+                }
+                SessionUiEvent::DecoderBackend(backend) => {
+                    st_cb.borrow_mut().decoder_status = format!("Decoder: {backend}");
+                    render_cb();
+                }
+                SessionUiEvent::DecoderError(err) => {
+                    st_cb.borrow_mut().decoder_status = format!("Decoder error: {err}");
+                    render_cb();
+                }
+                SessionUiEvent::Status { kind, message, .. } => {
+                    let desc = describe_status_kind(kind, &message);
+                    match kind {
+                        AMIRROR_STATUS_CONNECTED => {
+                            if audio_on {
+                                let _ = pipewire_audio_start(k_cb.session_id);
+                            }
+                            let _ = k_cb.set_clipboard_privacy(&sync_mode, false);
+                            st_cb.borrow_mut().status_line = desc;
+                            render_cb();
+                        }
+                        AMIRROR_STATUS_CLIPBOARD => {
+                            let focused = st_cb.borrow().window_focused;
+                            let mode = st_cb.borrow().prefs.borrow().clipboard_sync_mode.clone();
+                            let decision = evaluate_clipboard_policy(
+                                detect_display_server(),
+                                &mode,
+                                focused,
+                                false,
+                                false,
+                                false,
+                            );
+                            if matches!(
+                                decision,
+                                ClipboardAccessDecision::AllowFocused
+                                    | ClipboardAccessDecision::AllowManualSend
+                            ) {
+                                if let Some(display) = gtk::gdk::Display::default() {
+                                    display.clipboard().set_text(&message);
+                                    st_cb.borrow_mut().last_local_clip = message;
+                                }
+                            }
+                        }
+                        AMIRROR_STATUS_DISCONNECTED
+                        | AMIRROR_STATUS_NO_DATA
+                        | AMIRROR_STATUS_UNDECODABLE
+                        | AMIRROR_STATUS_TEARDOWN_ERROR => {
+                            pipewire_audio_stop();
+                            let mut st = st_cb.borrow_mut();
+                            st.mirror_active = false;
+                            st.status_line = desc.clone();
+                            drop(st);
+                            stage_cb.clear_frame();
+                            render_cb();
+                            overlay_cb.add_toast(adw::Toast::new(&desc));
+                        }
+                        _ => {
+                            st_cb.borrow_mut().status_line = desc;
+                            render_cb();
+                        }
+                    }
+                }
+            }) {
+                Ok(sess) => {
+                    let mut st = state.borrow_mut();
+                    st.session = Some(sess);
+                    st.mirror_active = true;
+                    st.status_line = "Starting live mirroring session...".to_string();
+                    drop(st);
+                    render();
+                }
+                Err(err) => {
+                    overlay.add_toast(adw::Toast::new(&format!("Failed to start mirror: {err}")));
+                }
+            }
+        });
+    }
+
+    // Focused Wayland clipboard sync (never reads when unfocused on Wayland!)
+    {
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        window.connect_is_active_notify(move |win| {
+            let focused = win.is_active();
+            state.borrow_mut().window_focused = focused;
+            if !focused {
+                return;
+            }
+            let (mirror_active, mode, last_clip) = {
+                let st = state.borrow();
+                let mode = st.prefs.borrow().clipboard_sync_mode.clone();
+                (st.mirror_active, mode, st.last_local_clip.clone())
+            };
+            if !mirror_active {
+                return;
+            }
+            let decision = evaluate_clipboard_policy(
+                detect_display_server(),
+                &mode,
+                focused,
+                false,
+                false,
+                false,
+            );
+            if !matches!(decision, ClipboardAccessDecision::AllowFocused) {
+                return;
+            }
+            let Some(ref k) = kernel else {
+                return;
+            };
+            if !k
+                .check_clipboard_privacy(&mode, &["text/plain"], false, false)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            if let Some(display) = gtk::gdk::Display::default() {
+                let st_read = Rc::clone(&state);
+                let k_read = Arc::clone(k);
+                display.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |res| {
+                    if let Ok(Some(gstr)) = res {
+                        let text = gstr.to_string();
+                        if !text.is_empty() && text != last_clip {
+                            st_read.borrow_mut().last_local_clip = text.clone();
+                            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+                            let _ = k_read.set_clipboard(seq, false, &text);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // Send Text dialog
+    {
+        let win_weak = window.downgrade();
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let overlay = toast_overlay.clone();
+        send_text_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let device = {
+                let st = state.borrow();
+                st.selected_index.and_then(|i| st.devices.get(i)).cloned()
+            };
+            let Some(device) = device.filter(|d| d.online) else {
+                overlay.add_toast(adw::Toast::new("Select an online device to send text."));
+                return;
+            };
+
+            let dialog = adw::AlertDialog::builder()
+                .heading("Send Text to Android")
+                .body(&format!("Text will be sent to {} (Unicode and CJK safe).", device.display_name))
+                .build();
+            let entry = gtk::Entry::builder()
+                .placeholder_text("Type or paste text to send")
+                .hexpand(true)
+                .build();
+            entry.update_property(&[gtk::accessible::Property::Label("Text to send")]);
+            dialog.set_extra_child(Some(&entry));
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("send", "Send");
+            dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("send"));
+            dialog.set_close_response("cancel");
+
+            let state_c = Rc::clone(&state);
+            let kernel_c = kernel.clone();
+            let overlay_c = overlay.clone();
+            let serial = device.serial.clone();
+            dialog.connect_response(None, move |_dlg, response| {
+                if response != "send" {
+                    return;
+                }
+                let text = entry.text().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                let Some(ref k) = kernel_c else {
+                    overlay_c.add_toast(adw::Toast::new("Core kernel unavailable."));
+                    return;
+                };
+                if state_c.borrow().session.is_some() {
+                    match k.inject_text(&text) {
+                        Ok(()) => overlay_c.add_toast(adw::Toast::new("Sent text to Android.")),
+                        Err(rc) => overlay_c.add_toast(adw::Toast::new(&format!("Send Text failed (rc={rc})."))),
+                    }
+                    return;
+                }
+                let Some(jar_path) = find_scrcpy_server_jar() else {
+                    overlay_c.add_toast(adw::Toast::new(
+                        "Start mirroring or set AMIRROR_SCRCPY_SERVER_PATH to send text.",
+                    ));
+                    return;
+                };
+                let k_bg = Arc::clone(k);
+                let serial_bg = serial.clone();
+                std::thread::spawn(move || {
+                    let res = k_bg.send_clipboard_text_standalone(&serial_bg, &jar_path, &text, true);
+                    gtk::glib::idle_add_once(move || {
+                        TEXT_HANDLER.with(|slot| {
+                            if let Some(cb) = slot.borrow().as_ref() {
+                                cb(res);
+                            }
+                        });
+                    });
+                });
+            });
+            dialog.present(Some(&win));
+        });
+    }
+    window.add_action(&send_text_action);
+
+    // Transfer Files action
+    {
+        let win_weak = window.downgrade();
+        let state = Rc::clone(&state);
+        let kernel = kernel.clone();
+        let overlay = toast_overlay.clone();
+        transfer_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let device = {
+                let st = state.borrow();
+                st.selected_index.and_then(|i| st.devices.get(i)).cloned()
+            };
+            let Some(device) = device.filter(|d| d.online) else {
+                overlay.add_toast(adw::Toast::new("Select an online device to transfer files."));
+                return;
+            };
+            let Some(ref k) = kernel else {
+                overlay.add_toast(adw::Toast::new("Core kernel unavailable."));
+                return;
+            };
+            let k_bg = Arc::clone(k);
+            let serial_bg = device.serial.clone();
+            let overlay_c = overlay.clone();
+            open_file_transfer_dialog(&win, move |maybe_path| {
+                let Some(local_str) = maybe_path else {
+                    return;
+                };
+                overlay_c.add_toast(adw::Toast::new("Transferring file via ADB..."));
+                let k_push = Arc::clone(&k_bg);
+                let ser = serial_bg.clone();
+                std::thread::spawn(move || {
+                    let res = k_push.adb_push_file(&ser, Path::new(&local_str));
+                    gtk::glib::idle_add_once(move || {
+                        PUSH_HANDLER.with(|slot| {
+                            if let Some(cb) = slot.borrow().as_ref() {
+                                cb(res);
+                            }
+                        });
+                    });
+                });
+            });
+        });
+    }
+    window.add_action(&transfer_action);
+
+    // Preferences action
     let prefs_action = gtk::gio::SimpleAction::new("preferences", None);
     {
         let win_weak = window.downgrade();
         let state = Rc::clone(&state);
         let render_detail = Rc::clone(&render_detail);
+        let persist = Rc::clone(&persist_current_profile);
         prefs_action.connect_activate(move |_, _| {
             if let Some(win) = win_weak.upgrade() {
                 let prefs = Rc::clone(&state.borrow().prefs);
                 let render = Rc::clone(&render_detail);
-                present_preferences_dialog(&win, prefs, move || render());
+                let persist = Rc::clone(&persist);
+                present_preferences_dialog(&win, prefs, move || {
+                    persist();
+                    render();
+                });
             }
         });
     }
     window.add_action(&prefs_action);
-
-    let send_text_action = gtk::gio::SimpleAction::new("send-text", None);
-    send_text_action.set_enabled(false);
-    window.add_action(&send_text_action);
 
     let about_action = gtk::gio::SimpleAction::new("about", None);
     {
@@ -481,7 +1083,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     .application_icon("app.amirror")
                     .version("2.0.0-alpha.0")
                     .license_type(gtk::License::Custom)
-                    .comments("Low-latency Android screen mirroring on Linux GNOME (GTK 4 / Libadwaita).")
+                    .comments("Low-latency Android screen mirroring on Linux GNOME (GTK 4 / Libadwaita + FFmpeg 9).")
                     .build();
                 about.present(Some(&win));
             }
@@ -489,15 +1091,23 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     }
     window.add_action(&about_action);
 
+    // Register main-thread async handlers
     {
         let state = Rc::clone(&state);
         let rebuild = Rc::clone(&rebuild_sidebar);
+        let load_prof = Rc::clone(&load_selected_profile);
         let overlay = toast_overlay.clone();
+        let k_probe = kernel.clone();
         REFRESH_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |res| match res {
                 Ok(out) => {
                     let rows = parse_adb_devices(&out);
                     let count = rows.len();
+                    let probes: Vec<(String, bool)> = rows
+                        .iter()
+                        .filter(|d| d.online)
+                        .map(|d| (d.serial.clone(), d.hardware_serial.is_none()))
+                        .collect();
                     let mut st = state.borrow_mut();
                     st.devices = rows;
                     st.selected_index = if count == 0 {
@@ -508,7 +1118,13 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     };
                     st.status_line = format!("{count} device(s) detected via libamirror_core");
                     drop(st);
+                    load_prof();
                     rebuild();
+                    if let Some(ref k) = k_probe {
+                        for (ser, need_hw) in probes {
+                            spawn_device_probe(Arc::clone(k), ser, need_hw);
+                        }
+                    }
                     overlay.add_toast(adw::Toast::new(&format!("Found {count} device(s).")));
                 }
                 Err(err) => {
@@ -520,6 +1136,65 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     rebuild();
                     overlay.add_toast(adw::Toast::new("ADB refresh failed."));
                 }
+            }));
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let rebuild = Rc::clone(&rebuild_sidebar);
+        let load_prof = Rc::clone(&load_selected_profile);
+        BATTERY_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |(serial, hw, bat)| {
+                let mut changed = false;
+                let mut hw_updated_selected = false;
+                {
+                    let mut st = state.borrow_mut();
+                    let sel = st.selected_index;
+                    for (idx, d) in st.devices.iter_mut().enumerate() {
+                        if d.serial == serial {
+                            if let Some(ref h) = hw {
+                                if d.hardware_serial.as_deref() != Some(h.as_str()) {
+                                    d.hardware_serial = Some(h.clone());
+                                    changed = true;
+                                    if sel == Some(idx) {
+                                        hw_updated_selected = true;
+                                    }
+                                }
+                            }
+                            if d.battery != bat {
+                                d.battery = bat;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if hw_updated_selected {
+                    load_prof();
+                }
+                if changed {
+                    rebuild();
+                }
+            }));
+        });
+    }
+
+    {
+        let overlay = toast_overlay.clone();
+        PUSH_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |res| match res {
+                Ok(remote) => overlay.add_toast(adw::Toast::new(&format!("Transferred to {remote}"))),
+                Err(err) => overlay.add_toast(adw::Toast::new(&format!("Transfer failed: {err}"))),
+            }));
+        });
+    }
+
+    {
+        let overlay = toast_overlay.clone();
+        TEXT_HANDLER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |res| match res {
+                Ok(()) => overlay.add_toast(adw::Toast::new("Sent text to Android.")),
+                Err(err) => overlay.add_toast(adw::Toast::new(&format!("Send Text failed: {err}"))),
             }));
         });
     }
@@ -541,7 +1216,14 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     }
     window.add_action(&refresh_action);
 
+    // Button bindings
     prefs_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.preferences", None);
+        }
+    });
+    open_prefs_empty.connect_clicked({
         let win = window.clone();
         move |_| {
             let _ = WidgetExt::activate_action(&win, "win.preferences", None);
@@ -553,7 +1235,40 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
             let _ = WidgetExt::activate_action(&win, "win.refresh", None);
         }
     });
-    let _ = &send_file_btn;
+    send_file_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.transfer-file", None);
+        }
+    });
+    files_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.transfer-file", None);
+        }
+    });
+    clip_btn.connect_clicked({
+        let win = window.clone();
+        move |_| {
+            let _ = WidgetExt::activate_action(&win, "win.send-text", None);
+        }
+    });
+
+    // Clean teardown on window close
+    {
+        let state = Rc::clone(&state);
+        window.connect_close_request(move |_| {
+            if let Some(mut sess) = state.borrow_mut().session.take() {
+                sess.stop();
+            }
+            pipewire_audio_stop();
+            REFRESH_HANDLER.with(|s| *s.borrow_mut() = None);
+            BATTERY_HANDLER.with(|s| *s.borrow_mut() = None);
+            PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
+            TEXT_HANDLER.with(|s| *s.borrow_mut() = None);
+            gtk::glib::Propagation::Proceed
+        });
+    }
 
     app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
     app.set_accels_for_action("win.refresh", &["<Primary>r"]);
@@ -573,7 +1288,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
         }
         let prefs = Rc::clone(&state.borrow().prefs);
         let render = Rc::clone(&render_detail);
-        present_preferences_dialog(&window, prefs, move || render());
+        let persist = Rc::clone(&persist_current_profile);
+        present_preferences_dialog(&window, prefs, move || {
+            persist();
+            render();
+        });
     }
 }
 

@@ -15,6 +15,8 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=AMIRROR_CORE_LIB_DIR");
     println!("cargo:rerun-if-changed=src/pipewire_hook.c");
+    println!("cargo:rerun-if-changed=../shared/ffmpeg_decode.c");
+    println!("cargo:rerun-if-changed=../shared/ffmpeg_decode.h");
     println!("cargo:rerun-if-changed={}", core_lib_dir.join("libamirror_core.so").display());
 
     println!("cargo:rustc-link-search=native={}", core_lib_dir.display());
@@ -24,22 +26,30 @@ fn main() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib:{}", core_lib_dir.display());
 
     compile_pipewire_hook(&manifest_dir);
+    compile_ffmpeg_decode(&manifest_dir);
 }
 
-fn compile_pipewire_hook(manifest_dir: &PathBuf) {
+fn compile_c_archive(
+    src: &PathBuf,
+    obj_name: &str,
+    lib_name: &str,
+    define_flag: &str,
+    pkg_names: &[&str],
+    include_dir: Option<&PathBuf>,
+) {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let src = manifest_dir.join("src/pipewire_hook.c");
-    let obj = out_dir.join("pipewire_hook.o");
-    let lib = out_dir.join("libamirror_pw_hook.a");
+    let obj = out_dir.join(obj_name);
+    let lib = out_dir.join(format!("lib{lib_name}.a"));
 
-    let cflags_out = Command::new("pkg-config")
-        .args(["--cflags", "libpipewire-0.3"])
-        .output();
-    let libs_out = Command::new("pkg-config")
-        .args(["--libs", "libpipewire-0.3"])
-        .output();
+    let mut pkg_args = vec!["--cflags"];
+    pkg_args.extend_from_slice(pkg_names);
+    let cflags_out = Command::new("pkg-config").args(&pkg_args).output();
 
-    let (have_pw, cflags, libs) = match (cflags_out, libs_out) {
+    let mut lib_args = vec!["--libs"];
+    lib_args.extend_from_slice(pkg_names);
+    let libs_out = Command::new("pkg-config").args(&lib_args).output();
+
+    let (have_pkgs, cflags, libs) = match (cflags_out, libs_out) {
         (Ok(cf), Ok(lf)) if cf.status.success() && lf.status.success() => (
             true,
             String::from_utf8_lossy(&cf.stdout).to_string(),
@@ -50,19 +60,24 @@ fn compile_pipewire_hook(manifest_dir: &PathBuf) {
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let mut cmd = Command::new(cc);
-    cmd.args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c"]);
-    if have_pw {
-        cmd.arg("-DAMIRROR_HAVE_PIPEWIRE=1");
+    cmd.args(["-O2", "-fPIC", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-c"]);
+    if let Some(inc) = include_dir {
+        cmd.arg(format!("-I{}", inc.display()));
+    }
+    if have_pkgs {
+        cmd.arg(format!("-D{define_flag}=1"));
         for tok in cflags.split_whitespace() {
             cmd.arg(tok);
         }
     } else {
-        cmd.arg("-DAMIRROR_HAVE_PIPEWIRE=0");
+        cmd.arg(format!("-D{define_flag}=0"));
     }
-    cmd.arg(&src).arg("-o").arg(&obj);
+    cmd.arg(src).arg("-o").arg(&obj);
 
-    let status = cmd.status().expect("failed to invoke C compiler for pipewire_hook.c");
-    assert!(status.success(), "failed to compile pipewire_hook.c");
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("failed to invoke C compiler for {}: {e}", src.display()));
+    assert!(status.success(), "failed to compile {}", src.display());
 
     let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
     let ar_status = Command::new(ar)
@@ -71,12 +86,12 @@ fn compile_pipewire_hook(manifest_dir: &PathBuf) {
         .arg(&obj)
         .status()
         .expect("failed to invoke ar");
-    assert!(ar_status.success(), "failed to archive libamirror_pw_hook.a");
+    assert!(ar_status.success(), "failed to archive {}", lib.display());
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
-    println!("cargo:rustc-link-lib=static=amirror_pw_hook");
+    println!("cargo:rustc-link-lib=static={lib_name}");
 
-    if have_pw {
+    if have_pkgs {
         for tok in libs.split_whitespace() {
             if let Some(dir) = tok.strip_prefix("-L") {
                 println!("cargo:rustc-link-search=native={dir}");
@@ -85,4 +100,29 @@ fn compile_pipewire_hook(manifest_dir: &PathBuf) {
             }
         }
     }
+}
+
+fn compile_pipewire_hook(manifest_dir: &PathBuf) {
+    let src = manifest_dir.join("src/pipewire_hook.c");
+    compile_c_archive(
+        &src,
+        "pipewire_hook.o",
+        "amirror_pw_hook",
+        "AMIRROR_HAVE_PIPEWIRE",
+        &["libpipewire-0.3"],
+        None,
+    );
+}
+
+fn compile_ffmpeg_decode(manifest_dir: &PathBuf) {
+    let shared_dir = manifest_dir.join("../shared");
+    let src = shared_dir.join("ffmpeg_decode.c");
+    compile_c_archive(
+        &src,
+        "ffmpeg_decode.o",
+        "amirror_ff_decode",
+        "AMIRROR_HAVE_FFMPEG",
+        &["libavcodec", "libavutil", "libswscale"],
+        Some(&shared_dir),
+    );
 }

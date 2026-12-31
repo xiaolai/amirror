@@ -32,7 +32,7 @@ pub fn present_preferences_dialog(
 
     let stream_group = adw::PreferencesGroup::builder()
         .title("Video and Audio")
-        .description("Defaults sourced from Spina shared contract (spina_defaults.rs).")
+        .description("Defaults sourced from Spina shared contract (spina_defaults.rs) and persisted per device serial.")
         .build();
 
     let quality_list = gtk::StringList::new(&[
@@ -145,12 +145,19 @@ pub fn present_preferences_dialog(
 
     let clip_modes = gtk::StringList::new(&["Off", "Text Only", "Text & Images"]);
     let clip_row = adw::ComboRow::builder()
-        .title("Default sync mode")
-        .subtitle("PHASE-2: Lands with live mirroring")
+        .title("Focused sync mode")
+        .subtitle("Focused only; needs ClipboardAgent.")
         .model(&clip_modes)
         .selected(prefs.borrow().clipboard_mode_index())
-        .sensitive(false)
         .build();
+    {
+        let prefs = Rc::clone(&prefs);
+        let on_change = Rc::clone(&on_change);
+        clip_row.connect_selected_notify(move |row| {
+            prefs.borrow_mut().set_clipboard_mode_index(row.selected());
+            on_change();
+        });
+    }
 
     let wayland_clip_row = adw::ActionRow::builder()
         .title("Background clipboard sync")

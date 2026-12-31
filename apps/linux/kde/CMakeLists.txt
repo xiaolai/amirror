@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(amirror_kde VERSION 2.0.0 LANGUAGES CXX)
+project(amirror_kde VERSION 2.0.0 LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -17,6 +19,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     Quick
     QuickControls2
     QuickDialogs2
+    ShaderTools
     Test
 )
 find_package(KF6Kirigami REQUIRED)
@@ -25,8 +28,10 @@ find_package(KF6I18n REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(FFMPEG IMPORTED_TARGET libavcodec libavutil libswscale)
 
 get_filename_component(AMIRROR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(AMIRROR_LINUX_SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../shared" ABSOLUTE)
 if(NOT AMIRROR_CORE_LIB_DIR)
     set(AMIRROR_CORE_LIB_DIR "${AMIRROR_REPO_ROOT}/target/release")
 endif()
@@ -37,6 +42,18 @@ find_library(AMIRROR_CORE_LIBRARY
     REQUIRED
 )
 
+add_library(amirror_ff_decode STATIC
+    "${AMIRROR_LINUX_SHARED}/ffmpeg_decode.c"
+)
+target_include_directories(amirror_ff_decode PUBLIC "${AMIRROR_LINUX_SHARED}")
+target_compile_options(amirror_ff_decode PRIVATE -Wall -Wextra -Werror -fPIC)
+if(FFMPEG_FOUND)
+    target_compile_definitions(amirror_ff_decode PUBLIC AMIRROR_HAVE_FFMPEG=1)
+    target_link_libraries(amirror_ff_decode PUBLIC PkgConfig::FFMPEG)
+else()
+    target_compile_definitions(amirror_ff_decode PUBLIC AMIRROR_HAVE_FFMPEG=0)
+endif()
+
 add_library(amirror_kde_core STATIC
     src/backend.cpp
     src/device_model.cpp
@@ -44,9 +61,17 @@ add_library(amirror_kde_core STATIC
     src/video_rhi_item.cpp
 )
 
+qt_add_shaders(amirror_kde_core "amirror_video_shaders"
+    PREFIX "/app/amirror/shaders"
+    FILES
+        shaders/video.vert
+        shaders/video.frag
+)
+
 target_include_directories(amirror_kde_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/generated"
+    "${AMIRROR_LINUX_SHARED}"
     "${AMIRROR_REPO_ROOT}/core/include"
     "${AMIRROR_REPO_ROOT}/core/amirror-ffi/include"
 )
@@ -62,6 +87,7 @@ target_link_libraries(amirror_kde_core PUBLIC
     KF6::IconThemes
     KF6::I18n
     KF6::CoreAddons
+    amirror_ff_decode
     "${AMIRROR_CORE_LIBRARY}"
 )
 
@@ -72,7 +98,7 @@ else()
     target_compile_definitions(amirror_kde_core PUBLIC AMIRROR_HAVE_PIPEWIRE=0)
 endif()
 
-# Include GuiPrivate only if available for QRhi headers on Qt 6.x.
+# Include GuiPrivate for QRhi headers on Qt 6.x.
 find_package(Qt6 QUIET COMPONENTS GuiPrivate)
 if(TARGET Qt6::GuiPrivate)
     target_link_libraries(amirror_kde_core PUBLIC Qt6::GuiPrivate)
@@ -115,6 +141,9 @@ enable_testing()
 
 add_executable(tst_amirror_kde tests/tst_amirror_kde.cpp)
 target_link_libraries(tst_amirror_kde PRIVATE amirror_kde_core Qt6::Test)
+target_compile_definitions(tst_amirror_kde PRIVATE
+    AMIRROR_TEST_DATA_DIR="${AMIRROR_LINUX_SHARED}/testdata"
+)
 set_target_properties(tst_amirror_kde PROPERTIES
     BUILD_RPATH "${AMIRROR_CORE_LIB_DIR}"
 )

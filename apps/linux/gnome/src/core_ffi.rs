@@ -1,7 +1,9 @@
 //! Safe Rust wrappers around `libamirror_core.so` (`spina_kernel.h` + `amirror_media.h`)
 //! and the native `libpipewire-0.3` RT playback hook.
 
+use crate::model::{parse_dumpsys_battery, BatteryInfo};
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::sync::Mutex;
@@ -29,6 +31,67 @@ impl SpinaBuf {
     }
 }
 
+pub const AMIRROR_CODEC_HEVC: u8 = 1;
+pub const AMIRROR_VIDEO_FLAG_CONFIG: u8 = 1 << 0;
+
+pub const AMIRROR_INPUT_TOUCH: u32 = 0;
+pub const AMIRROR_INPUT_SCROLL: u32 = 1;
+pub const AMIRROR_INPUT_KEYCODE: u32 = 2;
+#[allow(dead_code)]
+pub const AMIRROR_INPUT_UHID: u32 = 3;
+#[allow(dead_code)]
+pub const AMIRROR_INPUT_TEXT_COMMIT: u32 = 4;
+pub const AMIRROR_INPUT_DISPLAY_ACTION: u32 = 5;
+
+pub const AMIRROR_STATUS_CONNECTING: u32 = 0;
+pub const AMIRROR_STATUS_CONNECTED: u32 = 1;
+pub const AMIRROR_STATUS_CLIPBOARD: u32 = 2;
+pub const AMIRROR_STATUS_NO_DATA: u32 = 3;
+pub const AMIRROR_STATUS_UNDECODABLE: u32 = 4;
+pub const AMIRROR_STATUS_TEARDOWN_ERROR: u32 = 5;
+pub const AMIRROR_STATUS_AUDIO_UNSUPPORTED: u32 = 6;
+pub const AMIRROR_STATUS_DISCONNECTED: u32 = 7;
+pub const AMIRROR_STATUS_RECONNECTING: u32 = 11;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AmirrorVideoPacket {
+    pub session_id: u64,
+    pub pts_us: u64,
+    pub frame_seq: u64,
+    pub width: u32,
+    pub height: u32,
+    pub crop_left: u32,
+    pub crop_top: u32,
+    pub crop_right: u32,
+    pub crop_bottom: u32,
+    pub codec: u8,
+    pub flags: u8,
+    pub color_matrix: u8,
+    pub color_range: u8,
+    pub data: *const u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AmirrorInputEvent {
+    pub session_id: u64,
+    pub kind: u32,
+    pub action: u32,
+    pub arg0: i32,
+    pub arg1: i32,
+    pub x: f64,
+    pub y: f64,
+    pub data: *const u8,
+    pub len: usize,
+}
+
+pub type AmirrorVideoCallback =
+    Option<unsafe extern "C" fn(*const AmirrorVideoPacket, *mut c_void)>;
+pub type AmirrorStatusCallback =
+    Option<unsafe extern "C" fn(u64, u32, i32, *const u8, usize, *mut c_void)>;
+
 extern "C" {
     fn spina_kernel_abi_version() -> u32;
     fn spina_kernel_open(
@@ -45,17 +108,44 @@ extern "C" {
     ) -> i32;
     #[allow(dead_code)]
     fn spina_kernel_snapshot(handle: *mut SpinaKernelHandle, out_buf: *mut SpinaBuf) -> i32;
-    #[allow(dead_code)]
     fn spina_kernel_close(handle: *mut SpinaKernelHandle);
     fn spina_buf_free(buf: SpinaBuf);
 
     fn amirror_media_abi_version() -> u32;
     #[allow(dead_code)]
     fn amirror_audio_read(session_id: u64, out_interleaved: *mut f32, frames: u32) -> u32;
+    fn amirror_set_video_callback(
+        session_id: u64,
+        cb: AmirrorVideoCallback,
+        user_data: *mut c_void,
+    ) -> i32;
+    fn amirror_set_status_callback(
+        session_id: u64,
+        cb: AmirrorStatusCallback,
+        user_data: *mut c_void,
+    ) -> i32;
+    fn amirror_send_input(evt: *const AmirrorInputEvent) -> i32;
+    fn amirror_session_start(session_id: u64, cfg_json: *const u8, cfg_len: usize) -> i32;
+    fn amirror_session_stop(session_id: u64) -> i32;
+    fn amirror_session_set_clipboard(
+        session_id: u64,
+        seq: u64,
+        paste: u8,
+        utf8: *const u8,
+        len: usize,
+    ) -> i32;
+    fn amirror_session_set_clipboard_privacy(
+        session_id: u64,
+        sync_mode: u32,
+        screen_locked: u8,
+    ) -> i32;
+    #[allow(dead_code)]
+    fn amirror_session_get_clipboard(session_id: u64, copy_key: u8) -> i32;
+    fn amirror_session_inject_text(session_id: u64, utf8: *const u8, len: usize) -> i32;
+    fn amirror_session_notify_frame_decoded(session_id: u64) -> i32;
 
     fn amirror_pw_audio_available() -> i32;
     fn amirror_pw_audio_running() -> i32;
-    #[allow(dead_code)]
     fn amirror_pw_audio_start(session_id: u64) -> i32;
     fn amirror_pw_audio_stop();
 }
@@ -71,12 +161,62 @@ unsafe fn take_buf_string(buf: SpinaBuf) -> Result<String, String> {
     result
 }
 
-#[allow(dead_code)]
+/// Returns the default XDG config file path for per-device persistent profiles.
+pub fn default_profile_path() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join("amirror").join("profiles.json"));
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".config").join("amirror").join("profiles.json"))
+}
+
+/// Discovers `scrcpy-server` v5.0.1 jar on disk without downloading or fabricating one.
+pub fn find_scrcpy_server_jar() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("AMIRROR_SCRCPY_SERVER_PATH") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in ["scrcpy-server", "../share/amirror/scrcpy-server"] {
+                let p = dir.join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    for path in [
+        "/usr/share/amirror/scrcpy-server",
+        "/usr/local/share/amirror/scrcpy-server",
+    ] {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn clipboard_mode_to_u32(mode: &str) -> u32 {
+    match mode {
+        "off" => 0,
+        "textOnly" => 1,
+        _ => 2,
+    }
+}
+
 pub struct CoreKernel {
     handle: *mut SpinaKernelHandle,
     op_lock: Mutex<()>,
     pub session_id: u64,
     pub abi_version: u32,
+    #[allow(dead_code)]
     pub media_abi_version: u32,
 }
 
@@ -84,7 +224,12 @@ unsafe impl Send for CoreKernel {}
 unsafe impl Sync for CoreKernel {}
 
 impl CoreKernel {
+    #[allow(dead_code)]
     pub fn open() -> Result<Self, String> {
+        Self::open_with_profile_path(None)
+    }
+
+    pub fn open_with_profile_path(profile_path: Option<&Path>) -> Result<Self, String> {
         let abi_version = unsafe { spina_kernel_abi_version() };
         let media_abi_version = unsafe { amirror_media_abi_version() };
         if abi_version != 1 || media_abi_version != 1 {
@@ -93,9 +238,30 @@ impl CoreKernel {
             ));
         }
 
+        let cfg_bytes = profile_path
+            .map(|p| {
+                serde_json::json!({
+                    "profile_path": p.to_string_lossy()
+                })
+                .to_string()
+                .into_bytes()
+            })
+            .unwrap_or_default();
+
         let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
         let mut buf = SpinaBuf::empty();
-        let rc = unsafe { spina_kernel_open(ptr::null(), 0, &mut handle, &mut buf) };
+        let rc = unsafe {
+            spina_kernel_open(
+                if cfg_bytes.is_empty() {
+                    ptr::null()
+                } else {
+                    cfg_bytes.as_ptr()
+                },
+                cfg_bytes.len(),
+                &mut handle,
+                &mut buf,
+            )
+        };
         let open_json = unsafe { take_buf_string(buf)? };
         if rc != 0 || handle.is_null() {
             return Err(format!("spina_kernel_open failed (rc={rc})"));
@@ -148,18 +314,121 @@ impl CoreKernel {
         unsafe { amirror_audio_read(self.session_id, pcm.as_mut_ptr(), frames) }
     }
 
-    pub fn list_adb_devices(&self) -> Result<String, String> {
+    pub fn adb_exec(&self, args: &[&str], timeout_ms: u64) -> Result<String, String> {
         let cmd = serde_json::json!({
             "op": "adb_exec",
             "adb_path": "adb",
-            "args": ["devices", "-l"],
-            "timeout_ms": 4000,
+            "args": args,
+            "timeout_ms": timeout_ms,
         });
         let resp = self.dispatch(&cmd)?;
         parse_adb_exec_response(&resp)
     }
 
-    #[allow(dead_code)]
+    pub fn list_adb_devices(&self) -> Result<String, String> {
+        self.adb_exec(&["devices", "-l"], 4000)
+    }
+
+    pub fn query_battery(&self, serial: &str) -> Option<BatteryInfo> {
+        let out = self
+            .adb_exec(&["-s", serial, "shell", "dumpsys", "battery"], 2500)
+            .ok()?;
+        parse_dumpsys_battery(&out)
+    }
+
+    pub fn query_hardware_serial(&self, serial: &str) -> Option<String> {
+        let out = self
+            .adb_exec(&["-s", serial, "shell", "getprop", "ro.serialno"], 2000)
+            .ok()?;
+        let trimmed = out.trim();
+        if trimmed.is_empty() || trimmed.contains(':') {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
+        let file_name = local_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
+            .ok_or_else(|| "Invalid local file name".to_string())?;
+        let remote = format!("/sdcard/Download/{file_name}");
+        let local = local_path.to_string_lossy();
+        self.adb_exec(&["-s", serial, "push", &local, &remote], 60_000)?;
+        Ok(remote)
+    }
+
+    pub fn send_clipboard_text_standalone(
+        &self,
+        serial: &str,
+        server_jar_path: &Path,
+        text: &str,
+        paste: bool,
+    ) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "op": "send_clipboard_text",
+            "adb_path": "adb",
+            "port": 5037,
+            "serial": serial,
+            "server_jar_path": server_jar_path.to_string_lossy(),
+            "text": text,
+            "paste": paste,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Send Text failed")
+                .to_string())
+        }
+    }
+
+    pub fn profile_get(&self, hardware_serial: &str) -> Result<serde_json::Value, String> {
+        let cmd = serde_json::json!({
+            "op": "profile_get",
+            "serial": hardware_serial,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            resp.get("profile")
+                .cloned()
+                .ok_or_else(|| "missing profile object".to_string())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("profile_get failed")
+                .to_string())
+        }
+    }
+
+    pub fn profile_set(
+        &self,
+        hardware_serial: &str,
+        profile: &serde_json::Value,
+    ) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "op": "profile_set",
+            "serial": hardware_serial,
+            "profile": profile,
+        });
+        let resp = self.dispatch(&cmd)?;
+        if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("profile_set failed")
+                .to_string())
+        }
+    }
+
     pub fn check_clipboard_privacy(
         &self,
         sync_mode: &str,
@@ -181,6 +450,105 @@ impl CoreKernel {
             .and_then(|v| v.as_bool())
             .unwrap_or(false))
     }
+
+    pub fn set_video_callback(
+        &self,
+        cb: AmirrorVideoCallback,
+        user_data: *mut c_void,
+    ) -> Result<(), i32> {
+        let rc = unsafe { amirror_set_video_callback(self.session_id, cb, user_data) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn set_status_callback(
+        &self,
+        cb: AmirrorStatusCallback,
+        user_data: *mut c_void,
+    ) -> Result<(), i32> {
+        let rc = unsafe { amirror_set_status_callback(self.session_id, cb, user_data) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn session_start(&self, cfg: &serde_json::Value) -> Result<(), i32> {
+        let json = cfg.to_string();
+        let rc = unsafe { amirror_session_start(self.session_id, json.as_ptr(), json.len()) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn session_stop(&self) -> Result<(), i32> {
+        let rc = unsafe { amirror_session_stop(self.session_id) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn notify_frame_decoded(&self) {
+        let _ = unsafe { amirror_session_notify_frame_decoded(self.session_id) };
+    }
+
+    pub fn send_input(&self, evt: &AmirrorInputEvent) -> Result<(), i32> {
+        let rc = unsafe { amirror_send_input(evt) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn set_clipboard(&self, seq: u64, paste: bool, text: &str) -> Result<(), i32> {
+        let rc = unsafe {
+            amirror_session_set_clipboard(
+                self.session_id,
+                seq,
+                u8::from(paste),
+                text.as_ptr(),
+                text.len(),
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn set_clipboard_privacy(&self, sync_mode: &str, screen_locked: bool) -> Result<(), i32> {
+        let rc = unsafe {
+            amirror_session_set_clipboard_privacy(
+                self.session_id,
+                clipboard_mode_to_u32(sync_mode),
+                u8::from(screen_locked),
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub fn inject_text(&self, text: &str) -> Result<(), i32> {
+        let rc = unsafe { amirror_session_inject_text(self.session_id, text.as_ptr(), text.len()) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
 }
 
 impl Drop for CoreKernel {
@@ -188,6 +556,8 @@ impl Drop for CoreKernel {
         pipewire_audio_stop();
         if !self.handle.is_null() {
             unsafe {
+                let _ = amirror_set_video_callback(self.session_id, None, ptr::null_mut());
+                let _ = amirror_set_status_callback(self.session_id, None, ptr::null_mut());
                 spina_kernel_close(self.handle);
             }
             self.handle = ptr::null_mut();
@@ -234,7 +604,6 @@ pub fn pipewire_audio_running() -> bool {
     unsafe { amirror_pw_audio_running() != 0 }
 }
 
-#[allow(dead_code)]
 pub fn pipewire_audio_start(session_id: u64) -> Result<(), i32> {
     let rc = unsafe { amirror_pw_audio_start(session_id) };
     if rc == 0 {
@@ -292,6 +661,5 @@ fn decode_base64_lossy(input: &str) -> Result<String, String> {
             out.push((triple & 0xff) as u8);
         }
     }
-    let _ = ptr::null::<c_void>();
     Ok(String::from_utf8_lossy(&out).to_string())
 }

@@ -5,13 +5,97 @@ pub mod spina_defaults {
     include!("../../generated/spina_defaults.rs");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryInfo {
+    pub level: i32,
+    pub charging: bool,
+}
+
+impl BatteryInfo {
+    pub fn label(self) -> String {
+        if self.charging {
+            format!("{}% • Charging", self.level)
+        } else {
+            format!("{}%", self.level)
+        }
+    }
+}
+
+/// Parses `adb shell dumpsys battery` output. Returns `None` if level is absent/invalid.
+pub fn parse_dumpsys_battery(output: &str) -> Option<BatteryInfo> {
+    let mut level: Option<i32> = None;
+    let mut powered = false;
+    let mut status = 0i32;
+    for raw in output.lines() {
+        let line = raw.trim();
+        if let Some(v) = line.strip_prefix("level:") {
+            if let Ok(n) = v.trim().parse::<i32>() {
+                if (0..=100).contains(&n) {
+                    level = Some(n);
+                }
+            }
+        } else if let Some(v) = line
+            .strip_prefix("AC powered:")
+            .or_else(|| line.strip_prefix("USB powered:"))
+            .or_else(|| line.strip_prefix("Wireless powered:"))
+        {
+            if v.trim().eq_ignore_ascii_case("true") {
+                powered = true;
+            }
+        } else if let Some(v) = line.strip_prefix("status:") {
+            if let Ok(s) = v.trim().parse::<i32>() {
+                status = s;
+            }
+        }
+    }
+    level.map(|lvl| BatteryInfo {
+        level: lvl,
+        charging: powered || status == 2 || status == 5,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRow {
     pub serial: String,
+    pub hardware_serial: Option<String>,
     pub display_name: String,
     pub transport_label: String,
     pub online: bool,
     pub resolution: String,
+    pub battery: Option<BatteryInfo>,
+}
+
+impl DeviceRow {
+    pub fn profile_key(&self) -> Option<&str> {
+        if let Some(hw) = self.hardware_serial.as_deref() {
+            if is_valid_hardware_serial(hw) {
+                return Some(hw);
+            }
+        }
+        if is_valid_hardware_serial(&self.serial) {
+            Some(self.serial.as_str())
+        } else {
+            None
+        }
+    }
+}
+
+/// Validates that `serial` is a stable hardware `ro.serialno` (never transient `ip:port`).
+pub fn is_valid_hardware_serial(serial: &str) -> bool {
+    let trimmed = serial.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "null" | "unknown" | "0000000000000000") {
+        return false;
+    }
+    if trimmed.contains(':') || trimmed.contains("._adb") || trimmed.contains('\0') {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +139,45 @@ impl AppPreferences {
         self
     }
 
-    #[allow(dead_code)]
     pub fn clipboard_mode_label(&self) -> &'static str {
         match self.clipboard_sync_mode.as_str() {
             "off" => "Off",
-            "textOnly" => "Text Only",
-            _ => "Text & Images",
+            "textOnly" => "Focused (Text)",
+            _ => "Focused",
+        }
+    }
+
+    pub fn to_profile_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "mirror_video_quality": self.video_quality,
+            "mirror_fps": self.target_fps,
+            "mirror_audio_enabled": self.audio_enabled,
+            "mirror_display_id": spina_defaults::DEFAULT_MIRROR_DISPLAY_ID,
+            "mirror_auto_reconnect": self.auto_reconnect,
+            "mirror_clipboard_sync_mode": self.clipboard_sync_mode,
+            "mirror_keep_phone_screen_awake": self.keep_phone_screen_awake,
+            "mirror_window_zoom": serde_json::Value::Null,
+        })
+    }
+
+    pub fn apply_profile_json(&mut self, profile: &serde_json::Value) {
+        if let Some(q) = profile.get("mirror_video_quality").and_then(|v| v.as_str()) {
+            self.video_quality = q.to_string();
+        }
+        if let Some(fps) = profile.get("mirror_fps").and_then(|v| v.as_i64()) {
+            self.target_fps = fps;
+        }
+        if let Some(audio) = profile.get("mirror_audio_enabled").and_then(|v| v.as_bool()) {
+            self.audio_enabled = audio;
+        }
+        if let Some(recon) = profile.get("mirror_auto_reconnect").and_then(|v| v.as_bool()) {
+            self.auto_reconnect = recon;
+        }
+        if let Some(awake) = profile.get("mirror_keep_phone_screen_awake").and_then(|v| v.as_bool()) {
+            self.keep_phone_screen_awake = awake;
+        }
+        if let Some(mode) = profile.get("mirror_clipboard_sync_mode").and_then(|v| v.as_str()) {
+            self.clipboard_sync_mode = mode.to_string();
         }
     }
 
@@ -104,6 +221,24 @@ impl AppPreferences {
             "off" => 0,
             "textOnly" => 1,
             _ => 2,
+        }
+    }
+
+    pub fn set_clipboard_mode_index(&mut self, idx: u32) {
+        self.clipboard_sync_mode = match idx {
+            0 => "off",
+            1 => "textOnly",
+            _ => "textAndImages",
+        }
+        .to_string();
+    }
+
+    pub fn quality_preset_params(&self) -> (u32, u32) {
+        match self.video_quality.as_str() {
+            "Low bandwidth" => (1280, 4_000_000),
+            "High quality" => (2560, 16_000_000),
+            "Native resolution" => (4096, 24_000_000),
+            _ => (1920, 8_000_000),
         }
     }
 }
@@ -154,8 +289,10 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
                 None => "Offline".to_string(),
             }
         };
+        let hardware_serial = is_valid_hardware_serial(serial).then(|| serial.to_string());
         rows.push(DeviceRow {
             serial: serial.to_string(),
+            hardware_serial,
             display_name,
             transport_label,
             online,
@@ -164,6 +301,7 @@ pub fn parse_adb_devices(output: &str) -> Vec<DeviceRow> {
             } else {
                 state.to_string()
             },
+            battery: None,
         });
     }
     rows
@@ -175,24 +313,36 @@ pub fn demo_devices() -> Vec<DeviceRow> {
     vec![
         DeviceRow {
             serial: "4B190DLHN00214".to_string(),
+            hardware_serial: Some("4B190DLHN00214".to_string()),
             display_name: "Pixel 10a".to_string(),
             transport_label: "USB".to_string(),
             online: true,
             resolution: "1080 × 2424".to_string(),
+            battery: Some(BatteryInfo {
+                level: 84,
+                charging: true,
+            }),
         },
         DeviceRow {
             serial: "R3CX402ABCD".to_string(),
+            hardware_serial: Some("R3CX402ABCD".to_string()),
             display_name: "Galaxy S25 Ultra".to_string(),
             transport_label: "Wi-Fi".to_string(),
             online: true,
             resolution: "1440 × 3120".to_string(),
+            battery: Some(BatteryInfo {
+                level: 62,
+                charging: false,
+            }),
         },
         DeviceRow {
             serial: "ZY22K98MNP".to_string(),
+            hardware_serial: Some("ZY22K98MNP".to_string()),
             display_name: "Razr 50 Ultra".to_string(),
             transport_label: "Offline".to_string(),
             online: false,
             resolution: "offline".to_string(),
+            battery: None,
         },
     ]
 }
@@ -221,6 +371,7 @@ pub fn select_launcher_backend(xdg_current_desktop: Option<&str>) -> LauncherBac
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
     pub demo: bool,
+    pub demo_h264: Option<String>,
     pub open_settings: bool,
     pub all_toggles_on: bool,
     pub color_scheme: Option<String>,
@@ -239,6 +390,10 @@ impl LaunchOptions {
         for arg in args {
             if arg == "--demo" {
                 opts.demo = true;
+            } else if let Some(val) = arg.strip_prefix("--demo-h264=") {
+                if !val.is_empty() {
+                    opts.demo_h264 = Some(val.to_string());
+                }
             } else if arg == "--settings" {
                 opts.open_settings = true;
             } else if arg == "--all-toggles-on" {

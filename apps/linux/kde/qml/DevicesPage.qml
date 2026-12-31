@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
+import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import app.amirror.tokens
 import app.amirror.ui
@@ -23,6 +24,34 @@ Kirigami.ScrollablePage {
         color: amirrorBackend.darkScheme ? SpinaTokens.darkBackground : SpinaTokens.lightSurface
     }
 
+    FileDialog {
+        id: fileTransferDialog
+        title: "Select File to Send to Android"
+        fileMode: FileDialog.OpenFile
+        onAccepted: amirrorBackend.transferFile(selectedFile)
+    }
+
+    Kirigami.PromptDialog {
+        id: sendTextDialog
+        title: "Send Text to Android"
+        subtitle: "Unicode and CJK safe injection to the selected handset."
+        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+
+        onAccepted: {
+            if (sendTextField.text.length > 0) {
+                amirrorBackend.sendText(sendTextField.text)
+                sendTextField.text = ""
+            }
+        }
+
+        Controls.TextField {
+            id: sendTextField
+            Layout.fillWidth: true
+            placeholderText: "Type or paste text to send"
+            Accessible.name: "Text to send to Android"
+        }
+    }
+
     header: Rectangle {
         implicitHeight: Kirigami.Units.gridUnit * 2.5
         color: amirrorBackend.darkScheme ? SpinaTokens.darkSurface : SpinaTokens.lightSurface
@@ -38,6 +67,31 @@ Kirigami.ScrollablePage {
                 text: devicesPage.title
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                 Layout.fillWidth: true
+            }
+
+            Controls.ToolButton {
+                icon.name: "document-send"
+                enabled: amirrorBackend.selectedOnline
+                Accessible.name: "Transfer file to Android"
+                onClicked: fileTransferDialog.open()
+                background: Rectangle { color: "transparent" }
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: "document-send"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                        color: amirrorBackend.selectedOnline
+                            ? (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
+                            : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
+                    }
+                    Controls.Label {
+                        text: "Send File"
+                        color: amirrorBackend.selectedOnline
+                            ? (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
+                            : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
+                    }
+                }
             }
 
             Controls.ToolButton {
@@ -148,6 +202,7 @@ Kirigami.ScrollablePage {
                             required property string transportLabel
                             required property string resolution
                             required property bool online
+                            required property int batteryLevel
 
                             width: deviceList.width
                             highlighted: index === amirrorBackend.selectedIndex
@@ -192,7 +247,7 @@ Kirigami.ScrollablePage {
                                     }
 
                                     Controls.Label {
-                                        text: transportLabel + " • " + resolution
+                                        text: transportLabel + " • " + resolution + (batteryLevel >= 0 ? " • " + batteryLevel + "%" : "")
                                         color: highlighted
                                             ? (amirrorBackend.darkScheme ? SpinaTokens.darkOnAccent : SpinaTokens.lightOnAccent)
                                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
@@ -220,7 +275,7 @@ Kirigami.ScrollablePage {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                implicitHeight: Kirigami.Units.gridUnit * 30
+                implicitHeight: Kirigami.Units.gridUnit * 32
                 radius: Kirigami.Units.cornerRadius
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkSurface : SpinaTokens.lightBackground
                 border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
@@ -243,8 +298,31 @@ Kirigami.ScrollablePage {
                         }
 
                         Controls.Label {
+                            visible: amirrorBackend.selectedBatteryLabel.length > 0
+                            text: amirrorBackend.selectedBatteryLabel + " • "
+                            color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                        }
+
+                        Controls.Label {
                             visible: amirrorBackend.selectedOnline
                             text: amirrorBackend.targetFps + " fps • " + amirrorBackend.videoQuality
+                            color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Controls.Label {
+                            text: amirrorBackend.mirrorActive ? "Mirroring" : (amirrorBackend.selectedOnline ? "Connected" : "Offline")
+                            color: amirrorBackend.mirrorActive
+                                ? (amirrorBackend.darkScheme ? SpinaTokens.darkSuccess : SpinaTokens.lightSuccess)
+                                : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
+                        }
+
+                        Controls.Label {
+                            text: "• Clipboard: " + amirrorBackend.clipboardModeLabel
                             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
                         }
                     }
@@ -257,18 +335,68 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkSurfaceElevated : SpinaTokens.lightSurface
                         border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
                         border.width: 1
+                        clip: true
 
                         VideoRhiItem {
+                            id: videoSurface
                             anchors.fill: parent
                             anchors.margins: Kirigami.Units.smallSpacing
+                            visible: rhiAvailable
                             backdropColor: amirrorBackend.darkScheme ? SpinaTokens.darkBackground : SpinaTokens.lightSurface
-                            streamActive: false
+                            streamActive: amirrorBackend.mirrorActive
+                            Accessible.name: "Android mirrored screen"
+
+                            onPointerInput: (action, frameW, frameH, nx, ny) => amirrorBackend.sendPointerInput(action, frameW, frameH, nx, ny)
+                            onScrollInput: (frameW, frameH, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, dx, dy)
+                            onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
+                            onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
+                        }
+
+                        VideoSwItem {
+                            id: videoSwSurface
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.smallSpacing
+                            visible: !videoSurface.rhiAvailable && hasFrame
+                            backdropColor: amirrorBackend.darkScheme ? SpinaTokens.darkBackground : SpinaTokens.lightSurface
+                            Accessible.name: "Android mirrored screen"
+
+                            onPointerInput: (action, frameW, frameH, nx, ny) => amirrorBackend.sendPointerInput(action, frameW, frameH, nx, ny)
+                            onScrollInput: (frameW, frameH, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, dx, dy)
+                            onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
+                            onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
+                        }
+
+                        Connections {
+                            target: amirrorBackend
+                            function onFrameDecoded(frame) {
+                                if (videoSurface.rhiAvailable) {
+                                    videoSurface.presentFrame(frame)
+                                } else {
+                                    videoSwSurface.presentFrame(frame)
+                                }
+                            }
+                            function onFrameCleared() {
+                                videoSurface.clearFrame()
+                                videoSwSurface.clearFrame()
+                            }
+                        }
+
+                        Component.onCompleted: {
+                            if (amirrorBackend.mirrorActive) {
+                                const initialFrame = amirrorBackend.latestDecodedFrame()
+                                if (videoSurface.rhiAvailable) {
+                                    videoSurface.presentFrame(initialFrame)
+                                } else {
+                                    videoSwSurface.presentFrame(initialFrame)
+                                }
+                            }
                         }
 
                         ColumnLayout {
                             anchors.centerIn: parent
                             spacing: Kirigami.Units.mediumSpacing
                             width: parent.width - Kirigami.Units.largeSpacing * 2
+                            visible: !videoSurface.hasFrame && !videoSwSurface.hasFrame
 
                             Kirigami.Icon {
                                 Layout.alignment: Qt.AlignHCenter
@@ -284,8 +412,11 @@ Kirigami.ScrollablePage {
                                     if (amirrorBackend.selectedSerial.length === 0) {
                                         return "No Android device connected";
                                     }
+                                    if (amirrorBackend.mirrorActive) {
+                                        return "Connecting video stream...";
+                                    }
                                     if (amirrorBackend.selectedOnline) {
-                                        return "PHASE-2: Video Decoder Unprobed";
+                                        return "Ready to mirror";
                                     }
                                     const st = amirrorBackend.selectedResolution.toLowerCase();
                                     if (st === "unauthorized") {
@@ -311,12 +442,12 @@ Kirigami.ScrollablePage {
                                         return amirrorBackend.statusText;
                                     }
                                     if (amirrorBackend.selectedOnline) {
-                                        return amirrorBackend.selectedResolution + " • " + (
+                                        return amirrorBackend.decoderStatus + "\n" + (
                                             !amirrorBackend.audioEnabled
-                                                ? "Audio off"
+                                                ? "Audio: Off"
                                                 : (amirrorBackend.pipeWireRunning
-                                                    ? "PipeWire RT running"
-                                                    : "Audio enabled (standby)")
+                                                    ? "Audio: PipeWire RT running"
+                                                    : "Audio: Enabled (standby)")
                                         );
                                     }
                                     const st = amirrorBackend.selectedResolution.toLowerCase();
@@ -337,22 +468,112 @@ Kirigami.ScrollablePage {
                         spacing: Kirigami.Units.mediumSpacing
 
                         Controls.Button {
-                            text: "Start Mirroring"
-                            icon.name: "media-playback-start"
-                            enabled: false
-                            Controls.ToolTip.visible: hovered
-                            Controls.ToolTip.text: "PHASE-2: live scrcpy-server streaming is not yet wired on Linux"
-                            Accessible.name: "Start Mirroring (PHASE-2 unavailable)"
+                            id: startMirrorBtn
+                            text: amirrorBackend.mirrorActive ? "Stop Mirroring" : "Start Mirroring"
+                            icon.name: amirrorBackend.mirrorActive ? "media-playback-stop" : "media-playback-start"
+                            enabled: amirrorBackend.selectedOnline || amirrorBackend.mirrorActive
+                            leftPadding: Kirigami.Units.largeSpacing
+                            rightPadding: Kirigami.Units.largeSpacing
+                            topPadding: Kirigami.Units.smallSpacing
+                            bottomPadding: Kirigami.Units.smallSpacing
+                            onClicked: amirrorBackend.startMirrorRequested()
+                            Accessible.name: amirrorBackend.mirrorActive ? "Stop Mirroring" : "Start Mirroring"
+                            background: Rectangle {
+                                radius: Kirigami.Units.cornerRadius
+                                opacity: startMirrorBtn.enabled ? 1.0 : 0.45
+                                color: amirrorBackend.mirrorActive
+                                    ? (amirrorBackend.darkScheme ? SpinaTokens.darkDanger : SpinaTokens.lightDanger)
+                                    : (amirrorBackend.darkScheme ? SpinaTokens.darkAccent : SpinaTokens.lightAccent)
+                            }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    source: amirrorBackend.mirrorActive ? "media-playback-stop" : "media-playback-start"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkOnAccent : SpinaTokens.lightOnAccent
+                                }
+                                Controls.Label {
+                                    text: startMirrorBtn.text
+                                    font.bold: true
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkOnAccent : SpinaTokens.lightOnAccent
+                                }
+                            }
                         }
 
                         Controls.Button {
+                            id: transferFilesBtn
+                            text: "Transfer Files"
+                            icon.name: "document-send"
+                            enabled: amirrorBackend.selectedOnline
+                            leftPadding: Kirigami.Units.largeSpacing
+                            rightPadding: Kirigami.Units.largeSpacing
+                            topPadding: Kirigami.Units.smallSpacing
+                            bottomPadding: Kirigami.Units.smallSpacing
+                            onClicked: fileTransferDialog.open()
+                            Accessible.name: "Transfer Files"
+                            background: Rectangle {
+                                radius: Kirigami.Units.cornerRadius
+                                opacity: transferFilesBtn.enabled ? 1.0 : 0.45
+                                color: amirrorBackend.darkScheme ? SpinaTokens.darkSurfaceElevated : SpinaTokens.lightSurface
+                                border.width: 1
+                                border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
+                            }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    source: "document-send"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                                Controls.Label {
+                                    text: transferFilesBtn.text
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                            }
+                        }
+
+                        Controls.Button {
+                            id: sendTextBtn
                             text: "Send Text"
                             icon.name: "edit-paste"
-                            enabled: false
-                            Controls.ToolTip.visible: hovered
-                            Controls.ToolTip.text: "PHASE-2: live control-socket text injection is not yet wired on Linux"
-                            Accessible.name: "Send Text (PHASE-2 unavailable)"
+                            enabled: amirrorBackend.selectedOnline
+                            leftPadding: Kirigami.Units.largeSpacing
+                            rightPadding: Kirigami.Units.largeSpacing
+                            topPadding: Kirigami.Units.smallSpacing
+                            bottomPadding: Kirigami.Units.smallSpacing
+                            onClicked: sendTextDialog.open()
+                            Accessible.name: "Send Text"
+                            background: Rectangle {
+                                radius: Kirigami.Units.cornerRadius
+                                opacity: sendTextBtn.enabled ? 1.0 : 0.45
+                                color: amirrorBackend.darkScheme ? SpinaTokens.darkSurfaceElevated : SpinaTokens.lightSurface
+                                border.width: 1
+                                border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
+                            }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    source: "edit-paste"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                                Controls.Label {
+                                    text: sendTextBtn.text
+                                    color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
+                                }
+                            }
                         }
+                    }
+
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
+                        text: "Left-click touch • Right-click Back • Middle-click Home"
                     }
 
                     Controls.Label {

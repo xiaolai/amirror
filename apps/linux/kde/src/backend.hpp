@@ -3,15 +3,21 @@
 #include "device_model.hpp"
 #include "pipewire_audio.hpp"
 
+#include <QImage>
 #include <QObject>
 #include <QString>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <vector>
 
 class QThread;
 struct SpinaKernelHandle;
+struct amirror_video_packet_t;
 
 namespace amirror::kde {
 
@@ -19,6 +25,13 @@ struct KernelOwner {
     std::mutex opLock;
     SpinaKernelHandle* handle = nullptr;
     ~KernelOwner();
+};
+
+struct EncodedVideoPacket {
+    int codec = 0;  // 0 = H264, 1 = HEVC
+    int64_t ptsUs = 0;
+    bool isConfig = false;
+    std::vector<uint8_t> bytes;
 };
 
 class AmirrorBackend final : public QObject {
@@ -30,7 +43,10 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(QString selectedTransport READ selectedTransport NOTIFY selectedDeviceChanged)
     Q_PROPERTY(QString selectedResolution READ selectedResolution NOTIFY selectedDeviceChanged)
     Q_PROPERTY(bool selectedOnline READ selectedOnline NOTIFY selectedDeviceChanged)
+    Q_PROPERTY(QString selectedBatteryLabel READ selectedBatteryLabel NOTIFY selectedDeviceChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+    Q_PROPERTY(QString decoderStatus READ decoderStatus NOTIFY decoderStatusChanged)
+    Q_PROPERTY(bool mirrorActive READ mirrorActive NOTIFY mirrorActiveChanged)
     Q_PROPERTY(bool pipeWireAvailable READ pipeWireAvailable CONSTANT)
     Q_PROPERTY(bool pipeWireRunning READ pipeWireRunning NOTIFY pipeWireRunningChanged)
     Q_PROPERTY(bool darkScheme READ darkScheme WRITE setDarkScheme NOTIFY darkSchemeChanged)
@@ -44,6 +60,7 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(bool keepPhoneScreenAwake READ keepPhoneScreenAwake WRITE setKeepPhoneScreenAwake NOTIFY prefsChanged)
     Q_PROPERTY(bool directHidMode READ directHidMode WRITE setDirectHidMode NOTIFY prefsChanged)
     Q_PROPERTY(QString clipboardSyncMode READ clipboardSyncMode WRITE setClipboardSyncMode NOTIFY prefsChanged)
+    Q_PROPERTY(QString clipboardModeLabel READ clipboardModeLabel NOTIFY prefsChanged)
     Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY prefsChanged)
     Q_PROPERTY(bool notificationRepliesEnabled READ notificationRepliesEnabled WRITE setNotificationRepliesEnabled NOTIFY prefsChanged)
     Q_PROPERTY(bool keepRunningInTray READ keepRunningInTray WRITE setKeepRunningInTray NOTIFY prefsChanged)
@@ -55,7 +72,11 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(int i18nKeyCount READ i18nKeyCount CONSTANT)
 
 public:
-    explicit AmirrorBackend(bool demoMode = false, QObject* parent = nullptr);
+    explicit AmirrorBackend(
+        bool demoMode = false,
+        const QString& profilePathOverride = QString(),
+        QObject* parent = nullptr
+    );
     ~AmirrorBackend() override;
 
     DeviceModel* deviceModel() { return &deviceModel_; }
@@ -68,7 +89,10 @@ public:
     QString selectedTransport() const;
     QString selectedResolution() const;
     bool selectedOnline() const;
+    QString selectedBatteryLabel() const;
     QString statusText() const { return statusText_; }
+    QString decoderStatus() const { return decoderStatus_; }
+    bool mirrorActive() const { return mirrorActive_; }
     bool pipeWireAvailable() const;
     bool pipeWireRunning() const;
     bool darkScheme() const { return darkScheme_; }
@@ -90,6 +114,7 @@ public:
     void setDirectHidMode(bool on);
     QString clipboardSyncMode() const { return clipboardSyncMode_; }
     void setClipboardSyncMode(const QString& mode);
+    QString clipboardModeLabel() const;
     bool notificationsEnabled() const { return notificationsEnabled_; }
     void setNotificationsEnabled(bool on);
     bool notificationRepliesEnabled() const { return notificationRepliesEnabled_; }
@@ -103,9 +128,24 @@ public:
     QString updatesManagedNotice() const;
     int i18nKeyCount() const;
 
+    void setWindowFocused(bool focused);
+    Q_INVOKABLE void onHostClipboardChanged();
     Q_INVOKABLE void refreshDevices();
     Q_INVOKABLE void setAllTogglesOn();
     Q_INVOKABLE QString startMirrorRequested();
+    Q_INVOKABLE void stopMirroring();
+    Q_INVOKABLE void sendText(const QString& text);
+    Q_INVOKABLE void transferFile(const QString& localPathOrUrl);
+    Q_INVOKABLE void sendPointerInput(int action, int frameW, int frameH, double nx, double ny);
+    Q_INVOKABLE void sendScrollInput(int frameW, int frameH, double dx, double dy);
+    Q_INVOKABLE void sendDisplayAction(int action);
+    Q_INVOKABLE void sendKeyInput(int action, int androidKeycode, int metaState);
+    Q_INVOKABLE bool loadDemoH264(const QString& path);
+    Q_INVOKABLE QImage latestDecodedFrame() const;
+
+    Q_INVOKABLE bool saveProfileForSerial(const QString& hardwareSerial);
+    Q_INVOKABLE bool loadProfileForSerial(const QString& hardwareSerial);
+
     Q_INVOKABLE bool evaluateClipboardPolicy(
         bool isWayland,
         bool windowFocused,
@@ -119,31 +159,67 @@ public:
         bool isSensitive
     ) const;
     Q_INVOKABLE uint32_t readAudioSilenceFrames(uint32_t frames) const;
+    Q_INVOKABLE int32_t startAudioHookForTest();
+    Q_INVOKABLE void stopAudioHookForTest();
+
     static bool parseAdbExecResponse(const QByteArray& raw, QString* outText, QString* outError);
+    static QString defaultProfilePath();
+    static QString findScrcpyServerJar();
 
 signals:
     void selectedIndexChanged();
     void selectedDeviceChanged();
     void statusTextChanged();
+    void decoderStatusChanged();
+    void mirrorActiveChanged();
     void pipeWireRunningChanged();
     void darkSchemeChanged();
     void prefsChanged();
+    void frameDecoded(const QImage& frame);
+    void frameCleared();
     void notificationRequested(const QString& message);
 
 private:
-    bool openKernel();
+    static void onVideoPacketCallback(const amirror_video_packet_t* pkt, void* userData);
+    static void onStatusCallback(
+        uint64_t sessionId,
+        uint32_t eventKind,
+        int32_t code,
+        const uint8_t* msgUtf8,
+        size_t msgLen,
+        void* userData
+    );
+
+    bool openKernel(const QString& profilePath);
     void closeKernel();
+    void probeDeviceMetaAsync(const QString& serial, bool needHwSerial);
+    void persistCurrentProfile();
+    void loadSelectedProfile();
+    void stopMirrorThreads();
     QByteArray dispatchJson(const QByteArray& json) const;
+    void qualityPresetParams(int* outMaxSize, int* outBitRate) const;
+    void handleStatusOnMainThread(uint32_t eventKind, int32_t code, const QString& message);
+    void enqueueVideoPacket(EncodedVideoPacket pkt);
+    void decodeLoop();
 
     DeviceModel deviceModel_;
     PipeWireAudioHook audioHook_;
     bool demoMode_ = false;
     bool coreReady_ = false;
     bool darkScheme_ = false;
+    bool windowFocused_ = true;
+    bool mirrorActive_ = false;
     bool refreshInFlight_ = false;
+    bool suppressPersist_ = false;
     int selectedIndex_ = -1;
     int pendingInitialSelect_ = -1;
+    QString profilePath_;
     QString statusText_;
+    QString decoderStatus_{QStringLiteral("Decoder: FFmpeg 9 ready (VA-API / CPU fallback)")};
+    QString demoH264Path_;
+    QString lastLocalClip_;
+    std::atomic<uint64_t> clipSeq_{1};
+
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     QThread* activeWorker_ = nullptr;
 
@@ -151,6 +227,17 @@ private:
     uint64_t sessionId_ = 0;
     uint32_t kernelAbi_ = 0;
     uint32_t mediaAbi_ = 0;
+
+    // Off-UI-thread media pipeline
+    std::atomic<bool> sessionStopRequested_{false};
+    std::mutex pktMutex_;
+    std::condition_variable pktCv_;
+    std::deque<EncodedVideoPacket> pktQueue_;
+    std::thread decodeThread_;
+    std::thread startThread_;
+    mutable std::mutex latestFrameMutex_;
+    QImage latestFrame_;
+    std::atomic<bool> frameEmitPending_{false};
 
     QString videoQuality_ = QStringLiteral("Balanced");
     int targetFps_ = 60;
