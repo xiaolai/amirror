@@ -78,9 +78,12 @@
       <DependentUpon>Views\CastPairingDialog.xaml</DependentUpon>
     </Compile>
     <Compile Include="Services\DisplayInterop.cs" />
+    <Compile Include="Services\D3D11VideoPresenter.cs" />
     <Compile Include="Services\WasapiAudioBridge.cs" />
     <Compile Include="Services\ClipboardPrivacyBridge.cs" />
     <Compile Include="Services\NotificationBridge.cs" />
+    <Compile Include="Services\TrayIconBridge.cs" />
+    <Compile Include="Services\HwndMessageHook.cs" />
     <Compile Include="Services\AppViewModel.cs" />
     <Compile Include="Services\WindowCaptureHelper.cs" />
   </ItemGroup>

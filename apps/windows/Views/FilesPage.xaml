@@ -30,10 +30,23 @@
                     </StackPanel>
                 </Button>
                 <Button
-                    IsEnabled="False"
-                    ToolTipService.ToolTip="Push/pull transfer queue actions are PHASE-2"
+                    Click="OnPullFileClick"
+                    IsEnabled="{x:Bind ViewModel.CanPushFiles, Mode=OneWay}"
+                    ToolTipService.ToolTip="Pull selected file from /sdcard to local folder"
+                    AutomationProperties.AutomationId="PullFileButton"
+                    AutomationProperties.Name="Pull selected file from Android">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                        <FontIcon Glyph="&#xE896;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                        <TextBlock Text="Pull File" />
+                    </StackPanel>
+                </Button>
+                <Button
+                    Click="OnPushFileClick"
+                    IsEnabled="{x:Bind ViewModel.CanPushFiles, Mode=OneWay}"
+                    Style="{StaticResource AccentButtonStyle}"
+                    ToolTipService.ToolTip="Queue a local file push to the current /sdcard folder"
                     AutomationProperties.AutomationId="UploadFileButton"
-                    AutomationProperties.Name="Push file (PHASE-2)">
+                    AutomationProperties.Name="Push file to Android">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE898;" FontSize="{StaticResource DSFontSizeIconSm}" />
                         <TextBlock Text="Push File" />
@@ -71,6 +84,7 @@
 
                 <Grid Grid.Row="1">
                     <ListView
+                        x:Name="RemoteFilesListView"
                         ItemsSource="{x:Bind ViewModel.RemoteFiles, Mode=OneWay}"
                         SelectionMode="Single"
                         AutomationProperties.AutomationId="RemoteFilesListView"
@@ -109,11 +123,13 @@
                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
-                    ColumnDefinitions="2*,1*,2*,1*">
+                    ColumnDefinitions="2*,1*,2*,1*,Auto"
+                    ColumnSpacing="8">
                     <TextBlock Text="TRANSFER QUEUE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Grid.Column="1" Text="DIRECTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Grid.Column="2" Text="REMOTE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Grid.Column="3" Text="STATUS" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="4" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <Grid Grid.Row="1">
@@ -124,11 +140,19 @@
                         AutomationProperties.Name="File transfer queue">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="core:FileTransferRow">
-                                <Grid Padding="{StaticResource DSTableRowPaddingCompact}" ColumnDefinitions="2*,1*,2*,1*">
-                                    <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Direction, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" />
-                                    <TextBlock Grid.Column="2" Text="{x:Bind RemoteFolder, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock Grid.Column="3" Text="{x:Bind StateLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" />
+                                <Grid Padding="{StaticResource DSTableRowPaddingCompact}" ColumnDefinitions="2*,1*,2*,1*,Auto" ColumnSpacing="8">
+                                    <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Direction, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{x:Bind RemoteFolder, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="{x:Bind StateLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
+                                    <Button
+                                        Grid.Column="4"
+                                        Content="Cancel"
+                                        Tag="{x:Bind Id, Mode=OneTime}"
+                                        IsEnabled="{x:Bind IsActive, Mode=OneTime}"
+                                        Click="OnCancelTransferClick"
+                                        AutomationProperties.AutomationId="CancelTransferButton"
+                                        AutomationProperties.Name="Cancel transfer" />
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>

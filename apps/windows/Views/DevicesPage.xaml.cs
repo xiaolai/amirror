@@ -1,3 +1,4 @@
+using Amirror.Windows.Core;
 using Amirror.Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -12,6 +13,7 @@ public sealed partial class DevicesPage : Page
     public DevicesPage()
     {
         InitializeComponent();
+        MirrorStage.ViewModel = ViewModel;
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -20,8 +22,24 @@ public sealed partial class DevicesPage : Page
         if (e.Parameter is AppViewModel vm)
         {
             ViewModel = vm;
+            MirrorStage.ViewModel = vm;
             Bindings.Update();
         }
+    }
+
+    private async void OnMirrorActionClick(object sender, RoutedEventArgs e)
+    {
+        await ViewModel.StartOrStopMirrorAsync();
+    }
+
+    private void OnBackActionClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SendDisplayAction(InputMapping.DisplayActionBack);
+    }
+
+    private void OnHomeActionClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SendDisplayAction(InputMapping.DisplayActionHome);
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e)

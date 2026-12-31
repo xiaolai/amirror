@@ -23,6 +23,32 @@
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
+                    Click="OnMirrorActionClick"
+                    IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
+                    AutomationProperties.AutomationId="StartStopMirrorButton"
+                    AutomationProperties.Name="Start or stop mirroring">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
+                        <FontIcon Glyph="&#xE768;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                        <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
+                    </StackPanel>
+                </Button>
+                <Button
+                    Click="OnBackActionClick"
+                    IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
+                    ToolTipService.ToolTip="Android Back (Right-click on surface)"
+                    AutomationProperties.AutomationId="AndroidBackButton"
+                    AutomationProperties.Name="Send Android Back">
+                    <FontIcon Glyph="&#xE72B;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                </Button>
+                <Button
+                    Click="OnHomeActionClick"
+                    IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
+                    ToolTipService.ToolTip="Android Home (Middle-click on surface)"
+                    AutomationProperties.AutomationId="AndroidHomeButton"
+                    AutomationProperties.Name="Send Android Home">
+                    <FontIcon Glyph="&#xE80F;" FontSize="{StaticResource DSFontSizeIconSm}" />
+                </Button>
+                <Button
                     Click="OnRefreshClick"
                     AutomationProperties.AutomationId="RefreshDevicesButton"
                     AutomationProperties.Name="Refresh Devices">

@@ -1,0 +1,283 @@
+using System.Runtime.InteropServices;
+
+namespace Amirror.Windows.Core;
+
+public enum MirrorMouseButton
+{
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+}
+
+public readonly record struct AspectFitRect(double X, double Y, double Width, double Height)
+{
+    public bool IsValid => Width > 0 && Height > 0;
+}
+
+public readonly record struct NormalizedPointer(double X, double Y, bool InsideVideo);
+
+/// <summary>
+/// Shared aspect-fit layout and input-mapping rules used by MirrorSurface and tests.
+/// Right-click maps to Android Back (display action 0), middle-click maps to Home (display action 1).
+/// </summary>
+public static class InputMapping
+{
+    public const uint DisplayActionBack = 0;
+    public const uint DisplayActionHome = 1;
+    public const uint DisplayActionRecents = 2;
+    public const uint DisplayActionExpandNotifications = 3;
+    public const uint DisplayActionCollapsePanels = 4;
+    public const uint DisplayActionRotate = 5;
+
+    public const uint TouchActionDown = 0;
+    public const uint TouchActionUp = 1;
+    public const uint TouchActionMove = 2;
+
+    public const uint KeyActionDown = 0;
+    public const uint KeyActionUp = 1;
+    public const uint KeyActionTap = 2;
+
+    public static AspectFitRect ComputeAspectFitRect(double containerW, double containerH, uint videoW, uint videoH)
+    {
+        if (containerW <= 0 || containerH <= 0)
+        {
+            return new AspectFitRect(0, 0, 0, 0);
+        }
+
+        if (videoW == 0 || videoH == 0)
+        {
+            return new AspectFitRect(0, 0, containerW, containerH);
+        }
+
+        var containerAspect = containerW / containerH;
+        var videoAspect = (double)videoW / videoH;
+        double fitW;
+        double fitH;
+        if (videoAspect > containerAspect)
+        {
+            fitW = containerW;
+            fitH = containerW / videoAspect;
+        }
+        else
+        {
+            fitH = containerH;
+            fitW = containerH * videoAspect;
+        }
+
+        var x = (containerW - fitW) * 0.5;
+        var y = (containerH - fitH) * 0.5;
+        return new AspectFitRect(x, y, fitW, fitH);
+    }
+
+    public static NormalizedPointer NormalizePointer(
+        double surfaceX,
+        double surfaceY,
+        double surfaceW,
+        double surfaceH,
+        uint videoW,
+        uint videoH)
+    {
+        var fit = ComputeAspectFitRect(surfaceW, surfaceH, videoW, videoH);
+        if (!fit.IsValid)
+        {
+            return new NormalizedPointer(0, 0, false);
+        }
+
+        var relX = (surfaceX - fit.X) / fit.Width;
+        var relY = (surfaceY - fit.Y) / fit.Height;
+        var inside = relX >= 0.0 && relX <= 1.0 && relY >= 0.0 && relY <= 1.0;
+        return new NormalizedPointer(
+            Math.Clamp(relX, 0.0, 1.0),
+            Math.Clamp(relY, 0.0, 1.0),
+            inside);
+    }
+
+    public static AmirrorInputEvent? MapMouseEvent(
+        ulong sessionId,
+        MirrorMouseButton button,
+        uint touchAction,
+        double surfaceX,
+        double surfaceY,
+        double surfaceW,
+        double surfaceH,
+        uint videoW,
+        uint videoH)
+    {
+        if (sessionId == 0 || videoW == 0 || videoH == 0)
+        {
+            return null;
+        }
+
+        if (button == MirrorMouseButton.Right)
+        {
+            return touchAction == TouchActionDown
+                ? new AmirrorInputEvent
+                {
+                    SessionId = sessionId,
+                    Kind = (uint)InputKind.DisplayAction,
+                    Action = DisplayActionBack,
+                }
+                : null;
+        }
+
+        if (button == MirrorMouseButton.Middle)
+        {
+            return touchAction == TouchActionDown
+                ? new AmirrorInputEvent
+                {
+                    SessionId = sessionId,
+                    Kind = (uint)InputKind.DisplayAction,
+                    Action = DisplayActionHome,
+                }
+                : null;
+        }
+
+        var norm = NormalizePointer(surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
+        if (touchAction == TouchActionDown && !norm.InsideVideo)
+        {
+            return null;
+        }
+
+        return new AmirrorInputEvent
+        {
+            SessionId = sessionId,
+            Kind = (uint)InputKind.Touch,
+            Action = touchAction,
+            Arg0 = (int)Math.Clamp(videoW, 1u, ushort.MaxValue),
+            Arg1 = (int)Math.Clamp(videoH, 1u, ushort.MaxValue),
+            X = norm.X,
+            Y = norm.Y,
+        };
+    }
+
+    public static AmirrorInputEvent CreateScrollEvent(
+        ulong sessionId,
+        uint videoW,
+        uint videoH,
+        double wheelDeltaX,
+        double wheelDeltaY)
+    {
+        return new AmirrorInputEvent
+        {
+            SessionId = sessionId,
+            Kind = (uint)InputKind.Scroll,
+            Action = 0,
+            Arg0 = (int)Math.Clamp(videoW, 1u, ushort.MaxValue),
+            Arg1 = (int)Math.Clamp(videoH, 1u, ushort.MaxValue),
+            X = Math.Clamp(wheelDeltaX / 120.0, -16.0, 16.0),
+            Y = Math.Clamp(wheelDeltaY / 120.0, -16.0, 16.0),
+        };
+    }
+
+    /// <summary>
+    /// Maps common Windows VirtualKey codes to Android KeyEvent constants (`AKEYCODE_*`).
+    /// </summary>
+    public static int MapVirtualKeyToAndroidKeycode(int virtualKey)
+    {
+        // Letters A..Z -> AKEYCODE_A (29)..AKEYCODE_Z (54)
+        if (virtualKey is >= 0x41 and <= 0x5A)
+        {
+            return 29 + (virtualKey - 0x41);
+        }
+        // Digits 0..9 -> AKEYCODE_0 (7)..AKEYCODE_9 (16)
+        if (virtualKey is >= 0x30 and <= 0x39)
+        {
+            return 7 + (virtualKey - 0x30);
+        }
+
+        return virtualKey switch
+        {
+            0x08 => 67,  // VK_BACK -> KEYCODE_DEL
+            0x09 => 61,  // VK_TAB -> KEYCODE_TAB
+            0x0D => 66,  // VK_RETURN -> KEYCODE_ENTER
+            0x1B => 4,   // VK_ESCAPE -> KEYCODE_BACK
+            0x20 => 62,  // VK_SPACE -> KEYCODE_SPACE
+            0x21 => 92,  // VK_PRIOR -> KEYCODE_PAGE_UP
+            0x22 => 93,  // VK_NEXT -> KEYCODE_PAGE_DOWN
+            0x23 => 123, // VK_END -> KEYCODE_MOVE_END
+            0x24 => 122, // VK_HOME -> KEYCODE_MOVE_HOME
+            0x25 => 21,  // VK_LEFT -> KEYCODE_DPAD_LEFT
+            0x26 => 19,  // VK_UP -> KEYCODE_DPAD_UP
+            0x27 => 22,  // VK_RIGHT -> KEYCODE_DPAD_RIGHT
+            0x28 => 20,  // VK_DOWN -> KEYCODE_DPAD_DOWN
+            0x2E => 112, // VK_DELETE -> KEYCODE_FORWARD_DEL
+            0xAD => 164, // VK_VOLUME_MUTE -> KEYCODE_VOLUME_MUTE
+            0xAE => 25,  // VK_VOLUME_DOWN -> KEYCODE_VOLUME_DOWN
+            0xAF => 24,  // VK_VOLUME_UP -> KEYCODE_VOLUME_UP
+            0xBA => 74,  // VK_OEM_1 (;)
+            0xBB => 70,  // VK_OEM_PLUS (=)
+            0xBC => 55,  // VK_OEM_COMMA (,)
+            0xBD => 69,  // VK_OEM_MINUS (-)
+            0xBE => 56,  // VK_OEM_PERIOD (.)
+            0xBF => 76,  // VK_OEM_2 (/)
+            0xC0 => 68,  // VK_OEM_3 (`)
+            0xDB => 71,  // VK_OEM_4 ([)
+            0xDC => 73,  // VK_OEM_5 (\)
+            0xDD => 72,  // VK_OEM_6 (])
+            0xDE => 75,  // VK_OEM_7 (')
+            _ => 0,
+        };
+    }
+
+    public static uint PackMetaState(bool shift, bool ctrl, bool alt)
+    {
+        uint meta = 0;
+        if (shift) meta |= 1u;      // AMETA_SHIFT_ON
+        if (alt) meta |= 2u;        // AMETA_ALT_ON
+        if (ctrl) meta |= 0x1000u;  // AMETA_CTRL_ON
+        return meta;
+    }
+
+    /// <summary>
+    /// Helper that packs scroll pixel position (x,y) into an 8-byte LE buffer expected by `amirror_send_input`.
+    /// </summary>
+    public static byte[] EncodeScrollPointBytes(uint videoW, uint videoH, double normX, double normY)
+    {
+        var w = Math.Max(1u, videoW);
+        var h = Math.Max(1u, videoH);
+        var px = (int)Math.Clamp(Math.Round(Math.Clamp(normX, 0.0, 1.0) * w), 0, w - 1);
+        var py = (int)Math.Clamp(Math.Round(Math.Clamp(normY, 0.0, 1.0) * h), 0, h - 1);
+        var buf = new byte[8];
+        MemoryMarshal.Write(buf.AsSpan(0, 4), in px);
+        MemoryMarshal.Write(buf.AsSpan(4, 4), in py);
+        return buf;
+    }
+
+    public static bool IsPrintableVirtualKey(int virtualKey) =>
+        virtualKey is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
+}
+
+/// <summary>
+/// Tracks forwarded Android keycodes across KeyDown/KeyUp so releasing Ctrl/Alt
+/// before a modified key (e.g. Ctrl+C) still emits the matching Android KeyUp.
+/// </summary>
+public sealed class KeyPressTracker
+{
+    private readonly HashSet<int> _pressedKeycodes = [];
+
+    public bool TryPress(int virtualKey, int androidKeycode, bool ctrlDown, bool altDown)
+    {
+        if (androidKeycode <= 0)
+        {
+            return false;
+        }
+        // Plain printable keys go through CharacterReceived (Latin/non-IME); modified keys go as keycodes.
+        if (InputMapping.IsPrintableVirtualKey(virtualKey) && !ctrlDown && !altDown)
+        {
+            return false;
+        }
+        _pressedKeycodes.Add(androidKeycode);
+        return true;
+    }
+
+    public bool TryRelease(int androidKeycode) =>
+        androidKeycode > 0 && _pressedKeycodes.Remove(androidKeycode);
+
+    public int[] DrainPressed()
+    {
+        if (_pressedKeycodes.Count == 0) return [];
+        var copy = _pressedKeycodes.ToArray();
+        _pressedKeycodes.Clear();
+        return copy;
+    }
+}
