@@ -943,6 +943,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let png = make_test_png(2, 2);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
 
         let server = thread::spawn(move || {
             let (mut sock, _) = listener.accept().expect("accept");
@@ -981,7 +982,7 @@ mod tests {
             let p2 = ClipboardWireCodec::read_from(&mut sock).expect("keepalive ping");
             assert_eq!(p2.frame_type, CLIP_WIRE_TYPE_PING);
             ClipboardWireCodec::write_to(&mut sock, CLIP_WIRE_TYPE_PING, &[]).expect("echo p2");
-            thread::sleep(Duration::from_millis(60));
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
         });
 
         let session =
@@ -1008,6 +1009,7 @@ mod tests {
         let st = session.status();
         assert!(st.active, "non-PNG image frame must not terminate session");
         assert!(st.last_error.is_none(), "unexpected error: {:?}", st.last_error);
+        let _ = done_tx.send(());
         assert_eq!(st.ack_count, 1);
         assert_eq!(st.last_ack_ok, Some(true));
         // Echoed "from-host" must be suppressed; only "from-phone" and the 3x3 PNG remain.
