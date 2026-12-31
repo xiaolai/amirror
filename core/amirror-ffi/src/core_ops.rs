@@ -5,9 +5,11 @@
 
 use crate::{SpinaKernelHandle, ERR_INVALID_ARG, ERR_PANIC};
 use amirror_adb::{
-    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
-    parse_adb_devices, parse_battery_dumpsys, validate_adb_serial_arg, validate_handoff_url,
-    validate_pairing_code, AdbRequest, WifiConnectStatus, DEFAULT_WIFI_ADB_PORT,
+    classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint_opts,
+    parse_adb_devices, parse_battery_dumpsys, parse_remote_submix_audio_state,
+    validate_adb_serial_arg, validate_handoff_url, validate_pairing_code_opts, AdbRequest,
+    WifiConnectStatus, DEFAULT_WIFI_ADB_PORT, KEYCODE_VOLUME_MUTE,
+    REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
 };
 use amirror_core::{is_valid_hardware_serial, DeviceProfile, GlobalPrefs};
 use amirror_proto::geometry::{
@@ -43,6 +45,9 @@ pub(crate) fn dispatch_core_op(
         "adb_wifi_pair" => handle_adb_wifi_pair(h, raw),
         "adb_wifi_tcpip" => handle_adb_wifi_tcpip(h, raw),
         "adb_open_url" => handle_adb_open_url(h, raw),
+        "adb_audio_submix_status" => handle_adb_audio_submix_status(h, raw),
+        "adb_unmute_remote_submix" => handle_adb_unmute_remote_submix(h, raw),
+        "recording_status" => handle_recording_status(raw),
         "geometry_aspect_fit" => handle_geometry_aspect_fit(raw),
         "geometry_map_pointer" => handle_geometry_map_pointer(raw),
         "geometry_normalize_flex" => handle_geometry_normalize_flex(raw),
@@ -220,6 +225,10 @@ fn handle_adb_devices_list(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
 
 fn handle_adb_validate_wifi_endpoint(raw: &Value) -> Result<Value, i32> {
     let input = raw.get("input").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let reject_loopback = raw
+        .get("reject_loopback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let default_port = match raw.get("default_port") {
         None | Some(Value::Null) => DEFAULT_WIFI_ADB_PORT,
         Some(v) => {
@@ -240,7 +249,7 @@ fn handle_adb_validate_wifi_endpoint(raw: &Value) -> Result<Value, i32> {
             }
         }
     };
-    match normalize_wifi_adb_endpoint(input, default_port) {
+    match normalize_wifi_adb_endpoint_opts(input, default_port, reject_loopback) {
         Ok(endpoint) => Ok(json!({ "ok": true, "endpoint": endpoint })),
         Err(error) => Ok(json!({ "ok": false, "error": error })),
     }
@@ -248,7 +257,11 @@ fn handle_adb_validate_wifi_endpoint(raw: &Value) -> Result<Value, i32> {
 
 fn handle_adb_validate_pairing_code(raw: &Value) -> Result<Value, i32> {
     let input = raw.get("input").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
-    match validate_pairing_code(input) {
+    let allow_qr_password = raw
+        .get("allow_qr_password")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match validate_pairing_code_opts(input, allow_qr_password) {
         Ok(code) => Ok(json!({ "ok": true, "code": code })),
         Err(error) => Ok(json!({ "ok": false, "error": error })),
     }
@@ -261,6 +274,10 @@ fn handle_adb_wifi_connect(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .get("endpoint")
         .and_then(Value::as_str)
         .ok_or(ERR_INVALID_ARG)?;
+    let reject_loopback = raw
+        .get("reject_loopback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let default_port = match raw.get("default_port") {
         None | Some(Value::Null) => DEFAULT_WIFI_ADB_PORT,
         Some(v) => {
@@ -278,7 +295,7 @@ fn handle_adb_wifi_connect(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
             p
         }
     };
-    let endpoint = match normalize_wifi_adb_endpoint(raw_endpoint, default_port) {
+    let endpoint = match normalize_wifi_adb_endpoint_opts(raw_endpoint, default_port, reject_loopback) {
         Ok(ep) => ep,
         Err(err) => {
             return Ok(json!({
@@ -341,9 +358,13 @@ fn handle_adb_wifi_pair(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32
         .and_then(Value::as_str)
         .ok_or(ERR_INVALID_ARG)?;
     let raw_code = raw.get("code").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let allow_qr_password = raw
+        .get("allow_qr_password")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let timeout = opt_timeout(raw, DEFAULT_PAIR_TIMEOUT_MS);
 
-    let endpoint = match normalize_wifi_adb_endpoint(raw_endpoint, 0) {
+    let endpoint = match normalize_wifi_adb_endpoint_opts(raw_endpoint, 0, false) {
         Ok(ep) => ep,
         Err(err) => {
             return Ok(json!({
@@ -356,7 +377,7 @@ fn handle_adb_wifi_pair(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32
             }));
         }
     };
-    let code = match validate_pairing_code(raw_code) {
+    let code = match validate_pairing_code_opts(raw_code, allow_qr_password) {
         Ok(c) => c,
         Err(err) => {
             return Ok(json!({
@@ -591,6 +612,183 @@ fn handle_adb_open_url(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32>
     }))
 }
 
+fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let stdout = if let Some(raw_out) = raw.get("stdout").and_then(Value::as_str) {
+        raw_out.to_string()
+    } else {
+        let adb_path = opt_adb_path(raw);
+        let adb_port = opt_adb_server_port(raw, "port")?;
+        let raw_serial = raw
+            .get("serial")
+            .and_then(Value::as_str)
+            .ok_or(ERR_INVALID_ARG)?;
+        let serial = match validate_adb_serial_arg(raw_serial) {
+            Ok(s) => s,
+            Err(error) => return Ok(json!({ "ok": false, "found": false, "error": error })),
+        };
+        let mut req = AdbRequest::new(
+            adb_path,
+            adb_port,
+            vec![
+                "-s".to_string(),
+                serial,
+                "shell".to_string(),
+                "dumpsys".to_string(),
+                "audio".to_string(),
+            ],
+        );
+        req.timeout = opt_timeout(raw, DEFAULT_ENRICH_TIMEOUT_MS);
+        req.max_output_bytes = 512 * 1024;
+        let resp = h.adb.exec_blocking(&req);
+        if !resp.success() {
+            return Ok(json!({
+                "ok": false,
+                "found": false,
+                "exit_code": resp.status.unwrap_or(-1),
+                "error": resp.error.unwrap_or_else(|| String::from_utf8_lossy(&resp.stderr).into_owned()),
+            }));
+        }
+        resp.stdout_lossy()
+    };
+    let state = parse_remote_submix_audio_state(&stdout);
+    let warning = state
+        .is_remote_submix_zero
+        .then_some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING);
+    Ok(json!({
+        "ok": true,
+        "found": state.found,
+        "muted": state.muted,
+        "min": state.min,
+        "max": state.max,
+        "speaker_volume": state.speaker_volume,
+        "remote_submix_volume": state.remote_submix_volume,
+        "should_attempt_unmute": state.should_attempt_unmute,
+        "is_remote_submix_zero": state.is_remote_submix_zero,
+        "warning": warning,
+    }))
+}
+
+fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let adb_path = opt_adb_path(raw);
+    let adb_port = opt_adb_server_port(raw, "port")?;
+    let raw_serial = raw
+        .get("serial")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let serial = match validate_adb_serial_arg(raw_serial) {
+        Ok(s) => s,
+        Err(error) => return Ok(json!({ "ok": false, "unmuted": false, "error": error })),
+    };
+    let timeout = opt_timeout(raw, DEFAULT_ENRICH_TIMEOUT_MS);
+    let settle_ms = raw
+        .get("settle_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(150)
+        .min(2_000);
+
+    let read_dumpsys = || {
+        let mut req = AdbRequest::new(
+            adb_path.clone(),
+            adb_port,
+            vec![
+                "-s".to_string(),
+                serial.clone(),
+                "shell".to_string(),
+                "dumpsys".to_string(),
+                "audio".to_string(),
+            ],
+        );
+        req.timeout = timeout;
+        req.max_output_bytes = 512 * 1024;
+        h.adb.exec_blocking(&req)
+    };
+
+    let initial_resp = read_dumpsys();
+    if !initial_resp.success() {
+        return Ok(json!({
+            "ok": false,
+            "unmute_attempted": false,
+            "unmuted": false,
+            "exit_code": initial_resp.status.unwrap_or(-1),
+            "error": initial_resp.error.unwrap_or_else(|| String::from_utf8_lossy(&initial_resp.stderr).into_owned()),
+        }));
+    }
+    let mut state = parse_remote_submix_audio_state(&initial_resp.stdout_lossy());
+    if !state.found {
+        return Ok(json!({
+            "ok": true,
+            "found": false,
+            "unmute_attempted": false,
+            "unmuted": false,
+            "warning": Value::Null,
+        }));
+    }
+    let mut unmute_attempted = false;
+    let mut unmuted = false;
+    if state.should_attempt_unmute {
+        unmute_attempted = true;
+        let mut key_req = AdbRequest::new(
+            adb_path.clone(),
+            adb_port,
+            vec![
+                "-s".to_string(),
+                serial.clone(),
+                "shell".to_string(),
+                "input".to_string(),
+                "keyevent".to_string(),
+                KEYCODE_VOLUME_MUTE.to_string(),
+            ],
+        );
+        key_req.timeout = timeout;
+        let key_resp = h.adb.exec_blocking(&key_req);
+        if settle_ms > 0 {
+            std::thread::sleep(Duration::from_millis(settle_ms));
+        }
+        let refreshed_resp = read_dumpsys();
+        if refreshed_resp.success() {
+            let refreshed = parse_remote_submix_audio_state(&refreshed_resp.stdout_lossy());
+            if refreshed.found {
+                state = refreshed;
+            }
+        }
+        unmuted = key_resp.success() && !state.muted;
+    }
+    let warning = state
+        .is_remote_submix_zero
+        .then_some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING);
+    Ok(json!({
+        "ok": true,
+        "found": state.found,
+        "unmute_attempted": unmute_attempted,
+        "unmuted": unmuted,
+        "muted": state.muted,
+        "min": state.min,
+        "max": state.max,
+        "speaker_volume": state.speaker_volume,
+        "remote_submix_volume": state.remote_submix_volume,
+        "should_attempt_unmute": state.should_attempt_unmute,
+        "is_remote_submix_zero": state.is_remote_submix_zero,
+        "warning": warning,
+    }))
+}
+
+fn handle_recording_status(raw: &Value) -> Result<Value, i32> {
+    let session_id = raw
+        .get("session_id")
+        .and_then(Value::as_u64)
+        .ok_or(ERR_INVALID_ARG)?;
+    let st = crate::media_recording::recording_status_snapshot(session_id);
+    Ok(json!({
+        "ok": true,
+        "found": st.found,
+        "active": st.active,
+        "recording_id": st.recording_id,
+        "last_finalized_id": st.last_finalized_id,
+        "last_event": st.last_event,
+        "last_message": st.last_message,
+    }))
+}
+
 fn handle_geometry_aspect_fit(raw: &Value) -> Result<Value, i32> {
     let cw = req_f64(raw, "container_w")?;
     let ch = req_f64(raw, "container_h")?;
@@ -666,11 +864,14 @@ fn handle_geometry_pinch_points(raw: &Value) -> Result<Value, i32> {
 
 fn handle_prefs_get(h: &SpinaKernelHandle) -> Result<Value, i32> {
     let hub = h.hub.lock().map_err(|_| ERR_PANIC)?;
-    Ok(json!({
-        "ok": true,
-        "global": hub.profiles.get_global_prefs(),
-        "profiles": hub.profiles.all_profiles(),
-    }))
+    match hub.profiles.snapshot() {
+        Ok((global, profiles)) => Ok(json!({
+            "ok": true,
+            "global": global,
+            "profiles": profiles,
+        })),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
 }
 
 fn handle_prefs_set(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
@@ -799,12 +1000,60 @@ mod tests {
             );
             assert_eq!(ep_bad["ok"], false);
 
+            let ep_bad_v4 = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_wifi_endpoint", "input": "192.0.2.999" }),
+            );
+            assert_eq!(ep_bad_v4["ok"], false);
+
+            let ep_loop_ok = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_wifi_endpoint", "input": "127.0.0.1:5555" }),
+            );
+            assert_eq!(ep_loop_ok["ok"], true);
+            let ep_loop_rej = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_wifi_endpoint", "input": "127.0.0.1:5555", "reject_loopback": true }),
+            );
+            assert_eq!(ep_loop_rej["ok"], false);
+
             let code_ok = call_dispatch(
                 handle,
                 &json!({ "op": "adb_validate_pairing_code", "input": "456-789" }),
             );
             assert_eq!(code_ok["ok"], true);
             assert_eq!(code_ok["code"], "456789");
+
+            let qr_rej = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_pairing_code", "input": "0123456789abcdef" }),
+            );
+            assert_eq!(qr_rej["ok"], false);
+            let qr_ok = call_dispatch(
+                handle,
+                &json!({ "op": "adb_validate_pairing_code", "input": "0123456789abcdef", "allow_qr_password": true }),
+            );
+            assert_eq!(qr_ok["ok"], true);
+            assert_eq!(qr_ok["code"], "0123456789abcdef");
+
+            let submix_parse = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_audio_submix_status",
+                    "stdout": "- STREAM_MUSIC:\n   Muted: true\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 0\n"
+                }),
+            );
+            assert_eq!(submix_parse["ok"], true);
+            assert_eq!(submix_parse["should_attempt_unmute"], true);
+            assert_eq!(submix_parse["is_remote_submix_zero"], true);
+
+            let rec_missing = call_dispatch(
+                handle,
+                &json!({ "op": "recording_status", "session_id": 888_777_666u64 }),
+            );
+            assert_eq!(rec_missing["ok"], true);
+            assert_eq!(rec_missing["found"], false);
+            assert_eq!(rec_missing["active"], false);
 
             // Invalid endpoint/serial/url must fail closed before spawning adb.
             #[cfg(unix)]
@@ -1031,11 +1280,23 @@ if [ "$1" = "pair" ]; then
   case "$*" in
     *"$code"*) echo "ERROR: secret leaked in argv" >&2; exit 2 ;;
   esac
-  if [ "$code" = "654321" ]; then
+  if [ "$code" = "654321" ] || [ "$code" = "0123456789abcdef" ]; then
     printf 'Successfully paired to %s [guid=adb-TEST]\n' "$2"
     exit 0
   fi
   printf 'Failed: Wrong password\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "dumpsys" ] && [ "$5" = "audio" ]; then
+  if [ -f "{dir}/unmuted" ]; then
+    printf -- '- STREAM_MUSIC:\n   Muted: false\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 12\n'
+  else
+    printf -- '- STREAM_MUSIC:\n   Muted: true\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 0\n'
+  fi
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "input" ] && [ "$5" = "keyevent" ] && [ "$6" = "164" ]; then
+  touch "{dir}/unmuted"
   exit 0
 fi
 if [ "$1" = "-s" ] && [ "$3" = "tcpip" ]; then
@@ -1048,7 +1309,8 @@ if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "am" ] && [ "$5" = "start" 
 fi
 exit 1
 "#,
-            log = argv_log.display()
+            log = argv_log.display(),
+            dir = dir.display()
         );
         fs::write(&fake_adb, script).expect("write fake adb");
         let mut perms = fs::metadata(&fake_adb).expect("stat").permissions();
@@ -1105,6 +1367,57 @@ exit 1
             );
             assert_eq!(pair["ok"], true, "pair result: {pair}");
 
+            let pair_qr = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_pair",
+                    "adb_path": adb_str,
+                    "endpoint": "192.0.2.50:37099",
+                    "code": "0123456789abcdef",
+                    "allow_qr_password": true
+                }),
+            );
+            assert_eq!(pair_qr["ok"], true, "pair qr result: {pair_qr}");
+
+            let conn_loop = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_wifi_connect",
+                    "adb_path": adb_str,
+                    "endpoint": "localhost:5555",
+                    "reject_loopback": true
+                }),
+            );
+            assert_eq!(conn_loop["ok"], false);
+            assert_eq!(conn_loop["exit_code"], -1);
+
+            let submix_before = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_audio_submix_status",
+                    "adb_path": adb_str,
+                    "serial": "R3CRTEST01"
+                }),
+            );
+            assert_eq!(submix_before["ok"], true);
+            assert_eq!(submix_before["muted"], true);
+            assert_eq!(submix_before["remote_submix_volume"], 0);
+
+            let unmute = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_unmute_remote_submix",
+                    "adb_path": adb_str,
+                    "serial": "R3CRTEST01",
+                    "settle_ms": 0
+                }),
+            );
+            assert_eq!(unmute["ok"], true, "unmute result: {unmute}");
+            assert_eq!(unmute["unmute_attempted"], true);
+            assert_eq!(unmute["unmuted"], true);
+            assert_eq!(unmute["remote_submix_volume"], 12);
+            assert!(unmute["warning"].is_null());
+
             let tcpip = call_dispatch(
                 handle,
                 &json!({
@@ -1131,6 +1444,7 @@ exit 1
             let log_text = fs::read_to_string(&argv_log).expect("read argv log");
             assert!(!log_text.contains("654321"), "pairing code leaked in argv: {log_text}");
             assert!(!log_text.contains("654-321"), "raw pairing code leaked in argv: {log_text}");
+            assert!(!log_text.contains("0123456789abcdef"), "QR password leaked in argv: {log_text}");
             assert!(
                 log_text.contains("'https://example.com/a?b=1&c='\\''x'\\'''"),
                 "missing POSIX single-quote escaping: {log_text}"

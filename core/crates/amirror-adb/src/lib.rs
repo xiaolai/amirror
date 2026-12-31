@@ -16,9 +16,11 @@
 pub mod parsers;
 pub use parsers::{
     classify_adb_connect_output, is_adb_pair_output_success, normalize_wifi_adb_endpoint,
-    parse_adb_devices, parse_battery_dumpsys, validate_adb_serial_arg, validate_handoff_url,
-    validate_pairing_code, AdbDeviceRow, BatteryInfo, WifiConnectResult, WifiConnectStatus,
-    DEFAULT_WIFI_ADB_PORT, UNAUTHORIZED_BANNER_MESSAGE,
+    normalize_wifi_adb_endpoint_opts, parse_adb_devices, parse_battery_dumpsys,
+    parse_remote_submix_audio_state, validate_adb_serial_arg, validate_handoff_url,
+    validate_pairing_code, validate_pairing_code_opts, AdbDeviceRow, BatteryInfo,
+    RemoteSubmixAudioState, WifiConnectResult, WifiConnectStatus, DEFAULT_WIFI_ADB_PORT,
+    KEYCODE_VOLUME_MUTE, REMOTE_SUBMIX_ZERO_VOLUME_WARNING, UNAUTHORIZED_BANNER_MESSAGE,
 };
 
 use amirror_proto::reverse::stale_am_reverses;

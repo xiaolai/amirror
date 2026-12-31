@@ -1,0 +1,475 @@
+//! Additive JSON dispatch ops for `ClipboardWireCodec` and `ClipboardAgentSession`.
+//!
+//! All blocking ADB/push/forward/socket operations execute strictly outside the hub mutex.
+//! Keeps C-ABI v1 unchanged.
+
+use crate::{b64, SpinaKernelHandle, ERR_INVALID_ARG, ERR_PANIC};
+use amirror_clipboard::{
+    ClipboardAgentConfig, ClipboardAgentEvent, ClipboardAgentSession, ClipboardWireCodec,
+    CLIP_WIRE_TYPE_ACK, CLIP_WIRE_TYPE_TEXT, CLIP_WIRE_TYPE_URI_CLIP, DEFAULT_ECHO_SUPPRESSION_MS,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+const DEFAULT_ADB_PATH: &str = "adb";
+const DEFAULT_ADB_PORT: u16 = 5037;
+
+type AgentKey = (u64, String);
+
+fn agent_registry() -> &'static Mutex<BTreeMap<AgentKey, Arc<ClipboardAgentSession>>> {
+    static REG: OnceLock<Mutex<BTreeMap<AgentKey, Arc<ClipboardAgentSession>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn stop_agents_for_handle(handle_session_id: u64) {
+    let removed: Vec<Arc<ClipboardAgentSession>> = match agent_registry().lock() {
+        Ok(mut map) => {
+            let keys: Vec<AgentKey> = map
+                .keys()
+                .filter(|(sid, _)| *sid == handle_session_id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        }
+        Err(_) => return,
+    };
+    for session in removed {
+        session.stop();
+    }
+}
+
+pub(crate) fn dispatch_clip_agent_op(
+    h: &SpinaKernelHandle,
+    op: &str,
+    raw: &Value,
+) -> Option<Result<Value, i32>> {
+    let res = match op {
+        "clip_wire_encode" => handle_clip_wire_encode(raw),
+        "clip_wire_decode" => handle_clip_wire_decode(raw),
+        "clip_agent_start" => handle_clip_agent_start(h, raw),
+        "clip_agent_stop" => handle_clip_agent_stop(h, raw),
+        "clip_agent_status" => handle_clip_agent_status(h, raw),
+        "clip_agent_send_text" => handle_clip_agent_send_text(h, raw),
+        "clip_agent_send_image" => handle_clip_agent_send_image(h, raw),
+        "clip_agent_poll" => handle_clip_agent_poll(h, raw),
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn handle_clip_wire_encode(raw: &Value) -> Result<Value, i32> {
+    let ty_u64 = raw.get("type").and_then(Value::as_u64).ok_or(ERR_INVALID_ARG)?;
+    let frame_type = u8::try_from(ty_u64).map_err(|_| ERR_INVALID_ARG)?;
+    let payload: Vec<u8> = if let Some(text) = raw.get("text").and_then(Value::as_str) {
+        text.as_bytes().to_vec()
+    } else if let Some(payload_b64) = raw.get("payload_b64").and_then(Value::as_str) {
+        match b64::decode(payload_b64) {
+            Ok(bytes) => bytes,
+            Err(error) => return Ok(json!({ "ok": false, "error": error })),
+        }
+    } else {
+        Vec::new()
+    };
+
+    match ClipboardWireCodec::encode(frame_type, &payload) {
+        Ok(frame) => Ok(json!({
+            "ok": true,
+            "type": frame_type,
+            "len": payload.len(),
+            "frame_b64": b64::encode(&frame),
+        })),
+        Err(err) => Ok(json!({ "ok": false, "error": err.to_string() })),
+    }
+}
+
+fn handle_clip_wire_decode(raw: &Value) -> Result<Value, i32> {
+    let frame_b64 = raw
+        .get("frame_b64")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let bytes = match b64::decode(frame_b64) {
+        Ok(b) => b,
+        Err(error) => return Ok(json!({ "ok": false, "error": error })),
+    };
+
+    match ClipboardWireCodec::decode(&bytes) {
+        Ok((frame, consumed)) => {
+            let mut out = json!({
+                "ok": true,
+                "type": frame.frame_type,
+                "len": frame.payload.len(),
+                "consumed": consumed,
+                "payload_b64": b64::encode(&frame.payload),
+            });
+            if let Some(map) = out.as_object_mut() {
+                if matches!(
+                    frame.frame_type,
+                    CLIP_WIRE_TYPE_TEXT | CLIP_WIRE_TYPE_URI_CLIP
+                ) {
+                    if let Some(text) = frame.text() {
+                        map.insert("text".to_string(), json!(text));
+                    }
+                }
+                if frame.frame_type == CLIP_WIRE_TYPE_ACK {
+                    let ack_ok = frame.payload.first().copied().unwrap_or(0) != 0;
+                    map.insert("ack_ok".to_string(), json!(ack_ok));
+                }
+            }
+            Ok(out)
+        }
+        Err(err) => Ok(json!({ "ok": false, "error": err.to_string() })),
+    }
+}
+
+fn handle_clip_agent_start(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let serial = raw
+        .get("serial")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(ERR_INVALID_ARG)?
+        .to_string();
+    let jar_path = raw
+        .get("jar_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(ERR_INVALID_ARG)?;
+    let adb_path = raw
+        .get("adb_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_ADB_PATH);
+    let adb_port = match raw.get("port") {
+        None | Some(Value::Null) => DEFAULT_ADB_PORT,
+        Some(v) => u16::try_from(v.as_u64().ok_or(ERR_INVALID_ARG)?).map_err(|_| ERR_INVALID_ARG)?,
+    };
+    let expected_jar_sha256 = raw
+        .get("expected_jar_sha256")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let allow_images = raw
+        .get("allow_images")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let suppression_ms = raw
+        .get("suppression_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_ECHO_SUPPRESSION_MS);
+
+    let key = (h.session_id, serial.clone());
+    let prev = agent_registry()
+        .lock()
+        .map_err(|_| ERR_PANIC)?
+        .remove(&key);
+    if let Some(old) = prev {
+        old.stop();
+    }
+
+    let cfg = ClipboardAgentConfig {
+        serial,
+        adb_path: PathBuf::from(adb_path),
+        adb_port,
+        jar_path: PathBuf::from(jar_path),
+        expected_jar_sha256,
+        allow_images,
+        suppression_ms,
+    };
+    match ClipboardAgentSession::start(Arc::clone(&h.adb), cfg) {
+        Ok(session) => {
+            let status = session.status();
+            let arc = Arc::new(session);
+            agent_registry()
+                .lock()
+                .map_err(|_| ERR_PANIC)?
+                .insert(key, arc);
+            Ok(json!({ "ok": true, "status": status }))
+        }
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn handle_clip_agent_stop(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let serial_opt = raw.get("serial").and_then(Value::as_str).map(str::trim);
+    let removed: Vec<Arc<ClipboardAgentSession>> = {
+        let mut map = agent_registry().lock().map_err(|_| ERR_PANIC)?;
+        if let Some(serial) = serial_opt.filter(|s| !s.is_empty()) {
+            map.remove(&(h.session_id, serial.to_string()))
+                .into_iter()
+                .collect()
+        } else {
+            let keys: Vec<AgentKey> = map
+                .keys()
+                .filter(|(sid, _)| *sid == h.session_id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        }
+    };
+    let count = removed.len();
+    for session in removed {
+        session.stop();
+    }
+    Ok(json!({ "ok": true, "stopped_count": count }))
+}
+
+fn handle_clip_agent_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    if let Some(serial) = raw.get("serial").and_then(Value::as_str).map(str::trim) {
+        let sess = agent_registry()
+            .lock()
+            .map_err(|_| ERR_PANIC)?
+            .get(&(h.session_id, serial.to_string()))
+            .cloned();
+        return match sess {
+            Some(s) => {
+                let st = s.status();
+                Ok(json!({ "ok": true, "active": st.active, "status": st }))
+            }
+            None => Ok(json!({ "ok": true, "active": false, "status": Value::Null })),
+        };
+    }
+    let sessions: Vec<_> = agent_registry()
+        .lock()
+        .map_err(|_| ERR_PANIC)?
+        .iter()
+        .filter(|((sid, _), _)| *sid == h.session_id)
+        .map(|(_, s)| s.status())
+        .collect();
+    Ok(json!({ "ok": true, "sessions": sessions }))
+}
+
+fn lookup_session(h: &SpinaKernelHandle, raw: &Value) -> Result<Result<Arc<ClipboardAgentSession>, Value>, i32> {
+    let serial = raw
+        .get("serial")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(ERR_INVALID_ARG)?;
+    let sess = agent_registry()
+        .lock()
+        .map_err(|_| ERR_PANIC)?
+        .get(&(h.session_id, serial.to_string()))
+        .cloned();
+    match sess {
+        Some(s) => Ok(Ok(s)),
+        None => Ok(Err(json!({
+            "ok": false,
+            "error": format!("no ClipboardAgent session for {serial}"),
+        }))),
+    }
+}
+
+fn handle_clip_agent_send_text(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let text = raw.get("text").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
+    let sess = match lookup_session(h, raw)? {
+        Ok(s) => s,
+        Err(v) => return Ok(v),
+    };
+    match sess.send_text(text) {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn handle_clip_agent_send_image(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let png_b64 = raw
+        .get("png_b64")
+        .and_then(Value::as_str)
+        .ok_or(ERR_INVALID_ARG)?;
+    let png_bytes = match b64::decode(png_b64) {
+        Ok(b) => b,
+        Err(error) => return Ok(json!({ "ok": false, "error": error })),
+    };
+    let sess = match lookup_session(h, raw)? {
+        Ok(s) => s,
+        Err(v) => return Ok(v),
+    };
+    match sess.send_image_png(&png_bytes) {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn handle_clip_agent_poll(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
+    let max_items = raw
+        .get("max_items")
+        .and_then(Value::as_u64)
+        .unwrap_or(64) as usize;
+    let sess = match lookup_session(h, raw)? {
+        Ok(s) => s,
+        Err(v) => return Ok(v),
+    };
+    let events: Vec<Value> = sess
+        .poll_events(max_items)
+        .into_iter()
+        .map(|evt| match evt {
+            ClipboardAgentEvent::Text(text) => json!({ "type": "text", "text": text }),
+            ClipboardAgentEvent::ImagePng(png) => json!({ "type": "image_png", "png_b64": b64::encode(&png) }),
+            ClipboardAgentEvent::UriClip(uri) => json!({ "type": "uri_clip", "uri": uri }),
+        })
+        .collect();
+    let st = sess.status();
+    Ok(json!({
+        "ok": true,
+        "events": events,
+        "active": st.active,
+        "dropped_events": st.dropped_events,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{spina_buf_free, spina_kernel_close, spina_kernel_dispatch, spina_kernel_open, SpinaBuf, OK};
+    use std::ptr;
+
+    unsafe fn call_dispatch(handle: *mut SpinaKernelHandle, payload: &Value) -> Value {
+        let bytes = payload.to_string().into_bytes();
+        let mut buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let rc = spina_kernel_dispatch(handle, bytes.as_ptr(), bytes.len(), &mut buf);
+        assert_eq!(rc, OK, "dispatch failed for {payload}");
+        let s = String::from_utf8(std::slice::from_raw_parts(buf.ptr, buf.len).to_vec())
+            .expect("utf8");
+        spina_buf_free(buf);
+        serde_json::from_str(&s).expect("json")
+    }
+
+    #[test]
+    fn dispatch_clip_wire_encode_decode_and_agent_ops() {
+        let mut handle: *mut SpinaKernelHandle = ptr::null_mut();
+        let mut open_buf = SpinaBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        unsafe {
+            assert_eq!(spina_kernel_open(ptr::null(), 0, &mut handle, &mut open_buf), OK);
+            spina_buf_free(open_buf);
+
+            let enc_txt = call_dispatch(
+                handle,
+                &json!({ "op": "clip_wire_encode", "type": 1, "text": "hello world" }),
+            );
+            assert_eq!(enc_txt["ok"], true);
+            assert_eq!(enc_txt["len"], 11);
+
+            let dec_txt = call_dispatch(
+                handle,
+                &json!({ "op": "clip_wire_decode", "frame_b64": enc_txt["frame_b64"] }),
+            );
+            assert_eq!(dec_txt["ok"], true);
+            assert_eq!(dec_txt["type"], 1);
+            assert_eq!(dec_txt["text"], "hello world");
+
+            let enc_ack = call_dispatch(
+                handle,
+                &json!({ "op": "clip_wire_encode", "type": 4, "payload_b64": b64::encode(&[1]) }),
+            );
+            let dec_ack = call_dispatch(
+                handle,
+                &json!({ "op": "clip_wire_decode", "frame_b64": enc_ack["frame_b64"] }),
+            );
+            assert_eq!(dec_ack["ok"], true);
+            assert_eq!(dec_ack["ack_ok"], true);
+
+            let bad_png = call_dispatch(
+                handle,
+                &json!({ "op": "clip_wire_encode", "type": 2, "payload_b64": b64::encode(b"NOTPNG1234") }),
+            );
+            assert_eq!(bad_png["ok"], false);
+
+            // Inject a mock loopback session directly under handle.session_id and test
+            // status, send_text, poll, and stop ops through dispatch_json.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let srv = std::thread::spawn(move || {
+                let (mut sock, _) = listener.accept().expect("accept");
+                sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+                let ping = ClipboardWireCodec::read_from(&mut sock).expect("ping");
+                assert_eq!(ping.frame_type, 5);
+                ClipboardWireCodec::write_to(&mut sock, 5, &[]).expect("echo ping");
+                let sent = ClipboardWireCodec::read_from(&mut sock).expect("sent text");
+                assert_eq!(sent.text(), Some("ffi-out"));
+                ClipboardWireCodec::write_to(&mut sock, 4, &[1]).expect("ack");
+                ClipboardWireCodec::write_to(&mut sock, 1, b"ffi-in").expect("push in");
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            });
+
+            let sess = Arc::new(
+                ClipboardAgentSession::connect_loopback(port, false, 2_500).expect("connect"),
+            );
+            let sid = (*handle).session_id;
+            agent_registry()
+                .lock()
+                .unwrap()
+                .insert((sid, "SER_MOCK".to_string()), sess);
+
+            let st = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_MOCK" }),
+            );
+            assert_eq!(st["ok"], true);
+            assert_eq!(st["active"], true);
+
+            let send_ok = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_send_text", "serial": "SER_MOCK", "text": "ffi-out" }),
+            );
+            assert_eq!(send_ok["ok"], true);
+
+            // Images disabled on this mock session -> fails closed.
+            let send_img = call_dispatch(
+                handle,
+                &json!({
+                    "op": "clip_agent_send_image",
+                    "serial": "SER_MOCK",
+                    "png_b64": b64::encode(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+                }),
+            );
+            assert_eq!(send_img["ok"], false);
+
+            let mut polled_events = Vec::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline && polled_events.is_empty() {
+                let p = call_dispatch(
+                    handle,
+                    &json!({ "op": "clip_agent_poll", "serial": "SER_MOCK", "max_items": 8 }),
+                );
+                assert_eq!(p["ok"], true);
+                if let Some(arr) = p["events"].as_array() {
+                    polled_events.extend(arr.iter().cloned());
+                }
+                if polled_events.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+            assert_eq!(polled_events.len(), 1);
+            assert_eq!(polled_events[0]["type"], "text");
+            assert_eq!(polled_events[0]["text"], "ffi-in");
+
+            let stopped = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_stop", "serial": "SER_MOCK" }),
+            );
+            assert_eq!(stopped["ok"], true);
+            assert_eq!(stopped["stopped_count"], 1);
+
+            let after = call_dispatch(
+                handle,
+                &json!({ "op": "clip_agent_status", "serial": "SER_MOCK" }),
+            );
+            assert_eq!(after["active"], false);
+            assert!(after["status"].is_null());
+
+            srv.join().expect("srv join");
+            spina_kernel_close(handle);
+        }
+    }
+}
