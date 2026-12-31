@@ -52,9 +52,20 @@ fn main() -> gtk::glib::ExitCode {
         .ok()
         .map(Arc::new);
 
+    let non_unique = opts.demo
+        || opts.demo_h264.is_some()
+        || opts.open_settings
+        || opts.all_toggles_on
+        || opts.color_scheme.is_some()
+        || opts.select_device.is_some();
+    let app_flags = if non_unique {
+        gtk::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gtk::gio::ApplicationFlags::default()
+    };
     let app = adw::Application::builder()
         .application_id("app.amirror.desktop")
-        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .flags(app_flags)
         .build();
 
     let opts_for_activate = opts.clone();

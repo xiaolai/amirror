@@ -438,15 +438,22 @@ void AmirrorBackend::setAudioEnabled(bool on) {
         return;
     }
     audioEnabled_ = on;
+    const auto* e = deviceModel_.entryAt(selectedIndex_);
+    const bool matchesActive = mirrorActive_ && e && e->serial == activeSessionSerial_;
+    if (matchesActive) {
+        activeSessionAudioEnabled_ = on;
+    }
     if (!on) {
-        audioHook_.stop();
-        emit pipeWireRunningChanged();
-    } else if (mirrorActive_ && !sessionStartedWithAudio_) {
+        if (matchesActive || !mirrorActive_) {
+            audioHook_.stop();
+            emit pipeWireRunningChanged();
+        }
+    } else if (matchesActive && !sessionStartedWithAudio_) {
         const QString msg = QStringLiteral("Audio takes effect on next mirror session.");
         statusText_ = msg;
         emit statusTextChanged();
         emit notificationRequested(msg);
-    } else if (sessionConnected_ && sessionId_ > 0) {
+    } else if (matchesActive && sessionConnected_ && sessionId_ > 0) {
         (void)audioHook_.start(sessionId_);
         emit pipeWireRunningChanged();
     }
@@ -487,9 +494,11 @@ void AmirrorBackend::setClipboardSyncMode(const QString& mode) {
     }
     clipboardSyncMode_ = mode;
     const auto* e = deviceModel_.entryAt(selectedIndex_);
-    if (sessionConnected_ && e && e->serial == activeSessionSerial_ && sessionId_ > 0) {
+    if (mirrorActive_ && e && e->serial == activeSessionSerial_) {
         activeSessionClipboardSyncMode_ = mode;
-        amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(mode), 0);
+        if (sessionConnected_ && sessionId_ > 0) {
+            amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(mode), 0);
+        }
     }
     persistCurrentProfile();
     emit prefsChanged();
@@ -592,9 +601,7 @@ bool AmirrorBackend::loadProfileForSerial(const QString& hardwareSerial) {
     keepPhoneScreenAwake_ = prof.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(keepPhoneScreenAwake_);
     clipboardSyncMode_ = prof.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(clipboardSyncMode_);
     bool hid = false;
-    if (loadDirectHidPref(hardwareSerial, &hid)) {
-        directHidMode_ = hid;
-    }
+    directHidMode_ = loadDirectHidPref(hardwareSerial, &hid) ? hid : false;
     suppressPersist_ = false;
     emit prefsChanged();
     return true;
@@ -619,13 +626,18 @@ void AmirrorBackend::loadSelectedProfile() {
         return;
     }
     const auto* e = deviceModel_.entryAt(selectedIndex_);
-    if (!e) {
+    const QString key = e ? (!e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial) : QString();
+    if (!isValidHardwareSerial(key)) {
+        // Fail closed when switching to an unresolved Wi-Fi ip:port or emulator device
+        // so the previous device's clipboard/HID permissions never leak across devices.
+        suppressPersist_ = true;
+        clipboardSyncMode_ = QStringLiteral("off");
+        directHidMode_ = false;
+        suppressPersist_ = false;
+        emit prefsChanged();
         return;
     }
-    const QString key = !e->hardwareSerial.isEmpty() ? e->hardwareSerial : e->serial;
-    if (isValidHardwareSerial(key)) {
-        (void)loadProfileForSerial(key);
-    }
+    (void)loadProfileForSerial(key);
 }
 
 bool AmirrorBackend::isMimeListSensitive(const QStringList& mimeTypes) {
@@ -769,8 +781,37 @@ void AmirrorBackend::probeDeviceMetaAsync(const QString& serial, bool needHwSeri
                 if (self->deviceModel_.updateDeviceMeta(serial, hwSerial, bat.valid ? bat.level : -1, bat.charging)) {
                     if (!hwSerial.isEmpty()) {
                         const auto* sel = self->deviceModel_.entryAt(self->selectedIndex_);
-                        if (sel && sel->serial == serial) {
+                        const bool matchesSelected = sel && sel->serial == serial;
+                        if (matchesSelected) {
                             self->loadSelectedProfile();
+                        }
+                        if (self->mirrorActive_ && self->activeSessionSerial_ == serial) {
+                            QString resolvedMode = QStringLiteral("off");
+                            if (matchesSelected) {
+                                resolvedMode = self->clipboardSyncMode_;
+                            } else if (self->kernel_) {
+                                const QJsonObject cmd{
+                                    {QStringLiteral("op"), QStringLiteral("profile_get")},
+                                    {QStringLiteral("serial"), hwSerial},
+                                };
+                                const auto resp = QJsonDocument::fromJson(
+                                    self->dispatchJson(QJsonDocument(cmd).toJson(QJsonDocument::Compact))
+                                ).object();
+                                if (resp.value(QStringLiteral("ok")).toBool(false)) {
+                                    resolvedMode = resp.value(QStringLiteral("profile"))
+                                        .toObject()
+                                        .value(QStringLiteral("mirror_clipboard_sync_mode"))
+                                        .toString(QStringLiteral("off"));
+                                }
+                            }
+                            self->activeSessionClipboardSyncMode_ = resolvedMode;
+                            if (self->sessionConnected_ && self->sessionId_ > 0) {
+                                amirror_session_set_clipboard_privacy(
+                                    self->sessionId_,
+                                    clipboardModeToU32(resolvedMode),
+                                    0
+                                );
+                            }
                         }
                     }
                     emit self->selectedDeviceChanged();
@@ -1090,7 +1131,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             break;
         case AMIRROR_STATUS_CONNECTED:
             sessionConnected_ = true;
-            if (sessionStartedWithAudio_ && sessionId_ > 0) {
+            if (sessionStartedWithAudio_ && activeSessionAudioEnabled_ && sessionId_ > 0) {
                 (void)audioHook_.start(sessionId_);
                 emit pipeWireRunningChanged();
             }
@@ -1113,6 +1154,10 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             audioHook_.stop();
             emit pipeWireRunningChanged();
             sessionConnected_ = false;
+            {
+                std::lock_guard<std::mutex> guard(latestFrameMutex_);
+                latestFrame_ = QImage();
+            }
             emit frameCleared();
             if (activeSessionAutoReconnect_) {
                 // Keep core session & reconnect loop alive; Send Text routes via standalone ADB meanwhile.
@@ -1171,22 +1216,39 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
 }
 
 void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
-    sessionGeneration_.fetch_add(1, std::memory_order_acq_rel);
-    sessionStopRequested_.store(true, std::memory_order_release);
-    sessionConnected_ = false;
-    sessionStartedWithAudio_ = false;
-    activeSessionAutoReconnect_ = false;
-    lastLocalClip_.clear();
+    std::thread prevTeardown;
+    std::thread oldStart;
+    std::thread oldDecode;
+    std::unique_ptr<CallbackTag> oldTag;
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        sessionGeneration_.fetch_add(1, std::memory_order_acq_rel);
+        sessionStopRequested_.store(true, std::memory_order_release);
+        sessionConnected_ = false;
+        sessionStartedWithAudio_ = false;
+        activeSessionAudioEnabled_ = false;
+        activeSessionAutoReconnect_ = false;
+        activeSessionClipboardSyncMode_ = QStringLiteral("off");
+        lastLocalClip_.clear();
+        prevTeardown = std::move(pendingTeardown_);
+        oldStart = std::move(startThread_);
+        oldDecode = std::move(decodeThread_);
+        oldTag = std::move(activeCbTag_);
+    }
     pktCv_.notify_all();
     audioHook_.stop();
+    {
+        std::lock_guard<std::mutex> guard(latestFrameMutex_);
+        latestFrame_ = QImage();
+    }
 
-    std::thread oldStart = std::move(startThread_);
-    std::thread oldDecode = std::move(decodeThread_);
-    std::unique_ptr<CallbackTag> oldTag = std::move(activeCbTag_);
     const uint64_t sid = sessionId_;
     auto owner = kernel_;
 
-    auto teardown = [owner, sid, s = std::move(oldStart), d = std::move(oldDecode), t = std::move(oldTag)]() mutable {
+    auto teardown = [owner, sid, prev = std::move(prevTeardown), s = std::move(oldStart), d = std::move(oldDecode), t = std::move(oldTag)]() mutable {
+        if (prev.joinable()) {
+            prev.join();
+        }
         if (sid > 0 && owner) {
             amirror_session_stop(sid);
             amirror_set_video_callback(sid, nullptr, nullptr);
@@ -1202,7 +1264,8 @@ void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
     };
 
     if (asyncTeardown) {
-        spawnTrackedThread(std::thread(std::move(teardown)));
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        pendingTeardown_ = std::thread(std::move(teardown));
     } else {
         teardown();
     }
@@ -1246,12 +1309,14 @@ QString AmirrorBackend::startMirrorRequested() {
 
     // Ensure previous session teardown completed before reusing sessionId_ callbacks.
     stopMirrorThreads(/*asyncTeardown=*/false);
+    emit frameCleared();
     const uint64_t gen = sessionGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
     sessionStopRequested_.store(false, std::memory_order_release);
 
     activeSessionSerial_ = e->serial;
     activeSessionClipboardSyncMode_ = clipboardSyncMode_;
     activeSessionAutoReconnect_ = autoReconnect_;
+    activeSessionAudioEnabled_ = audioEnabled_;
     sessionStartedWithAudio_ = audioEnabled_;
     sessionConnected_ = false;
     lastLocalClip_.clear();
@@ -1306,6 +1371,12 @@ QString AmirrorBackend::startMirrorRequested() {
             reinterpret_cast<const uint8_t*>(cfgBytes.constData()),
             static_cast<size_t>(cfgBytes.size())
         );
+        if (rc == 0 && (sessionStopRequested_.load(std::memory_order_acquire) ||
+                        gen != sessionGeneration_.load(std::memory_order_acquire))) {
+            audioHook_.stop();
+            amirror_session_stop(sid);
+            return;
+        }
         if (rc != 0 && alive->load(std::memory_order_acquire) && self) {
             audioHook_.stop();
             QMetaObject::invokeMethod(
@@ -1366,9 +1437,12 @@ void AmirrorBackend::sendText(const QString& text) {
             reinterpret_cast<const uint8_t*>(utf8.constData()),
             static_cast<size_t>(utf8.size())
         );
-        emit notificationRequested(rc == 0
-            ? QStringLiteral("Sent text to Android.")
-            : QStringLiteral("Send Text failed (rc=%1).").arg(rc));
+        if (rc == 0) {
+            emit sendTextSucceeded();
+            emit notificationRequested(QStringLiteral("Sent text to Android."));
+        } else {
+            emit notificationRequested(QStringLiteral("Send Text failed (rc=%1).").arg(rc));
+        }
         return;
     }
     const QString jarPath = findScrcpyServerJar();
@@ -1400,9 +1474,12 @@ void AmirrorBackend::sendText(const QString& text) {
             self.data(),
             [self, alive, ok, err]() {
                 if (!alive->load(std::memory_order_acquire) || !self) return;
-                emit self->notificationRequested(ok
-                    ? QStringLiteral("Sent text to Android.")
-                    : QStringLiteral("Send Text failed: %1").arg(err));
+                if (ok) {
+                    emit self->sendTextSucceeded();
+                    emit self->notificationRequested(QStringLiteral("Sent text to Android."));
+                } else {
+                    emit self->notificationRequested(QStringLiteral("Send Text failed: %1").arg(err));
+                }
             },
             Qt::QueuedConnection
         );

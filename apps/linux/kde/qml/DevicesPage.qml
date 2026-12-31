@@ -40,7 +40,6 @@ Kirigami.ScrollablePage {
         onAccepted: {
             if (sendTextField.text.length > 0) {
                 amirrorBackend.sendText(sendTextField.text)
-                sendTextField.text = ""
             }
         }
 
@@ -49,6 +48,13 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             placeholderText: "Type or paste text to send"
             Accessible.name: "Text to send to Android"
+        }
+    }
+
+    Connections {
+        target: amirrorBackend
+        function onSendTextSucceeded() {
+            sendTextField.text = ""
         }
     }
 

@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 #[repr(C)]
 pub struct SpinaKernelHandle {
@@ -213,7 +213,9 @@ pub fn clipboard_mode_to_u32(mode: &str) -> u32 {
 
 pub struct CoreKernel {
     handle: *mut SpinaKernelHandle,
-    op_lock: Mutex<()>,
+    // Shared read lock allows blocking adb_exec (e.g. 60s push) concurrently with UI profile/privacy
+    // calls; exclusive write lock is taken strictly inside Drop before spina_kernel_close.
+    op_lock: RwLock<()>,
     pub session_id: u64,
     pub abi_version: u32,
     #[allow(dead_code)]
@@ -276,7 +278,7 @@ impl CoreKernel {
 
         Ok(Self {
             handle,
-            op_lock: Mutex::new(()),
+            op_lock: RwLock::new(()),
             session_id,
             abi_version,
             media_abi_version,
@@ -284,7 +286,7 @@ impl CoreKernel {
     }
 
     pub fn dispatch(&self, cmd: &serde_json::Value) -> Result<serde_json::Value, String> {
-        let _guard = self.op_lock.lock().map_err(|_| "kernel mutex poisoned".to_string())?;
+        let _guard = self.op_lock.read().map_err(|_| "kernel rwlock poisoned".to_string())?;
         let payload = cmd.to_string();
         let mut buf = SpinaBuf::empty();
         let rc = unsafe {
@@ -554,6 +556,7 @@ impl CoreKernel {
 impl Drop for CoreKernel {
     fn drop(&mut self) {
         pipewire_audio_stop();
+        let _guard = self.op_lock.write();
         if !self.handle.is_null() {
             unsafe {
                 let _ = amirror_set_video_callback(self.session_id, None, ptr::null_mut());

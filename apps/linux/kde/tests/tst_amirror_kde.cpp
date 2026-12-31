@@ -278,6 +278,18 @@ private slots:
             QCOMPARE(reopened.audioEnabled(), false);
             QCOMPARE(reopened.directHidMode(), true);
             QCOMPARE(reopened.clipboardSyncMode(), QStringLiteral("textOnly"));
+
+            // Loading a different serial lacking a linux-prefs.json entry must reset directHidMode_.
+            QVERIFY(reopened.loadProfileForSerial(QStringLiteral("R3CX402ABCD")));
+            QCOMPARE(reopened.directHidMode(), false);
+
+            // Stopping a session clears any cached decoded frame.
+            const QString h264Path = QDir(QString::fromUtf8(AMIRROR_TEST_DATA_DIR))
+                .filePath(QStringLiteral("test_frame_64x64.h264"));
+            QVERIFY(reopened.loadDemoH264(h264Path));
+            QVERIFY(!reopened.latestDecodedFrame().isNull());
+            reopened.stopMirroring();
+            QVERIFY(reopened.latestDecodedFrame().isNull());
         }
     }
 

@@ -122,7 +122,7 @@ fn compile_ffmpeg_decode(manifest_dir: &PathBuf) {
         "ffmpeg_decode.o",
         "amirror_ff_decode",
         "AMIRROR_HAVE_FFMPEG",
-        &["libavcodec", "libavutil", "libswscale"],
+        &["libavcodec >= 63", "libavutil", "libswscale"],
         Some(&shared_dir),
     );
 }

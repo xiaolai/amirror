@@ -267,17 +267,32 @@ impl LiveMirrorSession {
         let start_thread = std::thread::Builder::new()
             .name("amirror-session-start".to_string())
             .spawn(move || {
+                if !active_for_start.load(Ordering::Acquire) {
+                    return;
+                }
                 if audio_enabled {
                     let _ = pipewire_audio_start(kernel_for_start.session_id);
                 }
-                if let Err(rc) = kernel_for_start.session_start(&cfg) {
-                    active_for_start.store(false, Ordering::Release);
+                if !active_for_start.load(Ordering::Acquire) {
                     pipewire_audio_stop();
-                    sink_for_start.emit(SessionUiEvent::Status {
-                        kind: AMIRROR_STATUS_TEARDOWN_ERROR,
-                        code: rc,
-                        message: format!("session_start failed (rc={rc})"),
-                    });
+                    return;
+                }
+                match kernel_for_start.session_start(&cfg) {
+                    Ok(()) => {
+                        if !active_for_start.load(Ordering::Acquire) {
+                            pipewire_audio_stop();
+                            let _ = kernel_for_start.session_stop();
+                        }
+                    }
+                    Err(rc) => {
+                        active_for_start.store(false, Ordering::Release);
+                        pipewire_audio_stop();
+                        sink_for_start.emit(SessionUiEvent::Status {
+                            kind: AMIRROR_STATUS_TEARDOWN_ERROR,
+                            code: rc,
+                            message: format!("session_start failed (rc={rc})"),
+                        });
+                    }
                 }
             })
             .map_err(|e| format!("spawn session start thread: {e}"))?;

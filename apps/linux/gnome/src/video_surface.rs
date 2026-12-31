@@ -28,6 +28,8 @@ pub enum StageInputEvent {
     Scroll {
         frame_w: u32,
         frame_h: u32,
+        px: i32,
+        py: i32,
         dx: f64,
         dy: f64,
     },
@@ -79,6 +81,7 @@ impl VideoStage {
         let on_input = Rc::new(on_input);
         let frame_size = Rc::new(Cell::new((0u32, 0u32)));
         let pointer_down = Rc::new(Cell::new(false));
+        let last_pointer = Rc::new(Cell::new(None::<(f64, f64)>));
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -173,8 +176,10 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
+            let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             click.connect_pressed(move |gesture, _n_press, x, y| {
+                last_pointer.set(Some((x, y)));
                 let _ = pic_ref.grab_focus();
                 let btn = gesture.current_button();
                 match map_mouse_button_action(btn) {
@@ -250,8 +255,10 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
+            let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             motion.connect_motion(move |_ctrl, x, y| {
+                last_pointer.set(Some((x, y)));
                 if !pointer_down.get() {
                     return;
                 }
@@ -283,15 +290,38 @@ impl VideoStage {
         {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
+            let last_pointer = Rc::clone(&last_pointer);
+            let pic_ref = picture.clone();
             scroll.connect_scroll(move |_ctrl, dx, dy| {
                 let (fw, fh) = frame_size.get();
                 if fw == 0 || fh == 0 {
                     return gtk::glib::Propagation::Proceed;
                 }
+                let (px, py) = last_pointer
+                    .get()
+                    .and_then(|(x, y)| {
+                        map_pointer_to_normalized(
+                            x,
+                            y,
+                            f64::from(pic_ref.width()),
+                            f64::from(pic_ref.height()),
+                            fw,
+                            fh,
+                        )
+                    })
+                    .map(|(nx, ny)| {
+                        (
+                            (nx * f64::from(fw)).round() as i32,
+                            (ny * f64::from(fh)).round() as i32,
+                        )
+                    })
+                    .unwrap_or(((fw / 2) as i32, (fh / 2) as i32));
                 let (sx, sy) = map_scroll_delta(dx, dy);
                 on_input(StageInputEvent::Scroll {
                     frame_w: fw,
                     frame_h: fh,
+                    px: px.clamp(0, fw as i32),
+                    py: py.clamp(0, fh as i32),
                     dx: sx,
                     dy: sy,
                 });

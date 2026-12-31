@@ -195,6 +195,7 @@ signals:
     void prefsChanged();
     void frameDecoded(const QImage& frame);
     void frameCleared();
+    void sendTextSucceeded();
     void notificationRequested(const QString& message);
 
 private:
@@ -234,6 +235,7 @@ private:
     bool mirrorActive_ = false;
     bool sessionConnected_ = false;
     bool sessionStartedWithAudio_ = false;
+    bool activeSessionAudioEnabled_ = false;
     bool activeSessionAutoReconnect_ = false;
     bool refreshInFlight_ = false;
     bool suppressPersist_ = false;
@@ -266,6 +268,8 @@ private:
     std::mutex pktMutex_;
     std::condition_variable pktCv_;
     std::deque<EncodedVideoPacket> pktQueue_;
+    std::mutex lifecycleMutex_;
+    std::thread pendingTeardown_;
     std::thread decodeThread_;
     std::thread startThread_;
     mutable std::mutex latestFrameMutex_;
