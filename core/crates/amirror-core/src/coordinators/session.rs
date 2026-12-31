@@ -90,7 +90,7 @@ pub fn normalize_audio_source(raw: Option<&str>) -> NormalizedAudioSource {
     }
 }
 
-fn parse_android_major(raw: &str) -> Option<u32> {
+pub fn parse_android_major(raw: &str) -> Option<u32> {
     let head = raw.trim().split(['.', '-', ' ']).next()?;
     if head.is_empty() || !head.bytes().all(|b| b.is_ascii_digit()) {
         return None;

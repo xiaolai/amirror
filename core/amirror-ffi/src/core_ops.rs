@@ -9,7 +9,8 @@ use amirror_adb::{
     parse_adb_devices, parse_battery_dumpsys, parse_remote_submix_audio_state,
     validate_adb_serial_arg, validate_handoff_url, validate_pairing_code_opts, AdbRequest,
     WifiConnectStatus, DEFAULT_WIFI_ADB_PORT, KEYCODE_VOLUME_MUTE,
-    REMOTE_SUBMIX_LOW_VOLUME_WARNING, REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
+    REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING, REMOTE_SUBMIX_LOW_VOLUME_WARNING,
+    REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
 };
 use amirror_core::{is_valid_hardware_serial, DeviceProfile, GlobalPrefs};
 use amirror_proto::geometry::{
@@ -653,13 +654,7 @@ fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<
         resp.stdout_lossy()
     };
     let state = parse_remote_submix_audio_state(&stdout);
-    let warning = if state.is_remote_submix_zero {
-        Some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING)
-    } else if state.is_remote_submix_low {
-        Some(REMOTE_SUBMIX_LOW_VOLUME_WARNING)
-    } else {
-        None
-    };
+    let warning = remote_submix_warning(h, raw.get("serial").and_then(Value::as_str), &state);
     Ok(json!({
         "ok": true,
         "found": state.found,
@@ -679,6 +674,28 @@ fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<
 std::thread_local! {
     static AFTER_DUMPSYS_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn remote_submix_warning(
+    h: &SpinaKernelHandle,
+    serial: Option<&str>,
+    state: &amirror_adb::RemoteSubmixAudioState,
+) -> Option<&'static str> {
+    if state.is_remote_submix_zero {
+        return Some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING);
+    }
+    if !state.is_remote_submix_low {
+        return None;
+    }
+    let is_legacy = serial
+        .and_then(|s| h.controller.devices().cached_android_version(s, None))
+        .and_then(|v| amirror_core::parse_android_major(&v))
+        .is_some_and(|major| major > 0 && major < 13);
+    Some(if is_legacy {
+        REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING
+    } else {
+        REMOTE_SUBMIX_LOW_VOLUME_WARNING
+    })
 }
 
 fn handle_adb_cancel(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
@@ -849,13 +866,7 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
         }
         unmuted = key_resp.success() && !state.muted;
     }
-    let warning = if state.is_remote_submix_zero {
-        Some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING)
-    } else if state.is_remote_submix_low {
-        Some(REMOTE_SUBMIX_LOW_VOLUME_WARNING)
-    } else {
-        None
-    };
+    let warning = remote_submix_warning(h, raw.get("serial").and_then(Value::as_str), &state);
     Ok(json!({
         "ok": true,
         "found": state.found,
@@ -1176,6 +1187,41 @@ mod tests {
             assert_eq!(submix_low["is_remote_submix_zero"], false);
             assert_eq!(submix_low["is_remote_submix_low"], true);
             assert_eq!(submix_low["warning"], REMOTE_SUBMIX_LOW_VOLUME_WARNING);
+
+            #[cfg(unix)]
+            {
+                use std::fs;
+                use std::os::unix::fs::PermissionsExt;
+                let dir = std::env::temp_dir()
+                    .join(format!("amirror_submix_legacy_{}", std::process::id()));
+                let _ = fs::remove_dir_all(&dir);
+                fs::create_dir_all(&dir).expect("mkdir legacy");
+                let bin = dir.join("adb");
+                fs::write(&bin, "#!/bin/sh\necho 12\n").expect("write legacy adb");
+                let mut perms = fs::metadata(&bin).expect("stat").permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&bin, perms).expect("chmod");
+                let h_ref = &*handle;
+                assert_eq!(
+                    h_ref
+                        .controller
+                        .devices()
+                        .resolve_android_version_blocking(&bin, 5037, "SER_LEGACY_12", None, 1_000)
+                        .as_deref(),
+                    Some("12")
+                );
+                let legacy_warn = call_dispatch(
+                    handle,
+                    &json!({
+                        "op": "adb_audio_submix_status",
+                        "serial": "SER_LEGACY_12",
+                        "stdout": "- STREAM_MUSIC:\n   Muted: false\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 6\n"
+                    }),
+                );
+                assert_eq!(legacy_warn["warning"], REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING);
+                assert!(!legacy_warn["warning"].as_str().unwrap().contains("Playback"));
+                let _ = fs::remove_dir_all(&dir);
+            }
 
             let rec_missing = call_dispatch(
                 handle,

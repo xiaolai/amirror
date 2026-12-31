@@ -14,7 +14,8 @@ pub use app_controller::AppController;
 pub use coordinators::{
     build_session_config, connect_with_retry, distinct_connectable_devices, evaluate_launch_route,
     friendly_device_scan_message, next_reconnect_delay_ms, normalize_audio_source,
-    normalize_clipboard_mode, normalize_video_codec, quality_preset_params, sanitize_session_gain,
+    normalize_clipboard_mode, normalize_video_codec, parse_android_major, quality_preset_params,
+    sanitize_session_gain,
     select_wlan_ip_from_outputs, snapshot_row_from_adb, AgentStartTicket, BuiltSessionConfig,
     CameraConfigInput, ClipboardCapability, ClipboardCoordinator, DeviceCoordinator,
     DeviceEnableWifiResult, DeviceWakeupHooks, DisplayCaptureResult, DisplayTarget, DropAction,

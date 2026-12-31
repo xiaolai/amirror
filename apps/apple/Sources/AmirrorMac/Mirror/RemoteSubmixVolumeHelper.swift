@@ -10,7 +10,7 @@ public enum RemoteSubmixVolumeHelper {
     public static let zeroVolumeWarningMessage =
         "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings."
     public static let lowVolumeWarningMessage =
-        "Android remote audio volume is very low — switch Audio Source to Playback (App Audio) in Settings for full volume."
+        "Android remote audio volume is very low — press ⌥⌘↑ while audio plays, or on Android 13+ switch Audio Source to Playback (App Audio) in Settings."
 
     private final class RequestIdAllocator: @unchecked Sendable {
         private let lock = NSLock()

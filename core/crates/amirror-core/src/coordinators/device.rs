@@ -216,6 +216,7 @@ impl DeviceCoordinator {
                 // Resolve ro.serialno for newly seen online devices BEFORE publishing has_scanned
                 // so USB > Wi-Fi dedup and hardware-keyed profiles are accurate on the first frame.
                 let mut pre_hw: FreshMetaMap = HashMap::new();
+                let mut pre_android_ver: Vec<(String, String)> = Vec::new();
                 if !note.restarted {
                     let parsed_for_hw = parse_adb_devices(&note.snapshot);
                     let need_hw_serials: Vec<String> = {
@@ -256,6 +257,36 @@ impl DeviceCoordinator {
                         .await
                         .ok()
                         .flatten();
+                        if *stop_rx.borrow() {
+                            return;
+                        }
+                        let need_ver = inner.lock().ok().is_some_and(|st| {
+                            st.generation == my_gen
+                                && st
+                                    .enriched_cache
+                                    .get(&serial)
+                                    .is_none_or(|c| c.android_version.is_none())
+                        });
+                        if need_ver {
+                            let adb_c = Arc::clone(&adb);
+                            let path_c = relay_adb_path.clone();
+                            let ser_c = serial.clone();
+                            if let Some(ver) = tokio::task::spawn_blocking(move || {
+                                query_android_version_with_timeout(
+                                    &adb_c,
+                                    &path_c,
+                                    port,
+                                    &ser_c,
+                                    DEFAULT_FAST_HW_TIMEOUT_MS,
+                                )
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                            {
+                                pre_android_ver.push((serial.clone(), ver));
+                            }
+                        }
                         pre_hw.insert(serial, (hw, None, true));
                     }
                 }
@@ -268,6 +299,12 @@ impl DeviceCoordinator {
                     };
                     if st.generation != my_gen {
                         break;
+                    }
+                    for (serial, ver) in pre_android_ver {
+                        let entry = st.enriched_cache.entry(serial).or_default();
+                        if entry.android_version.is_none() {
+                            entry.android_version = Some(ver);
+                        }
                     }
                     let prev_suppress = st.suppress_auto_mirror;
                     let targets = apply_track_notification(
@@ -861,6 +898,30 @@ impl DeviceCoordinator {
                 .and_then(|c| c.android_version.clone())
         })
     }
+
+    pub fn resolve_android_version_blocking(
+        &self,
+        adb_path: &Path,
+        port: u16,
+        serial: &str,
+        hardware_serial: Option<&str>,
+        timeout_ms: u64,
+    ) -> Option<String> {
+        if let Some(ver) = self.cached_android_version(serial, hardware_serial) {
+            return Some(ver);
+        }
+        if adb_path.as_os_str().is_empty() || validate_adb_serial_arg(serial).is_err() {
+            return None;
+        }
+        let ver = query_android_version_with_timeout(&self.adb, adb_path, port, serial, timeout_ms)?;
+        if let Ok(mut st) = self.inner.lock() {
+            let entry = st.enriched_cache.entry(serial.to_string()).or_default();
+            if entry.android_version.is_none() {
+                entry.android_version = Some(ver.clone());
+            }
+        }
+        Some(ver)
+    }
 }
 
 fn relay_adb_path_for_start(inner: &Arc<Mutex<DeviceInner>>) -> PathBuf {
@@ -1165,19 +1226,27 @@ fn spawn_enrichment_task(
                         .get(&serial)
                         .is_none_or(|c| c.android_version.is_none())
             });
-            let android_ver = if need_ver {
+            if need_ver {
                 let adb_c = Arc::clone(&adb);
                 let path_c = adb_path.clone();
                 let ser_c = serial.clone();
-                tokio::task::spawn_blocking(move || {
+                if let Some(ver) = tokio::task::spawn_blocking(move || {
                     query_android_version_blocking(&adb_c, &path_c, port, &ser_c)
                 })
                 .await
                 .ok()
                 .flatten()
-            } else {
-                None
-            };
+                {
+                    if let Ok(mut st) = inner.lock() {
+                        if st.generation == my_gen {
+                            let entry = st.enriched_cache.entry(serial.clone()).or_default();
+                            if entry.android_version.is_none() {
+                                entry.android_version = Some(ver);
+                            }
+                        }
+                    }
+                }
+            }
             if *stop_rx.borrow() {
                 return;
             }
@@ -1194,7 +1263,7 @@ fn spawn_enrichment_task(
             } else {
                 None
             };
-            updates.push((serial, need_hw, hw, android_ver, bat));
+            updates.push((serial, need_hw, hw, None, bat));
         }
 
         if updates.is_empty() {
@@ -1308,6 +1377,16 @@ fn query_android_version_blocking(
     port: u16,
     serial: &str,
 ) -> Option<String> {
+    query_android_version_with_timeout(adb, adb_path, port, serial, DEFAULT_ENRICH_TIMEOUT_MS)
+}
+
+fn query_android_version_with_timeout(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    timeout_ms: u64,
+) -> Option<String> {
     let mut req = AdbRequest::new(
         adb_path.to_path_buf(),
         port,
@@ -1319,7 +1398,7 @@ fn query_android_version_blocking(
             "ro.build.version.release".to_string(),
         ],
     );
-    req.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+    req.timeout = Duration::from_millis(timeout_ms);
     req.max_output_bytes = 1024;
     let resp = adb.exec_blocking(&req);
     if !resp.success() || resp.stdout_truncated {

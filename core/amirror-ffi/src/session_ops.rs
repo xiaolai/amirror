@@ -9,6 +9,7 @@ use amirror_core::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub(crate) fn dispatch_session_op(
     h: &SpinaKernelHandle,
@@ -57,16 +58,6 @@ fn handle_prefs_migrate_legacy(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
 fn handle_session_build_config(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let mut req: SessionConfigRequest =
         serde_json::from_value(raw.clone()).map_err(|_| ERR_INVALID_ARG)?;
-    if req
-        .android_version
-        .as_deref()
-        .is_none_or(|s| s.trim().is_empty())
-    {
-        req.android_version = h
-            .controller
-            .devices()
-            .cached_android_version(&req.serial, req.hardware_serial.as_deref());
-    }
     let (global, profile) = {
         let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
         let (g, profiles) = hub.profiles.snapshot().map_err(|_| ERR_PANIC)?;
@@ -77,6 +68,35 @@ fn handle_session_build_config(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
             .and_then(|s| profiles.get(s.trim()).cloned());
         (g, p)
     };
+    let has_explicit_audio = req
+        .overrides
+        .audio_source
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || profile
+            .as_ref()
+            .and_then(|p| p.mirror_audio_source.as_deref())
+            .is_some_and(|s| !s.trim().is_empty())
+        || req
+            .global_defaults
+            .audio_source
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if !has_explicit_audio
+        && req.camera_config.is_none()
+        && req
+            .android_version
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        req.android_version = h.controller.devices().resolve_android_version_blocking(
+            Path::new(&req.adb_path),
+            req.port.unwrap_or(5037),
+            &req.serial,
+            req.hardware_serial.as_deref(),
+            1_000,
+        );
+    }
     match build_session_config(&req, profile.as_ref(), Some(&global)) {
         Ok(built) => serde_json::to_value(built).map_err(|_| ERR_PANIC),
         Err(error) => Ok(json!({ "ok": false, "error": error })),
@@ -298,6 +318,44 @@ exit 1
             .expect("build a17");
             assert_eq!(res_a17["audio_source"], "playback");
             assert_eq!(res_a17["audio_dup"], false);
+
+            // Cold-start cache miss without prior device_refresh must still probe Android <13 -> output.
+            let res_cold = handle_session_build_config(
+                h,
+                &json!({
+                    "adb_path": adb_bin.to_string_lossy(),
+                    "serial": "SER_A12",
+                    "server_jar_path": "/tmp/scrcpy.jar",
+                }),
+            )
+            .expect("cold cached a12");
+            assert_eq!(res_cold["audio_source"], "output");
+
+            let cold_ptr_cfg = json!({ "profile_path": dir.join("cold_profiles.json").to_string_lossy() }).to_string();
+            let mut cold_ptr: *mut SpinaKernelHandle = std::ptr::null_mut();
+            let mut cold_buf = crate::SpinaBuf::empty();
+            let cold_rc = unsafe {
+                crate::spina_kernel_open(cold_ptr_cfg.as_ptr(), cold_ptr_cfg.len(), &mut cold_ptr, &mut cold_buf)
+            };
+            unsafe { crate::spina_buf_free(cold_buf) };
+            assert_eq!(cold_rc, crate::OK);
+            let cold_h = unsafe { &*(cold_ptr as *const SpinaKernelHandle) };
+            let res_cold_miss = handle_session_build_config(
+                cold_h,
+                &json!({
+                    "adb_path": adb_bin.to_string_lossy(),
+                    "serial": "SER_A12",
+                    "server_jar_path": "/tmp/scrcpy.jar",
+                }),
+            )
+            .expect("cold miss a12");
+            assert_eq!(res_cold_miss["audio_source"], "output");
+            assert_eq!(res_cold_miss["audio_dup"], false);
+            assert_eq!(
+                cold_h.controller.devices().cached_android_version("SER_A12", None).as_deref(),
+                Some("12.1")
+            );
+            unsafe { crate::spina_kernel_close(cold_ptr) };
 
             unsafe { crate::spina_kernel_close(ptr) };
             let _ = fs::remove_dir_all(&dir);

@@ -22,7 +22,8 @@ pub use files::{
 pub use notify::{NotifyCoordinator, NotifyPollingConfig};
 pub use session::{
     build_session_config, next_reconnect_delay_ms, normalize_audio_source,
-    normalize_clipboard_mode, normalize_video_codec, quality_preset_params, sanitize_session_gain,
+    normalize_clipboard_mode, normalize_video_codec, parse_android_major, quality_preset_params,
+    sanitize_session_gain,
     BuiltSessionConfig, CameraConfigInput, NormalizedAudioSource, SessionConfigOverrides,
     SessionConfigRequest, SessionCoordinator, SessionPatch, SessionWakeupHooks,
     VirtualDisplayInput,

@@ -20,8 +20,8 @@ pub use parsers::{
     parse_remote_submix_audio_state, validate_adb_serial_arg, validate_handoff_url,
     validate_pairing_code, validate_pairing_code_opts, AdbDeviceRow, BatteryInfo,
     RemoteSubmixAudioState, WifiConnectResult, WifiConnectStatus, DEFAULT_WIFI_ADB_PORT,
-    KEYCODE_VOLUME_MUTE, REMOTE_SUBMIX_LOW_VOLUME_WARNING, REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
-    UNAUTHORIZED_BANNER_MESSAGE,
+    KEYCODE_VOLUME_MUTE, REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING, REMOTE_SUBMIX_LOW_VOLUME_WARNING,
+    REMOTE_SUBMIX_ZERO_VOLUME_WARNING, UNAUTHORIZED_BANNER_MESSAGE,
 };
 
 use amirror_proto::reverse::stale_am_reverses;

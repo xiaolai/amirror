@@ -11,7 +11,9 @@ pub const KEYCODE_VOLUME_MUTE: u32 = 164;
 pub const REMOTE_SUBMIX_ZERO_VOLUME_WARNING: &str =
     "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings.";
 pub const REMOTE_SUBMIX_LOW_VOLUME_WARNING: &str =
-    "Android remote audio volume is very low — switch Audio Source to Playback (App Audio) in Settings for full volume.";
+    "Android remote audio volume is very low — press ⌥⌘↑ while audio plays, or on Android 13+ switch Audio Source to Playback (App Audio) in Settings.";
+pub const REMOTE_SUBMIX_LOW_VOLUME_LEGACY_WARNING: &str =
+    "Android remote audio volume is very low — press ⌥⌘↑ while audio plays to raise media volume.";
 pub const UNAUTHORIZED_BANNER_MESSAGE: &str =
     "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.";
 const MAX_HANDOFF_URL_LEN: usize = 4096;
