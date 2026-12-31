@@ -154,7 +154,7 @@ public sealed partial class MainWindow : Window
                 ? Microsoft.UI.Windowing.TitleBarTheme.Dark
                 : Microsoft.UI.Windowing.TitleBarTheme.Light;
         }
-        var surfaceColor = isHighContrast ? null : ResolveThemeBrushColor(themeKey, "AmirrorBrushSurface");
+        var surfaceColor = isHighContrast ? null : ResolveThemeBrushColor(themeKey, "AmirrorColorSurface");
         AppTitleBar.Background = surfaceColor is { } titleBg ? new SolidColorBrush(titleBg) : null;
         tb.BackgroundColor = surfaceColor;
         tb.InactiveBackgroundColor = surfaceColor;
@@ -175,10 +175,16 @@ public sealed partial class MainWindow : Window
     {
         if (dict.ThemeDictionaries.TryGetValue(themeKey, out var themeObj) &&
             themeObj is ResourceDictionary themeDict &&
-            themeDict.TryGetValue(resourceKey, out var value) &&
-            value is SolidColorBrush brush)
+            themeDict.TryGetValue(resourceKey, out var value))
         {
-            return brush.Color;
+            if (value is global::Windows.UI.Color directColor)
+            {
+                return directColor;
+            }
+            if (value is SolidColorBrush brush)
+            {
+                return brush.Color;
+            }
         }
 
         foreach (var merged in dict.MergedDictionaries)
