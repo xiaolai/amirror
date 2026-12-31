@@ -271,7 +271,7 @@ pub fn build_main_window(
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text(&format!("{} Android devices (Ctrl+R)", spina_i18n::gettext("action_refresh")))
+        .tooltip_text(&format!("{} (Ctrl+R)", spina_i18n::gettext("action_refresh")))
         .build();
     refresh_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_refresh"))]);
 

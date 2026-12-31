@@ -14,4 +14,23 @@ final class SpinaStringsTests: XCTestCase {
         XCTAssertEqual(SpinaStrings.tr("action_transfer_files", locale: "zh-Hans"), "传输文件")
         XCTAssertEqual(SpinaStrings.tr("missing_key_fallback", locale: "en"), "missing_key_fallback")
     }
+
+    func testResolvesPreferredLanguagesAutomaticallyWithoutLproj() {
+        XCTAssertEqual(
+            SpinaStrings.tr("action_open_camera", locale: nil, preferredLanguages: ["zh-Hans-CN", "en-US"]),
+            "打开手机相机"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("action_refresh", locale: nil, preferredLanguages: ["zh-Hans-CN", "en-US"]),
+            "刷新"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("action_open_camera", locale: nil, preferredLanguages: ["en-US"]),
+            "Open Phone Camera"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("action_refresh", locale: nil, preferredLanguages: ["en-US"]),
+            "Refresh"
+        )
+    }
 }

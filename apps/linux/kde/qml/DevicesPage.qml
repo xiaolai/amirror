@@ -254,7 +254,7 @@ Kirigami.ScrollablePage {
 
             Controls.ToolButton {
                 icon.name: "view-refresh"
-                Accessible.name: "Refresh Android devices"
+                Accessible.name: amirrorBackend.trKey("action_refresh")
                 onClicked: amirrorBackend.refreshDevices()
                 background: Rectangle { color: "transparent" }
                 contentItem: RowLayout {
@@ -274,7 +274,7 @@ Kirigami.ScrollablePage {
 
             Controls.ToolButton {
                 icon.name: "configure"
-                Accessible.name: "Open Settings"
+                Accessible.name: amirrorBackend.trKey("nav_settings")
                 onClicked: applicationWindow().pageStack.replace(Qt.resolvedUrl("SettingsPage.qml"))
                 background: Rectangle { color: "transparent" }
                 contentItem: RowLayout {

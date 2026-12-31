@@ -2,16 +2,29 @@ import Foundation
 
 /// Runtime lookup over the Spina-generated `Generated/Localizable.xcstrings` catalog.
 public enum SpinaStrings {
+    public static let supportedLocales = ["en", "zh-Hans"]
     private static let catalogFileName = "Localizable.xcstrings"
 
     private static let entries: [String: [String: String]] = loadCatalog()
 
-    public static func tr(_ key: String, locale: String? = nil) -> String {
+    public static func tr(
+        _ key: String,
+        locale: String? = nil,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
         guard let localizations = entries[key] else {
             return key
         }
-        let preferred = locale ?? Bundle.main.preferredLocalizations.first ?? "en"
-        if preferred.lowercased().hasPrefix("zh"), let zh = localizations["zh-Hans"] {
+        let resolved: String
+        if let locale {
+            resolved = locale.lowercased().hasPrefix("zh") ? "zh-Hans" : "en"
+        } else {
+            resolved = Bundle.preferredLocalizations(
+                from: supportedLocales,
+                forPreferences: preferredLanguages
+            ).first ?? "en"
+        }
+        if resolved == "zh-Hans", let zh = localizations["zh-Hans"] {
             return zh
         }
         return localizations["en"] ?? key
