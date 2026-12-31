@@ -191,10 +191,21 @@ extension AppState {
     public func applyClipboardPrivacy(to sessionId: UInt64) {
         guard let client = coreClient else { return }
         let hasAgent = hasVerifiedClipboardAgent(for: sessionId)
-        let modeCode: UInt32 = hasAgent ? Self.clipboardModeCode(clipboardSyncMode) : 0
+        let win = mirrorWindows[sessionId]
+        let perDeviceAllowed: Bool
+        if let serial = win?.deviceSerial {
+            perDeviceAllowed = effectiveProfileValues(
+                hardwareSerial: resolvedHardwareSerials[serial],
+                serial: serial
+            ).clipboardAutoSyncEnabled
+        } else {
+            perDeviceAllowed = true
+        }
+        let allowed = hasAgent && perDeviceAllowed && clipboardSyncMode != "off"
+        let modeCode: UInt32 = allowed ? Self.clipboardModeCode(clipboardSyncMode) : 0
         let locked = Self.isMacScreenLocked()
-        if let win = mirrorWindows[sessionId] {
-            win.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent
+        if let win {
+            win.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !hasAgent || !perDeviceAllowed
         }
         _ = client.setClipboardPrivacy(sessionId: sessionId, syncMode: modeCode, screenLocked: locked)
     }

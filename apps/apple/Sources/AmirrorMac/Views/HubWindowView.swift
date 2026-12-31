@@ -56,6 +56,14 @@ struct HubWindowView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button("Connect Wi-Fi", systemImage: "wifi") {
+                    state.activeSheet = .wireless
+                }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .help("Connect via Wi-Fi (⇧⌘W)")
+                .accessibilityLabel("Connect Wi-Fi")
+
                 Button("Pair Helper…", systemImage: "plus") {
                     state.activeSheet = .cast
                 }
@@ -72,6 +80,16 @@ struct HubWindowView: View {
                 .accessibilityLabel("Refresh")
 
                 Menu("Commands", systemImage: "ellipsis") {
+                    Button("Connect Wi-Fi…", systemImage: "wifi") {
+                        state.activeSheet = .wireless
+                    }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+
+                    Button("Open URL on Phone…", systemImage: "safari") {
+                        state.promptOpenUrlOnPhone()
+                    }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
+
                     Button("Files…", systemImage: "folder") {
                         state.activeSheet = .files
                     }
@@ -98,22 +116,40 @@ struct HubWindowView: View {
             }
         }
         .sheet(item: $state.activeSheet) { sheet in
-            Group {
-                switch sheet {
-                case .cast:
-                    CastPairingSheet(state: state)
-                case .files:
-                    FilesTransferSheet(state: state)
-                case .apps:
-                    AppLauncherSheet(state: state)
-                }
+            switch sheet {
+            case .cast:
+                CastPairingSheet(state: state)
+                    .frame(
+                        minWidth: AppleDesignTokens.sheetMinWidth,
+                        idealWidth: AppleDesignTokens.sheetIdealWidth,
+                        minHeight: AppleDesignTokens.sheetMinHeight,
+                        idealHeight: AppleDesignTokens.sheetIdealHeight
+                    )
+            case .wireless:
+                WirelessAdbSheet(state: state)
+                    .frame(
+                        minWidth: AppleDesignTokens.wirelessSheetMinWidth,
+                        idealWidth: AppleDesignTokens.wirelessSheetIdealWidth,
+                        minHeight: AppleDesignTokens.wirelessSheetMinHeight,
+                        idealHeight: AppleDesignTokens.wirelessSheetIdealHeight
+                    )
+            case .files:
+                FilesTransferSheet(state: state)
+                    .frame(
+                        minWidth: AppleDesignTokens.sheetMinWidth,
+                        idealWidth: AppleDesignTokens.sheetIdealWidth,
+                        minHeight: AppleDesignTokens.sheetMinHeight,
+                        idealHeight: AppleDesignTokens.sheetIdealHeight
+                    )
+            case .apps:
+                AppLauncherSheet(state: state)
+                    .frame(
+                        minWidth: AppleDesignTokens.sheetMinWidth,
+                        idealWidth: AppleDesignTokens.sheetIdealWidth,
+                        minHeight: AppleDesignTokens.sheetMinHeight,
+                        idealHeight: AppleDesignTokens.sheetIdealHeight
+                    )
             }
-            .frame(
-                minWidth: AppleDesignTokens.sheetMinWidth,
-                idealWidth: AppleDesignTokens.sheetIdealWidth,
-                minHeight: AppleDesignTokens.sheetMinHeight,
-                idealHeight: AppleDesignTokens.sheetIdealHeight
-            )
         }
     }
 
@@ -141,6 +177,11 @@ struct HubWindowView: View {
                         state.activeSheet = .cast
                     }
                     .adaptiveGlassButton(prominent: true)
+
+                    Button("Connect Wi-Fi…") {
+                        state.activeSheet = .wireless
+                    }
+                    .adaptiveGlassButton()
 
                     Button("Refresh") {
                         state.refreshDevices()
@@ -288,6 +329,19 @@ struct HubWindowView: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let battery = state.batteryInfo(for: device) {
+                            HStack(spacing: AppleDesignTokens.batteryBadgeSpacing) {
+                                Image(systemName: battery.symbolName)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                                Text("\(battery.percentage)%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(battery.accessibilitySummary)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

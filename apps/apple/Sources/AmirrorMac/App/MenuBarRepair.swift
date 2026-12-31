@@ -21,23 +21,24 @@ public enum MenuBarRepair {
     public static let deviceCommands: [[MenuCommandID]] = [
         [.back, .home, .appSwitcher],
         [.expandNotifications, .collapsePanels],
-        [.volumeUp, .volumeDown, .volumeMute, .powerLock],
+        [.volumeUp, .volumeDown, .volumeMute, .toggleWindowMute, .powerLock],
         [.screenOff, .screenOn],
         [.rotate, .screenshot, .copyScreenshot, .toggleRecording],
-        [.sendText, .getClipboard],
+        [.sendText, .openUrlOnPhone, .getClipboard],
     ]
 
     public static func apply(
         to main: NSMenu,
         hasActiveMirror: Bool,
         hasOnlineSelection: Bool = false,
-        isRecording: Bool = false
+        isRecording: Bool = false,
+        isWindowMuted: Bool = false
     ) {
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
-        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false)
-        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording)
-        ensure([.reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false)
+        ensure(viewCommands, in: submenu(MenuCommandCatalog.viewMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: false, isRecording: false, isWindowMuted: false)
+        ensureDeviceMenu(in: submenu(MenuCommandCatalog.deviceMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording, isWindowMuted: isWindowMuted)
+        ensure([.connectWireless, .reconnectDevice, .disconnectDevice], in: submenu(MenuCommandCatalog.fileMenu, in: main), enabled: hasActiveMirror, hasOnlineSelection: hasOnlineSelection, isRecording: false, isWindowMuted: false)
         removeFormatMenu(from: main)
         deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
     }
@@ -79,7 +80,8 @@ public enum MenuBarRepair {
         in menu: NSMenu,
         enabled: Bool,
         hasOnlineSelection: Bool,
-        isRecording: Bool
+        isRecording: Bool,
+        isWindowMuted: Bool
     ) {
         var keepers: [NSMenuItem] = []
         for id in ids {
@@ -100,10 +102,12 @@ public enum MenuBarRepair {
             keeper.title = title
             keeper.representedObject = id.rawValue
             keeper.isHidden = false
-            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot || id == .copyScreenshot)
-            keeper.isEnabled = enabled || id == .reconnectDevice || standaloneOk
+            let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)
+            keeper.isEnabled = enabled || id == .reconnectDevice || id == .connectWireless || standaloneOk
             if id == .toggleRecording {
                 keeper.state = isRecording ? .on : .off
+            } else if id == .toggleWindowMute {
+                keeper.state = isWindowMuted ? .on : .off
             }
             applyShortcut(id, to: keeper)
             keepers.append(keeper)
@@ -120,7 +124,8 @@ public enum MenuBarRepair {
         in menu: NSMenu,
         enabled: Bool,
         hasOnlineSelection: Bool,
-        isRecording: Bool
+        isRecording: Bool,
+        isWindowMuted: Bool
     ) {
         let flat = deviceCommands.flatMap { $0 }
         let catalogIds = Set(flat.map(\.rawValue))
@@ -141,10 +146,12 @@ public enum MenuBarRepair {
                 if groupIndex > 0 { menu.addItem(.separator()) }
                 for id in group {
                     let item = makeItem(id)
-                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .screenshot || id == .copyScreenshot)
+                    let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)
                     item.isEnabled = enabled || standaloneOk
                     if id == .toggleRecording {
                         item.state = isRecording ? .on : .off
+                    } else if id == .toggleWindowMute {
+                        item.state = isWindowMuted ? .on : .off
                     }
                     menu.addItem(item)
                 }
@@ -155,7 +162,7 @@ public enum MenuBarRepair {
             menu.autoenablesItems = false
             menu.update()
         } else {
-            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording)
+            ensure(flat, in: menu, enabled: enabled, hasOnlineSelection: hasOnlineSelection, isRecording: isRecording, isWindowMuted: isWindowMuted)
         }
     }
 

@@ -20,4 +20,18 @@ public enum MirrorMetrics {
     public static let defaultMaxSize: UInt32 = 1920
     public static let videoSampleRate: Double = 48_000
     public static let audioChannelCount: UInt32 = 2
+    public static let audioMinGain: Float = 0.0
+    public static let audioMaxGain: Float = 1.0
+    public static let pinchPointerIdFirst: UInt64 = 1
+    public static let pinchPointerIdSecond: UInt64 = 2
+    public static let pinchInitialHalfSpan: Double = 0.12
+    public static let pinchMinHalfSpan: Double = 0.02
+    public static let pinchMaxHalfSpan: Double = 0.48
+    public static let flexResizeActionCode: UInt32 = 6
+    public static let flexResizeDebounceSeconds: TimeInterval = 0.2
+    public static let flexResizeMinSide: Int = 320
+    public static let flexResizeMaxSide: Int = 4096
+    public static let batteryPollIntervalSeconds: UInt64 = 30
+    public static let usbTcpipPort: Int = 5555
+    public static let usbTcpipSettleNanoseconds: UInt64 = 650_000_000
 }

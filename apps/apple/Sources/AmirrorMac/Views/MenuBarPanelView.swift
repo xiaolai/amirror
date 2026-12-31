@@ -53,6 +53,21 @@ struct MenuBarPanelView: View {
                     }
                     .adaptiveGlassButton()
 
+                    Button {
+                        state.activeSheet = .wireless
+                        state.openHubWindow()
+                    } label: {
+                        Image(systemName: "wifi")
+                            .frame(
+                                width: AppleDesignTokens.iconButtonTarget,
+                                height: AppleDesignTokens.iconButtonTarget
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Connect via Wi-Fi (⇧⌘W)")
+                    .accessibilityLabel("Connect Wi-Fi")
+
                     Spacer(minLength: 0)
 
                     Button {
@@ -138,6 +153,20 @@ struct MenuBarPanelView: View {
                         Text(statusText)
                             .font(.caption)
                             .foregroundStyle(isRecording ? .red : (isActive ? .green : .secondary))
+                        if let battery = state.batteryInfo(for: device) {
+                            HStack(spacing: AppleDesignTokens.batteryBadgeSpacing) {
+                                Image(systemName: battery.symbolName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                                Text("\(battery.percentage)%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(battery.accessibilitySummary)
+                        }
                     }
                 }
                 .contentShape(Rectangle())

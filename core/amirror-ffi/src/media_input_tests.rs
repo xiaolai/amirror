@@ -97,6 +97,80 @@ fn nav_display_actions_emit_down_then_up() {
 }
 
 #[test]
+fn touch_event_explicit_pointer_id_preserves_abi_v1_and_finger_semantics() {
+    let pid_bytes = 2u64.to_le_bytes();
+    let down_evt = AmirrorInputEvent {
+        session_id: 1,
+        kind: AMIRROR_INPUT_TOUCH,
+        action: 0,
+        arg0: 1080,
+        arg1: 2400,
+        x: 0.4,
+        y: 0.5,
+        data: pid_bytes.as_ptr(),
+        len: pid_bytes.len(),
+    };
+    let parsed = unsafe { parse_touch_pointer_id(&down_evt) }.expect("valid 8B pointer_id");
+    assert_eq!(parsed, Some(2));
+    let down = build_touch_frame_with_pointer(&down_evt, parsed);
+    assert_eq!(down[0], 2);
+    assert_eq!(down[1], 0);
+    assert_eq!(u64::from_be_bytes(down[2..10].try_into().unwrap()), 2);
+    assert_eq!(u16::from_be_bytes(down[22..24].try_into().unwrap()), u16::MAX);
+    assert_eq!(u32::from_be_bytes(down[24..28].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(down[28..32].try_into().unwrap()), 0);
+
+    let mut up_evt = down_evt;
+    up_evt.action = 1;
+    let up = build_touch_frame_with_pointer(&up_evt, Some(1));
+    assert_eq!(u64::from_be_bytes(up[2..10].try_into().unwrap()), 1);
+    assert_eq!(u16::from_be_bytes(up[22..24].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(up[24..28].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(up[28..32].try_into().unwrap()), 0);
+
+    let bad_len = AmirrorInputEvent {
+        session_id: 1,
+        kind: AMIRROR_INPUT_TOUCH,
+        action: 0,
+        arg0: 1080,
+        arg1: 2400,
+        x: 0.5,
+        y: 0.5,
+        data: pid_bytes.as_ptr(),
+        len: 4,
+    };
+    assert_eq!(unsafe { parse_touch_pointer_id(&bad_len) }, Err(ERR_INVALID_ARG));
+    let null_nonzero = AmirrorInputEvent {
+        data: std::ptr::null(),
+        len: 8,
+        ..bad_len
+    };
+    assert_eq!(unsafe { parse_touch_pointer_id(&null_nonzero) }, Err(ERR_INVALID_ARG));
+}
+
+#[test]
+fn display_action_6_encodes_resize_display_and_validates_bounds() {
+    let ok_evt = AmirrorInputEvent {
+        session_id: 1,
+        kind: AMIRROR_INPUT_DISPLAY_ACTION,
+        action: 6,
+        arg0: 1080,
+        arg1: 2400,
+        x: 0.0,
+        y: 0.0,
+        data: std::ptr::null(),
+        len: 0,
+    };
+    let frames = build_display_action_frames(&ok_evt).expect("resize");
+    assert_eq!(frames, vec![vec![21, 0x04, 0x38, 0x09, 0x60]]);
+
+    let zero_w = AmirrorInputEvent { arg0: 0, ..ok_evt };
+    assert_eq!(build_display_action_frames(&zero_w), Err(ERR_INVALID_ARG));
+    let huge_h = AmirrorInputEvent { arg1: 4097, ..ok_evt };
+    assert_eq!(build_display_action_frames(&huge_h), Err(ERR_INVALID_ARG));
+}
+
+#[test]
 fn cjk_commit_waits_for_clipboard_snapshot_and_aborts_if_unavailable() {
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let _g = rt.enter();

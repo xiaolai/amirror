@@ -139,3 +139,16 @@ fn audio_ring_cleared_on_session_stop_and_start() {
     assert_eq!(ring.available_samples(), 0);
     release_rt_audio_slot(slot_idx, sid);
 }
+
+#[test]
+fn session_start_config_deserializes_audio_source_and_dup_defaults() {
+    let minimal = r#"{"adb_path":"/usr/bin/adb","serial":"S1","server_jar_path":"/tmp/s.jar"}"#;
+    let cfg_min: SessionStartConfig = serde_json::from_str(minimal).expect("minimal");
+    assert!(cfg_min.audio_source.is_none());
+    assert!(!cfg_min.audio_dup);
+
+    let full = r#"{"adb_path":"/usr/bin/adb","serial":"S1","server_jar_path":"/tmp/s.jar","audio_enabled":true,"audio_source":"playback","audio_dup":true}"#;
+    let cfg_full: SessionStartConfig = serde_json::from_str(full).expect("full");
+    assert_eq!(cfg_full.audio_source.as_deref(), Some("playback"));
+    assert!(cfg_full.audio_dup);
+}

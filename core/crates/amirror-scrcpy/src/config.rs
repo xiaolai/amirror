@@ -21,6 +21,25 @@ pub const MIN_SCRCPY_BITRATE: u32 = 100_000;
 pub const MAX_SCRCPY_SIZE: u32 = 4_096;
 pub const MAX_SCRCPY_FPS: u32 = 240;
 
+/// Exact `AudioSource` names verified via `dexdump` on `scrcpy-server` 5.0.1.
+pub const ALLOWED_AUDIO_SOURCES: &[&str] = &[
+    "output",
+    "mic",
+    "playback",
+    "mic-unprocessed",
+    "mic-camcorder",
+    "mic-voice-recognition",
+    "mic-voice-communication",
+    "voice-call",
+    "voice-call-uplink",
+    "voice-call-downlink",
+    "voice-performance",
+];
+
+pub fn is_valid_audio_source(source: &str) -> bool {
+    ALLOWED_AUDIO_SOURCES.contains(&source)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCodecArg {
     H264,
@@ -56,6 +75,8 @@ pub struct ServerLaunchConfig {
     pub video_bit_rate: u32,
     pub video_enabled: bool,
     pub audio_enabled: bool,
+    pub audio_source: Option<String>,
+    pub audio_dup: bool,
     pub control_enabled: bool,
     pub clipboard_autosync: bool,
     pub display_id: u32,
@@ -78,6 +99,8 @@ impl ServerLaunchConfig {
             video_bit_rate: 8_000_000,
             video_enabled: true,
             audio_enabled: true,
+            audio_source: None,
+            audio_dup: false,
             control_enabled: true,
             clipboard_autosync: false,
             display_id: 0,
@@ -117,6 +140,14 @@ impl ServerLaunchConfig {
         }
         if self.video_bit_rate < MIN_SCRCPY_BITRATE || self.video_bit_rate > MAX_SCRCPY_BITRATE {
             return Err("video_bit_rate must be in [100_000, 100_000_000]");
+        }
+        if let Some(ref src) = self.audio_source {
+            if !is_valid_audio_source(src) {
+                return Err("unsupported audio_source");
+            }
+        }
+        if self.audio_dup && self.audio_source.as_deref() != Some("playback") {
+            return Err("audio_dup requires audio_source=playback");
         }
         if let Some(ref vd) = self.new_display {
             if vd.width == 0
@@ -163,6 +194,12 @@ impl ServerLaunchConfig {
             format!("stay_awake={}", self.stay_awake),
             format!("power_off_on_close={}", self.power_off_on_close),
         ];
+        if let Some(ref src) = self.audio_source {
+            args.push(format!("audio_source={src}"));
+        }
+        if self.audio_dup {
+            args.push("audio_dup=true".to_string());
+        }
         if let Some(ref vd) = self.new_display {
             args.push(format!("new_display={}x{}/{}", vd.width, vd.height, vd.dpi));
             if vd.flex_display {
@@ -766,5 +803,31 @@ mod tests {
         assert!(live.contains(0x1234));
         drop(guard);
         assert!(!live.contains(0x1234));
+    }
+
+    #[test]
+    fn audio_source_allowlist_and_audio_dup_validation() {
+        let mut cfg = ServerLaunchConfig::new(0x1020);
+        cfg.audio_source = Some("playback".to_string());
+        cfg.audio_dup = true;
+        let args = cfg.to_adb_shell_args("SERIAL").expect("valid playback+dup");
+        assert!(args.contains(&"audio_source=playback".to_string()));
+        assert!(args.contains(&"audio_dup=true".to_string()));
+
+        cfg.audio_source = Some("mic".to_string());
+        assert!(cfg.validate().is_err(), "audio_dup requires playback");
+        cfg.audio_dup = false;
+        let mic_args = cfg.to_adb_shell_args("SERIAL").expect("valid mic");
+        assert!(mic_args.contains(&"audio_source=mic".to_string()));
+        assert!(!mic_args.contains(&"audio_dup=true".to_string()));
+
+        cfg.audio_source = Some("output;rm -rf /".to_string());
+        assert!(cfg.validate().is_err(), "injectable audio_source rejected");
+        cfg.audio_source = None;
+        cfg.audio_dup = true;
+        assert!(cfg.validate().is_err(), "audio_dup without playback rejected");
+        for allowed in ALLOWED_AUDIO_SOURCES {
+            assert!(is_valid_audio_source(allowed));
+        }
     }
 }

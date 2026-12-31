@@ -32,7 +32,8 @@ extension AppState {
             to: menu,
             hasActiveMirror: !mirrorWindows.isEmpty,
             hasOnlineSelection: selectedDevice?.online == true,
-            isRecording: focusedMirrorWindow?.isRecording == true
+            isRecording: focusedMirrorWindow?.isRecording == true,
+            isWindowMuted: focusedMirrorWindow?.isAudioMuted == true
         )
     }
 
@@ -279,6 +280,9 @@ extension AppState {
             } else if let serial = selectedDevice?.serial ?? activeMirrorSerial {
                 pendingStartTokens.removeValue(forKey: serial)
             }
+        case .connectWireless:
+            activeSheet = .wireless
+            openHubWindow()
         case .zoomIn: targetMirror?.applyZoom(.zoomIn)
         case .zoomOut: targetMirror?.applyZoom(.zoomOut)
         case .actualSize: targetMirror?.applyZoom(.actualSize)
@@ -292,6 +296,9 @@ extension AppState {
         case .volumeUp: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeUp)
         case .volumeDown: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeDown)
         case .volumeMute: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodeVolumeMute)
+        case .toggleWindowMute:
+            _ = targetMirror?.toggleAudioMute()
+            syncMenuBar()
         case .powerLock: targetMirror?.sendAndroidKeycodeClick(MirrorMetrics.controlKeycodePower)
         case .rotate: targetMirror?.sendDisplayAction(5)
         case .screenOff: _ = targetMirror?.setScreenPower(on: false)
@@ -300,6 +307,7 @@ extension AppState {
         case .copyScreenshot: copyScreenshotToClipboard()
         case .toggleRecording: _ = targetMirror?.toggleRecording()
         case .sendText: promptSendText()
+        case .openUrlOnPhone: promptOpenUrlOnPhone()
         case .getClipboard:
             if let win = targetMirror, !win.isCastMode { _ = win.requestClipboardGet() }
         }

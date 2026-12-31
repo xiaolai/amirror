@@ -24,6 +24,7 @@ public final class AppState {
         static let videoCodec = "mirrorVideoCodec"
         static let targetFps = "mirrorTargetFps"
         static let audioEnabled = "mirrorAudioEnabled"
+        static let audioSource = "mirrorAudioSource"
         static let autoReconnect = "mirrorAutoReconnect"
         static let keepScreenAwake = "mirrorKeepPhoneScreenAwake"
         static let autoTurnScreenOff = "mirrorAutoTurnScreenOff"
@@ -46,6 +47,7 @@ public final class AppState {
     public var selectedDeviceId: String? {
         didSet {
             syncMenuBar()
+            loadEffectiveSettingsForSelectedDevice()
             loadNotificationAllowedAppsForSelectedDevice()
             notificationClient?.syncPollingState()
         }
@@ -62,6 +64,10 @@ public final class AppState {
     public var showCastSheet: Bool {
         get { activeSheet == .cast }
         set { activeSheet = newValue ? .cast : (activeSheet == .cast ? nil : activeSheet) }
+    }
+    public var showWirelessSheet: Bool {
+        get { activeSheet == .wireless }
+        set { activeSheet = newValue ? .wireless : (activeSheet == .wireless ? nil : activeSheet) }
     }
     public var activeMirrorSerial: String?
     public private(set) var mirrorStateVersion = 0
@@ -97,14 +103,19 @@ public final class AppState {
     public var notificationStatusSummary = "Off"
     public var notificationAllowedAppsText = ""
     public var updateStatusSummary = "Local build — Sparkle framework not embedded"
+    public var wirelessEndpoints: [SavedWirelessEndpoint] = []
+    public var deviceBatteryInfo: [String: DeviceBatteryInfo] = [:]
 
     let defaults: UserDefaults
+    let deviceProfileStore: DeviceProfileStore
+    var isLoadingDeviceProfile = false
     private var isRefreshing = false
     private var hasCompletedLaunchRouting = false
     public var onOpenHubWindow: (() -> Void)?
     public var onWindowVisibilityChanged: (() -> Void)?
     var pendingStartTokens: [String: UUID] = [:]
     private var trackerTask: Task<Void, Never>?
+    var batteryPollTask: Task<Void, Never>?
     var filePollTask: Task<Void, Never>?
     var castPollTask: Task<Void, Never>?
     var castMirrorWindow: MirrorWindowController?
@@ -122,9 +133,17 @@ public final class AppState {
     let updateManager: UpdateManager
     let dynamicDockIconController: DynamicDockIconController
 
-    // Persisted settings seeded from SpinaDefaults (with legacy v1.8.2 migration)
+    // Persisted settings seeded from SpinaDefaults (with legacy v1.8.2 migration).
+    // When a device is selected, edits store per-device overrides keyed by `ro.serialno` (fallback serial).
     public var videoQuality: String {
-        didSet { defaults.set(videoQuality, forKey: Keys.videoQuality) }
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.videoQuality = videoQuality }
+            } else {
+                defaults.set(videoQuality, forKey: Keys.videoQuality)
+            }
+        }
     }
     public var videoCodec: String {
         didSet {
@@ -133,14 +152,48 @@ public final class AppState {
                 videoCodec = normalized
                 return
             }
-            defaults.set(normalized, forKey: Keys.videoCodec)
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.videoCodec = normalized }
+            } else {
+                defaults.set(normalized, forKey: Keys.videoCodec)
+            }
         }
     }
     public var targetFps: Int {
-        didSet { defaults.set(targetFps, forKey: Keys.targetFps) }
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.targetFps = targetFps }
+            } else {
+                defaults.set(targetFps, forKey: Keys.targetFps)
+            }
+        }
     }
     public var audioEnabled: Bool {
-        didSet { defaults.set(audioEnabled, forKey: Keys.audioEnabled) }
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.audioEnabled = audioEnabled }
+            } else {
+                defaults.set(audioEnabled, forKey: Keys.audioEnabled)
+            }
+        }
+    }
+    public var audioSourcePreset: String {
+        didSet {
+            let normalized = AudioSourcePreset.normalize(audioSourcePreset).rawValue
+            if audioSourcePreset != normalized {
+                audioSourcePreset = normalized
+                return
+            }
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.audioSource = normalized }
+            } else {
+                defaults.set(normalized, forKey: Keys.audioSource)
+            }
+        }
     }
     public var autoReconnect: Bool {
         didSet { defaults.set(autoReconnect, forKey: Keys.autoReconnect) }
@@ -149,16 +202,49 @@ public final class AppState {
         didSet { defaults.set(keepScreenAwake, forKey: Keys.keepScreenAwake) }
     }
     public var autoTurnScreenOff: Bool {
-        didSet { defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff) }
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.autoTurnScreenOff = autoTurnScreenOff }
+            } else {
+                defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff)
+            }
+        }
     }
     public var powerOffOnClose: Bool {
-        didSet { defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose) }
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey {
+                deviceProfileStore.update(forKey: key) { $0.powerOffOnClose = powerOffOnClose }
+            } else {
+                defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose)
+            }
+        }
     }
     public var directHidKeyMode: Bool {
         didSet {
-            defaults.set(directHidKeyMode, forKey: Keys.directHidKeyMode)
-            for win in mirrorWindows.values {
-                win.directHidKeyMode = directHidKeyMode
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
+                deviceProfileStore.update(forKey: key) { $0.directHidKeyMode = directHidKeyMode }
+                for win in mirrorWindows.values where win.deviceSerial == serial {
+                    win.directHidKeyMode = directHidKeyMode
+                }
+            } else {
+                defaults.set(directHidKeyMode, forKey: Keys.directHidKeyMode)
+                for win in mirrorWindows.values {
+                    win.directHidKeyMode = directHidKeyMode
+                }
+            }
+        }
+    }
+    public var deviceClipboardAutoSyncEnabled: Bool {
+        didSet {
+            guard !isLoadingDeviceProfile else { return }
+            if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
+                deviceProfileStore.update(forKey: key) { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }
+                for (sid, win) in mirrorWindows where !win.isCastMode && win.deviceSerial == serial {
+                    applyClipboardPrivacy(to: sid)
+                }
             }
         }
     }
@@ -287,6 +373,8 @@ public final class AppState {
         clipboardAgentBundled: Bool? = nil
     ) {
         self.defaults = defaults
+        self.deviceProfileStore = DeviceProfileStore(defaults: defaults)
+        self.wirelessEndpoints = SavedWirelessEndpointStore.load(from: defaults)
         self.updateManager = updateManager ?? UpdateManager()
         let iconController = DynamicDockIconController(defaults: defaults)
         self.dynamicDockIconController = iconController
@@ -304,6 +392,7 @@ public final class AppState {
         self.audioEnabled = defaults.object(forKey: Keys.audioEnabled) != nil
             ? defaults.bool(forKey: Keys.audioEnabled)
             : SpinaDefaults.mirrorAudioEnabled
+        self.audioSourcePreset = AudioSourcePreset.normalize(defaults.string(forKey: Keys.audioSource)).rawValue
         self.autoReconnect = defaults.object(forKey: Keys.autoReconnect) != nil
             ? defaults.bool(forKey: Keys.autoReconnect)
             : SpinaDefaults.mirrorAutoReconnect
@@ -315,6 +404,7 @@ public final class AppState {
         self.directHidKeyMode = defaults.object(forKey: Keys.directHidKeyMode) != nil
             ? defaults.bool(forKey: Keys.directHidKeyMode)
             : true
+        self.deviceClipboardAutoSyncEnabled = true
         self.clipboardSyncMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
         self.notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
         self.notificationRepliesEnabled = defaults.bool(forKey: Keys.notificationRepliesEnabled)
@@ -615,6 +705,8 @@ public final class AppState {
                 activeSheet = .files
             case "cast":
                 activeSheet = .cast
+            case "wireless":
+                activeSheet = .wireless
             default:
                 break
             }
@@ -708,6 +800,7 @@ public final class AppState {
             let preview = Self.previewDevices()
             resolvedHardwareSerials = [:]
             devices = preview
+            seedPreviewWaveBDataIfNeeded(for: preview)
             if selectedDeviceId == nil {
                 selectedDeviceId = preview.first?.id
             }
@@ -827,11 +920,13 @@ public final class AppState {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
+        startBatteryPolling()
     }
 
     public func stopTrackingDevices() {
         trackerTask?.cancel()
         trackerTask = nil
+        stopBatteryPolling()
     }
 
     private func followFoldablePostureChanges(adbPath: String, rows: [AndroidDeviceRow]) {
@@ -856,8 +951,8 @@ public final class AppState {
         }
     }
 
-    func qualityPreset() -> (maxSize: Int, bitRate: Int) {
-        switch videoQuality {
+    func qualityPreset(for quality: String? = nil) -> (maxSize: Int, bitRate: Int) {
+        switch quality ?? videoQuality {
         case "LowLatency": (1280, 4_000_000)
         case "HighDetail": (2560, 16_000_000)
         default: (1920, 8_000_000)
@@ -916,7 +1011,9 @@ public final class AppState {
         newDisplay: VirtualDisplayConfig? = nil,
         clipboardAgentAvailable agentOverride: Bool? = nil
     ) throws -> Data {
-        let preset = qualityPreset()
+        let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: serial)
+        let preset = qualityPreset(for: effective.videoQuality)
+        let audioSource = AudioSourcePreset.normalize(effective.audioSource)
         let effectiveClipMode = Self.resolveInitialClipboardSyncMode(
             defaults: defaults,
             deviceId: serial,
@@ -925,21 +1022,23 @@ public final class AppState {
         let hasAgent = agentOverride ?? self.clipboardAgentAvailable
         // Honest wire boundary: stock scrcpy-server 5.0.1 wire packets carry no IS_SENSITIVE
         // metadata, so keep clipboard_autosync false unless a live verified ClipboardAgent is active.
-        let safeAutosync = hasAgent && effectiveClipMode != "off"
+        let safeAutosync = hasAgent && effectiveClipMode != "off" && effective.clipboardAutoSyncEnabled
         var dict: [String: Any] = [
             "adb_path": adbPath,
             "port": 5037,
             "serial": serial,
             "server_jar_path": serverJarPath,
-            "video_codec": Self.normalizeVideoCodec(videoCodec),
+            "video_codec": Self.normalizeVideoCodec(effective.videoCodec),
             "max_size": preset.maxSize,
-            "max_fps": max(1, targetFps),
+            "max_fps": max(1, effective.targetFps),
             "video_bit_rate": preset.bitRate,
-            "audio_enabled": audioEnabled,
+            "audio_enabled": effective.audioEnabled,
+            "audio_source": audioSource.scrcpyAudioSource,
+            "audio_dup": audioSource.audioDup,
             "clipboard_autosync": safeAutosync,
             "display_id": max(0, displayId),
             "stay_awake": keepScreenAwake,
-            "power_off_on_close": powerOffOnClose,
+            "power_off_on_close": effective.powerOffOnClose,
             "auto_reconnect": autoReconnect,
         ]
         if let startApp, !startApp.isEmpty {
@@ -1209,8 +1308,10 @@ public final class AppState {
             statusMessage = "Cannot mirror: all mirror session slots are occupied."
             return
         }
-        controller.directHidKeyMode = directHidKeyMode
-        controller.clipboardLocallyDisabled = (clipboardSyncMode == "off")
+        let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: device.serial)
+        controller.directHidKeyMode = effective.directHidKeyMode
+        controller.isFlexDisplay = (newDisplay?.flexDisplay == true)
+        controller.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !effective.clipboardAutoSyncEnabled
         let sid = controller.mirrorSessionId
         if let obj = try? JSONSerialization.jsonObject(with: cfgJSON) as? [String: Any],
            obj["clipboard_autosync"] as? Bool == true {
@@ -1236,7 +1337,7 @@ public final class AppState {
         let mirrorHardwareId = hardwareId
         controller.onFirstDecodedFrame = { [weak self] frameSid in
             guard let self else { return }
-            if self.autoTurnScreenOff, let win = self.mirrorWindows[frameSid], !win.isCastMode {
+            if effective.autoTurnScreenOff, let win = self.mirrorWindows[frameSid], !win.isCastMode {
                 _ = win.setScreenPower(on: false)
             }
             if self.matchesActiveCastDevice(serial: device.serial, hardwareId: mirrorHardwareId) {
@@ -1282,7 +1383,7 @@ public final class AppState {
             NSApp.setActivationPolicy(.regular)
         }
         controller.showWindow(nil)
-        controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: audioEnabled)
+        controller.startMirrorSession(configJSON: cfgJSON, audioEnabled: effective.audioEnabled)
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
         controller.window?.makeFirstResponder(controller.videoViewForTesting())

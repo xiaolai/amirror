@@ -3,6 +3,7 @@ import Foundation
 public enum MenuCommandID: String, CaseIterable, Sendable {
     case reconnectDevice
     case disconnectDevice
+    case connectWireless
     case zoomIn
     case zoomOut
     case actualSize
@@ -16,6 +17,7 @@ public enum MenuCommandID: String, CaseIterable, Sendable {
     case volumeUp
     case volumeDown
     case volumeMute
+    case toggleWindowMute
     case powerLock
     case screenOff
     case screenOn
@@ -24,6 +26,7 @@ public enum MenuCommandID: String, CaseIterable, Sendable {
     case copyScreenshot
     case toggleRecording
     case sendText
+    case openUrlOnPhone
     case getClipboard
 }
 
@@ -50,6 +53,7 @@ public enum MenuCommandCatalog {
         switch id {
         case .reconnectDevice: "Reconnect Device"
         case .disconnectDevice: "Disconnect"
+        case .connectWireless: "Connect Wi-Fi…"
         case .zoomIn: "Zoom In"
         case .zoomOut: "Zoom Out"
         case .actualSize: "Actual Size"
@@ -63,6 +67,7 @@ public enum MenuCommandCatalog {
         case .volumeUp: "Volume Up"
         case .volumeDown: "Volume Down"
         case .volumeMute: "Mute Volume"
+        case .toggleWindowMute: "Mute Mirror Audio"
         case .powerLock: "Power / Lock"
         case .screenOff: "Turn Screen Off"
         case .screenOn: "Turn Screen On"
@@ -71,6 +76,7 @@ public enum MenuCommandCatalog {
         case .copyScreenshot: "Copy Screenshot"
         case .toggleRecording: "Record Screen"
         case .sendText: "Send Text…"
+        case .openUrlOnPhone: "Open URL on Phone…"
         case .getClipboard: "Get Clipboard Content"
         }
     }
@@ -79,6 +85,7 @@ public enum MenuCommandCatalog {
     public static func shortcut(_ id: MenuCommandID) -> MenuShortcut? {
         switch id {
         case .reconnectDevice: MenuShortcut(key: "r", modifiers: [.command])
+        case .connectWireless: MenuShortcut(key: "w", modifiers: [.command, .shift])
         case .zoomIn: MenuShortcut(key: "=", modifiers: [.command])
         case .zoomOut: MenuShortcut(key: "-", modifiers: [.command])
         case .actualSize: MenuShortcut(key: "0", modifiers: [.command])
@@ -92,10 +99,12 @@ public enum MenuCommandCatalog {
         case .volumeUp: MenuShortcut(key: "\u{F700}", modifiers: [.command, .option])
         case .volumeDown: MenuShortcut(key: "\u{F701}", modifiers: [.command, .option])
         case .volumeMute: MenuShortcut(key: "m", modifiers: [.command, .control])
+        case .toggleWindowMute: MenuShortcut(key: "m", modifiers: [.command, .option])
         case .powerLock: MenuShortcut(key: "p", modifiers: [.command, .control])
         case .screenshot: MenuShortcut(key: "s", modifiers: [.command, .shift])
         case .copyScreenshot: MenuShortcut(key: "c", modifiers: [.command, .shift])
         case .toggleRecording: MenuShortcut(key: "e", modifiers: [.command, .shift])
+        case .openUrlOnPhone: MenuShortcut(key: "u", modifiers: [.command, .shift])
         default: nil
         }
     }

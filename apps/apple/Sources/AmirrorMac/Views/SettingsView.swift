@@ -5,6 +5,24 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                HStack(spacing: AppleDesignTokens.space8) {
+                    Image(systemName: state.selectedDevice == nil ? "slider.horizontal.3" : "smartphone")
+                        .font(.system(size: AppleDesignTokens.profileHeaderIconSize))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(state.selectedDeviceProfileLabel)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if state.selectedDeviceHasProfileOverrides {
+                        Button("Reset Device Overrides") {
+                            state.resetSelectedDeviceProfile()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
             Section("Mirroring") {
                 Picker("Video Quality", selection: $state.videoQuality) {
                     Text("Low Latency").tag("LowLatency")
@@ -21,6 +39,17 @@ struct SettingsView: View {
                     Text("120 fps").tag(120)
                 }
                 Toggle("Stream Android Audio", isOn: $state.audioEnabled)
+                VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
+                    Picker("Audio Source", selection: $state.audioSourcePreset) {
+                        ForEach(AudioSourcePreset.allCases) { preset in
+                            Text(preset.title).tag(preset.rawValue)
+                        }
+                    }
+                    .disabled(!state.audioEnabled)
+                    Text("Playback + Keep on Phone duplicates audio on Android 13+ so it plays on both devices.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Auto-Reconnect", isOn: $state.autoReconnect)
                 Toggle("Keep Phone Screen Awake", isOn: $state.keepScreenAwake)
                 Toggle("Turn Phone Screen Off While Mirroring", isOn: $state.autoTurnScreenOff)
@@ -40,6 +69,10 @@ struct SettingsView: View {
                     Text("Off").tag("off")
                     Text("Text Only").tag("textOnly")
                     Text("Text & Images").tag("textAndImages")
+                }
+                if state.selectedDevice != nil {
+                    Toggle("Auto-Receive Clipboard on This Device", isOn: $state.deviceClipboardAutoSyncEnabled)
+                        .disabled(state.clipboardSyncMode == "off")
                 }
                 switch state.clipboardAgentStatus {
                 case .active:

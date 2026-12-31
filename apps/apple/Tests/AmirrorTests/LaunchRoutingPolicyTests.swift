@@ -220,7 +220,7 @@ final class LaunchRoutingPolicyTests: XCTestCase {
         let state = AppState(coreClient: nil, defaults: defaults)
         state.selectedDeviceId = pixel.id
 
-        for sheet: ActiveHubSheet in [.files, .apps, .cast] {
+        for sheet: ActiveHubSheet in [.files, .apps, .cast, .wireless] {
             state.activeSheet = sheet
             state.handleMenuBarMirrorTap(offlineDevice)
             XCTAssertEqual(state.selectedDeviceId, pixel.id)

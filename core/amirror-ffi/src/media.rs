@@ -262,6 +262,10 @@ pub(crate) struct SessionStartConfig {
     #[serde(default)]
     audio_enabled: bool,
     #[serde(default)]
+    audio_source: Option<String>,
+    #[serde(default)]
+    audio_dup: bool,
+    #[serde(default)]
     clipboard_autosync: bool,
     #[serde(default)]
     display_id: u32,
@@ -613,6 +617,8 @@ fn start_session_attempt(
     launch.max_fps = cfg.max_fps;
     launch.video_bit_rate = cfg.video_bit_rate;
     launch.audio_enabled = cfg.audio_enabled;
+    launch.audio_source = cfg.audio_source.clone();
+    launch.audio_dup = cfg.audio_dup;
     launch.clipboard_autosync = cfg.clipboard_autosync;
     if let Some(ref pkg) = cfg.start_app {
         if !amirror_scrcpy::is_valid_android_package(pkg) {

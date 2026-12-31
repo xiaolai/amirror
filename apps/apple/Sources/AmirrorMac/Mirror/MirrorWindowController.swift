@@ -65,6 +65,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private static let itemHome = NSToolbarItem.Identifier("mirror.home")
     private static let itemRecents = NSToolbarItem.Identifier("mirror.recents")
     private static let itemRecord = NSToolbarItem.Identifier("mirror.record")
+    private static let itemMute = NSToolbarItem.Identifier("mirror.mute")
     private static let itemScreenOff = NSToolbarItem.Identifier("mirror.screenOff")
     private static let itemZoom = NSToolbarItem.Identifier("mirror.zoom")
     private static let itemPin = NSToolbarItem.Identifier("mirror.pin")
@@ -96,12 +97,26 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var lastWatchdogOverlay: String?
     private var castDragOrigin: (UInt32, UInt32)?
     private var recordingURL: URL?
+    private var pinchHelper = PinchGestureHelper()
+    private var flexResizeWorkItem: DispatchWorkItem?
     private weak var recordToolbarItem: NSToolbarItem?
+    private weak var muteToolbarItem: NSToolbarItem?
     private weak var screenOffToolbarItem: NSToolbarItem?
 
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
     public private(set) var isRecording = false
+    public var isFlexDisplay: Bool = false {
+        didSet {
+            if isFlexDisplay {
+                window?.contentAspectRatio = NSSize(width: 0, height: 0)
+            } else if hasReceivedNativeSize {
+                window?.contentAspectRatio = nativeSize
+            }
+        }
+    }
+    public var isAudioMuted: Bool { audio.isMuted }
+    public var audioVolume: Float { audio.volume }
     public var castControlsActive = false
     public var castScreenLocked = false
     public var clipboardLocallyDisabled = false
@@ -120,6 +135,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onFilesDropped: (([URL]) -> Void)?
     public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
     var onPointerDispatchForTesting: (@Sendable (UInt32, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
+    var onMultiTouchDispatchForTesting: (@Sendable (UInt64, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
+    var onResizeDisplayDispatchForTesting: (@Sendable (UInt16, UInt16, Int32) -> Void)?
     var onKeycodeDispatchForTesting: (@Sendable (UInt32, Int32, Int32, Int32) -> Void)?
 
     public nonisolated static func nextRecordingFilename(
@@ -299,6 +316,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         videoView.onPointerEvent = { [weak self] event in
             self?.forwardPointer(event)
         }
+        videoView.onMagnifyEvent = { [weak self] event in
+            self?.forwardMagnify(event)
+        }
         videoView.onNavAction = { [weak self] action in
             self?.sendDisplayAction(action)
         }
@@ -378,6 +398,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func stopAndDrain(waitForTeardown: Bool = false) {
+        flexResizeWorkItem?.cancel()
+        flexResizeWorkItem = nil
         releaseAllHeldKeys()
         var drainedRecordingURL: URL?
         var drainedRecordingStopRc: Int32?
@@ -561,6 +583,32 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         item.toolTip = desc
     }
 
+    private func updateMuteToolbarItem() {
+        guard let item = muteToolbarItem else { return }
+        let muted = audio.isMuted
+        let symbolName = muted ? "speaker.slash.fill" : "speaker.wave.2"
+        let desc = muted ? "Unmute Mirror Audio" : "Mute Mirror Audio"
+        item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
+        item.label = muted ? "Unmute" : "Mute"
+        item.toolTip = desc
+        item.isEnabled = !isCastMode
+    }
+
+    @discardableResult
+    public func toggleAudioMute() -> Bool {
+        let muted = audio.toggleMute()
+        updateMuteToolbarItem()
+        return muted
+    }
+
+    public func setAudioVolume(_ volume: Float) {
+        audio.setVolume(volume)
+        if volume > MirrorMetrics.audioMinGain && audio.isMuted {
+            audio.setMuted(false)
+            updateMuteToolbarItem()
+        }
+    }
+
     @discardableResult
     public func startRecording(to destinationURL: URL? = nil) -> Bool {
         guard !isRecording else { return false }
@@ -663,6 +711,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         isCastMode = true
         setSessionConnected(true)
         updateRecordToolbarItem()
+        updateMuteToolbarItem()
         window?.title = title
         showOverlay("Waiting for Helper video…")
     }
@@ -673,6 +722,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         castScreenLocked = false
         castDragOrigin = nil
         updateRecordToolbarItem()
+        updateMuteToolbarItem()
         videoView.clearPresentation()
         decoder.reset()
     }
@@ -722,7 +772,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         hasReceivedNativeSize = true
         nativeSize = newSize
         guard let window else { return }
-        window.contentAspectRatio = newSize
+        if !isFlexDisplay {
+            window.contentAspectRatio = newSize
+        }
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
         let chrome = CGSize(
             width: max(0, window.frame.width - videoView.bounds.width),
@@ -751,6 +803,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             width: max(0, sender.frame.width - videoView.bounds.width),
             height: max(0, sender.frame.height - videoView.bounds.height)
         )
+        if isFlexDisplay {
+            let minW = MirrorMetrics.defaultToolbarMinWidth + chrome.width
+            let minH = MirrorMetrics.minimumShortSide + chrome.height
+            return NSSize(
+                width: min(visible.width, max(minW, frameSize.width)),
+                height: min(visible.height, max(minH, frameSize.height))
+            )
+        }
         return MirrorWindowZoom.constrainFrameSize(
             frameSize,
             nativePixels: effectiveNativeSize,
@@ -758,6 +818,52 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             visible: visible,
             minimumContentWidth: MirrorMetrics.defaultToolbarMinWidth
         )
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard isFlexDisplay, !isCastMode, isSessionConnected, mirrorSessionId != 0, let window else {
+            return
+        }
+        let contentSize = videoView.bounds.size
+        let scale = window.backingScaleFactor
+        flexResizeWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isFlexDisplay, !self.isCastMode, self.isSessionConnected else { return }
+                self.sendFlexResizeDisplay(contentSize: contentSize, backingScale: scale)
+            }
+        }
+        flexResizeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + MirrorMetrics.flexResizeDebounceSeconds, execute: item)
+    }
+
+    func sendFlexResizeDisplay(contentSize: CGSize, backingScale: CGFloat) {
+        guard let dims = PinchGestureHelper.normalizeFlexDisplaySize(
+            width: contentSize.width,
+            height: contentSize.height,
+            backingScale: backingScale
+        ) else { return }
+        let core = client
+        let sid = mirrorSessionId
+        let testHook = onResizeDisplayDispatchForTesting
+        inputQueue.async {
+            var ev = amirror_input_event_t(
+                session_id: sid,
+                kind: AMIRROR_INPUT_DISPLAY_ACTION.rawValue,
+                action: MirrorMetrics.flexResizeActionCode,
+                arg0: Int32(dims.width),
+                arg1: Int32(dims.height),
+                x: 0,
+                y: 0,
+                data: nil,
+                len: 0
+            )
+            let rc = core.sendInput(sessionId: sid, &ev)
+            testHook?(dims.width, dims.height, rc)
+            if rc != 0 {
+                Self.inputLogger.error("sendInput resizeDisplay(\(dims.width)x\(dims.height)) failed (sid=\(sid), rc=\(rc))")
+            }
+        }
     }
 
     public func applyZoom(_ action: MirrorWindowZoom.Action) {
@@ -884,6 +990,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func releaseAllHeldKeys() {
+        let pinchUps = pinchHelper.end()
+        if !pinchUps.isEmpty {
+            dispatchPinchPoints(pinchUps)
+        }
         let mode = client.sessionKeyboardMode(sessionId: mirrorSessionId)
         if mode == 0 {
             hidState.clear()
@@ -1143,6 +1253,71 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
+    func forwardMagnify(_ event: NSEvent) {
+        guard !isCastMode, isSessionConnected, mirrorSessionId != 0 else {
+            let ups = pinchHelper.end()
+            if !ups.isEmpty { dispatchPinchPoints(ups) }
+            return
+        }
+        let pt = videoView.convert(event.locationInWindow, from: nil)
+        let w = max(1, videoView.bounds.width)
+        let h = max(1, videoView.bounds.height)
+        let nx = Double(max(0, min(1, pt.x / w)))
+        let ny = Double(max(0, min(1, 1 - (pt.y / h))))
+        let points: [PinchGestureHelper.PointerPoint]
+        switch event.phase {
+        case .began:
+            points = pinchHelper.begin(anchorX: nx, anchorY: ny)
+        case .changed:
+            if !pinchHelper.isActive {
+                points = pinchHelper.begin(anchorX: nx, anchorY: ny) + pinchHelper.change(magnification: Double(event.magnification))
+            } else {
+                points = pinchHelper.change(magnification: Double(event.magnification))
+            }
+        case .ended, .cancelled:
+            points = pinchHelper.end()
+        default:
+            return
+        }
+        if !points.isEmpty {
+            dispatchPinchPoints(points)
+        }
+    }
+
+    func dispatchPinchPoints(_ points: [PinchGestureHelper.PointerPoint]) {
+        let eff = effectiveNativeSize
+        let core = client
+        let sid = mirrorSessionId
+        let testHook = onMultiTouchDispatchForTesting
+        inputQueue.async {
+            let iw = max(1, Int32(eff.width))
+            let ih = max(1, Int32(eff.height))
+            for pt in points {
+                var pidBytes = [UInt8]()
+                pidBytes.reserveCapacity(8)
+                withUnsafeBytes(of: pt.pointerId.littleEndian) { pidBytes.append(contentsOf: $0) }
+                let rc = pidBytes.withUnsafeBufferPointer { ptr -> Int32 in
+                    var ev = amirror_input_event_t(
+                        session_id: sid,
+                        kind: AMIRROR_INPUT_TOUCH.rawValue,
+                        action: pt.action,
+                        arg0: iw,
+                        arg1: ih,
+                        x: pt.x,
+                        y: pt.y,
+                        data: ptr.baseAddress,
+                        len: ptr.count
+                    )
+                    return core.sendInput(sessionId: sid, &ev)
+                }
+                testHook?(pt.pointerId, pt.action, iw, ih, pt.x, pt.y, rc)
+                if rc != 0 {
+                    Self.inputLogger.error("sendInput pinch(pid=\(pt.pointerId), action=\(pt.action)) failed (sid=\(sid), rc=\(rc))")
+                }
+            }
+        }
+    }
+
     private func sendKeycode(action: UInt32, keycode: Int32, metaState: Int32) {
         let core = client
         let sid = mirrorSessionId
@@ -1171,6 +1346,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     @objc private func toolbarHome() { sendDisplayAction(1) }
     @objc private func toolbarRecents() { sendDisplayAction(2) }
     @objc private func toolbarRecord() { toggleRecording() }
+    @objc private func toolbarMute() { toggleAudioMute() }
     @objc private func toolbarScreenOff() { toggleScreenOff() }
     @objc private func toolbarZoomFit() { applyZoom(.fit) }
     @objc private func toolbarPin() { togglePin() }
@@ -1179,11 +1355,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         if item.itemIdentifier == Self.itemRecord {
             return isRecording || (isSessionConnected && !isCastMode && mirrorSessionId != 0)
         }
+        if item.itemIdentifier == Self.itemMute {
+            return !isCastMode
+        }
         return true
     }
 
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemRecord, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
+        [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemRecord, Self.itemMute, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
     }
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1215,6 +1394,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             item.isBordered = true
             recordToolbarItem = item
             updateRecordToolbarItem()
+            return item
+        case Self.itemMute:
+            item.action = #selector(toolbarMute)
+            item.target = self
+            item.isBordered = true
+            muteToolbarItem = item
+            updateMuteToolbarItem()
             return item
         case Self.itemScreenOff:
             item.label = "Screen Off"

@@ -116,6 +116,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public var directHidKeyMode: Bool = true
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
+    public var onMagnifyEvent: ((NSEvent) -> Void)?
     public var onNavAction: ((UInt32) -> Void)?
     public var onFilesDropped: (([URL]) -> Void)?
     public var onKeyEvent: ((NSEvent, Bool) -> Void)?
@@ -328,6 +329,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
     public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
     public override func scrollWheel(with event: NSEvent) { onPointerEvent?(event) }
+    public override func magnify(with event: NSEvent) { onMagnifyEvent?(event) }
 
     public override func rightMouseDown(with event: NSEvent) {
         if let window, window.firstResponder !== self {

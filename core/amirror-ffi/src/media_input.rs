@@ -16,13 +16,13 @@ use amirror_proto::keyboard::KB_MODE_SDK;
 use amirror_proto::scrcpy_msg::{
     encode_back_or_screen_on, encode_collapse_panels, encode_expand_notification_panel,
     encode_get_clipboard, encode_inject_keycode, encode_inject_scroll, encode_inject_touch,
-    encode_rotate_device, encode_set_clipboard, encode_set_display_power, encode_uhid_input,
-    ScrcpyDeviceMessage, COPY_KEY_NONE, MAX_CLIPBOARD_BYTES,
+    encode_resize_display, encode_rotate_device, encode_set_clipboard, encode_set_display_power,
+    encode_uhid_input, ScrcpyDeviceMessage, COPY_KEY_NONE, MAX_CLIPBOARD_BYTES,
 };
 use amirror_scrcpy::{
     encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader,
     split_control_stream, verify_file_sha256, ControlWriterHandle, ServerLaunchConfig,
-    PINNED_SCRCPY_SERVER_SHA256,
+    MAX_SCRCPY_SIZE, PINNED_SCRCPY_SERVER_SHA256,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -263,7 +263,13 @@ pub(crate) fn probe_device_uhid(
 
 const POINTER_ID_MOUSE: u64 = u64::MAX;
 
-fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
+/// Builds a `INJECT_TOUCH_EVENT` frame. When `explicit_pointer_id` is `Some(pid)` (ABI v1
+/// extension carried as 8 LE bytes in `evt.data`/`evt.len`), emits a finger pointer event with
+/// `buttons = 0` and `action_button = 0`. When `None`, preserves exact mouse behavior.
+fn build_touch_frame_with_pointer(
+    e: &AmirrorInputEvent,
+    explicit_pointer_id: Option<u64>,
+) -> [u8; 32] {
     let w = e.arg0.clamp(1, u16::MAX as i32) as u16;
     let h = e.arg1.clamp(1, u16::MAX as i32) as u16;
     let max_x = (w as i32 - 1).max(0);
@@ -271,11 +277,17 @@ fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
     let px = ((e.x.clamp(0.0, 1.0) * (w as f64)).round() as i32).clamp(0, max_x);
     let py = ((e.y.clamp(0.0, 1.0) * (h as f64)).round() as i32).clamp(0, max_y);
     let pressure = if e.action == 1 { 0.0 } else { 1.0 };
-    let action_button = if e.action == 2 { 0 } else { 1 };
-    let buttons = u32::from(e.action != 1);
+    let (pointer_id, action_button, buttons) = match explicit_pointer_id {
+        Some(pid) => (pid, 0, 0),
+        None => (
+            POINTER_ID_MOUSE,
+            if e.action == 2 { 0 } else { 1 },
+            u32::from(e.action != 1),
+        ),
+    };
     encode_inject_touch(
         e.action as u8,
-        POINTER_ID_MOUSE,
+        pointer_id,
         px,
         py,
         w,
@@ -284,6 +296,34 @@ fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
         action_button,
         buttons,
     )
+}
+
+#[cfg(test)]
+fn build_touch_frame(e: &AmirrorInputEvent) -> [u8; 32] {
+    build_touch_frame_with_pointer(e, None)
+}
+
+/// Parses optional ABI-v1-compatible explicit 8-byte LE `pointer_id` for `AMIRROR_INPUT_TOUCH`.
+/// Returns `Ok(None)` when `data` is null and `len == 0` (legacy mouse pointer).
+/// Rejects malformed non-empty lengths != 8 with `ERR_INVALID_ARG`.
+unsafe fn parse_touch_pointer_id(e: &AmirrorInputEvent) -> Result<Option<u64>, i32> {
+    if e.data.is_null() {
+        return if e.len == 0 {
+            Ok(None)
+        } else {
+            Err(ERR_INVALID_ARG)
+        };
+    }
+    if e.len == 0 {
+        return Ok(None);
+    }
+    if e.len != 8 {
+        return Err(ERR_INVALID_ARG);
+    }
+    let b = std::slice::from_raw_parts(e.data, 8);
+    Ok(Some(u64::from_le_bytes([
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ])))
 }
 
 fn build_nav_display_action_frames(action: u32) -> Result<Vec<Vec<u8>>, i32> {
@@ -305,6 +345,19 @@ fn build_nav_display_action_frames(action: u32) -> Result<Vec<Vec<u8>>, i32> {
         5 => Ok(vec![encode_rotate_device().to_vec()]),
         _ => Err(ERR_INVALID_ARG),
     }
+}
+
+/// Builds display action frames including ABI-v1-compatible action `6` (`RESIZE_DISPLAY`),
+/// passing target width/height in `arg0`/`arg1` (bounded to `1..=MAX_SCRCPY_SIZE`).
+fn build_display_action_frames(e: &AmirrorInputEvent) -> Result<Vec<Vec<u8>>, i32> {
+    if e.action == 6 {
+        let max_side = MAX_SCRCPY_SIZE as i32;
+        if e.arg0 < 1 || e.arg0 > max_side || e.arg1 < 1 || e.arg1 > max_side {
+            return Err(ERR_INVALID_ARG);
+        }
+        return Ok(vec![encode_resize_display(e.arg0 as u16, e.arg1 as u16).to_vec()]);
+    }
+    build_nav_display_action_frames(e.action)
 }
 
 
@@ -718,7 +771,7 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
             return ERR_NOT_FOUND;
         };
         if e.kind == AMIRROR_INPUT_DISPLAY_ACTION {
-            let Ok(frames) = build_nav_display_action_frames(e.action) else {
+            let Ok(frames) = build_display_action_frames(&e) else {
                 return ERR_INVALID_ARG;
             };
             return if writer.try_send_batch(frames).is_ok() {
@@ -728,7 +781,12 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
             };
         }
         let frame = match e.kind {
-            AMIRROR_INPUT_TOUCH => build_touch_frame(&e).to_vec(),
+            AMIRROR_INPUT_TOUCH => {
+                let Ok(explicit_pid) = parse_touch_pointer_id(&e) else {
+                    return ERR_INVALID_ARG;
+                };
+                build_touch_frame_with_pointer(&e, explicit_pid).to_vec()
+            }
             AMIRROR_INPUT_SCROLL => {
                 let w = e.arg0.clamp(1, u16::MAX as i32) as u16;
                 let h = e.arg1.clamp(1, u16::MAX as i32) as u16;

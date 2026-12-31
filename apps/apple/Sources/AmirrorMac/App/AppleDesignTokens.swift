@@ -38,6 +38,16 @@ enum AppleDesignTokens {
     static let badgeBottomInset: CGFloat = 16
     static let badgeOpacity: Double = 0.92
     static let sizeColumnMinWidth: CGFloat = 68
+    static let wirelessSheetMinWidth: CGFloat = 620
+    static let wirelessSheetIdealWidth: CGFloat = 660
+    static let wirelessSheetMinHeight: CGFloat = 520
+    static let wirelessSheetIdealHeight: CGFloat = 540
+    static let wirelessAliasFieldWidth: CGFloat = 140
+    static let wirelessHostFieldWidth: CGFloat = 180
+    static let wirelessCodeFieldWidth: CGFloat = 110
+    static let batteryBadgeSpacing: CGFloat = 4
+    static let profileHeaderIconSize: CGFloat = 14
+    static let volumeSliderWidth: CGFloat = 96
 
     // Window and panel sizing
     static let hubMinWidth: CGFloat = 520

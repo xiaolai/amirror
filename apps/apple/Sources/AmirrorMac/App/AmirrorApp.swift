@@ -173,6 +173,10 @@ struct AmirrorApp: App {
                     state.openHubWindow()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                Button(MenuCommandCatalog.title(.connectWireless)) {
+                    state.handleMenuCommand(.connectWireless)
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
                 Button("Apps…") {
                     state.showAppsSheet = true
                     state.openHubWindow()
@@ -223,6 +227,8 @@ struct AmirrorApp: App {
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button(MenuCommandCatalog.title(.volumeMute)) { state.handleMenuCommand(.volumeMute) }
                     .keyboardShortcut("m", modifiers: [.command, .control])
+                Button(MenuCommandCatalog.title(.toggleWindowMute)) { state.handleMenuCommand(.toggleWindowMute) }
+                    .keyboardShortcut("m", modifiers: [.command, .option])
                 Button(MenuCommandCatalog.title(.powerLock)) { state.handleMenuCommand(.powerLock) }
                     .keyboardShortcut("p", modifiers: [.command, .control])
                 Divider()
@@ -239,6 +245,8 @@ struct AmirrorApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                 Divider()
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
+                Button(MenuCommandCatalog.title(.openUrlOnPhone)) { state.handleMenuCommand(.openUrlOnPhone) }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
                 Button("Send Image Clipboard") {
                     state.pushClipboardImageToFocusedOrSelectedDevice()

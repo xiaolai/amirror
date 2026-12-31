@@ -14,6 +14,7 @@ public struct AmirrorMessageError: LocalizedError, Sendable, Equatable {
 
 public enum ActiveHubSheet: String, Identifiable, Sendable {
     case cast
+    case wireless
     case files
     case apps
 

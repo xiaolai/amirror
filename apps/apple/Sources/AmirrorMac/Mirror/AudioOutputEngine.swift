@@ -1,6 +1,7 @@
 import AmirrorCoreFFI
 import AVFoundation
 import Foundation
+import os
 
 public enum AudioOutputEngineError: Error, LocalizedError, Equatable {
     case alreadyRunning
@@ -33,8 +34,43 @@ public final class AudioOutputEngine {
     private var sourceNode: AVAudioSourceNode?
     private var scratchBuffer: UnsafeMutablePointer<Float>?
     private var isManualRendering = false
+    private let gainState = OSAllocatedUnfairLock<(gain: Float, isMuted: Bool)>(
+        initialState: (gain: MirrorMetrics.audioMaxGain, isMuted: false)
+    )
     private let client: AmirrorCoreClient
     private let sessionId: UInt64
+
+    public var volume: Float {
+        gainState.withLock { $0.gain }
+    }
+
+    public var isMuted: Bool {
+        gainState.withLock { $0.isMuted }
+    }
+
+    public func setVolume(_ value: Float) {
+        let clamped = value.isFinite
+            ? max(MirrorMetrics.audioMinGain, min(MirrorMetrics.audioMaxGain, value))
+            : MirrorMetrics.audioMaxGain
+        gainState.withLock { $0.gain = clamped }
+    }
+
+    public func setMuted(_ muted: Bool) {
+        gainState.withLock { $0.isMuted = muted }
+    }
+
+    @discardableResult
+    public func toggleMute() -> Bool {
+        gainState.withLock { state in
+            state.isMuted.toggle()
+            return state.isMuted
+        }
+    }
+
+    nonisolated static func effectiveGain(gain: Float, isMuted: Bool) -> Float {
+        guard !isMuted, gain.isFinite else { return 0 }
+        return max(MirrorMetrics.audioMinGain, min(MirrorMetrics.audioMaxGain, gain))
+    }
 
     var hasScratchBufferForTesting: Bool {
         scratchBuffer != nil
@@ -61,7 +97,8 @@ public final class AudioOutputEngine {
             rawClient: rawClient,
             sessionId: sessionId,
             scratchInterleaved: scratch,
-            scratchMaxFrames: Self.scratchMaxFrames
+            scratchMaxFrames: Self.scratchMaxFrames,
+            gainState: gainState
         )
         sourceNode = node
         engine.attach(node)
@@ -112,7 +149,8 @@ public final class AudioOutputEngine {
             rawClient: rawClient,
             sessionId: sessionId,
             scratchInterleaved: scratch,
-            scratchMaxFrames: Self.scratchMaxFrames
+            scratchMaxFrames: Self.scratchMaxFrames,
+            gainState: gainState
         )
         sourceNode = node
         engine.attach(node)
@@ -148,17 +186,21 @@ public final class AudioOutputEngine {
         rawClient: UnsafeMutableRawPointer,
         sessionId: UInt64,
         scratchInterleaved: UnsafeMutablePointer<Float>,
-        scratchMaxFrames: Int
+        scratchMaxFrames: Int,
+        gainState: OSAllocatedUnfairLock<(gain: Float, isMuted: Bool)>
     ) -> AVAudioSourceNode {
         nonisolated(unsafe) let clientPtr = rawClient
         nonisolated(unsafe) let scratchPtr = scratchInterleaved
         return AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let snap = gainState.withLock { $0 }
+            let scale = Self.effectiveGain(gain: snap.gain, isMuted: snap.isMuted)
             Self.fillAudioBufferList(
                 abl,
                 frameCount: frameCount,
                 scratchInterleaved: scratchPtr,
-                scratchMaxFrames: scratchMaxFrames
+                scratchMaxFrames: scratchMaxFrames,
+                gain: scale
             ) { outBuffer, count in
                 AmirrorCoreClient.staticAudioPull(
                     rawClient: clientPtr,
@@ -177,11 +219,22 @@ public final class AudioOutputEngine {
         left: UnsafeMutablePointer<Float>,
         leftOffset: Int,
         right: UnsafeMutablePointer<Float>,
-        rightOffset: Int
+        rightOffset: Int,
+        gain: Float = 1.0
     ) {
-        for i in 0..<frameCount {
-            left[leftOffset &+ i] = interleaved[i &* 2]
-            right[rightOffset &+ i] = interleaved[i &* 2 &+ 1]
+        if gain == 1.0 {
+            for i in 0..<frameCount {
+                left[leftOffset &+ i] = interleaved[i &* 2]
+                right[rightOffset &+ i] = interleaved[i &* 2 &+ 1]
+            }
+        } else if gain == 0.0 {
+            (left + leftOffset).update(repeating: 0, count: frameCount)
+            (right + rightOffset).update(repeating: 0, count: frameCount)
+        } else {
+            for i in 0..<frameCount {
+                left[leftOffset &+ i] = interleaved[i &* 2] * gain
+                right[rightOffset &+ i] = interleaved[i &* 2 &+ 1] * gain
+            }
         }
     }
 
@@ -190,6 +243,7 @@ public final class AudioOutputEngine {
         frameCount: AVAudioFrameCount,
         scratchInterleaved: UnsafeMutablePointer<Float>,
         scratchMaxFrames: Int,
+        gain: Float = 1.0,
         pullFrames: (UnsafeMutablePointer<Float>, UInt32) -> UInt32
     ) {
         let stride = MemoryLayout<Float>.stride
@@ -219,7 +273,8 @@ public final class AudioOutputEngine {
                         left: left,
                         leftOffset: written,
                         right: right,
-                        rightOffset: written
+                        rightOffset: written,
+                        gain: gain
                     )
                 }
                 if valid < chunk {
@@ -248,8 +303,12 @@ public final class AudioOutputEngine {
                 let chunk = min(scratchMaxFrames, framesToWrite - written)
                 let got = Int(pullFrames(scratchInterleaved, UInt32(chunk)))
                 let valid = min(got, chunk)
-                for i in 0..<valid {
-                    out[written &+ i] = 0.5 * (scratchInterleaved[i &* 2] + scratchInterleaved[i &* 2 &+ 1])
+                if gain == 0.0 {
+                    (out + written).update(repeating: 0, count: valid)
+                } else {
+                    for i in 0..<valid {
+                        out[written &+ i] = 0.5 * (scratchInterleaved[i &* 2] + scratchInterleaved[i &* 2 &+ 1]) * gain
+                    }
                 }
                 if valid < chunk {
                     (out + written + valid).update(repeating: 0, count: chunk - valid)
@@ -267,6 +326,14 @@ public final class AudioOutputEngine {
                 let chunk = min(scratchMaxFrames, framesToWrite - written)
                 let got = Int(pullFrames(out + (written * 2), UInt32(chunk)))
                 let valid = min(got, chunk)
+                if gain == 0.0 {
+                    (out + written * 2).update(repeating: 0, count: valid * 2)
+                } else if gain != 1.0 {
+                    let base = out + written * 2
+                    for i in 0..<(valid * 2) {
+                        base[i] *= gain
+                    }
+                }
                 if valid < chunk {
                     (out + (written + valid) * 2).update(repeating: 0, count: (chunk - valid) * 2)
                 }
