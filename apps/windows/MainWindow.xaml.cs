@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Amirror.Windows.Core;
 using Amirror.Windows.Services;
 using Amirror.Windows.Views;
@@ -26,6 +27,7 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        AppTitleBar.Subtitle = $"Windows {(RuntimeInformation.ProcessArchitecture == Architecture.X64 ? "x64" : RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant())}";
 
         ApplyRequestedTheme(launchOptions.ThemeOverride, launchOptions.ScreenshotOutputPath);
 
@@ -140,10 +142,22 @@ public sealed partial class MainWindow : Window
             }
         }
         var isDark = normalized is "dark" or "highcontrast" or "hc";
-        RootGrid.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
+        var elementTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
+        RootGrid.RequestedTheme = elementTheme;
+        AppTitleBar.RequestedTheme = elementTheme;
 
         var themeKey = isHighContrast ? "HighContrast" : (isDark ? "Dark" : "Light");
         var tb = AppWindow.TitleBar;
+        if (Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported())
+        {
+            tb.PreferredTheme = isDark
+                ? Microsoft.UI.Windowing.TitleBarTheme.Dark
+                : Microsoft.UI.Windowing.TitleBarTheme.Light;
+        }
+        var surfaceColor = isHighContrast ? null : ResolveThemeBrushColor(themeKey, "AmirrorBrushSurface");
+        AppTitleBar.Background = surfaceColor is { } titleBg ? new SolidColorBrush(titleBg) : null;
+        tb.BackgroundColor = surfaceColor;
+        tb.InactiveBackgroundColor = surfaceColor;
         tb.ButtonForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonForegroundBrush");
         tb.ButtonInactiveForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonInactiveForegroundBrush");
         tb.ButtonHoverForegroundColor = ResolveThemeBrushColor(themeKey, "DSTitleBarButtonHoverForegroundBrush");

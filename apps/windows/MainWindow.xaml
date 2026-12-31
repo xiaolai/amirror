@@ -23,7 +23,6 @@
         <TitleBar
             x:Name="AppTitleBar"
             Title="aMirror"
-            Subtitle="Windows ARM64"
             IsBackButtonVisible="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
             IsPaneToggleButtonVisible="True"
             BackRequested="AppTitleBar_BackRequested"

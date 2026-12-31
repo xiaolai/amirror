@@ -426,6 +426,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return localAdb;
         }
 
+        var bundledPlatformToolsAdb = Path.Combine(AppContext.BaseDirectory, "platform-tools", "adb.exe");
+        if (File.Exists(bundledPlatformToolsAdb))
+        {
+            return bundledPlatformToolsAdb;
+        }
+
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
