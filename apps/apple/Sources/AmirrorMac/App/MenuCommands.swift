@@ -25,6 +25,7 @@ public enum MenuCommandID: String, CaseIterable, Sendable {
     case screenshot
     case copyScreenshot
     case toggleRecording
+    case openPhoneCamera
     case sendText
     case openUrlOnPhone
     case getClipboard
@@ -75,6 +76,7 @@ public enum MenuCommandCatalog {
         case .screenshot: "Take Screenshot"
         case .copyScreenshot: "Copy Screenshot"
         case .toggleRecording: "Record Screen"
+        case .openPhoneCamera: "Open Phone Camera"
         case .sendText: "Send Text…"
         case .openUrlOnPhone: "Open URL on Phone…"
         case .getClipboard: "Get Clipboard Content"
@@ -104,6 +106,7 @@ public enum MenuCommandCatalog {
         case .screenshot: MenuShortcut(key: "s", modifiers: [.command, .shift])
         case .copyScreenshot: MenuShortcut(key: "c", modifiers: [.command, .shift])
         case .toggleRecording: MenuShortcut(key: "e", modifiers: [.command, .shift])
+        case .openPhoneCamera: MenuShortcut(key: "v", modifiers: [.command, .shift])
         case .openUrlOnPhone: MenuShortcut(key: "u", modifiers: [.command, .shift])
         default: nil
         }

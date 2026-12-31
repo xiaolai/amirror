@@ -6,6 +6,7 @@ use crate::media::{
     AMIRROR_STATUS_RECORDING_PARTIAL, AMIRROR_STATUS_RECORDING_SAVED,
 };
 use crate::media_callbacks::emit_status;
+use amirror_proto::scrcpy_msg::encode_reset_video;
 use amirror_scrcpy::{RecordingSink, StreamCodec};
 use std::fs::File;
 use std::io::BufWriter;
@@ -32,6 +33,10 @@ pub(crate) struct StreamCache {
     pub(crate) height: u32,
     pub(crate) fps: u32,
     pub(crate) last_config: Option<Vec<u8>>,
+    pub(crate) config_gen: u64,
+    pub(crate) last_keyframe: Option<Vec<u8>>,
+    pub(crate) last_keyframe_pts_us: u64,
+    pub(crate) last_keyframe_config_gen: u64,
     pub(crate) last_pts_us: u64,
 }
 
@@ -73,6 +78,11 @@ pub(crate) fn activate_pending_recording(
             if let Err(e) = sink.seed_config(cache.codec, cfg_bytes) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e.to_string());
+            }
+            if cache.last_keyframe_config_gen == cache.config_gen {
+                if let Some(kf_bytes) = cache.last_keyframe.as_deref() {
+                    sink.seed_fallback_keyframe(kf_bytes, cache.last_keyframe_pts_us);
+                }
             }
         }
     }
@@ -178,10 +188,16 @@ pub unsafe extern "C" fn amirror_session_start_recording(
             return ERR_INVALID_ARG;
         };
         let session_refs = active_sessions().lock().ok().and_then(|m| {
-            m.get(&session_id)
-                .map(|s| (s.token, Arc::clone(&s.recording), Arc::clone(&s.stream_cache)))
+            m.get(&session_id).map(|s| {
+                (
+                    s.token,
+                    Arc::clone(&s.recording),
+                    Arc::clone(&s.stream_cache),
+                    s.writer.clone(),
+                )
+            })
         });
-        let Some((token, rec_arc, cache_arc)) = session_refs else {
+        let Some((token, rec_arc, cache_arc, writer_opt)) = session_refs else {
             return ERR_NOT_FOUND;
         };
         let path = PathBuf::from(path_str);
@@ -189,28 +205,40 @@ pub unsafe extern "C" fn amirror_session_start_recording(
         let Some(cache) = cache else {
             return ERR_PANIC;
         };
-        let Ok(mut state) = rec_arc.lock() else {
-            return ERR_PANIC;
+        let activated_mid_stream = {
+            let Ok(mut state) = rec_arc.lock() else {
+                return ERR_PANIC;
+            };
+            if state.closed || !crate::media::is_token_live(session_id, token) {
+                return ERR_NOT_FOUND;
+            }
+            if state.entry.is_some() {
+                return ERR_RESOURCE_EXHAUSTED;
+            }
+            if cache.width == 0 || cache.height == 0 {
+                state.entry = Some(RecordingEntry::Pending { path });
+                false
+            } else {
+                let (temp_path, sink) = match activate_pending_recording(path.clone(), &cache, true)
+                {
+                    Ok(pair) => pair,
+                    Err(_) => return ERR_IO,
+                };
+                state.entry = Some(RecordingEntry::Active {
+                    path,
+                    temp_path,
+                    sink: Box::new(sink),
+                });
+                true
+            }
         };
-        if state.closed || !crate::media::is_token_live(session_id, token) {
-            return ERR_NOT_FOUND;
+        // Ask scrcpy-server 5.0.1 for an immediate fresh IDR on mid-stream start so live
+        // multi-frame recordings begin cleanly without starving on static screens.
+        if activated_mid_stream {
+            if let Some(writer) = writer_opt {
+                let _ = writer.try_send(encode_reset_video().to_vec());
+            }
         }
-        if state.entry.is_some() {
-            return ERR_RESOURCE_EXHAUSTED;
-        }
-        if cache.width == 0 || cache.height == 0 {
-            state.entry = Some(RecordingEntry::Pending { path });
-            return OK;
-        }
-        let (temp_path, sink) = match activate_pending_recording(path.clone(), &cache, true) {
-            Ok(pair) => pair,
-            Err(_) => return ERR_IO,
-        };
-        state.entry = Some(RecordingEntry::Active {
-            path,
-            temp_path,
-            sink: Box::new(sink),
-        });
         OK
     }))
     .unwrap_or(ERR_PANIC)
@@ -257,6 +285,10 @@ mod tests {
             height: 0,
             fps: 60,
             last_config: None,
+            config_gen: 0,
+            last_keyframe: None,
+            last_keyframe_pts_us: 0,
+            last_keyframe_config_gen: 0,
             last_pts_us: 0,
         }));
         crate::media::tests::insert_dummy_session_for_test(sid, Arc::clone(&rec_slot), Arc::clone(&cache));
@@ -332,5 +364,74 @@ mod tests {
     assert_eq!(std::fs::read(&dest).expect("dest kept"), b"original-movie");
     assert!(!tmp.exists());
     let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn mid_session_recording_triggers_reset_video_and_finalizes_static_fallback() {
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let _g = rt.enter();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = rt.spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut b = [0u8; 1];
+            sock.read_exact(&mut b).await.expect("TYPE_RESET_VIDEO");
+            b[0]
+        });
+
+        let sid = 999_999_995u64;
+        let rec_slot = new_recording_slot();
+        let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x44];
+        let cache = Arc::new(Mutex::new(StreamCache {
+            codec: StreamCodec::H264,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            last_config: Some(sps_pps.to_vec()),
+            config_gen: 1,
+            last_keyframe: Some(idr.to_vec()),
+            last_keyframe_pts_us: 100_000,
+            last_keyframe_config_gen: 1,
+            last_pts_us: 500_000,
+        }));
+        crate::media::tests::insert_dummy_session_for_test_with_addr(
+            sid,
+            Arc::clone(&rec_slot),
+            Arc::clone(&cache),
+            addr,
+        );
+
+        let dest = std::env::temp_dir().join(format!("amirror-rec-mid-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&dest);
+        let dest_bytes = dest.to_string_lossy().into_owned().into_bytes();
+        static LAST_MID_EV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        unsafe extern "C" fn cb(_: u64, ev: u32, _: i32, _: *const u8, _: usize, _: *mut core::ffi::c_void) {
+            LAST_MID_EV.store(ev, Ordering::Release);
+        }
+        crate::media_callbacks::amirror_set_status_callback(sid, Some(cb), std::ptr::null_mut());
+        let rc_start = unsafe {
+            amirror_session_start_recording(sid, dest_bytes.as_ptr(), dest_bytes.len())
+        };
+        assert_eq!(rc_start, OK);
+        let opcode = rt
+            .block_on(tokio::time::timeout(std::time::Duration::from_secs(2), server))
+            .expect("timeout")
+            .expect("server");
+        assert_eq!(opcode, amirror_proto::scrcpy_msg::CTRL_TYPE_RESET_VIDEO);
+
+        let rc_stop = amirror_session_stop_recording(sid);
+        assert_eq!(rc_stop, OK, "mid-session static recording must succeed");
+        crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
+        assert_eq!(LAST_MID_EV.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_SAVED);
+        let mut f = File::open(&dest).expect("saved mp4");
+        let rep = amirror_proto::mp4::verify_mp4_reader(&mut f).expect("verify");
+        assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
+
+        crate::media::tests::remove_dummy_session_for_test(sid);
+        let _ = std::fs::remove_file(&dest);
     }
 }

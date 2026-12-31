@@ -244,6 +244,9 @@ struct AmirrorApp: App {
                 Button(MenuCommandCatalog.title(.toggleRecording)) { state.handleMenuCommand(.toggleRecording) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                 Divider()
+                Button(MenuCommandCatalog.title(.openPhoneCamera)) { state.handleMenuCommand(.openPhoneCamera) }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
+                Divider()
                 Button(MenuCommandCatalog.title(.sendText)) { state.handleMenuCommand(.sendText) }
                 Button(MenuCommandCatalog.title(.openUrlOnPhone)) { state.handleMenuCommand(.openUrlOnPhone) }
                     .keyboardShortcut("u", modifiers: [.command, .shift])

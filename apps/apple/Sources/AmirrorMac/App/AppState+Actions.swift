@@ -33,7 +33,8 @@ extension AppState {
             hasActiveMirror: !mirrorWindows.isEmpty,
             hasOnlineSelection: selectedDevice?.online == true,
             isRecording: focusedMirrorWindow?.isRecording == true,
-            isWindowMuted: focusedMirrorWindow?.isAudioMuted == true
+            isWindowMuted: focusedMirrorWindow?.isAudioMuted == true,
+            isCameraMode: focusedMirrorWindow?.isCameraMode == true
         )
     }
 
@@ -103,6 +104,14 @@ extension AppState {
     }
 
     private func performScreenshotCapture(saveToDesktop: Bool) {
+        if !isHubKey, let camWin = focusedMirrorWindow, camWin.isCameraMode {
+            if saveToDesktop {
+                _ = camWin.saveSnapshot()
+            } else {
+                _ = camWin.copySnapshotToClipboard()
+            }
+            return
+        }
         let targetSerial = isHubKey
             ? (selectedDevice?.serial ?? activeMirrorSerial)
             : (focusedMirrorWindow?.deviceSerial ?? activeMirrorSerial ?? selectedDevice?.serial)
@@ -306,6 +315,15 @@ extension AppState {
         case .screenshot: captureScreenshot()
         case .copyScreenshot: copyScreenshotToClipboard()
         case .toggleRecording: _ = targetMirror?.toggleRecording()
+        case .openPhoneCamera:
+            let preferred = isHubKey ? (selectedDevice?.serial ?? activeMirrorSerial) : (focusedMirrorWindow?.deviceSerial ?? selectedDevice?.serial ?? activeMirrorSerial)
+            if let serial = preferred, let dev = devices.first(where: { $0.serial == serial }) {
+                showOrStartCameraMirroring(dev)
+            } else if let dev = devices.first(where: \.online) {
+                showOrStartCameraMirroring(dev)
+            } else {
+                statusMessage = "Connect an Android device before opening Phone Camera"
+            }
         case .sendText: promptSendText()
         case .openUrlOnPhone: promptOpenUrlOnPhone()
         case .getClipboard:

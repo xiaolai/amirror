@@ -3,11 +3,14 @@ import Foundation
 public enum MirrorMetrics {
     public static let initialVideoWidth: CGFloat = 420
     public static let initialVideoHeight: CGFloat = 900
+    public static let cameraInitialWidth: CGFloat = 640
+    public static let cameraInitialHeight: CGFloat = 360
     public static let minimumShortSide: CGFloat = 180
     public static let minimumStepDeltaPoints: CGFloat = 16
     public static let boundaryTolerancePoints: CGFloat = 1.5
     public static let defaultToolbarMinWidth: CGFloat = 400
     public static let defaultDisplayFps: Int = 60
+    public static let flexResizeWatchdogSeconds: TimeInterval = 3.0
     public static let controlKeycodeBack: Int32 = 4
     public static let controlKeycodeHome: Int32 = 3
     public static let controlKeycodeRecents: Int32 = 187

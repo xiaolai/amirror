@@ -174,6 +174,24 @@ struct MenuBarPanelView: View {
             .buttonStyle(.borderless)
             .disabled(!device.online && !isActive)
 
+            if device.online {
+                Button {
+                    state.selectedDeviceId = device.id
+                    state.showOrStartCameraMirroring(device)
+                } label: {
+                    Image(systemName: "video")
+                        .foregroundStyle(Color.secondary)
+                        .frame(
+                            width: AppleDesignTokens.iconButtonTarget,
+                            height: AppleDesignTokens.iconButtonTarget
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("Open Phone Camera (⇧⌘V)")
+                .accessibilityLabel("Open Phone Camera for \(device.displayName)")
+            }
+
             if isActive {
                 Button {
                     state.toggleRecording(for: device)

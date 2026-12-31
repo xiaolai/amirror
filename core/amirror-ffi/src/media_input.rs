@@ -16,8 +16,9 @@ use amirror_proto::keyboard::KB_MODE_SDK;
 use amirror_proto::scrcpy_msg::{
     encode_back_or_screen_on, encode_collapse_panels, encode_expand_notification_panel,
     encode_get_clipboard, encode_inject_keycode, encode_inject_scroll, encode_inject_touch,
-    encode_resize_display, encode_rotate_device, encode_set_clipboard, encode_set_display_power,
-    encode_uhid_input, ScrcpyDeviceMessage, COPY_KEY_NONE, MAX_CLIPBOARD_BYTES,
+    encode_reset_video, encode_resize_display, encode_rotate_device, encode_set_clipboard,
+    encode_set_display_power, encode_uhid_input, ScrcpyDeviceMessage, COPY_KEY_NONE,
+    MAX_CLIPBOARD_BYTES,
 };
 use amirror_scrcpy::{
     encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader,
@@ -33,6 +34,8 @@ use tokio::net::TcpListener;
 
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(150);
 const CLIPBOARD_FETCH_TIMEOUT: Duration = Duration::from_millis(250);
+/// Wait past `scrcpy-server` 5.0.1's `DisplayResizeDebouncer` (300ms) before issuing `RESET_VIDEO`.
+const POST_RESIZE_RESET_DELAY: Duration = Duration::from_millis(450);
 static NEXT_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
@@ -343,8 +346,24 @@ fn build_nav_display_action_frames(action: u32) -> Result<Vec<Vec<u8>>, i32> {
         3 => Ok(vec![encode_expand_notification_panel().to_vec()]),
         4 => Ok(vec![encode_collapse_panels().to_vec()]),
         5 => Ok(vec![encode_rotate_device().to_vec()]),
+        7 => Ok(vec![encode_reset_video().to_vec()]),
         _ => Err(ERR_INVALID_ARG),
     }
+}
+
+pub(crate) fn schedule_post_resize_reset(
+    rt: &tokio::runtime::Handle,
+    writer: ControlWriterHandle,
+    resize_gen: Arc<AtomicU64>,
+    delay: Duration,
+) {
+    let ticket = resize_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    rt.spawn(async move {
+        tokio::time::sleep(delay).await;
+        if resize_gen.load(Ordering::Acquire) == ticket {
+            let _ = writer.try_send(encode_reset_video().to_vec());
+        }
+    });
 }
 
 /// Builds display action frames including ABI-v1-compatible action `6` (`RESIZE_DISPLAY`),
@@ -597,8 +616,11 @@ fn dispatch_text_commit(session_id: u64, text: &str) -> i32 {
         m.get(&session_id)
             .map(|s| (s.writer.clone(), Arc::clone(&s.clip_sync), Arc::clone(&s.adb)))
     });
-    let Some((writer, clip_sync, adb)) = entry else {
+    let Some((writer_opt, clip_sync, adb)) = entry else {
         return ERR_NOT_FOUND;
+    };
+    let Some(writer) = writer_opt else {
+        return ERR_INVALID_ARG;
     };
     dispatch_text_commit_with(session_id, text, &writer, &clip_sync, &adb, CLIPBOARD_FETCH_TIMEOUT)
 }
@@ -763,18 +785,36 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
             };
             return dispatch_text_commit(e.session_id, text);
         }
-        let writer = active_sessions()
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&e.session_id).map(|s| s.writer.clone()));
-        let Some(writer) = writer else {
+        let session_entry = active_sessions().lock().ok().and_then(|m| {
+            m.get(&e.session_id).map(|s| {
+                (
+                    s.writer.clone(),
+                    Arc::clone(&s.adb),
+                    Arc::clone(&s.flex_resize_gen),
+                )
+            })
+        });
+        let Some((writer_opt, adb_arc, flex_resize_gen)) = session_entry else {
             return ERR_NOT_FOUND;
+        };
+        let Some(writer) = writer_opt else {
+            return ERR_INVALID_ARG;
         };
         if e.kind == AMIRROR_INPUT_DISPLAY_ACTION {
             let Ok(frames) = build_display_action_frames(&e) else {
                 return ERR_INVALID_ARG;
             };
             return if writer.try_send_batch(frames).is_ok() {
+                if e.action == 6 {
+                    // Send RESET_VIDEO (17) once after scrcpy-server's 300ms resize debouncer
+                    // so Android 17 refreshes SessionMeta / SPS+PPS if VirtualDisplay stalls.
+                    schedule_post_resize_reset(
+                        adb_arc.runtime().handle(),
+                        writer,
+                        flex_resize_gen,
+                        POST_RESIZE_RESET_DELAY,
+                    );
+                }
                 OK
             } else {
                 ERR_RESOURCE_EXHAUSTED
@@ -853,12 +893,15 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
 #[no_mangle]
 pub extern "C" fn amirror_session_set_screen_power(session_id: u64, on: u8) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        let writer = active_sessions()
+        let writer_opt = active_sessions()
             .lock()
             .ok()
             .and_then(|m| m.get(&session_id).map(|s| s.writer.clone()));
-        let Some(writer) = writer else {
+        let Some(writer_opt) = writer_opt else {
             return ERR_NOT_FOUND;
+        };
+        let Some(writer) = writer_opt else {
+            return ERR_INVALID_ARG;
         };
         if writer.try_send(encode_set_display_power(on != 0).to_vec()).is_ok() {
             OK
@@ -893,12 +936,15 @@ pub unsafe extern "C" fn amirror_session_set_clipboard(
         let Ok(text) = std::str::from_utf8(bytes) else {
             return ERR_INVALID_ARG;
         };
-        let writer = active_sessions()
+        let writer_opt = active_sessions()
             .lock()
             .ok()
             .and_then(|m| m.get(&session_id).map(|s| s.writer.clone()));
-        let Some(writer) = writer else {
+        let Some(writer_opt) = writer_opt else {
             return ERR_NOT_FOUND;
+        };
+        let Some(writer) = writer_opt else {
+            return ERR_INVALID_ARG;
         };
         let Ok(frame) = amirror_proto::scrcpy_msg::encode_set_clipboard(seq, paste != 0, text)
         else {
@@ -920,8 +966,11 @@ pub extern "C" fn amirror_session_get_clipboard(session_id: u64, copy_key: u8) -
             .lock()
             .ok()
             .and_then(|m| m.get(&session_id).map(|s| (s.writer.clone(), Arc::clone(&s.clip_sync))));
-        let Some((writer, clip_sync)) = entry else {
+        let Some((writer_opt, clip_sync)) = entry else {
             return ERR_NOT_FOUND;
+        };
+        let Some(writer) = writer_opt else {
+            return ERR_INVALID_ARG;
         };
         let track_explicit = if let Ok(mut g) = clip_sync.0.lock() {
             // scrcpy 5.0.1 ignores GET_CLIPBOARD(COPY_KEY_NONE) when clipboard_autosync is enabled.

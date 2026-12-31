@@ -375,6 +375,7 @@ pub struct RecordingSink<W: Write> {
     default_duration: u32,
     last_duration: u32,
     pending_sample: Option<(Vec<u8>, u64, bool)>,
+    fallback_keyframe: Option<(Vec<u8>, u64)>,
     had_io_error: bool,
 }
 
@@ -398,6 +399,7 @@ impl<W: Write> RecordingSink<W> {
             default_duration,
             last_duration: default_duration,
             pending_sample: None,
+            fallback_keyframe: None,
             had_io_error: false,
         }
     }
@@ -415,9 +417,20 @@ impl<W: Write> RecordingSink<W> {
         Ok(())
     }
 
+    /// Registers a cached clean post-config IDR keyframe as a static-stream fallback.
+    /// It is NOT pushed into the muxer unless `finish()` runs before any live IDR arrives,
+    /// avoiding missing-P-frame corruption on active streams while ensuring short/static
+    /// mid-session recordings still finalize into a valid single-frame MP4.
+    pub fn seed_fallback_keyframe(&mut self, annexb: &[u8], pts_us: u64) {
+        if self.init_written && !self.has_keyframe && !annexb.is_empty() {
+            self.fallback_keyframe = Some((annexb.to_vec(), pts_us));
+        }
+    }
+
     fn ingest_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<RecordingEvent> {
         if self.init_written {
             if self.last_config_bytes.as_deref() != Some(annexb) {
+                self.fallback_keyframe = None;
                 return Ok(RecordingEvent::ConfigChanged);
             }
             return Ok(RecordingEvent::Continue);
@@ -484,6 +497,7 @@ impl<W: Write> RecordingSink<W> {
                 return Ok(RecordingEvent::Continue);
             }
             self.has_keyframe = true;
+            self.fallback_keyframe = None;
         }
         if let Some((prev_data, prev_pts, prev_sync)) =
             self.pending_sample.replace((annexb.to_vec(), pts_us, keyframe))
@@ -526,10 +540,15 @@ impl<W: Write> RecordingSink<W> {
             ));
         }
         if !self.has_keyframe {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "recording received no keyframe after initialization",
-            ));
+            if let Some((kf_data, kf_pts)) = self.fallback_keyframe.take() {
+                self.has_keyframe = true;
+                self.pending_sample = Some((kf_data, kf_pts, true));
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "recording received no keyframe after initialization",
+                ));
+            }
         }
         if let Some((last_data, _, last_sync)) = self.pending_sample.take() {
             // Cap trailing synthetic duration at 1 frame (~33ms) so long pauses aren't doubled.
@@ -1194,5 +1213,47 @@ mod tests {
         .await;
         assert_eq!(exit, VideoReaderExit::Eof);
         assert_eq!(seen, vec![(854, 1920), (854, 1920), (1920, 854)]);
+    }
+
+    #[test]
+    fn recording_sink_fallback_keyframe_handles_static_stream_and_live_replacement() {
+        let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let cached_idr = [0, 0, 0, 1, 0x65, 0x88, 0x01];
+        let live_idr = [0, 0, 0, 1, 0x65, 0x99, 0x02];
+        let p_frame = [0, 0, 0, 1, 0x41, 0x77, 0x03];
+
+        // 1. Static mid-session recording with zero live IDRs uses fallback_keyframe cleanly.
+        let mut out_static = Vec::new();
+        let mut sink_static = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, &mut out_static);
+        sink_static.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+        sink_static.seed_fallback_keyframe(&cached_idr, 100_000);
+        // Delta frame arriving before any live IDR must be ignored (no broken reference chain).
+        sink_static.push_packet(StreamCodec::H264, &p_frame, 133_000, false, false).expect("p");
+        assert!(!sink_static.has_keyframe());
+        sink_static.finish().expect("static recording must finalize with fallback keyframe");
+        let rep = amirror_proto::mp4::verify_mp4_reader(&mut std::io::Cursor::new(&out_static))
+            .expect("verify mp4");
+        assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
+        assert!(out_static.windows(2).any(|w| w == [0x88, 0x01]));
+
+        // 2. When a live IDR arrives (e.g. after RESET_VIDEO), fallback is dropped cleanly.
+        let mut out_live = Vec::new();
+        let mut sink_live = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, &mut out_live);
+        sink_live.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+        sink_live.seed_fallback_keyframe(&cached_idr, 100_000);
+        sink_live.push_packet(StreamCodec::H264, &live_idr, 200_000, false, true).expect("live idr");
+        assert!(sink_live.fallback_keyframe.is_none());
+        sink_live.finish().expect("finish live");
+        assert!(out_live.windows(2).any(|w| w == [0x99, 0x02]));
+        assert!(!out_live.windows(2).any(|w| w == [0x88, 0x01]));
+
+        // 3. Config change clears fallback_keyframe so mismatched SPS/PPS + IDR never mix.
+        let mut sink_chg = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, Vec::new());
+        sink_chg.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+        sink_chg.seed_fallback_keyframe(&cached_idr, 100_000);
+        let new_sps_pps = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let ev = sink_chg.push_packet_ext(StreamCodec::H264, &new_sps_pps, 250_000, true, false).expect("cfg");
+        assert_eq!(ev, RecordingEvent::ConfigChanged);
+        assert!(sink_chg.fallback_keyframe.is_none());
     }
 }

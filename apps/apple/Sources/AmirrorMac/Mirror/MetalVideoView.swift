@@ -1,5 +1,6 @@
 import AmirrorCoreFFI
 import AppKit
+import CoreImage
 import CoreVideo
 import Metal
 import MetalKit
@@ -115,6 +116,8 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     /// macOS IME (Pinyin/Shuangpin).
     public var directHidKeyMode: Bool = true
     public var trackpadGesturesEnabled: Bool = true
+    /// Disabled in read-only Phone Camera mode (`control=false`).
+    public var inputForwardingEnabled: Bool = true
     public var isSdkKeyboardMode: (() -> Bool)?
     public var onPointerEvent: ((NSEvent) -> Void)?
     public var onMagnifyEvent: ((NSEvent) -> Void)?
@@ -265,6 +268,21 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         setNeedsDisplay(bounds)
     }
 
+    /// Encodes the latest decoded NV12 `CVPixelBuffer` frame to PNG (used by Phone Camera Snapshot).
+    public func captureSnapshotPNG() -> Data? {
+        frameLock.lock()
+        let pb = latestFrame?.pixelBuffer
+        frameLock.unlock()
+        guard let pb else { return nil }
+        let ciImage = CIImage(cvPixelBuffer: pb)
+        let context = CIContext(options: nil)
+        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
+            return nil
+        }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        return rep.representation(using: .png, properties: [:])
+    }
+
     public func setMarkedTextActive(_ active: Bool) {
         showingMarkedText = active
         if !active {
@@ -295,6 +313,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func keyDown(with event: NSEvent) {
+        guard inputForwardingEnabled else {
+            super.keyDown(with: event)
+            return
+        }
         let mods = event.modifierFlags.intersection([.command, .control, .option])
         if directHidKeyMode {
             // Direct HID mode forwards held keys (e.g. WASD) without IME interception.
@@ -316,6 +338,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func keyUp(with event: NSEvent) {
+        guard inputForwardingEnabled else {
+            super.keyUp(with: event)
+            return
+        }
         let wasForwarded = locallyForwardedDownKeys.remove(event.keyCode) != nil
         guard wasForwarded else {
             // Never emit an unmatched ACTION_UP for keys consumed by macOS IME composition.
@@ -325,10 +351,15 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func flagsChanged(with event: NSEvent) {
+        guard inputForwardingEnabled else { return }
         onFlagsChangedEvent?(event)
     }
 
     public override func mouseDown(with event: NSEvent) {
+        guard inputForwardingEnabled else {
+            super.mouseDown(with: event)
+            return
+        }
         if let window, window.firstResponder !== self {
             window.makeFirstResponder(self)
         }
@@ -336,8 +367,14 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
         onPointerEvent?(event)
     }
 
-    public override func mouseDragged(with event: NSEvent) { onPointerEvent?(event) }
-    public override func mouseUp(with event: NSEvent) { onPointerEvent?(event) }
+    public override func mouseDragged(with event: NSEvent) {
+        guard inputForwardingEnabled else { return }
+        onPointerEvent?(event)
+    }
+    public override func mouseUp(with event: NSEvent) {
+        guard inputForwardingEnabled else { return }
+        onPointerEvent?(event)
+    }
     public nonisolated static func shouldInterceptOptionScroll(
         trackpadGesturesEnabled: Bool,
         hasOptionModifier: Bool,
@@ -347,6 +384,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func scrollWheel(with event: NSEvent) {
+        guard inputForwardingEnabled else { return }
         if Self.shouldInterceptOptionScroll(
             trackpadGesturesEnabled: trackpadGesturesEnabled,
             hasOptionModifier: event.modifierFlags.contains(.option),
@@ -363,7 +401,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func magnify(with event: NSEvent) {
-        guard trackpadGesturesEnabled else {
+        guard inputForwardingEnabled, trackpadGesturesEnabled else {
             onGesturesCancelled?()
             return
         }
@@ -371,7 +409,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func rotate(with event: NSEvent) {
-        guard trackpadGesturesEnabled else {
+        guard inputForwardingEnabled, trackpadGesturesEnabled else {
             onGesturesCancelled?()
             return
         }
@@ -379,7 +417,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func smartMagnify(with event: NSEvent) {
-        guard trackpadGesturesEnabled else { return }
+        guard inputForwardingEnabled, trackpadGesturesEnabled else { return }
         onSmartMagnifyEvent?(event)
     }
 
@@ -400,7 +438,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     private func forwardIndirectTouches(_ event: NSEvent) {
-        guard trackpadGesturesEnabled else {
+        guard inputForwardingEnabled, trackpadGesturesEnabled else {
             onThreeFingerCancel?()
             return
         }
@@ -423,6 +461,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func rightMouseDown(with event: NSEvent) {
+        guard inputForwardingEnabled else {
+            super.rightMouseDown(with: event)
+            return
+        }
         if let window, window.firstResponder !== self {
             window.makeFirstResponder(self)
         }
@@ -430,7 +472,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func otherMouseDown(with event: NSEvent) {
-        guard event.buttonNumber == 2 else {
+        guard inputForwardingEnabled, event.buttonNumber == 2 else {
             super.otherMouseDown(with: event)
             return
         }
@@ -457,7 +499,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard hasDropURLs(sender.draggingPasteboard) else {
+        guard inputForwardingEnabled, hasDropURLs(sender.draggingPasteboard) else {
             setDropHighlightVisible(false)
             return []
         }
@@ -466,7 +508,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard hasDropURLs(sender.draggingPasteboard) else {
+        guard inputForwardingEnabled, hasDropURLs(sender.draggingPasteboard) else {
             setDropHighlightVisible(false)
             return []
         }
@@ -484,6 +526,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         setDropHighlightVisible(false)
+        guard inputForwardingEnabled else { return false }
         let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         guard !urls.isEmpty else { return false }
         onFilesDropped?(urls)
@@ -491,6 +534,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, @MainActor NSTextIn
     }
 
     @objc public func paste(_ sender: Any?) {
+        guard inputForwardingEnabled else { return }
         if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
             onTextCommit?(str)
         }

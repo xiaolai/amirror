@@ -69,12 +69,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private static let itemScreenOff = NSToolbarItem.Identifier("mirror.screenOff")
     private static let itemZoom = NSToolbarItem.Identifier("mirror.zoom")
     private static let itemPin = NSToolbarItem.Identifier("mirror.pin")
+    private static let itemFlipCamera = NSToolbarItem.Identifier("camera.flip")
+    private static let itemTorch = NSToolbarItem.Identifier("camera.torch")
+    private static let itemSnapshot = NSToolbarItem.Identifier("camera.snapshot")
 
     private let client: AmirrorCoreClient
     public let mirrorSessionId: UInt64
     private let inputQueue: DispatchQueue
     public let deviceSerial: String
     public let currentDisplayId: Int
+    public let isCameraMode: Bool
+    public private(set) var cameraConfig: CameraLaunchConfig
     public let allocationFailed: Bool
     private let videoView: MetalVideoView
     private let statusLabel: NSTextField
@@ -103,9 +108,16 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var optionScrollSwipeTracker = OptionScrollSwipeTracker()
     private var doubleTapTask: Task<Void, Never>?
     private var flexResizeWorkItem: DispatchWorkItem?
+    private var flexResizeWatchdogWorkItem: DispatchWorkItem?
+    private var pendingFlexResizeTarget: CGSize?
+    private var preFlexResizeSize: CGSize?
+    private var suppressNextRestartDisconnect = false
     private weak var recordToolbarItem: NSToolbarItem?
     private weak var muteToolbarItem: NSToolbarItem?
     private weak var screenOffToolbarItem: NSToolbarItem?
+    private weak var flipCameraToolbarItem: NSToolbarItem?
+    private weak var torchToolbarItem: NSToolbarItem?
+    private weak var snapshotToolbarItem: NSToolbarItem?
 
     public private(set) var isSessionConnected = false
     public private(set) var isCastMode = false
@@ -147,6 +159,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public var onBeforeUnicodePaste: ((String) -> Void)?
     public var onFilesDropped: (([URL]) -> Void)?
     public var onCastGesture: ((UInt8, UInt32, UInt32, UInt32, UInt32) -> Void)?
+    public var onCameraConfigChanged: ((CameraLaunchConfig) -> Void)?
+    public var onCameraRestartConfig: ((CameraLaunchConfig) -> Data?)?
     var onPointerDispatchForTesting: (@Sendable (UInt32, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
     var onMultiTouchDispatchForTesting: (@Sendable (UInt64, UInt32, Int32, Int32, Double, Double, Int32) -> Void)?
     var onResizeDisplayDispatchForTesting: (@Sendable (UInt16, UInt16, Int32) -> Void)?
@@ -198,8 +212,53 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         return name.isEmpty ? trimmed : name
     }
 
+    public nonisolated static func nextCameraSnapshotFilename(
+        date: Date = Date(),
+        fileExists: (String) -> Bool = { _ in false }
+    ) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let base = "aMirror-Camera-\(fmt.string(from: date))"
+        let primary = "\(base).png"
+        if !fileExists(primary) {
+            return primary
+        }
+        var suffix = 2
+        while fileExists("\(base)-\(suffix).png") {
+            suffix += 1
+        }
+        return "\(base)-\(suffix).png"
+    }
+
+    public nonisolated static func nextCameraSnapshotURL(
+        in directory: URL? = nil,
+        date: Date = Date(),
+        fileExists: ((String) -> Bool)? = nil
+    ) -> URL {
+        let dir = directory
+            ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let checker: (String) -> Bool = fileExists ?? { name in
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
+        }
+        return dir.appendingPathComponent(nextCameraSnapshotFilename(date: date, fileExists: checker))
+    }
+
     func recordToolbarItemForTesting() -> NSToolbarItem? {
         recordToolbarItem
+    }
+
+    func torchToolbarItemForTesting() -> NSToolbarItem? {
+        torchToolbarItem
+    }
+
+    func flipCameraToolbarItemForTesting() -> NSToolbarItem? {
+        flipCameraToolbarItem
+    }
+
+    func snapshotToolbarItemForTesting() -> NSToolbarItem? {
+        snapshotToolbarItem
     }
 
     func triggerFirstDecodedFrameForTesting() {
@@ -221,11 +280,15 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         deviceSerial: String = "",
         displayId: Int = 0,
         client: AmirrorCoreClient,
-        mirrorSessionId: UInt64? = nil
+        mirrorSessionId: UInt64? = nil,
+        isCameraMode: Bool = false,
+        cameraConfig: CameraLaunchConfig? = nil
     ) {
         self.client = client
         self.deviceSerial = deviceSerial
         self.currentDisplayId = displayId
+        self.isCameraMode = isCameraMode
+        self.cameraConfig = (cameraConfig ?? CameraLaunchConfig()).normalized
         let allocated = mirrorSessionId ?? client.allocMirrorSession()
         // Fail closed when session slots are exhausted — NEVER substitute `client.sessionId`.
         self.mirrorSessionId = allocated
@@ -233,12 +296,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         self.allocationFailed = (allocated == 0)
         let sid = allocated
 
-        let initialRect = NSRect(
-            x: 0,
-            y: 0,
-            width: MirrorMetrics.initialVideoWidth,
-            height: MirrorMetrics.initialVideoHeight
-        )
+        let initialW = isCameraMode ? MirrorMetrics.cameraInitialWidth : MirrorMetrics.initialVideoWidth
+        let initialH = isCameraMode ? MirrorMetrics.cameraInitialHeight : MirrorMetrics.initialVideoHeight
+        let initialRect = NSRect(x: 0, y: 0, width: initialW, height: initialH)
         // faber-allow: chrome-native Aspect-locked Metal video mirror window requires AppKit NSWindow contentAspectRatio and direct HID responder
         let win = NSWindow(
             contentRect: initialRect,
@@ -250,15 +310,13 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         win.titleVisibility = .hidden
         win.toolbarStyle = .unifiedCompact
         win.isReleasedWhenClosed = false
-        win.contentAspectRatio = CGSize(
-            width: MirrorMetrics.initialVideoWidth,
-            height: MirrorMetrics.initialVideoHeight
-        )
+        win.contentAspectRatio = CGSize(width: initialW, height: initialH)
         win.center()
 
         let hostView = NSView(frame: initialRect)
         hostView.autoresizingMask = [.width, .height]
         let mv = MetalVideoView(frame: initialRect)
+        mv.inputForwardingEnabled = !isCameraMode
         mv.autoresizingMask = [.width, .height]
         hostView.addSubview(mv)
 
@@ -435,6 +493,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     public func stopAndDrain(waitForTeardown: Bool = false) {
         flexResizeWorkItem?.cancel()
         flexResizeWorkItem = nil
+        cancelFlexResizeWatchdog()
         releaseAllHeldKeys()
         var drainedRecordingURL: URL?
         var drainedRecordingStopRc: Int32?
@@ -514,13 +573,19 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard let kind = AmirrorCoreClient.StatusEvent(rawValue: event) else { return }
         switch kind {
         case .connecting:
+            suppressNextRestartDisconnect = false
             setSessionConnected(false)
-            showOverlay("Connecting…")
+            showOverlay(isCameraMode ? "Connecting camera…" : "Connecting…")
         case .connected:
+            suppressNextRestartDisconnect = false
             setSessionConnected(true)
             hasFiredFirstFrame = false
             onSessionConnected?(mirrorSessionId)
-            showOverlay("Waiting for video…")
+            showOverlay(
+                isCameraMode
+                    ? "Waiting for camera video…"
+                    : "Waiting for video… Wake the phone screen if it is asleep."
+            )
             if audioWanted {
                 do {
                     try audio.start()
@@ -529,6 +594,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 }
             }
         case .clipboard:
+            guard !isCameraMode else { break }
             let decision = Self.shouldForwardClipboardEvent(
                 clipboardLocallyDisabled: clipboardLocallyDisabled,
                 manualGetPending: manualClipboardGetPending,
@@ -541,8 +607,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 pb.setString(message, forType: .string)
             }
         case .noData:
-            lastWatchdogOverlay = "No video data received"
-            showOverlay("No video data received")
+            lastWatchdogOverlay = isCameraMode
+                ? "No camera video data received"
+                : "No video data received — wake the phone screen and retry."
+            showOverlay(lastWatchdogOverlay ?? "No video data received")
         case .undecodable:
             lastWatchdogOverlay = "Video stream undecodable"
             showOverlay("Video stream undecodable")
@@ -552,6 +620,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
         case .disconnected:
+            if suppressNextRestartDisconnect {
+                suppressNextRestartDisconnect = false
+                break
+            }
+            cancelFlexResizeWatchdog()
             setSessionConnected(false)
             setRecording(false)
             recordingURL = nil
@@ -593,7 +666,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private func updateRecordToolbarItem() {
         guard let item = recordToolbarItem else { return }
-        let title = isRecording ? "Stop Recording" : "Record Screen"
+        let startLabel = isCameraMode ? "Record Camera" : "Record Screen"
+        let title = isRecording ? "Stop Recording" : startLabel
         item.label = isRecording ? "Stop" : "Record"
         if isRecording {
             let symbol = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: title)?
@@ -609,11 +683,118 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         if isCastMode {
             item.toolTip = "Recording is unavailable in Helper Cast mode"
         } else if !isSessionConnected && !isRecording {
-            item.toolTip = "Connect a mirror session to record"
+            item.toolTip = isCameraMode ? "Connect a camera session to record" : "Connect a mirror session to record"
         } else {
             item.toolTip = title
         }
         item.isEnabled = isRecording || (isSessionConnected && !isCastMode && mirrorSessionId != 0)
+    }
+
+    private func updateCameraToolbarItems() {
+        if let flip = flipCameraToolbarItem {
+            let nextLabel = cameraConfig.facing.toggled.displayLabel
+            flip.label = "Flip"
+            flip.image = NSImage(systemSymbolName: "camera.rotate", accessibilityDescription: "Flip Camera")
+            flip.toolTip = "Switch to \(nextLabel) Camera"
+            flip.isEnabled = isCameraMode && mirrorSessionId != 0
+        }
+        if let torch = torchToolbarItem {
+            let supported = cameraConfig.facing.supportsTorch
+            let on = supported && cameraConfig.torch
+            let symbolName = on ? "flashlight.on.fill" : "flashlight.off.fill"
+            let desc = supported
+                ? (on ? "Turn Torch Off" : "Turn Torch On")
+                : "Torch is only available on the back camera"
+            torch.label = "Torch"
+            torch.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
+            torch.toolTip = desc
+            torch.isEnabled = isCameraMode && supported && mirrorSessionId != 0
+        }
+        if let snap = snapshotToolbarItem {
+            snap.label = "Snapshot"
+            snap.image = NSImage(systemSymbolName: "camera", accessibilityDescription: "Save Camera Snapshot")
+            snap.toolTip = isSessionConnected ? "Save Camera Snapshot (⇧⌘S)" : "Connect a camera session to capture"
+            snap.isEnabled = isCameraMode && isSessionConnected && mirrorSessionId != 0
+        }
+    }
+
+    public func captureSnapshotPNG() -> Data? {
+        videoView.captureSnapshotPNG()
+    }
+
+    @discardableResult
+    public func saveSnapshot(to destinationURL: URL? = nil) -> Bool {
+        guard let pngData = captureSnapshotPNG() else {
+            onStatusMessage?("No camera frame available yet")
+            return false
+        }
+        let targetURL = destinationURL ?? Self.nextCameraSnapshotURL()
+        do {
+            try pngData.write(to: targetURL)
+            onStatusMessage?("Saved \(targetURL.lastPathComponent)")
+            return true
+        } catch {
+            onStatusMessage?("Snapshot save failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func copySnapshotToClipboard(pasteboard: NSPasteboard = .general) -> Bool {
+        guard let pngData = captureSnapshotPNG() else {
+            onStatusMessage?("No camera frame available yet")
+            return false
+        }
+        if AppState.writeScreenshotToPasteboard(pngData, pasteboard: pasteboard) {
+            onStatusMessage?("Copied camera snapshot to clipboard")
+            return true
+        }
+        onStatusMessage?("Snapshot copy failed: could not write clipboard")
+        return false
+    }
+
+    public func flipCamera() {
+        guard isCameraMode else { return }
+        let updated = CameraLaunchConfig(
+            facing: cameraConfig.facing.toggled,
+            size: cameraConfig.size,
+            fps: cameraConfig.fps,
+            torch: false,
+            zoom: cameraConfig.zoom
+        )
+        requestCameraRestart(updated)
+    }
+
+    public func toggleCameraTorch() {
+        guard isCameraMode, cameraConfig.facing.supportsTorch else { return }
+        var updated = cameraConfig
+        updated.torch.toggle()
+        requestCameraRestart(updated)
+    }
+
+    private func requestCameraRestart(_ updated: CameraLaunchConfig) {
+        let normalized = updated.normalized
+        cameraConfig = normalized
+        updateCameraToolbarItems()
+        onCameraConfigChanged?(normalized)
+        if let cfgJSON = onCameraRestartConfig?(normalized) {
+            restartCameraSession(config: normalized, configJSON: cfgJSON)
+        }
+    }
+
+    public func restartCameraSession(config: CameraLaunchConfig, configJSON: Data) {
+        guard isCameraMode else { return }
+        if isRecording {
+            _ = stopRecording()
+        }
+        cameraConfig = config.normalized
+        updateCameraToolbarItems()
+        let baseTitle = window?.title.components(separatedBy: " — Camera").first ?? deviceSerial
+        window?.title = "\(baseTitle) — Camera (\(cameraConfig.facing.displayLabel))"
+        videoView.clearPresentation()
+        decoder.reset()
+        suppressNextRestartDisconnect = true
+        startMirrorSession(configJSON: configJSON, audioEnabled: false)
     }
 
     private func updateScreenOffToolbarItem() {
@@ -694,6 +875,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     func handleDroppedFiles(_ urls: [URL]) {
+        guard !isCameraMode else { return }
         guard !isCastMode else {
             onStatusMessage?("Drag-and-drop is unavailable in Helper Cast mode")
             return
@@ -727,6 +909,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     @discardableResult
     public func requestClipboardGet(copyKey: UInt8 = 0) -> Int32 {
+        guard !isCameraMode else { return -3 }
         let rc = client.getClipboard(sessionId: mirrorSessionId, copyKey: copyKey)
         if rc == 0 { manualClipboardGetPending += 1 }
         return rc
@@ -741,6 +924,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard isSessionConnected != connected else { return }
         isSessionConnected = connected
         updateRecordToolbarItem()
+        updateCameraToolbarItems()
         onSessionStateChanged?()
     }
 
@@ -791,13 +975,21 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private var effectiveNativeSize: CGSize {
-        hasReceivedNativeSize
-            ? nativeSize
+        if hasReceivedNativeSize {
+            return nativeSize
+        }
+        return isCameraMode
+            ? CGSize(width: MirrorMetrics.cameraInitialWidth, height: MirrorMetrics.cameraInitialHeight)
             : CGSize(width: MirrorMetrics.initialVideoWidth, height: MirrorMetrics.initialVideoHeight)
     }
 
     public func submitEncodedPacket(meta: VideoPacketMeta, data: Data) {
         if meta.width > 1, meta.height > 1 {
+            if let pre = preFlexResizeSize, pendingFlexResizeTarget != nil,
+               abs(Double(meta.width) - Double(pre.width)) > 1
+                || abs(Double(meta.height) - Double(pre.height)) > 1 {
+                cancelFlexResizeWatchdog()
+            }
             let incoming = CGSize(width: meta.width, height: meta.height)
             if !hasReceivedNativeSize
                 || abs(incoming.width - nativeSize.width) > 1
@@ -806,6 +998,31 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             }
         }
         decoder.submitAnnexB(meta: meta, data: data)
+    }
+
+    private func cancelFlexResizeWatchdog() {
+        flexResizeWatchdogWorkItem?.cancel()
+        flexResizeWatchdogWorkItem = nil
+        pendingFlexResizeTarget = nil
+        preFlexResizeSize = nil
+    }
+
+    private func armFlexResizeWatchdog(targetWidth: UInt16, targetHeight: UInt16) {
+        flexResizeWatchdogWorkItem?.cancel()
+        preFlexResizeSize = nativeSize
+        pendingFlexResizeTarget = CGSize(width: Int(targetWidth), height: Int(targetHeight))
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.pendingFlexResizeTarget != nil, self.isFlexDisplay, self.isSessionConnected else {
+                    return
+                }
+                self.cancelFlexResizeWatchdog()
+                Self.inputLogger.warning("flex resize stalled waiting for updated SessionMeta")
+                self.onStatusMessage?("Virtual display resize did not report new dimensions — reopen the flex display if needed.")
+            }
+        }
+        flexResizeWatchdogWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + MirrorMetrics.flexResizeWatchdogSeconds, execute: item)
     }
 
     public func updateNativeSize(_ newSize: CGSize) {
@@ -879,11 +1096,12 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     func sendFlexResizeDisplay(contentSize: CGSize, backingScale: CGFloat) {
-        guard let dims = PinchGestureHelper.normalizeFlexDisplaySize(
+        guard !isCameraMode, let dims = PinchGestureHelper.normalizeFlexDisplaySize(
             width: contentSize.width,
             height: contentSize.height,
             backingScale: backingScale
         ) else { return }
+        armFlexResizeWatchdog(targetWidth: dims.width, targetHeight: dims.height)
         let core = client
         let sid = mirrorSessionId
         let testHook = onResizeDisplayDispatchForTesting
@@ -933,6 +1151,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     @discardableResult
     public func setScreenPower(on: Bool) -> Int32 {
+        guard !isCameraMode else { return -3 }
         let rc = client.setScreenPower(sessionId: mirrorSessionId, on: on)
         if rc == 0 {
             screenOff = !on
@@ -942,6 +1161,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func sendAndroidKeycodeClick(_ keycode: Int32) {
+        guard !isCameraMode else { return }
         if isCastMode {
             onStatusMessage?("Hardware keys are unavailable in Helper Cast mode")
             return
@@ -950,6 +1170,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func toggleScreenOff() {
+        guard !isCameraMode else { return }
         _ = setScreenPower(on: screenOff)
     }
 
@@ -960,7 +1181,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func injectText(_ text: String) {
-        guard !text.isEmpty else { return }
+        guard !isCameraMode, !text.isEmpty else { return }
         if !text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) || text.utf8.count > 300 {
             onBeforeUnicodePaste?(text)
         }
@@ -992,6 +1213,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func sendDisplayAction(_ action: UInt32) {
+        guard !isCameraMode else { return }
         if isCastMode {
             guard castControlsActive && !castScreenLocked else {
                 onStatusMessage?("Helper controls are locked (requires JPEG-25fps unlocked mode)")
@@ -1050,6 +1272,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func handleFlagsChanged(_ event: NSEvent) {
+        guard !isCameraMode else { return }
         cmdHeld = event.modifierFlags.contains(.command)
         if !event.modifierFlags.contains(.option) {
             optionScrollSwipeTracker.reset()
@@ -1072,6 +1295,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func forwardKey(_ event: NSEvent, isDown: Bool) {
+        guard !isCameraMode else { return }
         let useUhid = client.sessionKeyboardMode(sessionId: mirrorSessionId) == 0
         let mods = event.modifierFlags
         let cmdIsDown = mods.contains(.command) || cmdHeld
@@ -1193,6 +1417,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func forwardPointer(_ event: NSEvent) {
+        guard !isCameraMode else { return }
         let pt = videoView.convert(event.locationInWindow, from: nil)
         let w = max(1, videoView.bounds.width)
         let h = max(1, videoView.bounds.height)
@@ -1553,19 +1778,34 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     @objc private func toolbarScreenOff() { toggleScreenOff() }
     @objc private func toolbarZoomFit() { applyZoom(.fit) }
     @objc private func toolbarPin() { togglePin() }
+    @objc private func toolbarFlipCamera() { flipCamera() }
+    @objc private func toolbarTorch() { toggleCameraTorch() }
+    @objc private func toolbarSnapshot() { _ = saveSnapshot() }
 
     public func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         if item.itemIdentifier == Self.itemRecord {
             return isRecording || (isSessionConnected && !isCastMode && mirrorSessionId != 0)
         }
         if item.itemIdentifier == Self.itemMute {
-            return !isCastMode
+            return !isCastMode && !isCameraMode
+        }
+        if item.itemIdentifier == Self.itemFlipCamera {
+            return isCameraMode && mirrorSessionId != 0
+        }
+        if item.itemIdentifier == Self.itemTorch {
+            return isCameraMode && cameraConfig.facing.supportsTorch && mirrorSessionId != 0
+        }
+        if item.itemIdentifier == Self.itemSnapshot {
+            return isCameraMode && isSessionConnected && mirrorSessionId != 0
         }
         return true
     }
 
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemRecord, Self.itemMute, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
+        if isCameraMode {
+            return [.flexibleSpace, Self.itemFlipCamera, Self.itemTorch, Self.itemRecord, Self.itemSnapshot, Self.itemPin]
+        }
+        return [.flexibleSpace, Self.itemBack, Self.itemHome, Self.itemRecents, Self.itemRecord, Self.itemMute, Self.itemScreenOff, Self.itemZoom, Self.itemPin]
     }
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1579,6 +1819,27 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         switch itemIdentifier {
+        case Self.itemFlipCamera:
+            item.action = #selector(toolbarFlipCamera)
+            item.target = self
+            item.isBordered = true
+            flipCameraToolbarItem = item
+            updateCameraToolbarItems()
+            return item
+        case Self.itemTorch:
+            item.action = #selector(toolbarTorch)
+            item.target = self
+            item.isBordered = true
+            torchToolbarItem = item
+            updateCameraToolbarItems()
+            return item
+        case Self.itemSnapshot:
+            item.action = #selector(toolbarSnapshot)
+            item.target = self
+            item.isBordered = true
+            snapshotToolbarItem = item
+            updateCameraToolbarItems()
+            return item
         case Self.itemBack:
             item.label = "Back"
             item.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: "Back")
