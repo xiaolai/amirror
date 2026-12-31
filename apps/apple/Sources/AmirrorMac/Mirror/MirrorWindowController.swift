@@ -91,7 +91,8 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var heldMacKeys = Set<UInt16>()
     private var sessionActive = false
     private var sessionReleased = false
-    private var audioWanted = false
+    public private(set) var audioWanted = false
+    public var audioSourcePreset: AudioSourcePreset = .output
     private var hasFiredFirstFrame = false
     private var manualClipboardGetPending = 0
     private var lastWatchdogOverlay: String?
@@ -516,7 +517,6 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             setSessionConnected(false)
             showOverlay("Connecting…")
         case .connected:
-            audioStreamUnsupported = false
             setSessionConnected(true)
             hasFiredFirstFrame = false
             onSessionConnected?(mirrorSessionId)
@@ -547,6 +547,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             lastWatchdogOverlay = "Video stream undecodable"
             showOverlay("Video stream undecodable")
         case .reconnecting:
+            audioStreamUnsupported = false
             setSessionConnected(false)
             lastWatchdogOverlay = nil
             showOverlay("Reconnecting in \(code)s…")
@@ -560,8 +561,10 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         case .teardownError:
             onStatusMessage?(message.isEmpty ? "Session error" : message)
         case .audioUnsupported:
-            audioStreamUnsupported = true
             let msg = message.isEmpty ? "Audio unsupported" : message
+            if !msg.lowercased().contains("opus decode") {
+                audioStreamUnsupported = true
+            }
             Self.inputLogger.error("audioUnsupported (sid=\(self.mirrorSessionId), code=\(code)): \(msg, privacy: .public)")
             onStatusMessage?(msg)
         case .recordingSaved:

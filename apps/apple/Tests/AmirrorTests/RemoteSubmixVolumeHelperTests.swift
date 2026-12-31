@@ -248,13 +248,27 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
             _ = client.releaseMirrorSession(sid)
         }
         XCTAssertFalse(controller.audioStreamUnsupported)
+        // Recoverable per-packet Opus decode warning keeps audioStreamUnsupported false.
         controller.handleSessionStatusForTesting(
             event: AmirrorCoreClient.StatusEvent.audioUnsupported.rawValue,
             message: "opus decode error (1 total, 1 consecutive): bad packet"
         )
+        XCTAssertFalse(controller.audioStreamUnsupported)
+        // Non-recoverable audio stream failure sets audioStreamUnsupported true.
+        controller.handleSessionStatusForTesting(
+            event: AmirrorCoreClient.StatusEvent.audioUnsupported.rawValue,
+            message: "audio stream disabled or unsupported codec"
+        )
         XCTAssertTrue(controller.audioStreamUnsupported)
+        // .connected must NOT clear it (audio reader spawns before CONNECTED).
         controller.handleSessionStatusForTesting(
             event: AmirrorCoreClient.StatusEvent.connected.rawValue
+        )
+        XCTAssertTrue(controller.audioStreamUnsupported)
+        // .reconnecting resets it for the next connection attempt.
+        controller.handleSessionStatusForTesting(
+            event: AmirrorCoreClient.StatusEvent.reconnecting.rawValue,
+            code: 1
         )
         XCTAssertFalse(controller.audioStreamUnsupported)
     }

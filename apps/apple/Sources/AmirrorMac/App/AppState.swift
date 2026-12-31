@@ -120,6 +120,7 @@ public final class AppState {
     var filePollTask: Task<Void, Never>?
     var castPollTask: Task<Void, Never>?
     var audioVolumeCheckTasks: [String: Task<Void, Never>] = [:]
+    var audioVolumeCheckTokens: [String: UUID] = [:]
     var audioVolumeCheckDeviceKeys: [UInt64: String] = [:]
     var castMirrorWindow: MirrorWindowController?
     var castConnectedDeviceId: String?
@@ -1337,6 +1338,7 @@ public final class AppState {
         let effectiveAudioSource = AudioSourcePreset.normalize(effective.audioSource)
         controller.directHidKeyMode = effective.directHidKeyMode
         controller.trackpadGesturesEnabled = trackpadGesturesEnabled
+        controller.audioSourcePreset = effectiveAudioSource
         controller.isFlexDisplay = (newDisplay?.flexDisplay == true)
         controller.clipboardLocallyDisabled = (clipboardSyncMode == "off") || !effective.clipboardAutoSyncEnabled
         let sid = controller.mirrorSessionId
@@ -1445,6 +1447,7 @@ public final class AppState {
         }
         if !stillUsed {
             audioVolumeCheckTasks.removeValue(forKey: key)?.cancel()
+            audioVolumeCheckTokens.removeValue(forKey: key)
         }
     }
 
@@ -1471,20 +1474,30 @@ public final class AppState {
         // Deduplicate in-flight mute checks by physical device key so concurrent virtual-display
         // sessions on the same phone never double-toggle KEYCODE_VOLUME_MUTE back to muted.
         guard audioVolumeCheckTasks[deviceKey] == nil else { return }
+        let token = UUID()
+        audioVolumeCheckTokens[deviceKey] = token
         let isEligible: @Sendable () async -> Bool = { [weak self] in
             await MainActor.run {
-                guard let self, let current = self.mirrorWindows[sessionId] else { return false }
-                return RemoteSubmixVolumeHelper.shouldRunCheck(
-                    audioEnabled: audioEnabled,
-                    audioSource: audioSource,
-                    isCastMode: current.isCastMode,
-                    audioStreamUnsupported: current.audioStreamUnsupported
-                ) && current.isSessionConnected
+                guard let self else { return false }
+                return self.mirrorWindows.contains { sid, current in
+                    let winKey = self.audioVolumeCheckDeviceKeys[sid]
+                        ?? self.deviceKeyForAudioCheck(hardwareId: nil, serial: current.deviceSerial)
+                    return winKey == deviceKey
+                        && current.isSessionConnected
+                        && RemoteSubmixVolumeHelper.shouldRunCheck(
+                            audioEnabled: current.audioWanted,
+                            audioSource: current.audioSourcePreset,
+                            isCastMode: current.isCastMode,
+                            audioStreamUnsupported: current.audioStreamUnsupported
+                        )
+                }
             }
         }
         let clearTask: @Sendable () async -> Void = { [weak self] in
             _ = await MainActor.run {
-                self?.audioVolumeCheckTasks.removeValue(forKey: deviceKey)
+                guard let self, self.audioVolumeCheckTokens[deviceKey] == token else { return }
+                self.audioVolumeCheckTasks.removeValue(forKey: deviceKey)
+                self.audioVolumeCheckTokens.removeValue(forKey: deviceKey)
             }
         }
         let task = Task.detached(priority: .utility) { [weak self] in
@@ -1525,15 +1538,24 @@ public final class AppState {
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.audioVolumeCheckTasks.removeValue(forKey: deviceKey)
-                guard !Task.isCancelled,
-                      let warning,
-                      let current = self.mirrorWindows[sessionId],
-                      current.isSessionConnected,
-                      !current.isCastMode,
-                      !current.audioStreamUnsupported else {
-                    return
+                if self.audioVolumeCheckTokens[deviceKey] == token {
+                    self.audioVolumeCheckTasks.removeValue(forKey: deviceKey)
+                    self.audioVolumeCheckTokens.removeValue(forKey: deviceKey)
                 }
+                guard !Task.isCancelled, let warning else { return }
+                let stillHasEligible = self.mirrorWindows.contains { sid, current in
+                    let winKey = self.audioVolumeCheckDeviceKeys[sid]
+                        ?? self.deviceKeyForAudioCheck(hardwareId: nil, serial: current.deviceSerial)
+                    return winKey == deviceKey
+                        && current.isSessionConnected
+                        && RemoteSubmixVolumeHelper.shouldRunCheck(
+                            audioEnabled: current.audioWanted,
+                            audioSource: current.audioSourcePreset,
+                            isCastMode: current.isCastMode,
+                            audioStreamUnsupported: current.audioStreamUnsupported
+                        )
+                }
+                guard stillHasEligible else { return }
                 self.statusMessage = warning
             }
         }
@@ -1545,6 +1567,7 @@ public final class AppState {
             task.cancel()
         }
         audioVolumeCheckTasks.removeAll()
+        audioVolumeCheckTokens.removeAll()
         audioVolumeCheckDeviceKeys.removeAll()
         stopTrackingDevices()
         stopFilePolling()
