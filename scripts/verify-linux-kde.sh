@@ -2,8 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "==> [KDE] Checking dynamic opus, PipeWire, Qt6 & CMake"
-pkg-config --modversion opus libpipewire-0.3
+echo "==> [KDE] Checking dynamic opus, PipeWire, FFmpeg 9 (libavcodec 63), Qt6 & CMake"
+pkg-config --modversion opus libpipewire-0.3 libavcodec libavutil libswscale
+avcodec_ver="$(pkg-config --modversion libavcodec)"
+[[ "${avcodec_ver%%.*}" -ge 63 ]] || {
+  echo "FAIL: expected FFmpeg 9 libavcodec >= 63, got $avcodec_ver" >&2
+  exit 1
+}
 cmake --version | head -n 1
 
 echo "==> [KDE] Building libamirror_core.so (release, dynamic -lopus enabled)"
@@ -48,21 +53,41 @@ ldd "$qt_bin" | grep -q "libpipewire" || {
   ldd "$qt_bin" >&2
   exit 1
 }
+ldd "$qt_bin" | grep -qE "libavcodec\.so\.6[3-9]" || {
+  echo "FAIL: amirror-qt missing FFmpeg 9 libavcodec.so.63+ link" >&2
+  ldd "$qt_bin" >&2
+  exit 1
+}
 
 echo "==> [KDE] Running CTest"
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --output-on-failure
 
-echo "==> [KDE] Offscreen QML screenshot smoke check"
-smoke_png="$(mktemp "${TMPDIR:-/tmp}/amirror-kde-smoke.XXXXXX.png")"
-trap 'rm -f "$smoke_png"' EXIT
-LIBGL_ALWAYS_SOFTWARE=1 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME="" QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
-  "$qt_bin" --demo --color-scheme=light --width=1160 --height=740 --select-device=0 --screenshot="$smoke_png"
-[[ -s "$smoke_png" ]] || { echo "FAIL: offscreen QML screenshot smoke produced empty/missing PNG" >&2; exit 1; }
-echo "OK offscreen QML smoke PNG: $(wc -c < "$smoke_png") bytes"
+shot_dir="${AMIRROR_SCREENSHOT_DIR:-$build_dir/screenshots}"
+mkdir -p "$shot_dir"
+rm -f "$shot_dir"/kde_*.png
+fixture_h264="$PWD/apps/linux/shared/testdata/demo_mirror_360x780.h264"
+[[ -f "$fixture_h264" ]] || { echo "FAIL: missing H.264 fixture $fixture_h264" >&2; exit 1; }
+
+echo "==> [KDE] Capturing retained multi-state offscreen QML PNGs into $shot_dir"
+capture_kde() {
+  local out_file="$1"
+  shift
+  LIBGL_ALWAYS_SOFTWARE=1 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME="" QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
+    "$qt_bin" "$@" --screenshot="$shot_dir/$out_file"
+  [[ -s "$shot_dir/$out_file" ]] || { echo "FAIL: missing/empty PNG $out_file" >&2; exit 1; }
+  echo "  OK $out_file ($(wc -c < "$shot_dir/$out_file") bytes)"
+}
+
+capture_kde "kde_empty.png" --color-scheme=light --width=1160 --height=740
+capture_kde "kde_light.png" --demo --color-scheme=light --width=1160 --height=740 --select-device=0
+capture_kde "kde_dark.png" --demo --color-scheme=dark --width=1160 --height=740 --select-device=0
+capture_kde "kde_narrow.png" --demo --color-scheme=dark --width=560 --height=760 --select-device=0
+capture_kde "kde_settings_on.png" --demo --page=settings --all-toggles-on --color-scheme=light --width=1160 --height=740
+capture_kde "kde_mirror_h264.png" --demo --demo-h264="$fixture_h264" --color-scheme=dark --width=1160 --height=760 --select-device=0
 
 echo "==> [KDE] Static audit (if available)"
 if [[ -n "${LEGION13_ROOT:-}" && -f "$LEGION13_ROOT/skills/linux-kde-ui-ux/scripts/audit_linux_kde.py" ]]; then
   python3 "$LEGION13_ROOT/skills/linux-kde-ui-ux/scripts/audit_linux_kde.py" apps/linux/kde --strict-tokens
 fi
 
-echo "OK verify-linux-kde.sh"
+echo "OK verify-linux-kde.sh (screenshots retained in $shot_dir)"

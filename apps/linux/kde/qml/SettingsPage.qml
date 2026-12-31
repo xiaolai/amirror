@@ -128,10 +128,10 @@ Kirigami.ScrollablePage {
 
         Controls.ComboBox {
             readonly property var values: ["off", "textOnly", "textAndImages"]
-            Kirigami.FormData.label: "Default sync mode:"
+            Kirigami.FormData.label: "Focused sync mode:"
             model: ["Off", "Text Only", "Text & Images"]
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.clipboardSyncMode))
-            enabled: false
+            onActivated: amirrorBackend.clipboardSyncMode = values[currentIndex]
         }
 
         Controls.Label {
@@ -139,7 +139,7 @@ Kirigami.ScrollablePage {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 28
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-            text: "PHASE-2: Focused Wayland clipboard sync lands with live mirroring."
+            text: "Syncs while amirror is focused; automatic background sync requires ClipboardAgent on Android. Settings persist per device hardware serial."
         }
 
         Controls.Label {

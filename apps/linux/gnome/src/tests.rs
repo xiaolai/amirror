@@ -1,15 +1,40 @@
-//! Unit tests for `amirror-gtk` covering device parsing, launcher rules,
-//! preferences/Spina defaults, Wayland clipboard fail-closed policy, and live `libamirror_core.so`.
+//! Integration & unit tests for `amirror-gtk` covering:
+//! - Real FFmpeg 9 H.264 Annex-B decode (asserting non-zero width, height, and BGRA pixels)
+//! - H.264 <-> HEVC codec reset & empty-packet safety
+//! - Input pointer coordinate clamping, aspect-fit letterboxing, right/middle click & keymap
+//! - `AmirrorInputEvent` C-ABI layout matching `core/amirror-ffi/include/amirror_media.h`
+//! - Per-device `ro.serialno` persistence round-trip & transient `ip:port` rejection
+//! - PipeWire start/stop lifecycle safety
+//! - ADB device/battery parsing, launcher rules, Spina defaults, and Wayland clipboard policy
 
-use crate::core_ffi::{parse_adb_exec_response, pipewire_audio_available, CoreKernel};
+use crate::core_ffi::{
+    parse_adb_exec_response, pipewire_audio_available, pipewire_audio_running,
+    pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
+};
+use crate::ffmpeg::{
+    ffmpeg_available, DmabufFdGuard, DmabufPlane, DmabufPlanes, FfmpegDecoder, VideoCodecKind,
+};
+use crate::input::{
+    aspect_fit_rect, map_gdk_keyval_to_android_keycode, map_mouse_button_action,
+    map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
+};
 use crate::model::{
-    demo_devices, parse_adb_devices, select_launcher_backend, spina_defaults, AppPreferences,
-    LaunchOptions, LauncherBackend,
+    demo_devices, is_valid_hardware_serial, parse_adb_devices, parse_dumpsys_battery,
+    select_launcher_backend, spina_defaults, AppPreferences, BatteryInfo, LaunchOptions,
+    LauncherBackend,
 };
 use crate::portal::{evaluate_clipboard_policy, ClipboardAccessDecision, DisplayServer};
+use gtk4::glib::translate::IntoGlib;
+use std::path::PathBuf;
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../shared/testdata")
+        .join(name)
+}
 
 #[test]
-fn parses_adb_devices_output() {
+fn parses_adb_devices_and_battery_output() {
     let sample = "\
 List of devices attached
 4B190DLHN00214\tdevice usb:1-1 product:stallion model:Pixel_10a device:stallion transport_id:4
@@ -23,8 +48,10 @@ ZY22K98MNP\toffline transport_id:9
     assert_eq!(rows[0].display_name, "Pixel 10a");
     assert_eq!(rows[0].transport_label, "USB");
     assert_eq!(rows[0].resolution, "Unknown");
+    assert_eq!(rows[0].profile_key(), Some("4B190DLHN00214"));
     assert!(rows[0].online);
     assert_eq!(rows[1].transport_label, "Wi-Fi");
+    assert_eq!(rows[1].profile_key(), None); // transient ip:port rejected
     assert!(rows[1].online);
     assert_eq!(rows[2].transport_label, "Emulator");
     assert!(rows[2].online);
@@ -33,6 +60,37 @@ ZY22K98MNP\toffline transport_id:9
     assert_eq!(rows[3].resolution, "no permissions");
     assert!(!rows[4].online);
     assert_eq!(rows[4].transport_label, "Offline");
+
+    let bat_charging = parse_dumpsys_battery(
+        "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  level: 84\n",
+    );
+    assert_eq!(
+        bat_charging,
+        Some(BatteryInfo {
+            level: 84,
+            charging: true
+        })
+    );
+    assert_eq!(bat_charging.unwrap().label(), "84% • Charging");
+
+    let bat_discharging = parse_dumpsys_battery("  status: 3\n  level: 51\n");
+    assert_eq!(
+        bat_discharging,
+        Some(BatteryInfo {
+            level: 51,
+            charging: false
+        })
+    );
+    // Charge-limited plugged-in phone (status=4 NOT_CHARGING, USB powered=true) must NOT report Charging.
+    let bat_not_charging = parse_dumpsys_battery("  USB powered: true\n  status: 4\n  level: 80\n");
+    assert_eq!(
+        bat_not_charging,
+        Some(BatteryInfo {
+            level: 80,
+            charging: false
+        })
+    );
+    assert_eq!(parse_dumpsys_battery("level: 140\n"), None);
 
     assert!(parse_adb_exec_response(&serde_json::json!({
         "ok": true,
@@ -56,6 +114,100 @@ ZY22K98MNP\toffline transport_id:9
         .unwrap(),
         "OK"
     );
+}
+
+#[test]
+fn real_ffmpeg_h264_annexb_decode_and_codec_reset() {
+    assert!(ffmpeg_available(), "FFmpeg 9 decode shim must be compiled on linux_avx2");
+
+    let h264_bytes = std::fs::read(fixture_path("test_frame_64x64.h264"))
+        .expect("read H.264 Annex-B fixture");
+    let hevc_bytes = std::fs::read(fixture_path("test_frame_64x64.hevc"))
+        .expect("read HEVC Annex-B fixture");
+
+    let mut dec = FfmpegDecoder::new(VideoCodecKind::H264, true).expect("create FFmpeg decoder");
+    // Empty packet must safely return Ok(None) without error.
+    assert!(dec.decode(VideoCodecKind::H264, &[], 0, false, true).unwrap().is_none());
+
+    let frame = dec
+        .decode(VideoCodecKind::H264, &h264_bytes, 0, false, true)
+        .expect("decode H.264")
+        .or_else(|| dec.flush(true).expect("flush H.264"))
+        .expect("expected decoded H.264 frame");
+
+    assert_eq!(frame.width, 64);
+    assert_eq!(frame.height, 64);
+    assert_eq!(frame.hw_accel_active, dec.hw_accel_active());
+    assert_eq!(
+        frame.backend_name.starts_with("vaapi:"),
+        frame.hw_accel_active,
+        "backend_name ({}) must match actual hw_accel_active ({})",
+        frame.backend_name,
+        frame.hw_accel_active
+    );
+    assert!(frame.dmabuf.is_none(), "unretained raw DMABuf export must remain disabled");
+    assert!(frame.bgra_stride >= 64 * 4);
+    assert!(frame.bgra.len() >= (frame.bgra_stride as usize) * (frame.height as usize));
+    let nonzero_bytes = frame.bgra.iter().filter(|&&b| b != 0).count();
+    assert!(nonzero_bytes > 1000, "expected real non-zero BGRA pixels, got {nonzero_bytes}");
+    // Verify alpha channel is opaque/populated and RGB vary across testsrc2 frame.
+    let distinct_b: std::collections::HashSet<u8> = frame.bgra.iter().step_by(4).copied().collect();
+    assert!(distinct_b.len() > 8, "expected varied color content in decoded frame");
+
+    // Codec switch H.264 -> HEVC must cleanly reset and decode HEVC Annex-B.
+    let hevc_frame = dec
+        .decode(VideoCodecKind::Hevc, &hevc_bytes, 33_000, false, true)
+        .expect("decode HEVC after switch")
+        .or_else(|| dec.flush(true).expect("flush HEVC"))
+        .expect("expected decoded HEVC frame");
+    assert_eq!(hevc_frame.width, 64);
+    assert_eq!(hevc_frame.height, 64);
+    assert_eq!(hevc_frame.hw_accel_active, dec.hw_accel_active());
+    assert_eq!(hevc_frame.backend_name.starts_with("vaapi:"), hevc_frame.hw_accel_active);
+    assert!(hevc_frame.bgra.iter().filter(|&&b| b != 0).count() > 1000);
+
+    // Switch back HEVC -> H.264 via explicit reset().
+    dec.reset(VideoCodecKind::H264).expect("reset to H.264");
+    let frame2 = dec
+        .decode(VideoCodecKind::H264, &h264_bytes, 66_000, false, true)
+        .expect("re-decode H.264")
+        .or_else(|| dec.flush(true).expect("flush H.264"))
+        .expect("expected second H.264 frame");
+    assert_eq!(frame2.width, 64);
+    assert_eq!(frame2.height, 64);
+}
+
+#[test]
+fn pointer_clamping_buttons_scroll_and_keymap() {
+    assert_eq!(map_mouse_button_action(1), MouseButtonAction::Touch);
+    assert_eq!(map_mouse_button_action(2), MouseButtonAction::Home);
+    assert_eq!(map_mouse_button_action(3), MouseButtonAction::Back);
+    assert_eq!(map_mouse_button_action(9), MouseButtonAction::Ignore);
+
+    // Frame 100x200 fitted inside 300x200 -> letterboxed horizontally at x=100..200, y=0..200.
+    let (rx, ry, rw, rh) = aspect_fit_rect(300.0, 200.0, 100, 200);
+    assert!((rx - 100.0).abs() < 0.01);
+    assert!((ry - 0.0).abs() < 0.01);
+    assert!((rw - 100.0).abs() < 0.01);
+    assert!((rh - 200.0).abs() < 0.01);
+
+    assert_eq!(map_pointer_to_normalized(150.0, 100.0, 300.0, 200.0, 100, 200), Some((0.5, 0.5)));
+    assert_eq!(map_pointer_to_normalized(-20.0, 500.0, 300.0, 200.0, 100, 200), Some((0.0, 1.0)));
+    assert_eq!(map_pointer_to_normalized(999.0, -5.0, 300.0, 200.0, 100, 200), Some((1.0, 0.0)));
+    assert_eq!(map_pointer_to_normalized(10.0, 10.0, 0.0, 200.0, 100, 200), None);
+
+    assert_eq!(map_scroll_delta(2.0, -40.0), (-2.0, 16.0));
+    assert_eq!(map_gdk_keyval_to_android_keycode(gtk4::gdk::Key::Return.into_glib()), Some(66));
+    assert_eq!(map_gdk_keyval_to_android_keycode(gtk4::gdk::Key::BackSpace.into_glib()), Some(67));
+    assert_eq!(map_gdk_keyval_to_android_keycode(gtk4::gdk::Key::Escape.into_glib()), Some(111));
+    assert_eq!(map_gdk_keyval_to_android_keycode(gtk4::gdk::Key::a.into_glib()), Some(29));
+    assert_eq!(map_gdk_keyval_to_android_keycode(gtk4::gdk::Key::_5.into_glib()), Some(12));
+}
+
+#[test]
+fn input_event_c_abi_layout_matches_header() {
+    assert_eq!(std::mem::size_of::<AmirrorInputEvent>(), 56);
+    assert_eq!(std::mem::align_of::<AmirrorInputEvent>(), 8);
 }
 
 #[test]
@@ -94,10 +246,14 @@ fn preferences_consume_spina_defaults() {
 
     toggled.set_video_quality_index(0);
     assert_eq!(toggled.video_quality, "Low bandwidth");
+    assert_eq!(toggled.quality_preset_params(), (1280, 4_000_000));
     toggled.set_video_quality_index(2);
     assert_eq!(toggled.video_quality, "High quality");
     toggled.set_video_quality_index(3);
     assert_eq!(toggled.video_quality, "Native resolution");
+    toggled.set_clipboard_mode_index(1);
+    assert_eq!(toggled.clipboard_sync_mode, "textOnly");
+    assert_eq!(toggled.clipboard_mode_label(), "Focused (Text)");
 }
 
 #[test]
@@ -129,40 +285,134 @@ fn wayland_clipboard_policy_fails_closed() {
 }
 
 #[test]
-fn live_libamirror_core_ffi_roundtrip() {
-    let kernel = CoreKernel::open().expect("open live libamirror_core.so");
-    assert_eq!(kernel.abi_version, 1);
-    assert_eq!(kernel.media_abi_version, 1);
-    assert!(kernel.session_id > 0);
+fn per_device_profile_persistence_and_pipewire_lifecycle() {
+    assert!(is_valid_hardware_serial("4B190DLHN00214"));
+    assert!(!is_valid_hardware_serial("203.0.113.10:5555"));
+    assert!(!is_valid_hardware_serial("emulator-5554"));
+    assert!(!is_valid_hardware_serial("0000000000000000"));
 
-    let snap = kernel.snapshot().expect("snapshot");
-    assert_eq!(snap["defaults"]["mirror_fps"], 60);
-    assert_eq!(snap["defaults"]["mirror_video_quality"], "Balanced");
+    let tmp_dir = std::env::temp_dir().join(format!("amirror_gtk_c1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let profile_path = tmp_dir.join("profiles.json");
 
-    let live_frames = kernel.read_audio_silence_check(16);
-    assert_eq!(live_frames, 0);
+    {
+        let kernel = CoreKernel::open_with_profile_path(Some(&profile_path))
+            .expect("open live libamirror_core.so with profile path");
+        assert_eq!(kernel.abi_version, 1);
+        assert_eq!(kernel.media_abi_version, 1);
+        assert!(kernel.session_id > 0);
 
-    let blocked = kernel
-        .check_clipboard_privacy("textAndImages", &["text/plain"], true, false)
-        .expect("privacy check");
-    assert!(!blocked);
+        let snap = kernel.snapshot().expect("snapshot");
+        assert_eq!(snap["defaults"]["mirror_fps"], 60);
+        assert_eq!(snap["defaults"]["mirror_video_quality"], "Balanced");
 
-    let allowed = kernel
-        .check_clipboard_privacy("textAndImages", &["text/plain"], false, false)
-        .expect("privacy check");
-    assert!(allowed);
+        assert_eq!(kernel.read_audio_silence_check(16), 0);
+        assert!(!kernel
+            .check_clipboard_privacy("textAndImages", &["text/plain"], true, false)
+            .expect("privacy check"));
+        assert!(kernel
+            .check_clipboard_privacy("textAndImages", &["text/plain"], false, false)
+            .expect("privacy check"));
 
-    assert!(pipewire_audio_available(), "expected libpipewire-0.3 compiled on linux_avx2");
+        let mut prefs = AppPreferences::default();
+        prefs.target_fps = 120;
+        prefs.video_quality = "High quality".to_string();
+        prefs.audio_enabled = false;
+        prefs.clipboard_sync_mode = "textOnly".to_string();
+        kernel
+            .profile_set("4B190DLHN00214", &prefs.to_profile_json())
+            .expect("persist profile");
+        assert!(kernel
+            .profile_set("203.0.113.10:5555", &prefs.to_profile_json())
+            .is_err());
+
+        // PipeWire start/stop lifecycle must be safe whether daemon is active or absent.
+        assert!(pipewire_audio_available(), "expected libpipewire-0.3 compiled on linux_avx2");
+        let _ = pipewire_audio_start(kernel.session_id);
+        pipewire_audio_stop();
+        assert!(!pipewire_audio_running());
+    }
+
+    // Reopen fresh kernel handle against the same JSON file and confirm persistence round-trip.
+    {
+        let reopened = CoreKernel::open_with_profile_path(Some(&profile_path))
+            .expect("reopen profile store");
+        let loaded = reopened.profile_get("4B190DLHN00214").expect("load profile");
+        let mut restored = AppPreferences::default();
+        restored.apply_profile_json(&loaded);
+        assert_eq!(restored.target_fps, 120);
+        assert_eq!(restored.video_quality, "High quality");
+        assert!(!restored.audio_enabled);
+        assert_eq!(restored.clipboard_sync_mode, "textOnly");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
     assert_eq!(demo_devices().len(), 3);
-
     let opts = LaunchOptions::parse([
         "--demo".into(),
+        "--demo-h264=/tmp/foo.h264".into(),
         "--settings".into(),
         "--all-toggles-on".into(),
         "--color-scheme=dark".into(),
         "--width=560".into(),
     ]);
     assert!(opts.demo && opts.open_settings && opts.all_toggles_on);
+    assert_eq!(opts.demo_h264.as_deref(), Some("/tmp/foo.h264"));
     assert_eq!(opts.color_scheme.as_deref(), Some("dark"));
     assert_eq!(opts.width, 560);
+}
+
+#[test]
+fn dmabuf_fd_guard_closes_once_without_leak_or_double_close() {
+    extern "C" {
+        fn pipe(fds: *mut i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const F_GETFD: i32 = 1;
+
+    let mut fds = [-1i32; 2];
+    assert_eq!(unsafe { pipe(fds.as_mut_ptr()) }, 0);
+    assert!(unsafe { fcntl(fds[0], F_GETFD) } >= 0);
+    assert!(unsafe { fcntl(fds[1], F_GETFD) } >= 0);
+
+    let guard = std::sync::Arc::new(DmabufFdGuard::new(DmabufPlanes {
+        fourcc: 0,
+        modifier: 0,
+        planes: vec![
+            DmabufPlane { fd: fds[0], offset: 0, stride: 64 },
+            DmabufPlane { fd: fds[1], offset: 0, stride: 64 },
+        ],
+    }));
+
+    // FDs stay open while texture/guard holds ownership.
+    assert!(unsafe { fcntl(fds[0], F_GETFD) } >= 0);
+    assert!(unsafe { fcntl(fds[1], F_GETFD) } >= 0);
+
+    // First release closes both FDs immediately.
+    assert!(guard.release_now());
+    assert_eq!(unsafe { fcntl(fds[0], F_GETFD) }, -1);
+    assert_eq!(unsafe { fcntl(fds[1], F_GETFD) }, -1);
+
+    // Second release & drop are strict no-ops (no double-close).
+    let alias = std::sync::Arc::clone(&guard);
+    assert!(!alias.release_now());
+    drop(alias);
+    drop(guard);
+
+    // Verify direct DmabufPlanes drop also closes owned FDs cleanly.
+    let mut fds2 = [-1i32; 2];
+    assert_eq!(unsafe { pipe(fds2.as_mut_ptr()) }, 0);
+    {
+        let _planes = DmabufPlanes {
+            fourcc: 0,
+            modifier: 0,
+            planes: vec![
+                DmabufPlane { fd: fds2[0], offset: 0, stride: 64 },
+                DmabufPlane { fd: fds2[1], offset: 0, stride: 64 },
+            ],
+        };
+    }
+    assert_eq!(unsafe { fcntl(fds2[0], F_GETFD) }, -1);
+    assert_eq!(unsafe { fcntl(fds2[1], F_GETFD) }, -1);
 }

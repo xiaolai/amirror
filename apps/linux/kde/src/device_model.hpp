@@ -8,10 +8,13 @@ namespace amirror::kde {
 
 struct DeviceEntry {
     QString serial;
+    QString hardwareSerial;
     QString displayName;
     QString transportLabel;
     bool online = false;
     QString resolution;
+    int batteryLevel = -1;
+    bool batteryCharging = false;
 };
 
 class DeviceModel final : public QAbstractListModel {
@@ -21,10 +24,13 @@ class DeviceModel final : public QAbstractListModel {
 public:
     enum Roles {
         SerialRole = Qt::UserRole + 1,
+        HardwareSerialRole,
         DisplayNameRole,
         TransportLabelRole,
         OnlineRole,
         ResolutionRole,
+        BatteryLevelRole,
+        BatteryChargingRole,
     };
 
     explicit DeviceModel(QObject* parent = nullptr);
@@ -34,6 +40,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setDevices(QVector<DeviceEntry> entries);
+    bool updateDeviceMeta(const QString& serial, const QString& hwSerial, int batteryLevel, bool batteryCharging);
     const DeviceEntry* entryAt(int row) const;
     static QVector<DeviceEntry> parseAdbDevices(const QString& output);
     static QVector<DeviceEntry> demoDevices();

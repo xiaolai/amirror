@@ -2,15 +2,18 @@
 
 mod core_ffi;
 mod ds_tokens;
+mod ffmpeg;
+mod input;
 mod model;
 mod portal;
+mod session;
 mod settings_dialog;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod video_surface;
 
-use core_ffi::CoreKernel;
+use core_ffi::{default_profile_path, CoreKernel};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -44,19 +47,32 @@ fn load_stylesheets() {
 
 fn main() -> gtk::glib::ExitCode {
     let opts = LaunchOptions::parse(std::env::args().skip(1));
-    let kernel = CoreKernel::open().ok().map(Arc::new);
+    let profile_path = default_profile_path();
+    let kernel = CoreKernel::open_with_profile_path(profile_path.as_deref())
+        .ok()
+        .map(Arc::new);
 
+    let non_unique = opts.demo || opts.demo_h264.is_some();
+    let app_flags = if non_unique {
+        gtk::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gtk::gio::ApplicationFlags::default()
+    };
     let app = adw::Application::builder()
         .application_id("app.amirror.desktop")
-        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .flags(app_flags)
         .build();
 
     let opts_for_activate = opts.clone();
     app.connect_activate(move |app| {
+        if let Some(win) = app.active_window() {
+            win.present();
+            return;
+        }
         load_stylesheets();
         ui::build_main_window(app, &opts_for_activate, kernel.clone());
     });
 
-    // Pass empty argv to GTK so custom CLI flags (--demo, --settings, etc.) are parsed cleanly above.
+    // Pass empty argv to GTK so custom CLI flags (--demo, --demo-h264, --settings, etc.) parse cleanly.
     app.run_with_args::<&str>(&[])
 }
