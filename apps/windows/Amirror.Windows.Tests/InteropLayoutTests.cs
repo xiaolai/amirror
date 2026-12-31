@@ -243,8 +243,28 @@ public sealed class InteropLayoutTests
         Assert.NotNull(appliedBAgain);
         Assert.Equal(SpinaDefaults.MirrorClipboardSyncMode, appliedBAgain!.MirrorClipboardSyncMode);
 
-        // Live AudioBridge side effects must be suppressed while loading profiles.
+        // Live AudioBridge side effects must be suppressed while loading profiles
+        // or when the selected device does not match the active mirror session.
         Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: true));
         Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false));
+
+        var deviceA = new AndroidDeviceRow("usb-a", "192.0.2.10:5555", "Pixel A", "Wi-Fi", true, "Auto", "R3CR0001A");
+        var deviceB = new AndroidDeviceRow("usb-b", "192.0.2.11:5555", "Pixel B", "Wi-Fi", true, "Auto", "R3CR0002B");
+        var deviceNoHw = new AndroidDeviceRow("usb-c", "192.0.2.12:5555", "Pixel C", "Wi-Fi", true, "Auto", null);
+        var keyA = DeviceProfileTracker.SessionKeyFor(deviceA);
+        var keyB = DeviceProfileTracker.SessionKeyFor(deviceB);
+        var keyNoHw = DeviceProfileTracker.SessionKeyFor(deviceNoHw);
+
+        // (a) A on -> select B (off profile loaded) -> A stays on across reconnect.
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: true, keyA, keyB));
+        // (b) Edit B off while A session is active -> leaves A untouched.
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyA, keyB));
+        // (c) Mute A while A is selected -> allowed so reconnect stays muted.
+        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyA, keyA));
+        // (d) Null HardwareSerial falls back to Serial.
+        Assert.Equal("R3CR0001A", keyA);
+        Assert.Equal("192.0.2.12:5555", keyNoHw);
+        Assert.True(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyNoHw));
+        Assert.False(DeviceProfileTracker.ShouldApplyLiveAudioChange(isLoadingPrefs: false, keyNoHw, keyA));
     }
 }

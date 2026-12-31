@@ -417,7 +417,16 @@ public sealed class DeviceProfileTracker
         return new CoreDeviceProfile();
     }
 
-    public static bool ShouldApplyLiveAudioChange(bool isLoadingPrefs) => !isLoadingPrefs;
+    public static string SessionKeyFor(AndroidDeviceRow device) =>
+        string.IsNullOrWhiteSpace(device.HardwareSerial) ? device.Serial : device.HardwareSerial;
+
+    public static bool ShouldApplyLiveAudioChange(
+        bool isLoadingPrefs,
+        string? activeSessionKey = null,
+        string? selectedDeviceKey = null) =>
+        !isLoadingPrefs &&
+        (string.IsNullOrEmpty(activeSessionKey) ||
+         string.Equals(activeSessionKey, selectedDeviceKey, StringComparison.Ordinal));
 }
 
 public sealed record RemoteQueueTransferItem(

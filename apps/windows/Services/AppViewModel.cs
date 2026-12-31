@@ -28,7 +28,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _previewStreamActive;
     private bool _sessionStartedWithAudio;
     private bool _sessionAudioUnsupported;
+    private string? _activeSessionKey;
+    private bool _activeSessionAudioEnabled;
     private bool _startingMirror;
+
+    private static string SessionKeyFor(AndroidDeviceRow d) => DeviceProfileTracker.SessionKeyFor(d);
     private bool _loadingPrefs;
     private bool _suppressPrefsPersist;
     private bool _disposed;
@@ -413,12 +417,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         Settings.AudioEnabled = value;
         PersistDeviceProfileIfReady();
-        if (!DeviceProfileTracker.ShouldApplyLiveAudioChange(_loadingPrefs))
+        var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
+        if (!DeviceProfileTracker.ShouldApplyLiveAudioChange(_loadingPrefs, _activeSessionKey, selectedKey))
         {
             return;
         }
         if (!value)
         {
+            _activeSessionAudioEnabled = false;
             AudioBridge.Stop();
             AudioStatus = _sessionAudioUnsupported
                 ? "Device audio unsupported — video only"
@@ -433,6 +439,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
             else if (_sessionStartedWithAudio)
             {
+                _activeSessionAudioEnabled = true;
                 AudioBridge.Start(_core);
                 AudioStatus = AudioBridge.StatusSummary;
             }
@@ -853,10 +860,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
 
             _sessionStartedWithAudio = sessionAudio;
+            _activeSessionKey = SessionKeyFor(dev);
+            _activeSessionAudioEnabled = sessionAudio;
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
-            if (sessionAudio && !_sessionAudioUnsupported && AudioEnabled)
+            if (_sessionStartedWithAudio && _activeSessionAudioEnabled && !_sessionAudioUnsupported)
             {
                 AudioBridge.Start(core);
                 AudioStatus = AudioBridge.StatusSummary;
@@ -876,6 +885,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
+        _activeSessionKey = null;
+        _activeSessionAudioEnabled = false;
         AudioBridge.Stop();
         AudioStatus = AudioBridge.StatusSummary;
         StopDecodeWorker();
@@ -1008,6 +1019,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     }
                     _sessionStartedWithAudio = false;
                     _sessionAudioUnsupported = false;
+                    _activeSessionKey = null;
+                    _activeSessionAudioEnabled = false;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
@@ -1067,7 +1080,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     {
                         EnsureDecodeWorkerStarted();
                     }
-                    if (_sessionStartedWithAudio && !_sessionAudioUnsupported && AudioEnabled)
+                    if (_sessionStartedWithAudio && !_sessionAudioUnsupported && _activeSessionAudioEnabled)
                     {
                         AudioBridge.Start(_core);
                         AudioStatus = AudioBridge.StatusSummary;
