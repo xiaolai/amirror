@@ -243,7 +243,7 @@ extension AppState {
         }
     }
 
-    private func processCastSnapshot(sessionId: UInt64, snapshot: [String: Any]) {
+    func processCastSnapshot(sessionId: UInt64, snapshot: [String: Any]) {
         if let mode = snapshot["video_mode"] as? String {
             castVideoMode = mode
         }
@@ -268,6 +268,9 @@ extension AppState {
                     let existingTarget = trustedCastDevices.first(where: { $0.deviceId == devId })?.boundAdbDeviceId
                     let bindTarget = existingTarget ?? castPendingBindSerial
                     guard trustHelperDevice(deviceId: devId, name: devName, boundAdbDeviceId: bindTarget) else {
+                        castMirrorWindow?.exitCastMode()
+                        castMirrorWindow?.close()
+                        castMirrorWindow = nil
                         stopCastListener()
                         return
                     }

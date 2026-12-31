@@ -149,6 +149,11 @@ public final class ClipboardAgent {
             server = new LocalServerSocket(socketName);
             while (running.get()) {
                 try (LocalSocket client = server.accept()) {
+                    int uid = client.getPeerCredentials().getUid();
+                    if (uid != Process.SHELL_UID && uid != 0) {
+                        try { client.close(); } catch (IOException ignored) {}
+                        continue;
+                    }
                     DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
                     DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
                     activeOut = out;

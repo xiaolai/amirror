@@ -203,12 +203,6 @@ public final class AppState {
         }
     }
 
-    /// Never treats bundled `amirror-clipboard-agent.jar` existence on disk as an active
-    /// privacy filter; returns true only when a live verified ClipboardAgent session is active.
-    public static func detectBundledClipboardAgent(bundle: Bundle = .main) -> Bool {
-        false
-    }
-
     public func hasVerifiedClipboardAgent(for sessionId: UInt64) -> Bool {
         liveClipboardAgentSessions.contains(sessionId)
     }
@@ -275,7 +269,7 @@ public final class AppState {
         self.clipboardAgentStatus = bundledAgent
             ? .bundledIdle
             : .unavailable("Bundled amirror-clipboard-agent.jar missing")
-        self.clipboardAgentAvailable = Self.detectBundledClipboardAgent()
+        self.clipboardAgentAvailable = false
         self.videoQuality = defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality
         self.targetFps = defaults.object(forKey: Keys.targetFps) != nil
             ? defaults.integer(forKey: Keys.targetFps)

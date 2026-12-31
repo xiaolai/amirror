@@ -2,7 +2,6 @@
   "sourceLanguage": "en",
   "strings": {
     "action_connect_device": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -20,7 +19,6 @@
       }
     },
     "action_disconnect": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -38,7 +36,6 @@
       }
     },
     "action_keep_on_top": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -56,7 +53,6 @@
       }
     },
     "action_open_apps": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -74,7 +70,6 @@
       }
     },
     "action_phone_screen_off": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -92,7 +87,6 @@
       }
     },
     "action_reconnect": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -110,7 +104,6 @@
       }
     },
     "action_rotate": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -128,7 +121,6 @@
       }
     },
     "action_screenshot": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -146,7 +138,6 @@
       }
     },
     "action_send_text": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -164,7 +155,6 @@
       }
     },
     "action_transfer_files": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -182,7 +172,6 @@
       }
     },
     "app_name": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -200,7 +189,6 @@
       }
     },
     "clipboard_privacy_note": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -218,7 +206,6 @@
       }
     },
     "nav_devices": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -236,7 +223,6 @@
       }
     },
     "nav_help": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -254,7 +240,6 @@
       }
     },
     "nav_settings": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -272,7 +257,6 @@
       }
     },
     "settings_audio": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -290,7 +274,6 @@
       }
     },
     "settings_auto_reconnect": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -308,7 +291,6 @@
       }
     },
     "settings_clipboard_mode": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -326,7 +308,6 @@
       }
     },
     "settings_fps": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -344,7 +325,6 @@
       }
     },
     "settings_video_quality": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -362,7 +342,6 @@
       }
     },
     "status_connecting": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -380,7 +359,6 @@
       }
     },
     "status_phone_locked": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -398,7 +376,6 @@
       }
     },
     "status_reconnecting": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -416,7 +393,6 @@
       }
     },
     "status_view_only": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -434,7 +410,6 @@
       }
     },
     "wayland_clipboard_notice": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -452,7 +427,6 @@
       }
     },
     "wayland_shortcuts_notice": {
-      "comment": "spina i18n_sha256:e3e420c12c60f2e39db0f10ff5d5f8b43cc75ba892c30b6c4269c139ab383907",
       "extractionState": "manual",
       "localizations": {
         "en": {

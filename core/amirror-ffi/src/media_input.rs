@@ -160,13 +160,6 @@ pub(crate) fn handle_incoming_clipboard_with_meta(
     true
 }
 
-/// Routes `DEVICE_MSG_TYPE_CLIPBOARD`; enforces live `ClipboardPrivacyPolicy` (`is_screen_locked`,
-/// `IS_SENSITIVE`, concealed types) and swallows late internal snapshot replies.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
-    handle_incoming_clipboard_with_meta(clip_sync, text, "active-session", &[], None, false)
-}
-
 /// Updates live clipboard privacy mode and screen-lock state for an active mirror session.
 #[no_mangle]
 pub extern "C" fn amirror_session_set_clipboard_privacy(
@@ -737,8 +730,8 @@ pub unsafe extern "C" fn amirror_send_input(evt: *const AmirrorInputEvent) -> i3
         let frame = match e.kind {
             AMIRROR_INPUT_TOUCH => build_touch_frame(&e).to_vec(),
             AMIRROR_INPUT_SCROLL => {
-                let w = e.arg0.max(1) as u16;
-                let h = e.arg1.max(1) as u16;
+                let w = e.arg0.clamp(1, u16::MAX as i32) as u16;
+                let h = e.arg1.clamp(1, u16::MAX as i32) as u16;
                 let (px, py) = if !e.data.is_null() && e.len >= 8 {
                     let b = std::slice::from_raw_parts(e.data, 8);
                     let rx = i32::from_le_bytes([b[0], b[1], b[2], b[3]]).clamp(0, w as i32);

@@ -55,6 +55,7 @@ impl AppPreferences {
         self
     }
 
+    #[allow(dead_code)]
     pub fn clipboard_mode_label(&self) -> &'static str {
         match self.clipboard_sync_mode.as_str() {
             "off" => "Off",

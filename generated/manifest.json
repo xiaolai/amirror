@@ -54,6 +54,10 @@
       "domain": "schema"
     },
     {
+      "path": "apps/linux/generated/spina_tokens.rs",
+      "domain": "tokens"
+    },
+    {
       "path": "apps/windows/Generated/SpinaDefaults.g.cs",
       "domain": "schema"
     },

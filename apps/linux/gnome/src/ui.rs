@@ -146,7 +146,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
     lock_icon.add_css_class("dim-label");
     let wayland_note = gtk::Label::builder()
         .label(match detect_display_server() {
-            DisplayServer::Wayland => "Wayland: clipboard syncs while focused.",
+            DisplayServer::Wayland => "Clipboard sync arrives in Phase 2.",
             DisplayServer::X11 => "X11 session: privacy rules active.",
             DisplayServer::Unknown => WAYLAND_CLIPBOARD_NOTICE,
         })
@@ -270,7 +270,7 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                 chips.append(&make_chip(if device.online { "Connected" } else { "Offline" }));
                 chips.append(&make_chip(&device.transport_label));
                 chips.append(&make_chip(&format!("{} fps", prefs.target_fps)));
-                chips.append(&make_chip(prefs.clipboard_mode_label()));
+                chips.append(&make_chip("Clipboard: PHASE-2"));
                 body.append(&chips);
 
                 // Stage viewport
@@ -499,11 +499,11 @@ pub fn build_main_window(app: &adw::Application, opts: &LaunchOptions, kernel: O
                     let rows = parse_adb_devices(&out);
                     let count = rows.len();
                     let mut st = state.borrow_mut();
-                    let preferred = st.pending_initial_select.take().or(st.selected_index);
                     st.devices = rows;
                     st.selected_index = if count == 0 {
                         None
                     } else {
+                        let preferred = st.pending_initial_select.take().or(st.selected_index);
                         preferred.filter(|&i| i < count).or(Some(0))
                     };
                     st.status_line = format!("{count} device(s) detected via libamirror_core");

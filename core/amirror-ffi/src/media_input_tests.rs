@@ -2,6 +2,11 @@ use super::*;
 use amirror_scrcpy::split_control_stream;
 use tokio::net::TcpListener;
 
+/// Test helper routing `DEVICE_MSG_TYPE_CLIPBOARD` with default metadata.
+fn handle_incoming_clipboard(clip_sync: &ClipboardSync, text: &str) -> bool {
+    handle_incoming_clipboard_with_meta(clip_sync, text, "active-session", &[], None, false)
+}
+
 #[test]
 fn touch_event_encodes_pointer_id_mouse_and_primary_buttons() {
     let make_evt = |action: u32| AmirrorInputEvent {

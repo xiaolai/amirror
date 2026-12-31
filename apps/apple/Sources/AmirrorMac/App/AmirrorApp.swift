@@ -155,7 +155,11 @@ struct AmirrorApp: App {
             SettingsView(state: state)
                 .navigationTitle("aMirror Settings")
         }
-        .windowResizability(.contentSize)
+        .defaultSize(
+            width: AppleDesignTokens.settingsWidth,
+            height: AppleDesignTokens.settingsHeight
+        )
+        .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .textFormatting) {}
             CommandGroup(after: .appInfo) {

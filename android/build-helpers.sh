@@ -1,16 +1,71 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-destination=${1:?Pass the app Resources directory}
+
+verify_helpers() {
+  local required=(
+    notifications/build.sh
+    notifications/AndroidManifest.xml
+    image-clipboard/build.sh
+    image-clipboard/AndroidManifest.xml
+    clipboard-agent/build.sh
+    clipboard-agent/src/app/amirror/clipboard/ClipboardAgent.java
+    clipboard-agent/src/app/amirror/clipboard/ClipboardBinderPlan.java
+    clipboard-agent/src/app/amirror/clipboard/ClipboardPrivacyFilter.java
+    clipboard-agent/src/app/amirror/clipboard/ClipboardWireCodec.java
+    cast/build.sh
+    cast/AndroidManifest.xml
+    ../tests/android/clipboard/ClipboardAgentSmoke.java
+  )
+  local missing=0
+  for path in "${required[@]}"; do
+    if [[ ! -f "$path" ]]; then
+      echo "Missing required Android helper file: android/$path" >&2
+      missing=1
+    fi
+  done
+  [[ "$missing" -eq 0 ]] || exit 1
+  for script in notifications/build.sh image-clipboard/build.sh clipboard-agent/build.sh cast/build.sh; do
+    bash -n "$script"
+  done
+  echo "OK android helpers verify (${#required[@]} files present, 4 scripts syntax-checked)"
+}
+
+setup_java_env() {
+  export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Library/Android/sdk"}}
+  if [[ -n "${MIRROR_ANDROID_JAVA_HOME:-}" ]]; then
+    export JAVA_HOME="$MIRROR_ANDROID_JAVA_HOME"
+  elif [[ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
+    export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+  fi
+  if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+}
+
+case "${1:-}" in
+  --verify)
+    verify_helpers
+    exit 0
+    ;;
+  --test)
+    verify_helpers
+    setup_java_env
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    mkdir -p "$work/classes"
+    javac --release 11 -d "$work/classes" \
+      clipboard-agent/src/app/amirror/clipboard/ClipboardBinderPlan.java \
+      clipboard-agent/src/app/amirror/clipboard/ClipboardPrivacyFilter.java \
+      clipboard-agent/src/app/amirror/clipboard/ClipboardWireCodec.java \
+      ../tests/android/clipboard/ClipboardAgentSmoke.java
+    java -cp "$work/classes" app.amirror.clipboard.ClipboardAgentSmoke
+    exit 0
+    ;;
+esac
+
+destination=${1:?Pass the app Resources directory (or --verify / --test)}
 cast_apk=${2:-}
 mkdir -p "$destination"
-export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Library/Android/sdk"}}
-if [[ -n "${MIRROR_ANDROID_JAVA_HOME:-}" ]]; then
-  export JAVA_HOME="$MIRROR_ANDROID_JAVA_HOME"
-elif [[ -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
-  export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
-fi
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+setup_java_env
 identity_dir=${ADB_MIRROR_ANDROID_SIGNING_DIR:-"$HOME/Library/Application Support/ADB Mirror Build/optional-helpers"}
 umask 077
 mkdir -p "$identity_dir"

@@ -519,4 +519,68 @@ final class Phase3BTests: XCTestCase {
         XCTAssertTrue(state.pendingStartTokens.isEmpty)
         XCTAssertEqual(state.statusMessage, "1 device ready")
     }
+
+    @MainActor
+    func testCastStatusTrustRejectionClosesAndClearsMirrorWindow() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let suite = "local.adbmirror.castreject.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let suffix = UUID().uuidString.prefix(8)
+        let ownerId = "helper-owner-\(suffix)"
+        let hijackId = "helper-hijack-\(suffix)"
+        let boundSerial = "SERIAL_\(suffix)"
+
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let state = AppState(coreClient: client, defaults: defaults)
+        defer {
+            state.forgetHelperDevice(deviceId: ownerId)
+            state.forgetHelperDevice(deviceId: hijackId)
+        }
+
+        XCTAssertTrue(state.trustHelperDevice(deviceId: ownerId, name: "Owner Phone", boundAdbDeviceId: boundSerial))
+
+        let castSid = client.allocMirrorSession()
+        let castWin = MirrorWindowController(
+            title: "Android Helper Cast",
+            deviceSerial: "helper-99",
+            displayId: 0,
+            client: client,
+            mirrorSessionId: castSid
+        )
+        defer {
+            castWin.window?.orderOut(nil)
+            state.mirrorWindows.removeValue(forKey: castSid)
+            _ = client.releaseMirrorSession(castSid)
+        }
+
+        castWin.enterCastMode(title: "Android Helper Cast")
+        castWin.showWindow(nil)
+        state.castMirrorWindow = castWin
+        state.mirrorWindows[castSid] = castWin
+        state.castPendingBindSerial = boundSerial
+
+        state.processCastSnapshot(sessionId: 99, snapshot: [
+            "events": [
+                [
+                    "kind": "status",
+                    "status": [
+                        "deviceId": hijackId,
+                        "deviceName": "Hijack Phone",
+                        "controlsActive": true,
+                        "screenLocked": false,
+                    ],
+                ],
+            ],
+        ])
+
+        XCTAssertNil(state.castMirrorWindow, "Rejected trust binding MUST clear castMirrorWindow")
+        XCTAssertFalse(castWin.window?.isVisible ?? false, "Rejected trust binding MUST close castMirrorWindow")
+        XCTAssertNil(state.castListenerSessionId)
+        XCTAssertNil(state.castConnectedDeviceId)
+    }
 }

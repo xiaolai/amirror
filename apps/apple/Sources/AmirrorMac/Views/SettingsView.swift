@@ -137,8 +137,12 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(
-            width: AppleDesignTokens.settingsWidth,
-            height: AppleDesignTokens.settingsHeight
+            minWidth: AppleDesignTokens.settingsWidth,
+            idealWidth: AppleDesignTokens.settingsWidth,
+            maxWidth: AppleDesignTokens.settingsWidth,
+            minHeight: AppleDesignTokens.settingsMinHeight,
+            idealHeight: AppleDesignTokens.settingsHeight,
+            maxHeight: AppleDesignTokens.settingsMaxHeight
         )
     }
 }
