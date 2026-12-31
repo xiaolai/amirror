@@ -589,17 +589,17 @@ pub fn build_main_window(
     if let Some(ref h264_path) = opts.demo_h264 {
         match decode_annexb_file(Path::new(h264_path), VideoCodecKind::H264, true) {
             Ok(frame) => {
+                let fw = frame.width;
+                let fh = frame.height;
                 let backend = frame.backend_name.clone();
-                let path_used = video_stage.present_frame(&frame);
+                let path_used = video_stage.present_frame(frame);
                 let mut st = state.borrow_mut();
                 st.mirror_active = true;
                 st.decoder_status = format!(
-                    "Decoded {}×{} H.264 via {} ({})",
-                    frame.width, frame.height, backend, path_used
+                    "Decoded {fw}×{fh} H.264 via {backend} ({path_used})"
                 );
                 st.status_line = format!(
-                    "Real H.264 frame decoded ({}×{}, {}, {})",
-                    frame.width, frame.height, backend, path_used
+                    "Real H.264 frame decoded ({fw}×{fh}, {backend}, {path_used})"
                 );
             }
             Err(err) => {
@@ -709,15 +709,8 @@ pub fn build_main_window(
         start_btn.connect_clicked(move |_| {
             let currently_active = state.borrow().mirror_active;
             if currently_active {
-                let mut st = state.borrow_mut();
-                if let Some(mut sess) = st.session.take() {
-                    sess.stop();
-                } else {
-                    pipewire_audio_stop();
-                }
-                st.mirror_active = false;
-                st.status_line = "Mirroring stopped".to_string();
-                drop(st);
+                stop_active_session(&state);
+                state.borrow_mut().status_line = "Mirroring stopped".to_string();
                 stage.clear_frame();
                 render();
                 overlay.add_toast(adw::Toast::new("Mirroring stopped."));
@@ -726,16 +719,21 @@ pub fn build_main_window(
 
             if let Some(ref h264_path) = demo_h264 {
                 if let Ok(frame) = decode_annexb_file(Path::new(h264_path), VideoCodecKind::H264, true) {
+                    let fw = frame.width;
+                    let fh = frame.height;
                     let backend = frame.backend_name.clone();
-                    stage.present_frame(&frame);
+                    stage.present_frame(frame);
                     let mut st = state.borrow_mut();
                     st.mirror_active = true;
-                    st.decoder_status = format!("Decoded {}×{} H.264 via {backend}", frame.width, frame.height);
+                    st.decoder_status = format!("Decoded {fw}×{fh} H.264 via {backend}");
                     drop(st);
                     render();
                 }
                 return;
             }
+
+            // Defensively stop any lingering session before starting a fresh one.
+            stop_active_session(&state);
 
             let Some(ref k) = kernel else {
                 overlay.add_toast(adw::Toast::new("Core kernel unavailable."));
@@ -789,7 +787,7 @@ pub fn build_main_window(
                 SessionUiEvent::FrameReady => {
                     let frame_opt = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame());
                     if let Some(frame) = frame_opt {
-                        stage_cb.present_frame(&frame);
+                        stage_cb.present_frame(frame);
                     }
                 }
                 SessionUiEvent::DecoderBackend(backend) => {
@@ -837,14 +835,14 @@ pub fn build_main_window(
                         | AMIRROR_STATUS_NO_DATA
                         | AMIRROR_STATUS_UNDECODABLE
                         | AMIRROR_STATUS_TEARDOWN_ERROR => {
-                            pipewire_audio_stop();
-                            let mut st = st_cb.borrow_mut();
-                            st.mirror_active = false;
-                            st.status_line = desc.clone();
-                            drop(st);
+                            let was_active = st_cb.borrow().mirror_active || st_cb.borrow().session.is_some();
+                            stop_active_session(&st_cb);
+                            st_cb.borrow_mut().status_line = desc.clone();
                             stage_cb.clear_frame();
                             render_cb();
-                            overlay_cb.add_toast(adw::Toast::new(&desc));
+                            if was_active {
+                                overlay_cb.add_toast(adw::Toast::new(&desc));
+                            }
                         }
                         _ => {
                             st_cb.borrow_mut().status_line = desc;
@@ -1258,10 +1256,7 @@ pub fn build_main_window(
     {
         let state = Rc::clone(&state);
         window.connect_close_request(move |_| {
-            if let Some(mut sess) = state.borrow_mut().session.take() {
-                sess.stop();
-            }
-            pipewire_audio_stop();
+            stop_active_session(&state);
             REFRESH_HANDLER.with(|s| *s.borrow_mut() = None);
             BATTERY_HANDLER.with(|s| *s.borrow_mut() = None);
             PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
@@ -1293,6 +1288,19 @@ pub fn build_main_window(
             persist();
             render();
         });
+    }
+}
+
+fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
+    let taken = {
+        let mut st = state.borrow_mut();
+        st.mirror_active = false;
+        st.session.take()
+    };
+    if let Some(mut sess) = taken {
+        sess.stop();
+    } else {
+        pipewire_audio_stop();
     }
 }
 

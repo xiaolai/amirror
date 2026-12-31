@@ -107,15 +107,57 @@ pub struct DmabufPlanes {
     pub planes: Vec<DmabufPlane>,
 }
 
-impl Drop for DmabufPlanes {
-    fn drop(&mut self) {
+impl DmabufPlanes {
+    /// Closes all owned DMABuf file descriptors at most once (idempotent).
+    pub fn close_once(&mut self) {
+        if self.planes.is_empty() {
+            return;
+        }
         let mut raw = RawFfmpegFrame::default();
         raw.has_dmabuf = 1;
-        raw.num_planes = self.planes.len() as i32;
-        for (i, p) in self.planes.iter().enumerate().take(4) {
+        raw.num_planes = self.planes.len().min(4) as i32;
+        for (i, p) in self.planes.iter_mut().enumerate().take(4) {
             raw.planes[i] = *p;
+            p.fd = -1;
         }
         unsafe { amirror_ff_frame_release_dmabuf(&mut raw) };
+        self.planes.clear();
+    }
+}
+
+impl Drop for DmabufPlanes {
+    fn drop(&mut self) {
+        self.close_once();
+    }
+}
+
+/// Thread-safe single-close guard bridging `DmabufPlanes` ownership into GTK's
+/// `GDestroyNotify` callback so FDs close exactly once on both success and error paths.
+pub struct DmabufFdGuard {
+    inner: std::sync::Mutex<Option<DmabufPlanes>>,
+}
+
+impl DmabufFdGuard {
+    pub fn new(planes: DmabufPlanes) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(Some(planes)),
+        }
+    }
+
+    pub fn release_now(&self) -> bool {
+        if let Ok(mut slot) = self.inner.lock() {
+            if let Some(mut planes) = slot.take() {
+                planes.close_once();
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for DmabufFdGuard {
+    fn drop(&mut self) {
+        let _ = self.release_now();
     }
 }
 

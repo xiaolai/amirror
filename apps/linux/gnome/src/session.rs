@@ -176,11 +176,10 @@ impl LiveMirrorSession {
                 let pending = Arc::clone(&ui_pending_cb);
                 gtk::glib::idle_add_once(move || {
                     pending.store(false, Ordering::Release);
-                    UI_EVENT_DRAIN.with(|slot| {
-                        if let Some(drain) = slot.borrow().as_ref() {
-                            drain();
-                        }
-                    });
+                    let drain_opt = UI_EVENT_DRAIN.with(|slot| slot.borrow().clone());
+                    if let Some(drain) = drain_opt {
+                        drain();
+                    }
                 });
             }
         });
@@ -188,7 +187,7 @@ impl LiveMirrorSession {
         let ev_rx_drain = std::rc::Rc::clone(&ev_rx_cell);
         let ui_cb_drain = std::rc::Rc::clone(&ui_cb_rc);
         UI_EVENT_DRAIN.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move || {
+            *slot.borrow_mut() = Some(std::rc::Rc::new(move || {
                 if let Some(rx) = ev_rx_drain.borrow().as_ref() {
                     while let Ok(ev) = rx.try_recv() {
                         ui_cb_drain(ev);
@@ -332,5 +331,5 @@ impl Drop for LiveMirrorSession {
 }
 
 thread_local! {
-    static UI_EVENT_DRAIN: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    static UI_EVENT_DRAIN: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }

@@ -11,7 +11,9 @@ use crate::core_ffi::{
     parse_adb_exec_response, pipewire_audio_available, pipewire_audio_running,
     pipewire_audio_start, pipewire_audio_stop, AmirrorInputEvent, CoreKernel,
 };
-use crate::ffmpeg::{ffmpeg_available, FfmpegDecoder, VideoCodecKind};
+use crate::ffmpeg::{
+    ffmpeg_available, DmabufFdGuard, DmabufPlane, DmabufPlanes, FfmpegDecoder, VideoCodecKind,
+};
 use crate::input::{
     aspect_fit_rect, map_gdk_keyval_to_android_keycode, map_mouse_button_action,
     map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
@@ -338,4 +340,58 @@ fn per_device_profile_persistence_and_pipewire_lifecycle() {
     assert_eq!(opts.demo_h264.as_deref(), Some("/tmp/foo.h264"));
     assert_eq!(opts.color_scheme.as_deref(), Some("dark"));
     assert_eq!(opts.width, 560);
+}
+
+#[test]
+fn dmabuf_fd_guard_closes_once_without_leak_or_double_close() {
+    extern "C" {
+        fn pipe(fds: *mut i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const F_GETFD: i32 = 1;
+
+    let mut fds = [-1i32; 2];
+    assert_eq!(unsafe { pipe(fds.as_mut_ptr()) }, 0);
+    assert!(unsafe { fcntl(fds[0], F_GETFD) } >= 0);
+    assert!(unsafe { fcntl(fds[1], F_GETFD) } >= 0);
+
+    let guard = std::sync::Arc::new(DmabufFdGuard::new(DmabufPlanes {
+        fourcc: 0,
+        modifier: 0,
+        planes: vec![
+            DmabufPlane { fd: fds[0], offset: 0, stride: 64 },
+            DmabufPlane { fd: fds[1], offset: 0, stride: 64 },
+        ],
+    }));
+
+    // FDs stay open while texture/guard holds ownership.
+    assert!(unsafe { fcntl(fds[0], F_GETFD) } >= 0);
+    assert!(unsafe { fcntl(fds[1], F_GETFD) } >= 0);
+
+    // First release closes both FDs immediately.
+    assert!(guard.release_now());
+    assert_eq!(unsafe { fcntl(fds[0], F_GETFD) }, -1);
+    assert_eq!(unsafe { fcntl(fds[1], F_GETFD) }, -1);
+
+    // Second release & drop are strict no-ops (no double-close).
+    let alias = std::sync::Arc::clone(&guard);
+    assert!(!alias.release_now());
+    drop(alias);
+    drop(guard);
+
+    // Verify direct DmabufPlanes drop also closes owned FDs cleanly.
+    let mut fds2 = [-1i32; 2];
+    assert_eq!(unsafe { pipe(fds2.as_mut_ptr()) }, 0);
+    {
+        let _planes = DmabufPlanes {
+            fourcc: 0,
+            modifier: 0,
+            planes: vec![
+                DmabufPlane { fd: fds2[0], offset: 0, stride: 64 },
+                DmabufPlane { fd: fds2[1], offset: 0, stride: 64 },
+            ],
+        };
+    }
+    assert_eq!(unsafe { fcntl(fds2[0], F_GETFD) }, -1);
+    assert_eq!(unsafe { fcntl(fds2[1], F_GETFD) }, -1);
 }

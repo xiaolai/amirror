@@ -944,8 +944,12 @@ void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const
         case AMIRROR_STATUS_DISCONNECTED:
         case AMIRROR_STATUS_NO_DATA:
         case AMIRROR_STATUS_UNDECODABLE:
-        case AMIRROR_STATUS_TEARDOWN_ERROR:
-            audioHook_.stop();
+        case AMIRROR_STATUS_TEARDOWN_ERROR: {
+            if (sessionStopRequested_.load(std::memory_order_acquire)) {
+                break;
+            }
+            const bool wasActive = mirrorActive_;
+            stopMirrorThreads();
             emit pipeWireRunningChanged();
             mirrorActive_ = false;
             emit mirrorActiveChanged();
@@ -954,8 +958,11 @@ void AmirrorBackend::handleStatusOnMainThread(uint32_t eventKind, int32_t, const
                 ? QStringLiteral("Disconnected")
                 : QStringLiteral("Session ended: %1").arg(message);
             emit statusTextChanged();
-            emit notificationRequested(statusText_);
+            if (wasActive) {
+                emit notificationRequested(statusText_);
+            }
             break;
+        }
         case AMIRROR_STATUS_RECONNECTING:
             statusText_ = QStringLiteral("Reconnecting (%1)...").arg(message);
             emit statusTextChanged();

@@ -3,7 +3,7 @@
 //! `GdkMemoryTexture` BGRA fallback, aspect-fit scaling, and pointer/scroll/keyboard forwarding.
 
 use crate::ds_tokens;
-use crate::ffmpeg::DecodedFrame;
+use crate::ffmpeg::{DecodedFrame, DmabufFdGuard};
 use crate::input::{
     map_gdk_keyval_to_android_keycode, map_gdk_modifiers_to_android_meta, map_mouse_button_action,
     map_pointer_to_normalized, map_scroll_delta, MouseButtonAction,
@@ -14,6 +14,7 @@ use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub enum StageInputEvent {
@@ -49,15 +50,20 @@ pub fn dmabuf_builder_available() -> bool {
     }
 }
 
-/// Attempts zero-copy DMABuf texture creation via `GdkDmabufTextureBuilder` when supported
-/// by the active display/compositor. Falls back cleanly to `None` on headless/Broadway/errors.
-fn try_build_dmabuf_texture(frame: &DecodedFrame) -> Option<gtk::gdk::Texture> {
+/// Attempts zero-copy DMABuf texture creation via `GdkDmabufTextureBuilder::build_with_release_func`
+/// transferring single-close ownership of the plane FDs into GTK's `GDestroyNotify` callback.
+/// On builder error or unsupported compositor, FDs are released immediately (never double-closed
+/// even if GTK also invokes the release callback) and `None` is returned so callers fall back to BGRA.
+fn try_build_dmabuf_texture(frame: &mut DecodedFrame) -> Option<gtk::gdk::Texture> {
     if !dmabuf_builder_available() {
         return None;
     }
-    let dmabuf = frame.dmabuf.as_ref()?;
+    let dmabuf = frame.dmabuf.take()?;
     if dmabuf.planes.is_empty() || dmabuf.planes.len() > 4 {
-        return None;
+        return None; // DmabufPlanes::drop closes any FDs
+    }
+    if dmabuf.planes.iter().any(|p| p.fd < 0) {
+        return None; // DmabufPlanes::drop closes valid FDs
     }
     let display = gtk::gdk::Display::default()?;
     let builder = gtk::gdk::DmabufTextureBuilder::new();
@@ -66,17 +72,28 @@ fn try_build_dmabuf_texture(frame: &DecodedFrame) -> Option<gtk::gdk::Texture> {
     builder.set_height(frame.height);
     builder.set_fourcc(dmabuf.fourcc);
     builder.set_modifier(dmabuf.modifier);
+    builder.set_premultiplied(true);
     builder.set_n_planes(dmabuf.planes.len() as u32);
     for (i, plane) in dmabuf.planes.iter().enumerate() {
-        if plane.fd < 0 {
-            return None;
-        }
         builder.set_fd(i as u32, plane.fd);
         builder.set_offset(i as u32, plane.offset);
         builder.set_stride(i as u32, plane.stride);
     }
-    // `DmabufTextureBuilder::build` returns Err cleanly when compositor/GL cannot import prime fds.
-    unsafe { builder.build().ok() }
+
+    let guard = Arc::new(DmabufFdGuard::new(dmabuf));
+    let release_guard = Arc::clone(&guard);
+    match unsafe {
+        builder.build_with_release_func(move || {
+            let _ = release_guard.release_now();
+        })
+    } {
+        Ok(texture) => Some(texture),
+        Err(_) => {
+            // Release FDs immediately on failure; idempotent if GTK also triggers destroy_closure.
+            let _ = guard.release_now();
+            None
+        }
+    }
 }
 
 fn build_bgra_texture(frame: &DecodedFrame) -> Option<gtk::gdk::Texture> {
@@ -428,10 +445,10 @@ impl VideoStage {
         });
     }
 
-    pub fn present_frame(&self, frame: &DecodedFrame) -> &'static str {
-        let (tex, path_label) = match try_build_dmabuf_texture(frame) {
+    pub fn present_frame(&self, mut frame: DecodedFrame) -> &'static str {
+        let (tex, path_label) = match try_build_dmabuf_texture(&mut frame) {
             Some(t) => (t, "dmabuf"),
-            None => match build_bgra_texture(frame) {
+            None => match build_bgra_texture(&frame) {
                 Some(t) => (t, "bgra"),
                 None => return "empty",
             },
