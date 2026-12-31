@@ -778,6 +778,13 @@ public final class AppState {
         showOrStartMirroring(device)
     }
 
+    public func handleMenuBarCameraTap(_ device: AndroidDeviceRow) {
+        if Self.shouldRetargetSelectionForTrayAction(activeSheet: activeSheet) {
+            selectedDeviceId = device.id
+        }
+        showOrStartCameraMirroring(device)
+    }
+
     public func showOrStartMirroring(_ device: AndroidDeviceRow) {
         if let win = mirrorWindows.values.first(where: {
             $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
@@ -802,13 +809,18 @@ public final class AppState {
         if let win = mirrorWindows.values.first(where: {
             $0.deviceSerial == device.serial && $0.isCameraMode
         }) {
-            if NSApp.activationPolicy() != .regular {
-                NSApp.setActivationPolicy(.regular)
+            if win.isSessionConnected || win.isCameraRestarting || win.isSessionStartInFlight {
+                if NSApp.activationPolicy() != .regular {
+                    NSApp.setActivationPolicy(.regular)
+                }
+                win.showWindow(nil)
+                win.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate()
+                onWindowVisibilityChanged?()
+                return
             }
-            win.showWindow(nil)
-            win.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-            onWindowVisibilityChanged?()
+            // Existing camera window disconnected or failed: restart cleanly instead of focusing a dead stream.
+            startCameraMirroring(device, facing: win.cameraConfig.facing, torch: win.cameraConfig.torch)
             return
         }
         startCameraMirroring(device, facing: facing, torch: torch)
@@ -816,12 +828,14 @@ public final class AppState {
 
     public func isDeviceRecording(_ device: AndroidDeviceRow) -> Bool {
         _ = mirrorStateVersion
-        return mirrorWindows.values.contains { $0.deviceSerial == device.serial && $0.isRecording }
+        return mirrorWindows.values.contains {
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isRecording
+        }
     }
 
     public func toggleRecording(for device: AndroidDeviceRow) {
         guard let win = mirrorWindows.values.first(where: {
-            $0.deviceSerial == device.serial && !$0.isCastMode && $0.isSessionConnected
+            $0.deviceSerial == device.serial && !$0.isCastMode && !$0.isCameraMode && $0.isSessionConnected
         }) else {
             statusMessage = "Open a mirror window for \(device.displayName) to record."
             return
@@ -1241,8 +1255,36 @@ public final class AppState {
         )
     }
 
-    private func stopClipboardAgentIfUnused(forSerial serial: String) {
-        let stillUsed = mirrorWindows.values.contains { !$0.isCastMode && $0.deviceSerial == serial }
+    func handleMirrorWindowClosed(_ closedId: UInt64) {
+        let closedDeviceKey = audioVolumeCheckDeviceKeys.removeValue(forKey: closedId)
+        sessionAutosyncEnabled.remove(closedId)
+        liveClipboardAgentSessions.remove(closedId)
+        var closedSerial: String?
+        if let closed = mirrorWindows.removeValue(forKey: closedId) {
+            closedSerial = closed.deviceSerial
+            if !closed.isCameraMode {
+                pendingStartTokens.removeValue(forKey: closed.deviceSerial)
+            }
+            if closed === castMirrorWindow {
+                castMirrorWindow = nil
+            }
+        }
+        if let closedSerial {
+            stopClipboardAgentIfUnused(forSerial: closedSerial)
+            cancelAudioVolumeCheckIfUnused(forDeviceKey: closedDeviceKey, forSerial: closedSerial)
+        }
+        let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
+        sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
+        activeMirrorSerial = sessionRouter.activeSerial
+        mirrorStateVersion &+= 1
+        syncMenuBar()
+        notificationClient?.syncPollingState()
+        onWindowVisibilityChanged?()
+    }
+    func stopClipboardAgentIfUnused(forSerial serial: String) {
+        let stillUsed = mirrorWindows.values.contains {
+            !$0.isCastMode && !$0.isCameraMode && $0.deviceSerial == serial
+        }
         if !stillUsed {
             clipboardAgentBridge.stop(serial: serial)
             clipboardAgentStates.removeValue(forKey: serial)
@@ -1259,7 +1301,7 @@ public final class AppState {
             return
         }
         var seenSerials = Set<String>()
-        for (sid, win) in mirrorWindows where !win.isCastMode && win.isSessionConnected {
+        for (sid, win) in mirrorWindows where !win.isCastMode && !win.isCameraMode && win.isSessionConnected {
             if seenSerials.insert(win.deviceSerial).inserted {
                 startClipboardAgentIfNeeded(for: win.deviceSerial, sessionId: sid)
             }
@@ -1506,29 +1548,7 @@ public final class AppState {
             self.syncMenuBar()
         }
         controller.onClose = { [weak self] closedId in
-            guard let self else { return }
-            let closedDeviceKey = self.audioVolumeCheckDeviceKeys.removeValue(forKey: closedId)
-            self.sessionAutosyncEnabled.remove(closedId)
-            self.liveClipboardAgentSessions.remove(closedId)
-            var closedSerial: String?
-            if let closed = self.mirrorWindows.removeValue(forKey: closedId) {
-                closedSerial = closed.deviceSerial
-                self.pendingStartTokens.removeValue(forKey: closed.deviceSerial)
-                if closed === self.castMirrorWindow {
-                    self.castMirrorWindow = nil
-                }
-            }
-            if let closedSerial {
-                self.stopClipboardAgentIfUnused(forSerial: closedSerial)
-                self.cancelAudioVolumeCheckIfUnused(forDeviceKey: closedDeviceKey, forSerial: closedSerial)
-            }
-            let keyId = (NSApp.keyWindow?.windowController as? MirrorWindowController)?.mirrorSessionId
-            self.sessionRouter.close(sessionId: closedId, keyWindowSessionId: keyId)
-            self.activeMirrorSerial = self.sessionRouter.activeSerial
-            self.mirrorStateVersion &+= 1
-            self.syncMenuBar()
-            self.notificationClient?.syncPollingState()
-            self.onWindowVisibilityChanged?()
+            self?.handleMirrorWindowClosed(closedId)
         }
         mirrorWindows[sid] = controller
         sessionRouter.register(sessionId: sid, serial: device.serial, displayId: displayId)

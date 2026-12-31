@@ -148,17 +148,9 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                         c.height = meta.height;
                     }
                     if is_config {
-                        c.config_gen = c.config_gen.wrapping_add(1);
-                        c.last_config = Some(data.to_vec());
-                        c.last_keyframe = None;
-                        c.last_keyframe_pts_us = 0;
+                        c.record_config(data);
                     } else {
-                        c.last_pts_us = meta.pts_us;
-                        if is_key && c.last_config.is_some() {
-                            c.last_keyframe = Some(data.to_vec());
-                            c.last_keyframe_pts_us = meta.pts_us;
-                            c.last_keyframe_config_gen = c.config_gen;
-                        }
+                        c.record_frame(data, meta.pts_us, is_key);
                     }
                     c.clone()
                 });

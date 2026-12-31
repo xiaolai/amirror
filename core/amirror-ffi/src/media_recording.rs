@@ -26,6 +26,9 @@ fn temp_recording_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!("{fname}.amirror-tmp-{}-{seq}", std::process::id()))
 }
 
+pub(crate) const MAX_GOP_CACHE_PACKETS: usize = 120;
+pub(crate) const MAX_GOP_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Debug)]
 pub(crate) struct StreamCache {
     pub(crate) codec: StreamCodec,
@@ -34,10 +37,68 @@ pub(crate) struct StreamCache {
     pub(crate) fps: u32,
     pub(crate) last_config: Option<Vec<u8>>,
     pub(crate) config_gen: u64,
-    pub(crate) last_keyframe: Option<Vec<u8>>,
-    pub(crate) last_keyframe_pts_us: u64,
-    pub(crate) last_keyframe_config_gen: u64,
+    pub(crate) gop_packets: Vec<(Vec<u8>, u64, bool)>,
+    pub(crate) gop_bytes: usize,
+    pub(crate) gop_complete: bool,
+    pub(crate) gop_config_gen: u64,
     pub(crate) last_pts_us: u64,
+}
+
+impl StreamCache {
+    pub(crate) fn new(codec: StreamCodec, fps: u32) -> Self {
+        Self {
+            codec,
+            width: 0,
+            height: 0,
+            fps: fps.max(1),
+            last_config: None,
+            config_gen: 0,
+            gop_packets: Vec::new(),
+            gop_bytes: 0,
+            gop_complete: false,
+            gop_config_gen: 0,
+            last_pts_us: 0,
+        }
+    }
+
+    pub(crate) fn clear_gop(&mut self) {
+        self.gop_packets.clear();
+        self.gop_bytes = 0;
+        self.gop_complete = false;
+    }
+
+    pub(crate) fn record_config(&mut self, data: &[u8]) {
+        self.config_gen = self.config_gen.wrapping_add(1);
+        self.last_config = Some(data.to_vec());
+        self.clear_gop();
+    }
+
+    pub(crate) fn record_frame(&mut self, data: &[u8], pts_us: u64, is_key: bool) {
+        self.last_pts_us = pts_us;
+        if self.last_config.is_none() {
+            return;
+        }
+        if is_key {
+            self.clear_gop();
+            if data.len() <= MAX_GOP_CACHE_BYTES {
+                self.gop_packets.push((data.to_vec(), pts_us, true));
+                self.gop_bytes = data.len();
+                self.gop_complete = true;
+                self.gop_config_gen = self.config_gen;
+            }
+            return;
+        }
+        if self.gop_complete && self.gop_config_gen == self.config_gen {
+            let next_bytes = self.gop_bytes.saturating_add(data.len());
+            if self.gop_packets.len() < MAX_GOP_CACHE_PACKETS && next_bytes <= MAX_GOP_CACHE_BYTES {
+                self.gop_packets.push((data.to_vec(), pts_us, false));
+                self.gop_bytes = next_bytes;
+            } else {
+                // Drop incomplete GOP rather than risking orphan delta frames.
+                self.clear_gop();
+            }
+        }
+    }
 }
 
 pub(crate) enum RecordingEntry {
@@ -79,10 +140,8 @@ pub(crate) fn activate_pending_recording(
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e.to_string());
             }
-            if cache.last_keyframe_config_gen == cache.config_gen {
-                if let Some(kf_bytes) = cache.last_keyframe.as_deref() {
-                    sink.seed_fallback_keyframe(kf_bytes, cache.last_keyframe_pts_us);
-                }
+            if cache.gop_complete && cache.gop_config_gen == cache.config_gen {
+                sink.seed_fallback_gop(&cache.gop_packets);
             }
         }
     }
@@ -141,14 +200,22 @@ pub(crate) fn finalize_recording_owned(
         Ok(f) => f,
         Err(e) => return fail(&finish_err.unwrap_or_else(|| e.to_string())),
     };
-    let label = format!("{}{suffix}", dest_path.to_string_lossy());
+    let mut label = format!("{}{suffix}", dest_path.to_string_lossy());
     let rep = match amirror_proto::mp4::verify_mp4_reader(&mut file) {
         Ok(r) => r,
         Err(e) => return fail(&finish_err.unwrap_or_else(|| e.to_string())),
     };
     let (ev, code) = match rep.class {
-        amirror_proto::mp4::RecordingClass::Complete if !had_err => {
+        amirror_proto::mp4::RecordingClass::Complete
+            if !had_err && sink.live_sample_count() > 0 =>
+        {
             (AMIRROR_STATUS_RECORDING_SAVED, 0)
+        }
+        amirror_proto::mp4::RecordingClass::Complete if !had_err => {
+            if !suffix.contains("no new frames") {
+                label.push_str(" (no new frames captured)");
+            }
+            (AMIRROR_STATUS_RECORDING_PARTIAL, 1)
         }
         amirror_proto::mp4::RecordingClass::PartialRecoverable
         | amirror_proto::mp4::RecordingClass::Complete => {
@@ -279,18 +346,7 @@ mod tests {
         // 2. Active session with unknown dims -> Pending (OK), existing file untouched.
         let sid = 999_999_993u64;
         let rec_slot = new_recording_slot();
-        let cache = Arc::new(Mutex::new(StreamCache {
-            codec: StreamCodec::H264,
-            width: 0,
-            height: 0,
-            fps: 60,
-            last_config: None,
-            config_gen: 0,
-            last_keyframe: None,
-            last_keyframe_pts_us: 0,
-            last_keyframe_config_gen: 0,
-            last_pts_us: 0,
-        }));
+        let cache = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60)));
         crate::media::tests::insert_dummy_session_for_test(sid, Arc::clone(&rec_slot), Arc::clone(&cache));
 
         let rc_pending = unsafe {
@@ -367,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn mid_session_recording_triggers_reset_video_and_finalizes_static_fallback() {
+    fn mid_session_recording_triggers_reset_video_and_reports_partial_without_live_frames() {
         let rt = tokio::runtime::Runtime::new().expect("rt");
         let _g = rt.enter();
         let listener = rt
@@ -386,18 +442,12 @@ mod tests {
         let rec_slot = new_recording_slot();
         let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
         let idr = [0, 0, 0, 1, 0x65, 0x88, 0x44];
-        let cache = Arc::new(Mutex::new(StreamCache {
-            codec: StreamCodec::H264,
-            width: 1280,
-            height: 720,
-            fps: 30,
-            last_config: Some(sps_pps.to_vec()),
-            config_gen: 1,
-            last_keyframe: Some(idr.to_vec()),
-            last_keyframe_pts_us: 100_000,
-            last_keyframe_config_gen: 1,
-            last_pts_us: 500_000,
-        }));
+        let mut sc = StreamCache::new(StreamCodec::H264, 30);
+        sc.width = 1280;
+        sc.height = 720;
+        sc.record_config(&sps_pps);
+        sc.record_frame(&idr, 100_000, true);
+        let cache = Arc::new(Mutex::new(sc));
         crate::media::tests::insert_dummy_session_for_test_with_addr(
             sid,
             Arc::clone(&rec_slot),
@@ -423,15 +473,61 @@ mod tests {
             .expect("server");
         assert_eq!(opcode, amirror_proto::scrcpy_msg::CTRL_TYPE_RESET_VIDEO);
 
+        // Zero live frames arrived -> must honestly report RECORDING_PARTIAL (never SAVED).
         let rc_stop = amirror_session_stop_recording(sid);
-        assert_eq!(rc_stop, OK, "mid-session static recording must succeed");
+        assert_eq!(rc_stop, OK);
         crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
-        assert_eq!(LAST_MID_EV.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_SAVED);
-        let mut f = File::open(&dest).expect("saved mp4");
+        assert_eq!(LAST_MID_EV.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_PARTIAL);
+        let mut f = File::open(&dest).expect("partial fallback mp4");
         let rep = amirror_proto::mp4::verify_mp4_reader(&mut f).expect("verify");
         assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
 
         crate::media::tests::remove_dummy_session_for_test(sid);
         let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn camera_mid_gop_recording_captures_live_deltas_and_gop_overflow_fails_closed() {
+        let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let idr = [0, 0, 0, 1, 0x65, 0x88, 0x01];
+        let p1 = [0, 0, 0, 1, 0x41, 0x88, 0x02];
+        let live_p2 = [0, 0, 0, 1, 0x41, 0x99, 0x03];
+        let live_p3 = [0, 0, 0, 1, 0x41, 0x99, 0x04];
+
+        let mut cache = StreamCache::new(StreamCodec::H264, 30);
+        cache.width = 1280;
+        cache.height = 720;
+        cache.record_config(&sps_pps);
+        cache.record_frame(&idr, 100_000, true);
+        cache.record_frame(&p1, 133_333, false);
+        assert!(cache.gop_complete);
+        assert_eq!(cache.gop_packets.len(), 2);
+
+        let dest = std::env::temp_dir().join(format!("amirror-rec-cam-gop-{}.mp4", std::process::id()));
+        let (tmp, mut sink) = activate_pending_recording(dest.clone(), &cache, true).expect("activate");
+        sink.push_packet(StreamCodec::H264, &live_p2, 166_667, false, false).expect("p2");
+        sink.push_packet(StreamCodec::H264, &live_p3, 200_000, false, false).expect("p3");
+        assert_eq!(sink.live_sample_count(), 2);
+
+        static LAST_CAM_EV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        unsafe extern "C" fn cb(_: u64, ev: u32, _: i32, _: *const u8, _: usize, _: *mut core::ffi::c_void) {
+            LAST_CAM_EV.store(ev, Ordering::Release);
+        }
+        let sid = 999_999_996u64;
+        crate::media_callbacks::amirror_set_status_callback(sid, Some(cb), std::ptr::null_mut());
+        assert_eq!(finalize_recording_owned(dest.clone(), tmp, &mut sink, sid, ""), OK);
+        crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
+        assert_eq!(LAST_CAM_EV.load(Ordering::Acquire), AMIRROR_STATUS_RECORDING_SAVED);
+        let bytes = std::fs::read(&dest).expect("saved bytes");
+        assert!(bytes.windows(2).any(|w| w == [0x99, 0x03]));
+        assert!(bytes.windows(2).any(|w| w == [0x99, 0x04]));
+        let _ = std::fs::remove_file(&dest);
+
+        // Overflow past MAX_GOP_CACHE_PACKETS must clear gop_complete so orphan P-frames are dropped.
+        for i in 0..MAX_GOP_CACHE_PACKETS {
+            cache.record_frame(&p1, 200_000 + (i as u64) * 16_000, false);
+        }
+        assert!(!cache.gop_complete);
+        assert!(cache.gop_packets.is_empty());
     }
 }

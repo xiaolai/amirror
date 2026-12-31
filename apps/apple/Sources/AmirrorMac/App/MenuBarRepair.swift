@@ -118,7 +118,7 @@ public enum MenuBarRepair {
                  .disconnectDevice, .screenshot, .copyScreenshot, .toggleRecording:
                 return hasActiveMirror
             default:
-                return hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone)
+                return hasOnlineSelection && id == .openUrlOnPhone
             }
         }
         let standaloneOk = hasOnlineSelection && (id == .sendText || id == .openUrlOnPhone || id == .screenshot || id == .copyScreenshot)

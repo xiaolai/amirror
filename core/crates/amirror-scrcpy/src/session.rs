@@ -375,7 +375,10 @@ pub struct RecordingSink<W: Write> {
     default_duration: u32,
     last_duration: u32,
     pending_sample: Option<(Vec<u8>, u64, bool)>,
-    fallback_keyframe: Option<(Vec<u8>, u64)>,
+    fallback_gop: Option<Vec<(Vec<u8>, u64, bool)>>,
+    live_sample_count: u64,
+    committed_sample_count: u64,
+    captured_duration_ticks: u64,
     had_io_error: bool,
 }
 
@@ -399,7 +402,10 @@ impl<W: Write> RecordingSink<W> {
             default_duration,
             last_duration: default_duration,
             pending_sample: None,
-            fallback_keyframe: None,
+            fallback_gop: None,
+            live_sample_count: 0,
+            committed_sample_count: 0,
+            captured_duration_ticks: 0,
             had_io_error: false,
         }
     }
@@ -412,25 +418,46 @@ impl<W: Write> RecordingSink<W> {
         self.has_keyframe
     }
 
+    /// Number of live (post-start) video packets accepted into this recording.
+    pub fn live_sample_count(&self) -> u64 {
+        self.live_sample_count
+    }
+
+    pub fn committed_sample_count(&self) -> u64 {
+        self.committed_sample_count
+    }
+
+    /// Total committed media duration in 90 kHz ticks.
+    pub fn captured_duration_ticks(&self) -> u64 {
+        self.captured_duration_ticks
+    }
+
     pub fn seed_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<()> {
         let _ = self.ingest_config(codec, annexb)?;
         Ok(())
     }
 
-    /// Registers a cached clean post-config IDR keyframe as a static-stream fallback.
-    /// It is NOT pushed into the muxer unless `finish()` runs before any live IDR arrives,
-    /// avoiding missing-P-frame corruption on active streams while ensuring short/static
-    /// mid-session recordings still finalize into a valid single-frame MP4.
-    pub fn seed_fallback_keyframe(&mut self, annexb: &[u8], pts_us: u64) {
-        if self.init_written && !self.has_keyframe && !annexb.is_empty() {
-            self.fallback_keyframe = Some((annexb.to_vec(), pts_us));
+    /// Registers an intact post-config GOP (`[IDR, P1, ...]`) so mid-GOP starts (e.g.
+    /// `control=false` camera streams) can prepend the active reference chain when live
+    /// delta frames arrive before the next IDR, without corrupting playback.
+    /// Never pushed unless live delta frames arrive or `finish()` runs with zero live frames.
+    pub fn seed_fallback_gop(&mut self, packets: &[(Vec<u8>, u64, bool)]) {
+        if !self.init_written || self.has_keyframe {
+            return;
         }
+        let Some(first) = packets.first() else {
+            return;
+        };
+        if !first.2 || first.0.is_empty() {
+            return;
+        }
+        self.fallback_gop = Some(packets.to_vec());
     }
 
     fn ingest_config(&mut self, codec: StreamCodec, annexb: &[u8]) -> std::io::Result<RecordingEvent> {
         if self.init_written {
             if self.last_config_bytes.as_deref() != Some(annexb) {
-                self.fallback_keyframe = None;
+                self.fallback_gop = None;
                 return Ok(RecordingEvent::ConfigChanged);
             }
             return Ok(RecordingEvent::Continue);
@@ -475,6 +502,27 @@ impl<W: Write> RecordingSink<W> {
             }
         }
         self.mux.push_annexb_sample(data, duration, is_sync);
+        self.committed_sample_count = self.committed_sample_count.saturating_add(1);
+        self.captured_duration_ticks = self.captured_duration_ticks.saturating_add(duration as u64);
+        Ok(())
+    }
+
+    fn queue_sample(&mut self, data: Vec<u8>, pts_us: u64, keyframe: bool) -> std::io::Result<()> {
+        if let Some((prev_data, prev_pts, prev_sync)) =
+            self.pending_sample.replace((data, pts_us, keyframe))
+        {
+            // Cumulative 90 kHz tick subtraction eliminates per-frame truncation drift (e.g. 0.8s/hr at 60fps).
+            let prev_tick = ((prev_pts as u128) * 90_000) / 1_000_000;
+            let curr_tick = ((pts_us as u128) * 90_000) / 1_000_000;
+            let duration_ticks = if curr_tick > prev_tick {
+                let delta = curr_tick - prev_tick;
+                delta.min(u32::MAX as u128) as u32
+            } else {
+                self.last_duration.max(1)
+            };
+            self.last_duration = duration_ticks;
+            self.commit_sample(&prev_data, duration_ticks, prev_sync)?;
+        }
         Ok(())
     }
 
@@ -493,27 +541,21 @@ impl<W: Write> RecordingSink<W> {
             return Ok(RecordingEvent::Continue);
         }
         if !self.has_keyframe {
-            if !keyframe {
+            if keyframe {
+                self.has_keyframe = true;
+                self.fallback_gop = None;
+            } else if let Some(gop) = self.fallback_gop.take() {
+                // Prepend the intact active GOP so live delta frames decode cleanly.
+                self.has_keyframe = true;
+                for (gop_data, gop_pts, gop_sync) in gop {
+                    self.queue_sample(gop_data, gop_pts, gop_sync)?;
+                }
+            } else {
                 return Ok(RecordingEvent::Continue);
             }
-            self.has_keyframe = true;
-            self.fallback_keyframe = None;
         }
-        if let Some((prev_data, prev_pts, prev_sync)) =
-            self.pending_sample.replace((annexb.to_vec(), pts_us, keyframe))
-        {
-            // Cumulative 90 kHz tick subtraction eliminates per-frame truncation drift (e.g. 0.8s/hr at 60fps).
-            let prev_tick = ((prev_pts as u128) * 90_000) / 1_000_000;
-            let curr_tick = ((pts_us as u128) * 90_000) / 1_000_000;
-            let duration_ticks = if curr_tick > prev_tick {
-                let delta = curr_tick - prev_tick;
-                delta.min(u32::MAX as u128) as u32
-            } else {
-                self.last_duration.max(1)
-            };
-            self.last_duration = duration_ticks;
-            self.commit_sample(&prev_data, duration_ticks, prev_sync)?;
-        }
+        self.live_sample_count = self.live_sample_count.saturating_add(1);
+        self.queue_sample(annexb.to_vec(), pts_us, keyframe)?;
         Ok(RecordingEvent::Continue)
     }
 
@@ -540,7 +582,11 @@ impl<W: Write> RecordingSink<W> {
             ));
         }
         if !self.has_keyframe {
-            if let Some((kf_data, kf_pts)) = self.fallback_keyframe.take() {
+            if let Some((kf_data, kf_pts, _)) = self
+                .fallback_gop
+                .take()
+                .and_then(|mut gop| gop.drain(..1).next())
+            {
                 self.has_keyframe = true;
                 self.pending_sample = Some((kf_data, kf_pts, true));
             } else {
@@ -1216,44 +1262,68 @@ mod tests {
     }
 
     #[test]
-    fn recording_sink_fallback_keyframe_handles_static_stream_and_live_replacement() {
+    fn recording_sink_fallback_gop_captures_live_deltas_and_honestly_tracks_zero_live_frames() {
         let sps_pps = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
         let cached_idr = [0, 0, 0, 1, 0x65, 0x88, 0x01];
-        let live_idr = [0, 0, 0, 1, 0x65, 0x99, 0x02];
-        let p_frame = [0, 0, 0, 1, 0x41, 0x77, 0x03];
+        let cached_p1 = [0, 0, 0, 1, 0x41, 0x88, 0x02];
+        let live_p2 = [0, 0, 0, 1, 0x41, 0x77, 0x03];
+        let live_p3 = [0, 0, 0, 1, 0x41, 0x77, 0x04];
+        let live_idr = [0, 0, 0, 1, 0x65, 0x99, 0x05];
 
-        // 1. Static mid-session recording with zero live IDRs uses fallback_keyframe cleanly.
+        // 1. Mid-GOP start with intact GOP [IDR, P1] captures live deltas [P2, P3] with real duration.
+        let mut out_gop = Vec::new();
+        let mut sink_gop = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, &mut out_gop);
+        sink_gop.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
+        sink_gop.seed_fallback_gop(&[
+            (cached_idr.to_vec(), 100_000, true),
+            (cached_p1.to_vec(), 133_333, false),
+        ]);
+        sink_gop.push_packet(StreamCodec::H264, &live_p2, 166_667, false, false).expect("p2");
+        sink_gop.push_packet(StreamCodec::H264, &live_p3, 200_000, false, false).expect("p3");
+        assert_eq!(sink_gop.live_sample_count(), 2);
+        sink_gop.finish().expect("finish mid-gop");
+        assert_eq!(sink_gop.committed_sample_count(), 4);
+        assert!(sink_gop.captured_duration_ticks() >= 11_000, "expected >=120ms across 4 frames at 30fps");
+        let rep_gop = amirror_proto::mp4::verify_mp4_reader(&mut std::io::Cursor::new(&out_gop))
+            .expect("verify gop mp4");
+        assert_eq!(rep_gop.class, amirror_proto::mp4::RecordingClass::Complete);
+        assert!(out_gop.windows(2).any(|w| w == [0x88, 0x01]));
+        assert!(out_gop.windows(2).any(|w| w == [0x88, 0x02]));
+        assert!(out_gop.windows(2).any(|w| w == [0x77, 0x03]));
+        assert!(out_gop.windows(2).any(|w| w == [0x77, 0x04]));
+
+        // 2. Zero live frames reports live_sample_count == 0 (caller emits RECORDING_PARTIAL, not SAVED).
         let mut out_static = Vec::new();
         let mut sink_static = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, &mut out_static);
         sink_static.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
-        sink_static.seed_fallback_keyframe(&cached_idr, 100_000);
-        // Delta frame arriving before any live IDR must be ignored (no broken reference chain).
-        sink_static.push_packet(StreamCodec::H264, &p_frame, 133_000, false, false).expect("p");
-        assert!(!sink_static.has_keyframe());
-        sink_static.finish().expect("static recording must finalize with fallback keyframe");
-        let rep = amirror_proto::mp4::verify_mp4_reader(&mut std::io::Cursor::new(&out_static))
-            .expect("verify mp4");
-        assert_eq!(rep.class, amirror_proto::mp4::RecordingClass::Complete);
-        assert!(out_static.windows(2).any(|w| w == [0x88, 0x01]));
+        sink_static.seed_fallback_gop(&[
+            (cached_idr.to_vec(), 100_000, true),
+            (cached_p1.to_vec(), 133_333, false),
+        ]);
+        sink_static.finish().expect("finish static");
+        assert_eq!(sink_static.live_sample_count(), 0);
+        assert_eq!(sink_static.committed_sample_count(), 1);
+        assert!(sink_static.captured_duration_ticks() <= 3_000);
 
-        // 2. When a live IDR arrives (e.g. after RESET_VIDEO), fallback is dropped cleanly.
+        // 3. When a live IDR arrives first (e.g. after RESET_VIDEO), fallback GOP is dropped cleanly.
         let mut out_live = Vec::new();
         let mut sink_live = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, &mut out_live);
         sink_live.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
-        sink_live.seed_fallback_keyframe(&cached_idr, 100_000);
+        sink_live.seed_fallback_gop(&[(cached_idr.to_vec(), 100_000, true)]);
         sink_live.push_packet(StreamCodec::H264, &live_idr, 200_000, false, true).expect("live idr");
-        assert!(sink_live.fallback_keyframe.is_none());
+        assert!(sink_live.fallback_gop.is_none());
+        assert_eq!(sink_live.live_sample_count(), 1);
         sink_live.finish().expect("finish live");
-        assert!(out_live.windows(2).any(|w| w == [0x99, 0x02]));
+        assert!(out_live.windows(2).any(|w| w == [0x99, 0x05]));
         assert!(!out_live.windows(2).any(|w| w == [0x88, 0x01]));
 
-        // 3. Config change clears fallback_keyframe so mismatched SPS/PPS + IDR never mix.
+        // 4. Config change clears fallback_gop so mismatched SPS/PPS + GOP never mix.
         let mut sink_chg = RecordingSink::new(StreamCodec::H264, 1280, 720, 30, Vec::new());
         sink_chg.seed_config(StreamCodec::H264, &sps_pps).expect("seed");
-        sink_chg.seed_fallback_keyframe(&cached_idr, 100_000);
+        sink_chg.seed_fallback_gop(&[(cached_idr.to_vec(), 100_000, true)]);
         let new_sps_pps = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
         let ev = sink_chg.push_packet_ext(StreamCodec::H264, &new_sps_pps, 250_000, true, false).expect("cfg");
         assert_eq!(ev, RecordingEvent::ConfigChanged);
-        assert!(sink_chg.fallback_keyframe.is_none());
+        assert!(sink_chg.fallback_gop.is_none());
     }
 }

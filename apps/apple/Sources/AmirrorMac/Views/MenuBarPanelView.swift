@@ -176,8 +176,7 @@ struct MenuBarPanelView: View {
 
             if device.online {
                 Button {
-                    state.selectedDeviceId = device.id
-                    state.showOrStartCameraMirroring(device)
+                    state.handleMenuBarCameraTap(device)
                 } label: {
                     Image(systemName: "video")
                         .foregroundStyle(Color.secondary)

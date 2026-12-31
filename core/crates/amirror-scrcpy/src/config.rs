@@ -322,6 +322,9 @@ impl ServerLaunchConfig {
         }
         if is_camera {
             args.push("video_source=camera".to_string());
+            // scrcpy-server 5.0.1 defaults i-frame-interval to 10s; camera mode has control=false
+            // (no RESET_VIDEO), so request 1s GOP cadence for responsive mid-session recordings.
+            args.push("video_codec_options=i-frame-interval=1".to_string());
             if let Some(facing) = self.camera_facing {
                 args.push(format!("camera_facing={}", facing.as_str()));
             }
@@ -987,6 +990,7 @@ mod tests {
 
         let args = cfg.to_adb_shell_args("PIXEL").expect("valid back camera");
         assert!(args.contains(&"video_source=camera".to_string()));
+        assert!(args.contains(&"video_codec_options=i-frame-interval=1".to_string()));
         assert!(args.contains(&"camera_facing=back".to_string()));
         assert!(args.contains(&"camera_size=1280x720".to_string()));
         assert!(args.contains(&"camera_fps=30".to_string()));

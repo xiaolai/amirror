@@ -967,18 +967,7 @@ fn start_session_attempt(
     }
 
     let rec_arc: RecordingSlot = new_recording_slot();
-    let stream_cache = Arc::new(Mutex::new(StreamCache {
-        codec: stream_codec,
-        width: 0,
-        height: 0,
-        fps: cfg.max_fps.max(1),
-        last_config: None,
-        config_gen: 0,
-        last_keyframe: None,
-        last_keyframe_pts_us: 0,
-        last_keyframe_config_gen: 0,
-        last_pts_us: 0,
-    }));
+    let stream_cache = Arc::new(Mutex::new(StreamCache::new(stream_codec, cfg.max_fps.max(1))));
     let clip_sync: ClipboardSync = Arc::new((
         Mutex::new(ClipboardSyncState::new(!is_camera && cfg.clipboard_autosync)),
         Condvar::new(),
