@@ -66,6 +66,7 @@ struct NotifyInner {
     status_i18n_key: String,
     active_cfg: Option<NotifyPollingConfig>,
     cached_catalog: BTreeMap<String, BridgeCatalog>,
+    last_known_instance: BTreeMap<String, String>,
     delivered_tokens: BTreeMap<String, PendingTokenInfo>,
 }
 
@@ -83,6 +84,7 @@ impl Default for NotifyInner {
             status_i18n_key: "notify.status.off".to_string(),
             active_cfg: None,
             cached_catalog: BTreeMap::new(),
+            last_known_instance: BTreeMap::new(),
             delivered_tokens: BTreeMap::new(),
         }
     }
@@ -129,6 +131,7 @@ impl NotifyCoordinator {
             st.lease_granted_at_secs = None;
             st.active_cfg = None;
             st.cached_catalog.clear();
+            st.last_known_instance.clear();
             st.delivered_tokens.clear();
             st.status_i18n_key = "notify.status.off".to_string();
         }
@@ -311,14 +314,18 @@ impl NotifyCoordinator {
                     prev_cfg.map(|c| (c.adb_path, c.port, c.serial, c.hw_serial, c.apk_sha256))
                 });
                 target.and_then(|(adb_path, port, serial, hw_serial, apk_sha256)| {
-                    let catalog = st.cached_catalog.get(&serial)?;
+                    let instance = st
+                        .cached_catalog
+                        .get(&serial)
+                        .map(|c| c.instance.clone())
+                        .or_else(|| st.last_known_instance.remove(&serial))?;
                     Some(PauseTarget {
                         adb_path,
                         port,
                         serial,
                         hw_serial,
                         apk_sha256,
-                        instance: catalog.instance.clone(),
+                        instance,
                         session: st.session_id.clone(),
                     })
                 })
@@ -432,6 +439,7 @@ impl NotifyCoordinator {
                 );
                 effects.push(AppEffect::ShowOsNotification {
                     id,
+                    serial: serial.to_string(),
                     app_id: ev.app,
                     app_name,
                     body_i18n_key: "notify.privacy_safe_body".to_string(),
@@ -712,9 +720,11 @@ fn poll_once_blocking(
         now_secs,
     );
 
+    // Single lock acquisition for stale check + commit eliminates the race window where
+    // `stop_polling` sees no cached catalog while the first blocking poll finishes.
     let mut effects = Vec::new();
-    let stale_pause = {
-        let Ok(st) = inner.lock() else {
+    let (stale_pause, keep_going, should_emit) = {
+        let Ok(mut st) = inner.lock() else {
             return false;
         };
         if st.generation != expected_gen
@@ -722,13 +732,87 @@ fn poll_once_blocking(
             || !st.enabled
             || st.mirror_window_open
         {
-            poll_res.is_ok()
+            (poll_res.is_ok(), false, false)
         } else {
-            false
+            let prev_status = st.status_i18n_key.clone();
+            let prev_tokens = st.delivered_tokens.len();
+            match poll_res {
+                Ok(poll) if !poll.access || !poll.ready => {
+                    st.cached_catalog.remove(&cfg.serial);
+                    st.last_known_instance.remove(&cfg.serial);
+                    st.status_i18n_key = if !poll.access {
+                        "notify.status.listener_denied".to_string()
+                    } else {
+                        "notify.status.not_ready".to_string()
+                    };
+                }
+                Ok(poll) => {
+                    let app_names: BTreeMap<String, String> = catalog
+                        .apps
+                        .iter()
+                        .map(|a| {
+                            let nm = if a.name.is_empty() {
+                                a.id.clone()
+                            } else {
+                                a.name.clone()
+                            };
+                            (a.id.clone(), nm)
+                        })
+                        .collect();
+                    st.cached_catalog
+                        .insert(cfg.serial.clone(), catalog.clone());
+                    st.last_known_instance
+                        .insert(cfg.serial.clone(), catalog.instance.clone());
+                    for ev in poll.events {
+                        let app_name = app_names
+                            .get(&ev.app)
+                            .cloned()
+                            .unwrap_or_else(|| ev.app.clone());
+                        let can_reply = ev.reply && cfg.replies_enabled;
+                        let id = format!("amirror-{}", ev.token);
+                        st.delivered_tokens.insert(
+                            ev.token.clone(),
+                            PendingTokenInfo {
+                                app: ev.app.clone(),
+                                title: app_name.clone(),
+                                issued_at_secs: now_secs,
+                                serial: cfg.serial.clone(),
+                                hw_serial: cfg.hw_serial.clone(),
+                                instance: catalog.instance.clone(),
+                                session: session_id.clone(),
+                                apk_sha256: cfg.apk_sha256.clone(),
+                                can_reply,
+                                audible: ev.audible,
+                            },
+                        );
+                        effects.push(AppEffect::ShowOsNotification {
+                            id,
+                            serial: cfg.serial.clone(),
+                            app_id: ev.app,
+                            app_name,
+                            body_i18n_key: "notify.privacy_safe_body".to_string(),
+                            token: ev.token,
+                            can_reply,
+                            audible: ev.audible,
+                        });
+                    }
+                    prune_expired_tokens(&mut st.delivered_tokens, now_secs);
+                    st.status_i18n_key = "notify.status.active".to_string();
+                }
+                Err(_) => {
+                    // Refresh catalog on next poll to heal reinstalls, while keeping
+                    // `last_known_instance` intact so `stop_polling` can still pause a live lease.
+                    st.cached_catalog.remove(&cfg.serial);
+                    st.status_i18n_key = "notify.status.poll_failed".to_string();
+                }
+            }
+            let dirty = !effects.is_empty()
+                || st.status_i18n_key != prev_status
+                || st.delivered_tokens.len() != prev_tokens;
+            (false, true, dirty)
         }
     };
     if stale_pause {
-        // First blocking poll ran before `cached_catalog` was populated; release the lease now.
         let _ = notify_pause_via_adb(
             adb,
             &cfg.adb_path,
@@ -741,89 +825,6 @@ fn poll_once_blocking(
         );
         return false;
     }
-    let (keep_going, should_emit) = {
-        let Ok(mut st) = inner.lock() else {
-            return false;
-        };
-        if st.generation != expected_gen
-            || !st.polling_active
-            || !st.enabled
-            || st.mirror_window_open
-        {
-            return false;
-        }
-        let prev_status = st.status_i18n_key.clone();
-        let prev_tokens = st.delivered_tokens.len();
-        match poll_res {
-            Ok(poll) if !poll.access || !poll.ready => {
-                st.cached_catalog.remove(&cfg.serial);
-                st.status_i18n_key = if !poll.access {
-                    "notify.status.listener_denied".to_string()
-                } else {
-                    "notify.status.not_ready".to_string()
-                };
-            }
-            Ok(poll) => {
-                let app_names: BTreeMap<String, String> = catalog
-                    .apps
-                    .iter()
-                    .map(|a| {
-                        let nm = if a.name.is_empty() {
-                            a.id.clone()
-                        } else {
-                            a.name.clone()
-                        };
-                        (a.id.clone(), nm)
-                    })
-                    .collect();
-                st.cached_catalog
-                    .insert(cfg.serial.clone(), catalog.clone());
-                for ev in poll.events {
-                    let app_name = app_names
-                        .get(&ev.app)
-                        .cloned()
-                        .unwrap_or_else(|| ev.app.clone());
-                    let can_reply = ev.reply && cfg.replies_enabled;
-                    let id = format!("amirror-{}", ev.token);
-                    st.delivered_tokens.insert(
-                        ev.token.clone(),
-                        PendingTokenInfo {
-                            app: ev.app.clone(),
-                            title: app_name.clone(),
-                            issued_at_secs: now_secs,
-                            serial: cfg.serial.clone(),
-                            hw_serial: cfg.hw_serial.clone(),
-                            instance: catalog.instance.clone(),
-                            session: session_id.clone(),
-                            apk_sha256: cfg.apk_sha256.clone(),
-                            can_reply,
-                            audible: ev.audible,
-                        },
-                    );
-                    effects.push(AppEffect::ShowOsNotification {
-                        id,
-                        app_id: ev.app,
-                        app_name,
-                        body_i18n_key: "notify.privacy_safe_body".to_string(),
-                        token: ev.token,
-                        can_reply,
-                        audible: ev.audible,
-                    });
-                }
-                prune_expired_tokens(&mut st.delivered_tokens, now_secs);
-                st.status_i18n_key = "notify.status.active".to_string();
-            }
-            Err(_) => {
-                // Invalidate cached catalog so companion reinstalls (new instance UUID) self-heal.
-                st.cached_catalog.remove(&cfg.serial);
-                st.status_i18n_key = "notify.status.poll_failed".to_string();
-            }
-        }
-        let dirty = !effects.is_empty()
-            || st.status_i18n_key != prev_status
-            || st.delivered_tokens.len() != prev_tokens;
-        (true, dirty)
-    };
 
     if !effects.is_empty() {
         hooks.emit_effects_and_dirty(effects, DIRTY_NOTIFY);

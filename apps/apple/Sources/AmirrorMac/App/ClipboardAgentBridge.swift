@@ -204,8 +204,7 @@ public final class ClipboardAgentBridge {
             Task { @MainActor [weak self] in
                 guard let self, self.sessions[serial]?.requestSeq == seq else {
                     if case let .success(ok) = res, ok.ok, ok.aborted != true, let gen = ok.gen {
-                        let stopSeq = Self.nextClientSeq()
-                        DispatchQueue.global(qos: .utility).async { _ = try? client.clipAgentStop(serial: serial, expectedGen: gen, clientSeq: stopSeq) }
+                        DispatchQueue.global(qos: .utility).async { _ = try? client.clipAgentStop(serial: serial, expectedGen: gen, clientSeq: nil) }
                     }
                     return
                 }

@@ -140,6 +140,24 @@ fn cancel_flags() -> &'static CancelFlagMap {
 fn child_audio_slots() -> &'static Mutex<BTreeMap<u64, usize>> {
     CHILD_AUDIO_SLOTS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
+
+fn session_owners() -> &'static Mutex<BTreeMap<u64, u64>> {
+    static MAP: OnceLock<Mutex<BTreeMap<u64, u64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Returns true strictly when `media_session_id` is the handle's own ID or a child
+/// mirror session allocated with `amirror_session_alloc(handle_session_id)`.
+pub(crate) fn session_belongs_to_handle(handle_session_id: u64, media_session_id: u64) -> bool {
+    if media_session_id == 0 || handle_session_id == 0 {
+        return false;
+    }
+    media_session_id == handle_session_id
+        || session_owners()
+            .lock()
+            .ok()
+            .is_some_and(|m| m.get(&media_session_id).copied() == Some(handle_session_id))
+}
 fn uhid_cache() -> &'static Mutex<UhidSupportCache> {
     UHID_CACHE.get_or_init(|| Mutex::new(UhidSupportCache::default()))
 }
@@ -436,6 +454,9 @@ pub extern "C" fn amirror_session_alloc(parent_session_id: u64) -> u64 {
         if let Ok(mut slots) = child_audio_slots().lock() {
             slots.insert(sid, slot_idx);
         }
+        if let Ok(mut owners) = session_owners().lock() {
+            owners.insert(sid, parent_session_id);
+        }
         sid
     }))
     .unwrap_or(0)
@@ -465,6 +486,9 @@ pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
             .lock()
             .ok()
             .and_then(|mut m| m.remove(&session_id));
+        if let Ok(mut owners) = session_owners().lock() {
+            owners.remove(&session_id);
+        }
         if let Some(slot_idx) = slot_opt {
             release_rt_audio_slot(slot_idx, session_id);
             if let Ok(mut reg) = crate::adb_registry().lock() {

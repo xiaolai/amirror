@@ -108,6 +108,7 @@ struct ClipboardState {
     client_seq: BTreeMap<String, u64>,
     last_gen: Option<u64>,
     key_gen: BTreeMap<String, u64>,
+    key_seq: BTreeMap<String, u64>,
     allow_images: BTreeMap<String, bool>,
     sessions: BTreeMap<String, Arc<ClipboardAgentSession>>,
 }
@@ -128,6 +129,7 @@ impl Default for ClipboardState {
             client_seq: BTreeMap::new(),
             last_gen: None,
             key_gen: BTreeMap::new(),
+            key_seq: BTreeMap::new(),
             allow_images: BTreeMap::new(),
             sessions: BTreeMap::new(),
         }
@@ -309,6 +311,9 @@ impl ClipboardCoordinator {
                 return Ok(None);
             }
             st.client_seq.insert(serial.to_string(), seq);
+            st.key_seq.insert(serial.to_string(), seq);
+        } else {
+            st.key_seq.remove(serial);
         }
         let stop_epoch = st.stop_epoch;
         st.epoch = st.epoch.wrapping_add(1);
@@ -455,6 +460,7 @@ impl ClipboardCoordinator {
                     }
                     if let Some(seq) = client_seq {
                         st.client_seq.insert(ser.to_string(), seq);
+                        st.key_seq.insert(ser.to_string(), seq);
                     }
                     st.next_gen = st.next_gen.wrapping_add(1);
                     let gen = st.next_gen;
@@ -473,26 +479,31 @@ impl ClipboardCoordinator {
                 }
                 if let Some(seq) = client_seq {
                     st.stop_client_seq = st.stop_client_seq.max(seq);
-                    // Only stop sessions started at or before `seq`; preserve newer concurrent starts.
-                    let to_stop: Vec<String> = st
-                        .sessions
-                        .keys()
-                        .filter(|k| st.client_seq.get(*k).copied().unwrap_or(0) <= seq)
-                        .cloned()
-                        .collect();
-                    let mut list = Vec::with_capacity(to_stop.len());
-                    for key in to_stop {
-                        st.key_gen.remove(&key);
-                        st.allow_images.remove(&key);
-                        if let Some(s) = st.sessions.remove(&key) {
-                            list.push(s);
+                    // Only stop active OR pending starts at or before `seq`; preserve newer in-flight starts.
+                    let mut all_keys: Vec<String> = st.key_gen.keys().cloned().collect();
+                    for k in st.sessions.keys() {
+                        if !all_keys.contains(k) {
+                            all_keys.push(k.clone());
                         }
                     }
-                    if st.sessions.is_empty() {
+                    let mut list = Vec::new();
+                    for key in all_keys {
+                        let start_seq = st.key_seq.get(&key).copied().unwrap_or(0);
+                        if start_seq <= seq {
+                            st.key_gen.remove(&key);
+                            st.key_seq.remove(&key);
+                            st.allow_images.remove(&key);
+                            if let Some(s) = st.sessions.remove(&key) {
+                                list.push(s);
+                            }
+                        }
+                    }
+                    if st.key_gen.is_empty() && st.sessions.is_empty() {
                         st.stop_epoch = st.stop_epoch.wrapping_add(1);
                         st.epoch = cur_epoch.wrapping_add(1);
                         st.last_gen = None;
                         st.key_gen.clear();
+                        st.key_seq.clear();
                         st.allow_images.clear();
                     }
                     (list, false)
@@ -501,6 +512,7 @@ impl ClipboardCoordinator {
                     st.epoch = cur_epoch.wrapping_add(1);
                     st.last_gen = None;
                     st.key_gen.clear();
+                    st.key_seq.clear();
                     st.allow_images.clear();
                     let list: Vec<Arc<ClipboardAgentSession>> =
                         st.sessions.values().cloned().collect();
@@ -616,20 +628,30 @@ impl ClipboardCoordinator {
                 }
             }
         }
-        // Re-verify generation, lock state, and mode strictly under lock before emitting host writes.
-        let still_valid = {
+        // Re-verify generation, lock state, and per-kind mode strictly under lock before emitting host writes.
+        let (still_valid, images_allowed_now) = {
             let st = self
                 .state
                 .lock()
                 .map_err(|_| "clipboard state poisoned".to_string())?;
             let mode_now = st.device_modes.get(serial).copied().unwrap_or(st.sync_mode);
-            st.key_gen.get(serial).copied() == expected_gen
+            let ok = st.key_gen.get(serial).copied() == expected_gen
                 && st.sessions.contains_key(serial)
                 && !st.is_screen_locked
-                && mode_now != ClipboardSyncMode::Off
+                && mode_now != ClipboardSyncMode::Off;
+            let img_ok = mode_now == ClipboardSyncMode::TextAndImages
+                && st.allow_images.get(serial).copied().unwrap_or(false);
+            (ok, img_ok)
         };
         if !still_valid {
             return Ok((Vec::new(), status));
+        }
+        if !images_allowed_now {
+            effects.retain(|eff| match eff {
+                AppEffect::WriteHostClipboard { png_b64, .. } => png_b64.is_none(),
+                _ => true,
+            });
+            accepted_events.retain(|ev| !matches!(ev, ClipboardAgentEvent::ImagePng(_)));
         }
         if !effects.is_empty() {
             self.hooks.emit_effects_and_dirty(effects, DIRTY_CLIPBOARD);
@@ -698,13 +720,18 @@ impl ClipboardCoordinator {
                         .expected_gen
                         .is_some_and(|exp| st.key_gen.get(ser).copied() != Some(exp))
                     {
-                        Vec::new()
-                    } else {
-                        st.sessions
-                            .get(ser)
-                            .map(|s| vec![(ser.to_string(), Arc::clone(s))])
-                            .unwrap_or_default()
+                        return HostClipboardChangeResult {
+                            ok: true,
+                            allowed: true,
+                            forwarded: false,
+                            reason_i18n_key: "clipboard.stale_session",
+                            error: None,
+                        };
                     }
+                    st.sessions
+                        .get(ser)
+                        .map(|s| vec![(ser.to_string(), Arc::clone(s))])
+                        .unwrap_or_default()
                 }
                 None => st
                     .sessions

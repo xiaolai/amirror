@@ -230,6 +230,9 @@ struct SharedState {
     /// Tracks jobs whose worker execution/cleanup has not yet exited so quit-lock stays
     /// engaged even while a cancelled transfer cleans up its staging directory.
     in_flight_jobs: BTreeSet<String>,
+    /// Monotonically advances under this same lock on every queue/in-flight mutation
+    /// so UI clients never pair an idle snapshot with a newer concurrent revision.
+    rev: u64,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -261,6 +264,7 @@ impl FileTransferWorker {
             queue: FileTransferQueue::default(),
             controls: BTreeMap::new(),
             in_flight_jobs: BTreeSet::new(),
+            rev: 0,
             on_change,
         }));
         let (tx, rx) = mpsc::channel::<WorkItem>();
@@ -297,18 +301,24 @@ impl FileTransferWorker {
     }
 
     pub fn enqueue_pull(&self, spec: PullJobSpec) -> Result<String, String> {
+        self.enqueue_pull_with_rev(spec).map(|(id, _, _)| id)
+    }
+
+    pub fn enqueue_pull_with_rev(&self, spec: PullJobSpec) -> Result<(String, u64, bool), String> {
         if !spec.folder.is_valid() { return Err("invalid remote folder".into()); }
         if !valid_name(&spec.remote_name) { return Err("invalid remote file name".into()); }
         let Some(parent) = spec.dest_path.parent() else { return Err("destination path must have a parent directory".into()); };
         if !parent.is_dir() { return Err("destination parent directory does not exist".into()); }
         let (id, phase, active_req_id) = (Uuid::new_v4().to_string(), Arc::new(AtomicU8::new(PHASE_ACTIVE)), Arc::new(AtomicU64::new(0)));
         active_req_id.store(self.next_req_id.fetch_add(10, Ordering::Relaxed), Ordering::Release);
-        {
+        let (rev, locked) = {
             let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
             st.queue.enqueue(id.clone(), TransferDirection::Pull, spec.remote_name.clone(), spec.folder.path(), spec.dest_path.to_string_lossy().into_owned(), 0)?;
             st.in_flight_jobs.insert(id.clone());
             st.controls.insert(id.clone(), JobControl { phase: Arc::clone(&phase), active_req_id: Arc::clone(&active_req_id) });
-        }
+            st.rev = st.rev.saturating_add(1);
+            (st.rev, st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty())
+        };
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
         if tx
             .send(WorkItem::Pull {
@@ -323,10 +333,14 @@ impl FileTransferWorker {
             return Err("files worker stopped".to_string());
         }
         emit_change(&self.shared);
-        Ok(id)
+        Ok((id, rev, locked))
     }
 
-    pub fn enqueue_push(&self, mut spec: PushJobSpec) -> Result<String, String> {
+    pub fn enqueue_push(&self, spec: PushJobSpec) -> Result<String, String> {
+        self.enqueue_push_with_rev(spec).map(|(id, _, _)| id)
+    }
+
+    pub fn enqueue_push_with_rev(&self, mut spec: PushJobSpec) -> Result<(String, u64, bool), String> {
         if !spec.folder.is_valid() { return Err("invalid remote folder".into()); }
         spec.local_path = strip_trailing_slashes(&spec.local_path);
         let meta = std::fs::symlink_metadata(&spec.local_path).map_err(|e| format!("cannot inspect local file: {e}"))?;
@@ -338,65 +352,105 @@ impl FileTransferWorker {
         let total_bytes = if meta.is_file() { meta.len() } else { 0 };
         let (id, phase, active_req_id) = (Uuid::new_v4().to_string(), Arc::new(AtomicU8::new(PHASE_ACTIVE)), Arc::new(AtomicU64::new(0)));
         active_req_id.store(self.next_req_id.fetch_add(10, Ordering::Relaxed), Ordering::Release);
-        {
+        let (rev, locked) = {
             let mut st = self.shared.lock().map_err(|_| "files state poisoned".to_string())?;
             st.queue.enqueue(id.clone(), TransferDirection::Push, name, spec.folder.path(), spec.local_path.to_string_lossy().into_owned(), total_bytes)?;
             st.in_flight_jobs.insert(id.clone());
             st.controls.insert(id.clone(), JobControl { phase: Arc::clone(&phase), active_req_id: Arc::clone(&active_req_id) });
-        }
+            st.rev = st.rev.saturating_add(1);
+            (st.rev, st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty())
+        };
         let tx = self.tx.as_ref().ok_or_else(|| "files worker stopped".to_string())?;
         if tx.send(WorkItem::Push { id: id.clone(), spec, phase, active_req_id }).is_err() {
             finish_job(&self.shared, &id, TransferStatus::Failed { reason: "worker stopped".into() });
             return Err("files worker stopped".into());
         }
         emit_change(&self.shared);
-        Ok(id)
+        Ok((id, rev, locked))
     }
 
     pub fn cancel(&self, id: &str) -> bool {
-        let ctrl = self.shared.lock().ok().and_then(|mut st| {
-            let c = st.controls.get(id)?;
-            if !try_cancel_phase(&c.phase) {
-                return None;
+        self.cancel_with_rev(id).0
+    }
+
+    pub fn cancel_with_rev(&self, id: &str) -> (bool, u64, bool) {
+        let res = self.shared.lock().ok().map(|mut st| {
+            let mut cancelled = false;
+            let mut req_id = 0u64;
+            if let Some(c) = st.controls.get(id) {
+                if try_cancel_phase(&c.phase) {
+                    req_id = c.active_req_id.load(Ordering::Acquire);
+                    cancelled = st.queue.cancel(id);
+                    if cancelled {
+                        st.rev = st.rev.saturating_add(1);
+                    }
+                }
             }
-            let rid = c.active_req_id.load(Ordering::Acquire);
-            let cancelled = st.queue.cancel(id);
-            Some((cancelled, rid))
+            let locked = st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty();
+            (cancelled, req_id, st.rev, locked)
         });
-        if let Some((cancelled, req_id)) = ctrl {
+        if let Some((cancelled, req_id, rev, locked)) = res {
             if req_id > 0 {
                 let _ = self.adb.cancel_request(req_id);
             }
             if cancelled {
                 emit_change(&self.shared);
             }
-            cancelled
+            (cancelled, rev, locked)
         } else {
-            false
+            (false, 0, false)
         }
     }
 
     pub fn status(&self, id: &str) -> Option<FileTransferItem> {
-        self.shared.lock().ok()?.queue.get(id).cloned()
+        self.status_with_rev(id).2
     }
 
-    pub fn snapshot(&self) -> (bool, Vec<FileTransferItem>) {
+    pub fn status_with_rev(&self, id: &str) -> (u64, bool, Option<FileTransferItem>) {
         self.shared
             .lock()
             .map(|st| {
                 (
+                    st.rev,
+                    st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty(),
+                    st.queue.get(id).cloned(),
+                )
+            })
+            .unwrap_or((0, false, None))
+    }
+
+    pub fn snapshot(&self) -> (bool, Vec<FileTransferItem>) {
+        let (_, locked, items) = self.snapshot_with_rev();
+        (locked, items)
+    }
+
+    pub fn snapshot_with_rev(&self) -> (u64, bool, Vec<FileTransferItem>) {
+        self.shared
+            .lock()
+            .map(|st| {
+                (
+                    st.rev,
                     st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty(),
                     st.queue.items().to_vec(),
                 )
             })
-            .unwrap_or((false, Vec::new()))
+            .unwrap_or((0, false, Vec::new()))
     }
 
     pub fn is_quit_locked(&self) -> bool {
+        self.quit_locked_with_rev().1
+    }
+
+    pub fn quit_locked_with_rev(&self) -> (u64, bool) {
         self.shared
             .lock()
-            .map(|st| st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty())
-            .unwrap_or(false)
+            .map(|st| {
+                (
+                    st.rev,
+                    st.queue.is_quit_locked() || !st.in_flight_jobs.is_empty(),
+                )
+            })
+            .unwrap_or((0, false))
     }
 }
 
@@ -425,6 +479,7 @@ fn finish_job(shared: &Arc<Mutex<SharedState>>, id: &str, status: TransferStatus
         st.controls.remove(id);
         st.in_flight_jobs.remove(id);
         st.queue.finish(id, status);
+        st.rev = st.rev.saturating_add(1);
         st.on_change.clone()
     } else {
         None

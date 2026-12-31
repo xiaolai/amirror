@@ -494,25 +494,83 @@ fn wave_t5_regression_guards_filename_clip_seq_apps_gen_and_notify_disable() {
         let t_after_stale = clip.begin_agent_start_with_seq("DEV_SEQ", Some(16)).unwrap().unwrap();
         assert!(t_after_stale.gen > t_new.gen);
 
-        // (c) Stale stopAll(seq=14) MUST NOT bump past newer per-serial start(seq=16).
+        // (c) Stale stopAll(seq=14) MUST preserve pending in-flight start(seq=16) so it finishes cleanly.
         let (_, stale_all) = clip
             .stop_agent_with_seq_and_hook(None, None, None, Some(14), None)
             .unwrap();
         assert!(!stale_all);
         assert!(clip.begin_agent_start_with_seq("DEV_SEQ", Some(15)).unwrap().is_none());
 
-        // (e) host_clipboard_changed with mismatched expected_gen fails closed.
+        // Real loopback ClipboardAgent session proving pending seq=16 survives stopAll(14) AND
+        // expected_gen mismatch blocks forwarding WITHOUT suppressing echo.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            s.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let ping = amirror_clipboard::ClipboardWireCodec::read_from(&mut s).expect("ping");
+            assert_eq!(ping.frame_type, 5);
+            amirror_clipboard::ClipboardWireCodec::write_to(&mut s, 5, &[]).expect("pong");
+            let txt = amirror_clipboard::ClipboardWireCodec::read_from(&mut s).expect("text");
+            assert_eq!(txt.frame_type, 1);
+            assert_eq!(std::str::from_utf8(&txt.payload).unwrap(), "match-ok");
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        });
+        let sess = amirror_clipboard::ClipboardAgentSession::connect_loopback(port, false, 2500)
+            .expect("connect mock agent");
+        assert!(clip
+            .finish_agent_start(
+                "DEV_SEQ".to_string(),
+                t_after_stale.stop_epoch,
+                t_after_stale.epoch,
+                t_after_stale.gen,
+                false,
+                sess,
+            )
+            .unwrap()
+            .is_ok(), "pending start seq=16 MUST survive earlier stopAll(14)");
+
+        // Enable clipboard sync & verify matching expected_gen forwards, mismatched rejects cleanly without suppression.
+        let _ = call_dispatch(
+            handle,
+            &json!({
+                "op": "clipboard_set_capability",
+                "serial": "DEV_SEQ",
+                "capability": "read_always",
+                "sync_mode": "textOnly",
+                "window_focused": true,
+                "is_screen_locked": false
+            }),
+        );
         let mismatch = call_dispatch(
             handle,
             &json!({
                 "op": "clipboard_host_changed",
                 "serial": "DEV_SEQ",
-                "text": "secret",
+                "text": "not-suppressed",
                 "expected_gen": 999_999u64,
                 "manual_trigger": true
             }),
         );
         assert_eq!(mismatch["forwarded"], false);
+        assert_eq!(mismatch["reason_i18n_key"], "clipboard.stale_session");
+        assert_eq!(
+            clip.arbitrate_remote_poll(&amirror_clipboard::sha256_hex(b"not-suppressed"), "DEV_SEQ", false, 5_000).unwrap(),
+            amirror_clipboard::ArbitrationVerdict::Accept,
+            "stale expected_gen rejection must NOT suppress legitimate remote copy"
+        );
+        let matched = call_dispatch(
+            handle,
+            &json!({
+                "op": "clipboard_host_changed",
+                "serial": "DEV_SEQ",
+                "text": "match-ok",
+                "expected_gen": t_after_stale.gen,
+                "manual_trigger": true
+            }),
+        );
+        assert_eq!(matched["forwarded"], true);
+        let _ = srv.join();
 
         // (f) apps_refresh_gen blocks stale device catalog overwrite.
         let files = (*handle).controller.files();

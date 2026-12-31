@@ -149,6 +149,7 @@ public final class AppState {
     var audioVolumeCheckTasks: [String: Task<Void, Never>] = [:]
     var audioVolumeCheckTokens: [String: UUID] = [:]
     var audioVolumeCheckDeviceKeys: [UInt64: String] = [:]
+    var castDrainInFlight = false; var castDrainDirty = false; var castAttachedSessionId: UInt64?
     var castMirrorWindow: MirrorWindowController?
     var castConnectedDeviceId: String?
     var castBoundSerial: String?
@@ -1013,7 +1014,7 @@ public final class AppState {
                 applyDevicesSlice(devSlice, adbPath: Self.locateAdbPath(), scanSucceeded: devSlice.hasScanned && devSlice.scanError == nil)
             }
             if (cleared & AmirrorDirtyMask.files.rawValue) != 0,
-               let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict, rev: res.stateRev) }
+               let filesDict = slices["files"] as? [String: Any] { applyFilesSlice(filesDict, rev: (filesDict["queue_rev"] as? NSNumber)?.uint64Value) }
             if (cleared & AmirrorDirtyMask.apps.rawValue) != 0,
                let appsDict = slices["apps"] as? [String: Any],
                appsDict["device_key"] as? String == selectedDeviceId { applyAppsSlice(appsDict) }
@@ -1108,9 +1109,10 @@ public final class AppState {
         if Self.isPreviewDevicesEnabled { refreshDevices(); return }
         guard !isTrackingActive else { return }
         guard let client = coreClient else { refreshDevices(); return }
+        // Register effect wakeup even before adb is installed so Helper Cast events always arrive.
+        client.setEffectWakeup { [weak self] _, _ in self?.scheduleDoorbellDrain() }
         guard let adbPath = Self.locateAdbPath() else { refreshDevices(); return }
         isTrackingActive = true
-        client.setEffectWakeup { [weak self] _, _ in self?.scheduleDoorbellDrain() }
         try? client.deviceStartTracking(adbPath: adbPath, port: 5037, batteryPollSecs: 30)
         drainCoreSnapshotDoorbell()
         foldableTask?.cancel()

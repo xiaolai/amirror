@@ -146,6 +146,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         guard Self.isAppBundleEnvironment(),
               let state, state.notificationsEnabled, !state.hasOpenMirrorWindow,
               let dev = state.selectedDevice, dev.online,
+              let effectSerial = effect["serial"] as? String, effectSerial == dev.serial,
               let id = effect["id"] as? String,
               let appId = effect["app_id"] as? String,
               state.allowedNotificationApps(forDeviceKey: dev.serial).contains(appId),

@@ -968,45 +968,78 @@ impl FilesCoordinator {
     // -----------------------------------------------------------------------
 
     pub fn queue_pull(&self, spec: PullJobSpec) -> Result<(String, bool), String> {
+        self.queue_pull_with_rev(spec).map(|(id, _, locked)| (id, locked))
+    }
+
+    pub fn queue_pull_with_rev(&self, spec: PullJobSpec) -> Result<(String, u64, bool), String> {
         let worker = self.worker()?;
-        let id = worker.enqueue_pull(spec)?;
-        Ok((id, worker.is_quit_locked()))
+        worker.enqueue_pull_with_rev(spec)
     }
 
     pub fn queue_push(&self, spec: PushJobSpec) -> Result<(String, bool), String> {
+        self.queue_push_with_rev(spec).map(|(id, _, locked)| (id, locked))
+    }
+
+    pub fn queue_push_with_rev(&self, spec: PushJobSpec) -> Result<(String, u64, bool), String> {
         let worker = self.worker()?;
-        let id = worker.enqueue_push(spec)?;
-        Ok((id, worker.is_quit_locked()))
+        worker.enqueue_push_with_rev(spec)
     }
 
     pub fn queue_status(&self) -> (bool, Vec<FileTransferItem>) {
+        let (_, locked, items) = self.queue_status_with_rev();
+        (locked, items)
+    }
+
+    pub fn queue_status_with_rev(&self) -> (u64, bool, Vec<FileTransferItem>) {
         match self.existing_worker() {
-            Some(w) => w.snapshot(),
-            None => (false, Vec::new()),
+            Some(w) => w.snapshot_with_rev(),
+            None => (0, false, Vec::new()),
         }
     }
 
     pub fn queue_status_item(&self, id: &str) -> (bool, Option<FileTransferItem>) {
+        let (_, locked, item) = self.queue_status_item_with_rev(id);
+        (locked, item)
+    }
+
+    pub fn queue_status_item_with_rev(&self, id: &str) -> (u64, bool, Option<FileTransferItem>) {
         match self.existing_worker() {
-            Some(w) => (w.is_quit_locked(), w.status(id)),
-            None => (false, None),
+            Some(w) => w.status_with_rev(id),
+            None => (0, false, None),
         }
     }
 
     pub fn queue_cancel(&self, id: &str) -> (bool, bool) {
+        let (cancelled, _, locked) = self.queue_cancel_with_rev(id);
+        (cancelled, locked)
+    }
+
+    pub fn queue_cancel_with_rev(&self, id: &str) -> (bool, u64, bool) {
         match self.existing_worker() {
-            Some(w) => (w.cancel(id), w.is_quit_locked()),
-            None => (false, false),
+            Some(w) => w.cancel_with_rev(id),
+            None => (false, 0, false),
         }
     }
 
     pub fn is_quit_locked(&self) -> bool {
-        self.existing_worker()
-            .is_some_and(|w| w.is_quit_locked())
+        self.quit_locked_with_rev().1
+    }
+
+    pub fn quit_locked_with_rev(&self) -> (u64, bool) {
+        match self.existing_worker() {
+            Some(w) => w.quit_locked_with_rev(),
+            None => (0, false),
+        }
     }
 
     pub fn snapshot_files_slice(&self) -> FilesSlice {
-        let (quit_locked, raw_items) = self.queue_status();
+        self.snapshot_files_slice_with_rev().1
+    }
+
+    /// Returns `(queue_rev, FilesSlice)` with `queue_rev`, `quit_locked`, and `items` read
+    /// atomically from a single `FileTransferWorker` lock acquisition.
+    pub fn snapshot_files_slice_with_rev(&self) -> (u64, FilesSlice) {
+        let (queue_rev, quit_locked, raw_items) = self.queue_status_with_rev();
         let items = raw_items
             .into_iter()
             .map(transfer_row_from_item)
@@ -1022,13 +1055,16 @@ impl FilesCoordinator {
                 )
             })
             .unwrap_or_default();
-        FilesSlice {
-            quit_locked,
-            items,
-            remote_folder,
-            remote_entries,
-            status_i18n_key,
-        }
+        (
+            queue_rev,
+            FilesSlice {
+                quit_locked,
+                items,
+                remote_folder,
+                remote_entries,
+                status_i18n_key,
+            },
+        )
     }
 
     pub fn snapshot_apps_slice(&self) -> AppsSlice {

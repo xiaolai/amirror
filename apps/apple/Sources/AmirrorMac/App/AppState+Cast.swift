@@ -21,13 +21,8 @@ extension AppState {
             let info = ptr.pointee
             cursor = info.ifa_next
             let flags = Int32(info.ifa_flags)
-            guard (flags & IFF_UP) != 0,
-                  (flags & IFF_LOOPBACK) == 0,
-                  (flags & IFF_RUNNING) != 0,
-                  let addrPtr = info.ifa_addr,
-                  addrPtr.pointee.sa_family == UInt8(AF_INET) else {
-                continue
-            }
+            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0, (flags & IFF_RUNNING) != 0,
+                  let addrPtr = info.ifa_addr, addrPtr.pointee.sa_family == UInt8(AF_INET) else { continue }
             var sin = sockaddr_in()
             memcpy(&sin, addrPtr, MemoryLayout<sockaddr_in>.size)
             let bytes = withUnsafeBytes(of: sin.sin_addr.s_addr) { Array($0) }
@@ -37,18 +32,11 @@ extension AppState {
             let isLinkOrCGNAT = (a == 169 && b == 254) || (a == 100 && (64...127).contains(b))
             guard isRFC1918 || isLinkOrCGNAT else { continue }
             let iface = String(cString: info.ifa_name)
-            let isEn = iface.hasPrefix("en")
-            let prio = isEn && isRFC1918 ? 0 : (isRFC1918 ? 1 : (isEn ? 2 : 3))
+            let prio = iface.hasPrefix("en") && isRFC1918 ? 0 : (isRFC1918 ? 1 : (iface.hasPrefix("en") ? 2 : 3))
             let ipStr = "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
-            if !candidates.contains(where: { $0.ip == ipStr }) {
-                candidates.append((iface: iface, ip: ipStr, priority: prio))
-            }
+            if !candidates.contains(where: { $0.ip == ipStr }) { candidates.append((iface: iface, ip: ipStr, priority: prio)) }
         }
-        return candidates.sorted {
-            $0.priority == $1.priority
-                ? $0.ip.localizedStandardCompare($1.ip) == .orderedAscending
-                : $0.priority < $1.priority
-        }.first?.ip
+        return candidates.sorted { $0.priority == $1.priority ? $0.ip.localizedStandardCompare($1.ip) == .orderedAscending : $0.priority < $1.priority }.first?.ip
     }
 
     public func loadPersistedTrustedCastDevices() {
@@ -102,37 +90,17 @@ extension AppState {
 
     public func forgetHelperDevice(deviceId: String) {
         trustedCastDevices.removeAll { $0.deviceId == deviceId }
-        if let encoded = try? JSONEncoder().encode(trustedCastDevices) {
-            defaults.set(encoded, forKey: Self.trustedCastStorageKey)
-        }
-        _ = try? coreClient?.dispatchJSON([
-            "op": "cast_trust_forget",
-            "device_id": deviceId,
-        ])
+        if let encoded = try? JSONEncoder().encode(trustedCastDevices) { defaults.set(encoded, forKey: Self.trustedCastStorageKey) }
+        _ = try? coreClient?.dispatchJSON(["op": "cast_trust_forget", "device_id": deviceId])
     }
 
     public func startCastListener() {
         stopCastListener()
-        guard let client = coreClient else {
-            castPairingStatus = "Core library unavailable"
-            return
-        }
-        guard let lanIP = Self.detectPrivateLANIPv4() else {
-            castPairingStatus = "No private LAN IPv4 address found (refusing 127.0.0.1)"
-            return
-        }
+        guard let client = coreClient else { castPairingStatus = "Core library unavailable"; return }
+        guard let lanIP = Self.detectPrivateLANIPv4() else { castPairingStatus = "No private LAN IPv4 address found (refusing 127.0.0.1)"; return }
         castAdvertiseIP = lanIP
-        if let dev = selectedDevice, dev.online {
-            castPendingBindSerial = resolvedHardwareSerials[dev.serial] ?? dev.serial
-        } else {
-            castPendingBindSerial = nil
-        }
-        guard let data = try? client.dispatchJSON([
-            "op": "cast_start_listener",
-            "advertise_ip": lanIP,
-            "port": 0,
-            "ttl_secs": 120,
-        ]),
+        castPendingBindSerial = (selectedDevice?.online == true) ? selectedDevice.map { resolvedHardwareSerials[$0.serial] ?? $0.serial } : nil
+        guard let data = try? client.dispatchJSON(["op": "cast_start_listener", "advertise_ip": lanIP, "port": 0, "ttl_secs": 120]),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               obj["ok"] as? Bool == true,
               let sess = obj["session"] as? [String: Any],
@@ -146,28 +114,24 @@ extension AppState {
         castFingerprintHex = sess["pin_hex"] as? String ?? ""
         castListenerPort = UInt16((sess["port"] as? NSNumber)?.intValue ?? 0)
         castPairingStatus = "Listening on \(lanIP):\(castListenerPort) (TLS P-256 pinned)"
-        // Initial non-frame events drain once; ongoing events arrive via amirror_effect_wakeup (DIRTY_CAST).
+        // Ensure effect wakeup is armed even when ADB is absent so Helper Cast stays event-driven.
+        client.setEffectWakeup { [weak self] _, _ in self?.drainCastEventsIfNeededFromCallback() }
         drainCastEventsIfNeeded()
+    }
+
+    private nonisolated func drainCastEventsIfNeededFromCallback() {
+        Task { @MainActor [weak self] in self?.drainCastEventsIfNeeded() }
     }
 
     public func stopCastListener() {
         if let sid = castListenerSessionId, let client = coreClient {
-            _ = try? client.dispatchJSON([
-                "op": "cast_stop_listener",
-                "session_id": sid,
-            ])
+            _ = try? client.dispatchJSON(["op": "cast_stop_listener", "session_id": sid])
         }
-        castListenerSessionId = nil
-        castConnectedDeviceId = nil
-        castBoundSerial = nil
-        castPendingBindSerial = nil
-        castHandoffTargetSerial = nil
-        castPairingURL = ""
-        castFingerprintHex = ""
-        castAdvertiseIP = ""
-        castListenerPort = 0
-        castVideoMode = "Idle"
-        castPairingStatus = "Not listening"
+        castDrainInFlight = false; castDrainDirty = false; castAttachedSessionId = nil
+        castListenerSessionId = nil; castConnectedDeviceId = nil; castBoundSerial = nil
+        castPendingBindSerial = nil; castHandoffTargetSerial = nil
+        castPairingURL = ""; castFingerprintHex = ""; castAdvertiseIP = ""; castListenerPort = 0
+        castVideoMode = "Idle"; castPairingStatus = "Not listening"
     }
 
     public func matchesActiveCastDevice(serial: String, hardwareId: String? = nil) -> Bool {
@@ -214,23 +178,32 @@ extension AppState {
         }
     }
 
-    /// Drains non-frame Cast events (`connected`, `status`, `clipboard`, `stopped`) triggered
-    /// strictly by the `DIRTY_CAST` wakeup doorbell. Video/JPEG frames stream zero-copy over
-    /// `amirror_set_video_callback` (`AMIRROR_CODEC_JPEG` / `AMIRROR_CODEC_H264`).
+    /// Serializes destructive `drain_events` polls triggered by `DIRTY_CAST` so FIFO order is preserved.
+    /// Video/JPEG frames bypass JSON completely via `amirror_set_video_callback` (borrowed C pointer copied into `Data`).
     func drainCastEventsIfNeeded() {
         guard let sessionId = castListenerSessionId, let client = coreClient else { return }
+        if castDrainInFlight { castDrainDirty = true; return }
+        castDrainInFlight = true
         Task.detached { [weak self] in
-            guard let data = try? client.dispatchJSON([
+            let data = try? client.dispatchJSON([
                 "op": AmirrorDispatchOp.castListenerStatus,
                 "session_id": sessionId,
                 "drain_events": true,
-            ]),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  obj["ok"] as? Bool == true,
-                  let sess = obj["session"] as? [String: Any] else { return }
+            ])
             await MainActor.run {
-                guard let self, self.castListenerSessionId == sessionId else { return }
-                self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
+                guard let self else { return }
+                self.castDrainInFlight = false
+                let stillSame = self.castListenerSessionId == sessionId
+                if stillSame, let data,
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   obj["ok"] as? Bool == true,
+                   let sess = obj["session"] as? [String: Any] {
+                    self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
+                }
+                if self.castDrainDirty && self.castListenerSessionId != nil {
+                    self.castDrainDirty = false
+                    self.drainCastEventsIfNeeded()
+                }
             }
         }
     }
@@ -260,16 +233,15 @@ extension AppState {
                     let existingTarget = trustedCastDevices.first(where: { $0.deviceId == devId })?.boundAdbDeviceId
                     let bindTarget = existingTarget ?? castPendingBindSerial
                     guard trustHelperDevice(deviceId: devId, name: devName, boundAdbDeviceId: bindTarget) else {
-                        castMirrorWindow?.exitCastMode()
-                        castMirrorWindow?.close()
-                        castMirrorWindow = nil
-                        stopCastListener()
+                        castMirrorWindow?.exitCastMode(); castMirrorWindow?.close()
+                        castMirrorWindow = nil; castAttachedSessionId = nil; stopCastListener()
                         return
                     }
                     castConnectedDeviceId = devId
                     castBoundSerial = bindTarget
                     castPendingBindSerial = nil
                 }
+                openCastMirrorWindowIfNeeded(castSessionId: sessionId)
                 castMirrorWindow?.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 castMirrorWindow?.window?.title = devName
                 castPairingStatus = controls ? "Connected (JPEG-25fps control active)" : "Connected (view-only)"
@@ -280,6 +252,8 @@ extension AppState {
                 castPairingStatus = "Helper disconnected (\(reason))"
                 stepCastHandoff(event: "helper_lost", adbReady: !mirrorWindows.isEmpty, helperLive: false)
                 castConnectedDeviceId = nil
+                if castListenerSessionId == sessionId { castListenerSessionId = nil }
+                if castAttachedSessionId == sessionId { castAttachedSessionId = nil }
                 castMirrorWindow?.exitCastMode()
             default:
                 break
@@ -290,6 +264,14 @@ extension AppState {
     @discardableResult
     private func openCastMirrorWindowIfNeeded(castSessionId: UInt64) -> MirrorWindowController? {
         if let existing = castMirrorWindow {
+            // Re-wire relay, media sink, and gesture target only on re-pair or reconnect so steady status ticks keep the relay generation intact.
+            if !existing.isCastMode || castAttachedSessionId != castSessionId {
+                if !existing.isCastMode { existing.enterCastMode(title: existing.window?.title ?? "Android Helper Cast") }
+                existing.onCastGesture = { [weak self] action, x0, y0, x1, y1 in self?.sendCastGesture(castSessionId: castSessionId, action: action, x0: x0, y0: y0, x1: x1, y1: y1) }
+                existing.attachCastVideoRelay()
+                if let client = coreClient { try? client.attachCastMedia(castSessionId: castSessionId, mediaSessionId: existing.mirrorSessionId) }
+                castAttachedSessionId = castSessionId
+            }
             return existing
         }
         guard let client = coreClient else { return nil }
@@ -331,14 +313,13 @@ extension AppState {
                 self.activeMirrorSerial = res.activeSerial
             }
             if self.castMirrorWindow?.mirrorSessionId == sid {
-                self.castMirrorWindow = nil
-                self.stopCastListener()
+                self.castMirrorWindow = nil; self.castAttachedSessionId = nil; self.stopCastListener()
             }
             self.syncMenuBar()
             self.notificationClient?.syncPollingState()
             self.onWindowVisibilityChanged?()
         }
-        castMirrorWindow = controller
+        castMirrorWindow = controller; castAttachedSessionId = castSessionId
         mirrorWindows[controller.mirrorSessionId] = controller
         if let res = try? coreClient?.sessionFocus(action: "register", sessionId: controller.mirrorSessionId, serial: controller.deviceSerial, kind: "cast", displayId: 0) {
             focusedSessionId = res.focusedSessionId
@@ -355,17 +336,7 @@ extension AppState {
 
     private func sendCastGesture(castSessionId: UInt64, action: UInt8, x0: UInt32, y0: UInt32, x1: UInt32, y1: UInt32) {
         guard let client = coreClient else { return }
-        Task.detached {
-            _ = try? client.dispatchJSON([
-                "op": "cast_send_gesture",
-                "session_id": castSessionId,
-                "action": Int(action),
-                "x0": Int(x0),
-                "y0": Int(y0),
-                "x1": Int(x1),
-                "y1": Int(y1),
-            ])
-        }
+        Task.detached { _ = try? client.dispatchJSON(["op": "cast_send_gesture", "session_id": castSessionId, "action": Int(action), "x0": Int(x0), "y0": Int(y0), "x1": Int(x1), "y1": Int(y1)]) }
     }
 
     private func deliverCastClipboardEvent(_ ev: [String: Any]) {

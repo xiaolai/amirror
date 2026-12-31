@@ -146,7 +146,8 @@ struct SessionShared {
     stream_frames_out_of_band: bool,
     media_sink: Option<CastMediaSink>,
     pending_h264_config: Option<CastMediaPacket>,
-    pending_latest_frame: Option<CastMediaPacket>,
+    pending_h264_keyframe: Option<CastMediaPacket>,
+    pending_latest_jpeg: Option<CastMediaPacket>,
     on_event: Option<CastEventWakeup>,
 }
 
@@ -170,6 +171,7 @@ struct ManagedCastSession {
     _identity: Arc<CastTlsIdentity>,
     cancel: Arc<AtomicBool>,
     stop_tx: watch::Sender<bool>,
+    media_order_mu: Arc<Mutex<()>>,
     shared: Arc<Mutex<SessionShared>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -333,16 +335,19 @@ impl CastSessionRegistry {
             stream_frames_out_of_band,
             media_sink,
             pending_h264_config: None,
-            pending_latest_frame: None,
+            pending_h264_keyframe: None,
+            pending_latest_jpeg: None,
             on_event,
         }));
 
+        let media_order_mu = Arc::new(Mutex::new(()));
         let acceptor = identity.tls_acceptor();
         let cancel_t = Arc::clone(&cancel);
         let shared_t = Arc::clone(&shared);
+        let order_t = Arc::clone(&media_order_mu);
         let task = self.runtime.spawn(async move {
             run_cast_accept_loop(
-                listener, acceptor, token, ttl, bind_ip, cancel_t, stop_rx, shared_t,
+                listener, acceptor, token, ttl, bind_ip, cancel_t, stop_rx, order_t, shared_t,
             )
             .await;
         });
@@ -357,6 +362,7 @@ impl CastSessionRegistry {
                     _identity: identity,
                     cancel,
                     stop_tx,
+                    media_order_mu,
                     shared,
                     task: Some(task),
                 },
@@ -364,31 +370,44 @@ impl CastSessionRegistry {
         Ok((snap, cert_der, token))
     }
 
-    /// Installs or clears the zero-copy media sink and replays any pre-attach config/frame
-    /// strictly outside the session mutex.
+    /// Installs or clears the zero-copy media sink and replays any pre-attach config/IDR/JPEG
+    /// serialized by `media_order_mu` (strict lock order: `media_order_mu -> shared`, callbacks
+    /// never hold `shared`) so live packets can never overtake buffered replay.
     pub fn attach_media_sink(
         &self,
         session_id: u64,
         sink: Option<CastMediaSink>,
     ) -> Result<(), String> {
-        let shared = self
+        let (order_mu, shared) = self
             .sessions
             .lock()
             .map_err(|_| "cast registry poisoned".to_string())?
             .get(&session_id)
-            .map(|s| Arc::clone(&s.shared))
+            .map(|s| (Arc::clone(&s.media_order_mu), Arc::clone(&s.shared)))
             .ok_or_else(|| "cast session not found".to_string())?;
+        let _order_guard = order_mu
+            .lock()
+            .map_err(|_| "media order lock poisoned".to_string())?;
         let replay: Vec<CastMediaPacket> = {
             let mut g = shared.lock().map_err(|_| "state poisoned".to_string())?;
             g.stream_frames_out_of_band = true;
             g.media_sink = sink.clone();
             let mut out = Vec::with_capacity(2);
             if sink.is_some() {
-                if let Some(cfg) = g.pending_h264_config.take() {
-                    out.push(cfg);
-                }
-                if let Some(frame) = g.pending_latest_frame.take() {
-                    out.push(frame);
+                if g.is_jpeg_mode {
+                    if let Some(jpeg) = g.pending_latest_jpeg.take() {
+                        out.push(jpeg);
+                    }
+                    g.pending_h264_config = None;
+                    g.pending_h264_keyframe = None;
+                } else {
+                    if let Some(cfg) = g.pending_h264_config.take() {
+                        out.push(cfg);
+                    }
+                    if let Some(kf) = g.pending_h264_keyframe.take() {
+                        out.push(kf);
+                    }
+                    g.pending_latest_jpeg = None;
                 }
             }
             out
@@ -474,7 +493,8 @@ impl CastSessionRegistry {
             g.outbound_tx = None;
             g.media_sink = None;
             g.pending_h264_config = None;
-            g.pending_latest_frame = None;
+            g.pending_h264_keyframe = None;
+            g.pending_latest_jpeg = None;
             if g.stop_reason.is_none() {
                 g.stop_reason = Some("stopped_by_host".to_string());
             }
@@ -573,7 +593,8 @@ fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
         g.outbound_tx = None;
         g.media_sink = None;
         g.pending_h264_config = None;
-        g.pending_latest_frame = None;
+        g.pending_h264_keyframe = None;
+        g.pending_latest_jpeg = None;
         if g.stop_reason.is_none() {
             g.stop_reason = Some(reason.to_string());
         }
@@ -589,7 +610,14 @@ fn finish_shared(shared: &Arc<Mutex<SessionShared>>, reason: &str) {
     }
 }
 
-fn dispatch_media_packet(shared: &Arc<Mutex<SessionShared>>, pkt: CastMediaPacket) -> bool {
+fn dispatch_media_packet(
+    media_order_mu: &Arc<Mutex<()>>,
+    shared: &Arc<Mutex<SessionShared>>,
+    pkt: CastMediaPacket,
+) -> bool {
+    let Ok(_order_guard) = media_order_mu.lock() else {
+        return true;
+    };
     enum Action {
         Forward(CastMediaSink),
         Deferred,
@@ -605,13 +633,20 @@ fn dispatch_media_packet(shared: &Arc<Mutex<SessionShared>>, pkt: CastMediaPacke
                 match &pkt {
                     CastMediaPacket::H264 { flags, .. } if (*flags & crate::AMV_FLAG_CONFIG) != 0 => {
                         g.pending_h264_config = Some(pkt.clone());
+                        if (*flags & crate::AMV_FLAG_KEYFRAME) != 0 {
+                            g.pending_h264_keyframe = Some(pkt.clone());
+                        }
+                    }
+                    CastMediaPacket::H264 { flags, .. } if (*flags & crate::AMV_FLAG_KEYFRAME) != 0 => {
+                        g.pending_h264_keyframe = Some(pkt.clone());
                     }
                     CastMediaPacket::H264 { .. } => {
-                        g.pending_latest_frame = Some(pkt.clone());
+                        // Never overwrite buffered IDR keyframe with a non-IDR delta frame.
                     }
                     CastMediaPacket::Jpeg { .. } => {
                         g.pending_h264_config = None;
-                        g.pending_latest_frame = Some(pkt.clone());
+                        g.pending_h264_keyframe = None;
+                        g.pending_latest_jpeg = Some(pkt.clone());
                     }
                 }
                 Action::Deferred
@@ -645,6 +680,7 @@ async fn run_cast_accept_loop(
     bind_ip: Ipv4Addr,
     cancel: Arc<AtomicBool>,
     mut stop_rx: watch::Receiver<bool>,
+    media_order_mu: Arc<Mutex<()>>,
     shared: Arc<Mutex<SessionShared>>,
 ) {
     let deadline = Instant::now() + ttl;
@@ -881,6 +917,7 @@ async fn run_cast_accept_loop(
             };
             if oob {
                 let _ = dispatch_media_packet(
+                    &media_order_mu,
                     &shared,
                     CastMediaPacket::H264 {
                         flags: vid.flags,
@@ -923,6 +960,7 @@ async fn run_cast_accept_loop(
             };
             if oob {
                 let _ = dispatch_media_packet(
+                    &media_order_mu,
                     &shared,
                     CastMediaPacket::Jpeg {
                         frame_seq,
@@ -1171,9 +1209,11 @@ mod tests {
             stream_frames_out_of_band: false,
             media_sink: None,
             pending_h264_config: None,
-            pending_latest_frame: None,
+            pending_h264_keyframe: None,
+            pending_latest_jpeg: None,
             on_event: None,
         }));
+        let media_order_mu = Arc::new(Mutex::new(()));
         let task = reg.runtime.spawn(run_cast_accept_loop(
             listener,
             identity.tls_acceptor(),
@@ -1182,6 +1222,7 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             Arc::clone(&cancel),
             stop_rx,
+            media_order_mu,
             Arc::clone(&shared),
         ));
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1308,6 +1349,63 @@ mod tests {
                     if payload == &jpeg
             ));
         });
+        assert!(reg.stop_listener(snap.session_id).unwrap());
+    }
+
+    #[test]
+    fn h264_preattach_preserves_config_and_idr_and_serializes_live_after_replay() {
+        let reg = Arc::new(CastSessionRegistry::new().expect("registry"));
+        let (snap, _, _) = reg
+            .start_listener_for_loopback_test_with_hooks(Ipv4Addr::new(192, 168, 1, 42), Some(30), None, None)
+            .expect("bind");
+        let (order_mu, shared) = {
+            let m = reg.sessions.lock().unwrap();
+            let s = m.get(&snap.session_id).unwrap();
+            (Arc::clone(&s.media_order_mu), Arc::clone(&s.shared))
+        };
+        shared.lock().unwrap().stream_frames_out_of_band = true;
+
+        let cfg = CastMediaPacket::H264 { flags: crate::AMV_FLAG_CONFIG, width: 1080, height: 2400, frame_seq: 1, payload: vec![0, 0, 0, 1, 0x67] };
+        let idr = CastMediaPacket::H264 { flags: crate::AMV_FLAG_KEYFRAME, width: 1080, height: 2400, frame_seq: 2, payload: vec![0, 0, 0, 1, 0x65] };
+        let pfr = CastMediaPacket::H264 { flags: 0, width: 1080, height: 2400, frame_seq: 3, payload: vec![0, 0, 0, 1, 0x41] };
+        let live = CastMediaPacket::H264 { flags: 0, width: 1080, height: 2400, frame_seq: 4, payload: vec![0, 0, 0, 1, 0x41, 1] };
+        assert!(dispatch_media_packet(&order_mu, &shared, cfg));
+        assert!(dispatch_media_packet(&order_mu, &shared, idr));
+        assert!(dispatch_media_packet(&order_mu, &shared, pfr));
+
+        let delivered = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let (in_cb_tx, in_cb_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(Some((in_cb_tx, release_rx))));
+        let d1 = Arc::clone(&delivered);
+        let g1 = Arc::clone(&gate);
+        let reg_attach = Arc::clone(&reg);
+        let sid = snap.session_id;
+        let attach_thread = std::thread::spawn(move || {
+            let sink: CastMediaSink = Arc::new(move |pkt| {
+                let seq = match pkt {
+                    CastMediaPacket::H264 { frame_seq, .. }
+                    | CastMediaPacket::Jpeg { frame_seq, .. } => frame_seq,
+                };
+                if seq == 1 {
+                    if let Some((tx, rx)) = g1.lock().unwrap().take() {
+                        let _ = tx.send(());
+                        let _ = rx.recv();
+                    }
+                }
+                d1.lock().unwrap().push(seq);
+            });
+            reg_attach.attach_media_sink(sid, Some(sink)).unwrap();
+        });
+        in_cb_rx.recv().unwrap();
+        let live_thread = std::thread::spawn(move || {
+            dispatch_media_packet(&order_mu, &shared, live);
+        });
+        std::thread::sleep(Duration::from_millis(25));
+        let _ = release_tx.send(());
+        attach_thread.join().unwrap();
+        live_thread.join().unwrap();
+        assert_eq!(*delivered.lock().unwrap(), vec![1, 2, 4]);
         assert!(reg.stop_listener(snap.session_id).unwrap());
     }
 }

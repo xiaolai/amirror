@@ -442,10 +442,12 @@ fn handle_snapshot_slice(h: &SpinaKernelHandle, raw: &serde_json::Value) -> Resu
         slices.insert("prefs".to_string(), prefs_val);
     }
     if (req_mask & protocol::DIRTY_FILES) != 0 {
-        slices.insert(
-            "files".to_string(),
-            serde_json::to_value(h.controller.files_slice()).map_err(|_| ERR_PANIC)?,
-        );
+        let (queue_rev, files_slice) = h.controller.files().snapshot_files_slice_with_rev();
+        let mut f_val = serde_json::to_value(files_slice).map_err(|_| ERR_PANIC)?;
+        if let Some(obj) = f_val.as_object_mut() {
+            obj.insert("queue_rev".to_string(), serde_json::json!(queue_rev));
+        }
+        slices.insert("files".to_string(), f_val);
     }
     if (req_mask & protocol::DIRTY_APPS) != 0 {
         slices.insert(

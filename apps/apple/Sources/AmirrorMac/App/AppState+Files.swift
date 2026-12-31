@@ -58,7 +58,7 @@ extension AppState {
             if ok { ActiveTransferGuard.shared.setWorkerQuitLocked(true) }
             return
         }
-        let rev = (obj["state_rev"] as? NSNumber)?.uint64Value
+        let rev = (obj["queue_rev"] as? NSNumber)?.uint64Value
         if let ql = obj["quit_locked"] as? Bool {
             ActiveTransferGuard.shared.setWorkerQuitLocked(ql, rev: rev)
         } else if ok {
@@ -284,12 +284,12 @@ extension AppState {
             let err = (try? JSONSerialization.jsonObject(with: qData) as? [String: Any])?["error"] as? String
             throw NSError(domain: "local.adbmirror.files", code: -1, userInfo: [NSLocalizedDescriptionKey: err ?? "Could not enqueue pull for \(remoteName)"])
         }
-        let qRev = (qObj["state_rev"] as? NSNumber)?.uint64Value
+        let qRev = (qObj["queue_rev"] as? NSNumber)?.uint64Value
         ActiveTransferGuard.shared.setWorkerQuitLocked(qObj["quit_locked"] as? Bool ?? true, rev: qRev)
         defer {
             let agg = (try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let aggRev = (agg?["state_rev"] as? NSNumber)?.uint64Value
+            let aggRev = (agg?["queue_rev"] as? NSNumber)?.uint64Value
             if let ql = agg?["quit_locked"] as? Bool {
                 ActiveTransferGuard.shared.setWorkerQuitLocked(ql, rev: aggRev)
             }

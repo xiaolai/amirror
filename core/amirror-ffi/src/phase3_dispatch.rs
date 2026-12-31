@@ -420,7 +420,7 @@ fn handle_files_queue_pull(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .get("case_sensitive_dest")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    match h.controller.files().queue_pull(PullJobSpec {
+    match h.controller.files().queue_pull_with_rev(PullJobSpec {
         adb_path: PathBuf::from(adb_path),
         port,
         serial: serial.to_string(),
@@ -429,18 +429,21 @@ fn handle_files_queue_pull(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         dest_path: PathBuf::from(dest_path),
         case_sensitive_dest: case_sensitive,
     }) {
-        Ok((id, quit_locked)) => Ok(json!({
+        Ok((id, queue_rev, quit_locked)) => Ok(json!({
             "ok": true,
             "id": id,
             "quit_locked": quit_locked,
-            "state_rev": h.controller.state_rev(),
+            "queue_rev": queue_rev,
         })),
-        Err(e) => Ok(json!({
-            "ok": false,
-            "error": e,
-            "quit_locked": h.controller.files().is_quit_locked(),
-            "state_rev": h.controller.state_rev(),
-        })),
+        Err(e) => {
+            let (queue_rev, quit_locked) = h.controller.files().quit_locked_with_rev();
+            Ok(json!({
+                "ok": false,
+                "error": e,
+                "quit_locked": quit_locked,
+                "queue_rev": queue_rev,
+            }))
+        }
     }
 }
 
@@ -459,55 +462,58 @@ fn handle_files_queue_push(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, 
         .get("local_path")
         .and_then(Value::as_str)
         .ok_or(ERR_INVALID_ARG)?;
-    match h.controller.files().queue_push(PushJobSpec {
+    match h.controller.files().queue_push_with_rev(PushJobSpec {
         adb_path: PathBuf::from(adb_path),
         port,
         serial: serial.to_string(),
         folder,
         local_path: PathBuf::from(local_path),
     }) {
-        Ok((id, quit_locked)) => Ok(json!({
+        Ok((id, queue_rev, quit_locked)) => Ok(json!({
             "ok": true,
             "id": id,
             "quit_locked": quit_locked,
-            "state_rev": h.controller.state_rev(),
+            "queue_rev": queue_rev,
         })),
-        Err(e) => Ok(json!({
-            "ok": false,
-            "error": e,
-            "quit_locked": h.controller.files().is_quit_locked(),
-            "state_rev": h.controller.state_rev(),
-        })),
+        Err(e) => {
+            let (queue_rev, quit_locked) = h.controller.files().quit_locked_with_rev();
+            Ok(json!({
+                "ok": false,
+                "error": e,
+                "quit_locked": quit_locked,
+                "queue_rev": queue_rev,
+            }))
+        }
     }
 }
 
 fn handle_files_queue_status(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     if let Some(id) = raw.get("id").and_then(Value::as_str) {
-        let (quit_locked, item) = h.controller.files().queue_status_item(id);
+        let (queue_rev, quit_locked, item) = h.controller.files().queue_status_item_with_rev(id);
         return Ok(json!({
             "ok": true,
             "quit_locked": quit_locked,
-            "state_rev": h.controller.state_rev(),
+            "queue_rev": queue_rev,
             "item": item,
         }));
     }
-    let (quit_locked, items) = h.controller.files().queue_status();
+    let (queue_rev, quit_locked, items) = h.controller.files().queue_status_with_rev();
     Ok(json!({
         "ok": true,
         "quit_locked": quit_locked,
-        "state_rev": h.controller.state_rev(),
+        "queue_rev": queue_rev,
         "items": items,
     }))
 }
 
 fn handle_files_queue_cancel(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
     let id = raw.get("id").and_then(Value::as_str).ok_or(ERR_INVALID_ARG)?;
-    let (cancelled, quit_locked) = h.controller.files().queue_cancel(id);
+    let (cancelled, queue_rev, quit_locked) = h.controller.files().queue_cancel_with_rev(id);
     Ok(json!({
         "ok": true,
         "cancelled": cancelled,
         "quit_locked": quit_locked,
-        "state_rev": h.controller.state_rev(),
+        "queue_rev": queue_rev,
     }))
 }
 

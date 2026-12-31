@@ -25,6 +25,8 @@ pub enum AppEffect {
     },
     ShowOsNotification {
         id: String,
+        #[serde(default)]
+        serial: String,
         app_id: String,
         app_name: String,
         body_i18n_key: String,

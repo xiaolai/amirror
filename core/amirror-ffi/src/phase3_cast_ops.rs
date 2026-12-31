@@ -101,8 +101,8 @@ pub(crate) fn dispatch_cast_op(
 ) -> Option<Result<Value, i32>> {
     let cast = h.controller.cast();
     let res = match op {
-        "cast_start_listener" => handle_start_listener(cast, raw),
-        "cast_attach_media" => handle_attach_media(cast, raw),
+        "cast_start_listener" => handle_start_listener(h.session_id, cast, raw),
+        "cast_attach_media" => handle_attach_media(h.session_id, cast, raw),
         "cast_stop_listener" => handle_stop_listener(cast, raw),
         "cast_listener_status" => handle_listener_status(cast, raw),
         "cast_send_gesture" => handle_send_gesture(cast, raw),
@@ -119,7 +119,11 @@ pub(crate) fn dispatch_cast_op(
     Some(res)
 }
 
-fn handle_start_listener(cast: &CastCoordinator, raw: &Value) -> Result<Value, i32> {
+fn handle_start_listener(
+    handle_session_id: u64,
+    cast: &CastCoordinator,
+    raw: &Value,
+) -> Result<Value, i32> {
     let ip_str = raw
         .get("advertise_ip")
         .or_else(|| raw.get("host"))
@@ -135,6 +139,11 @@ fn handle_start_listener(cast: &CastCoordinator, raw: &Value) -> Result<Value, i
         .get("media_session_id")
         .and_then(Value::as_u64)
         .filter(|&id| id != 0);
+    if let Some(msid) = media_sid {
+        if !crate::media::session_belongs_to_handle(handle_session_id, msid) {
+            return Err(crate::media::ERR_NOT_FOUND);
+        }
+    }
     let sink = media_sid.map(make_media_sink);
     match cast.start_listener(advertise_ip, port, ttl_secs, sink) {
         Ok(snap) => Ok(json!({ "ok": true, "session": snap })),
@@ -142,7 +151,11 @@ fn handle_start_listener(cast: &CastCoordinator, raw: &Value) -> Result<Value, i
     }
 }
 
-fn handle_attach_media(cast: &CastCoordinator, raw: &Value) -> Result<Value, i32> {
+fn handle_attach_media(
+    handle_session_id: u64,
+    cast: &CastCoordinator,
+    raw: &Value,
+) -> Result<Value, i32> {
     let sid = raw
         .get("session_id")
         .and_then(Value::as_u64)
@@ -151,6 +164,11 @@ fn handle_attach_media(cast: &CastCoordinator, raw: &Value) -> Result<Value, i32
         .get("media_session_id")
         .and_then(Value::as_u64)
         .filter(|&id| id != 0);
+    if let Some(msid) = media_sid {
+        if !crate::media::session_belongs_to_handle(handle_session_id, msid) {
+            return Err(crate::media::ERR_NOT_FOUND);
+        }
+    }
     let sink = media_sid.map(make_media_sink);
     match cast.attach_media_sink(sid, sink) {
         Ok(true) => Ok(json!({ "ok": true })),
@@ -396,8 +414,19 @@ mod tests {
                 false
             );
 
-            // Cross-handle listener operations return ERR_NOT_FOUND.
+            // Cross-handle listener AND foreign media destination operations return ERR_NOT_FOUND.
+            let h2_media = crate::media::amirror_session_alloc((*h2).session_id);
+            assert_ne!(h2_media, 0);
             (*h1).controller.cast().insert_listener_id_for_test(777_001);
+            assert_eq!(
+                dispatch_cast_op(&*h1, "cast_attach_media", &json!({ "session_id": 777_001, "media_session_id": h2_media })).unwrap(),
+                Err(crate::media::ERR_NOT_FOUND)
+            );
+            assert_eq!(
+                dispatch_cast_op(&*h1, "cast_start_listener", &json!({ "advertise_ip": "198.51.100.42", "media_session_id": h2_media })).unwrap(),
+                Err(crate::media::ERR_NOT_FOUND)
+            );
+            assert_eq!(crate::media::amirror_session_release(h2_media), OK);
             assert_eq!(
                 dispatch_cast_op(&*h2, "cast_listener_status", &json!({ "session_id": 777_001 })).unwrap(),
                 Err(crate::media::ERR_NOT_FOUND)
