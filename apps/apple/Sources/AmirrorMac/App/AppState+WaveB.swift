@@ -153,30 +153,63 @@ extension AppState {
         )
     }
 
-    func updateDeviceProfile(forKey key: String, _ mutate: (inout DeviceProfile) -> Void) {
+    func updateDeviceProfile(
+        forKey key: String,
+        mutate: (inout DeviceProfile) -> Void,
+        patchCore: (inout AmirrorCoreClient.CoreDeviceProfile) -> Void
+    ) {
         deviceProfileStore.update(forKey: key, mutate)
-        mirrorDeviceProfileToCore(key: key)
+        mirrorDeviceProfileToCore(key: key, patchCore: patchCore)
     }
 
-    func mirrorGlobalPrefsToCore(lastEndpoint: String? = nil) {
+    private func hydrateWirelessEndpoints(from coreEndpoints: [AmirrorCoreClient.CoreSavedWifiEndpoint]) {
+        for ep in coreEndpoints where !wirelessEndpoints.contains(where: { $0.hostPort == ep.endpoint }) {
+            wirelessEndpoints.append(SavedWirelessEndpoint(alias: ep.alias, hostPort: ep.endpoint))
+        }
+    }
+
+    func mirrorGlobalPrefsToCore(
+        keepRunningInTray updatedKeepTray: Bool? = nil,
+        lastEndpoint: String? = nil,
+        upsertedEndpoint: AmirrorCoreClient.CoreSavedWifiEndpoint? = nil,
+        removedEndpoint: String? = nil
+    ) {
         guard let client = coreClient, client.profilePath != nil else { return }
+        guard let existing = try? client.getPrefs().global else { return }
+        var mergedEndpoints = existing.savedWifiEndpoints
+        if let removedEndpoint {
+            mergedEndpoints.removeAll { $0.endpoint == removedEndpoint }
+        }
+        if let upsertedEndpoint {
+            if let idx = mergedEndpoints.firstIndex(where: { $0.endpoint == upsertedEndpoint.endpoint }) {
+                mergedEndpoints[idx] = upsertedEndpoint
+            } else {
+                mergedEndpoints.append(upsertedEndpoint)
+            }
+        }
+        let nextLast = lastEndpoint ?? lastWifiAdbEndpoint ?? existing.lastWifiAdbEndpoint
         if let lastEndpoint {
             lastWifiAdbEndpoint = lastEndpoint
+        } else if lastWifiAdbEndpoint == nil {
+            lastWifiAdbEndpoint = existing.lastWifiAdbEndpoint
         }
         let global = AmirrorCoreClient.CoreGlobalPrefs(
-            keepRunningInTray: keepRunningInTray,
-            lastWifiAdbEndpoint: lastWifiAdbEndpoint,
-            savedWifiEndpoints: wirelessEndpoints.map {
-                AmirrorCoreClient.CoreSavedWifiEndpoint(alias: $0.alias, endpoint: $0.hostPort)
-            }
+            keepRunningInTray: updatedKeepTray ?? existing.keepRunningInTray,
+            lastWifiAdbEndpoint: nextLast,
+            savedWifiEndpoints: mergedEndpoints
         )
         _ = try? client.setPrefs(global: global)
     }
 
-    func mirrorDeviceProfileToCore(key: String) {
+    func mirrorDeviceProfileToCore(
+        key: String,
+        patchCore: (inout AmirrorCoreClient.CoreDeviceProfile) -> Void
+    ) {
         guard let client = coreClient, client.profilePath != nil else { return }
-        let entry = deviceProfileStore.profile(forKey: key) ?? DeviceProfile()
-        _ = try? client.setPrefs(serial: key, profile: makeCoreDeviceProfile(from: entry))
+        guard let existingProfiles = try? client.getPrefs().profiles else { return }
+        var patched = existingProfiles[key] ?? makeCoreDeviceProfile(from: DeviceProfile())
+        patchCore(&patched)
+        _ = try? client.setPrefs(serial: key, profile: patched)
     }
 
     /// One-time additive migration from `UserDefaults` into Rust `ProfileStore` (`profiles.json`).
@@ -186,7 +219,10 @@ extension AppState {
         let fileExists = FileManager.default.fileExists(atPath: path)
         let alreadyMigrated = defaults.bool(forKey: Keys.profileStoreMigratedKey)
         if alreadyMigrated && fileExists {
-            lastWifiAdbEndpoint = try? client.getPrefs().global.lastWifiAdbEndpoint
+            if let snap = try? client.getPrefs() {
+                lastWifiAdbEndpoint = snap.global.lastWifiAdbEndpoint
+                hydrateWirelessEndpoints(from: snap.global.savedWifiEndpoints)
+            }
             return
         }
         let existing: AmirrorCoreClient.CorePrefsSnapshot?
@@ -215,7 +251,9 @@ extension AppState {
         do {
             let globalRes = try client.setPrefs(global: mergedGlobal)
             guard globalRes.ok else { return }
-            lastWifiAdbEndpoint = globalRes.global?.lastWifiAdbEndpoint ?? mergedGlobal.lastWifiAdbEndpoint
+            let resolvedGlobal = globalRes.global ?? mergedGlobal
+            lastWifiAdbEndpoint = resolvedGlobal.lastWifiAdbEndpoint
+            hydrateWirelessEndpoints(from: resolvedGlobal.savedWifiEndpoints)
 
             for (key, legacy) in deviceProfileStore.allProfiles {
                 if existing?.profiles[key] != nil { continue }
@@ -237,7 +275,15 @@ extension AppState {
     public func resetSelectedDeviceProfile() {
         guard let key = activeDeviceProfileKey, let serial = selectedDevice?.serial else { return }
         deviceProfileStore.removeProfile(forKey: key)
-        mirrorDeviceProfileToCore(key: key)
+        if let client = coreClient, client.profilePath != nil, let existingProfiles = try? client.getPrefs().profiles {
+            var resetProfile = makeCoreDeviceProfile(from: DeviceProfile())
+            if let existing = existingProfiles[key] {
+                resetProfile.mirrorWindowZoom = existing.mirrorWindowZoom
+                resetProfile.mirrorWindowMuted = existing.mirrorWindowMuted
+                resetProfile.mirrorWindowVolume = existing.mirrorWindowVolume
+            }
+            _ = try? client.setPrefs(serial: key, profile: resetProfile)
+        }
         loadEffectiveSettingsForSelectedDevice()
         let windowSummaries = mirrorWindows.map {
             (sessionId: $0.key, serial: $0.value.deviceSerial, isCastMode: $0.value.isCastMode)
@@ -278,13 +324,16 @@ extension AppState {
             )
         }
         SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
-        mirrorGlobalPrefsToCore()
+        mirrorGlobalPrefsToCore(
+            upsertedEndpoint: AmirrorCoreClient.CoreSavedWifiEndpoint(alias: displayAlias, endpoint: normalized)
+        )
     }
 
     public func deleteWirelessEndpoint(id: UUID) {
+        let removedEndpoint = wirelessEndpoints.first { $0.id == id }?.hostPort
         wirelessEndpoints.removeAll { $0.id == id }
         SavedWirelessEndpointStore.save(wirelessEndpoints, to: defaults)
-        mirrorGlobalPrefsToCore()
+        mirrorGlobalPrefsToCore(removedEndpoint: removedEndpoint)
     }
 
     public func pairWirelessAdb(hostPort: String, code: String) async -> Result<String, AmirrorMessageError> {

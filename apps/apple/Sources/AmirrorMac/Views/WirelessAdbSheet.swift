@@ -111,7 +111,9 @@ final class WirelessPairingCoordinator {
                 Task { @MainActor in
                     guard let self, self.generation == gen, !self.hasPairedCurrentToken else { return }
                     guard let hostPort = Self.formatHostPort(host: host, port: port, client: self.appState?.coreClient) else {
-                        self.lastError = "Could not resolve phone pairing address. Try Manual Pairing."
+                        self.lastError = self.appState?.coreClient == nil
+                            ? "Core library unavailable."
+                            : "Could not resolve phone pairing address. Try Manual Pairing."
                         return
                     }
                     await self.executeAutoPair(host: host, hostPort: hostPort, generation: gen)

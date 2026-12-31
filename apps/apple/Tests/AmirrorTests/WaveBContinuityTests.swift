@@ -58,7 +58,7 @@ final class WaveBContinuityTests: XCTestCase {
         XCTAssertNil(WirelessAdbHelper.validateHostPort("192.0.2.42:5555;id", client: client))
         XCTAssertNil(WirelessAdbHelper.validateHostPort("bad host:5555", client: client))
         XCTAssertEqual(try client.validateWifiAdbEndpoint("192.0.2.9"), .success("192.0.2.9:5555"))
-        if case .success = try client.validateWifiAdbEndpoint("-H 192.0.2.9") {
+        if case .success = try client.validateWifiAdbEndpoint("--version") {
             XCTFail("Leading dash host must fail")
         }
 
@@ -638,7 +638,11 @@ final class WaveBContinuityTests: XCTestCase {
         let mergeFile = dir.appendingPathComponent("merge.json")
         let seedClient = try requireCoreClient(profilePath: mergeFile.path)
         _ = try seedClient.setPrefs(
-            global: .init(keepRunningInTray: true, savedWifiEndpoints: [.init(alias: "Existing", endpoint: "192.0.2.99:5555")]),
+            global: .init(
+                keepRunningInTray: true,
+                lastWifiAdbEndpoint: "192.0.2.99:5555",
+                savedWifiEndpoints: [.init(alias: "Existing", endpoint: "192.0.2.99:5555")]
+            ),
             serial: "R3CR1234MIG",
             profile: .init(
                 mirrorVideoQuality: "Balanced",
@@ -647,13 +651,21 @@ final class WaveBContinuityTests: XCTestCase {
                 mirrorAutoReconnect: true,
                 mirrorClipboardSyncMode: "textOnly",
                 mirrorKeepPhoneScreenAwake: false,
-                mirrorVideoCodec: "h264"
+                mirrorWindowZoom: 1.5,
+                mirrorVideoCodec: "h264",
+                mirrorDirectHidMode: true,
+                mirrorWindowMuted: true,
+                mirrorWindowVolume: 0.4
             )
         )
+        // Reseed conflicting legacy h265 profile in UserDefaults (cleared by resetSelectedDeviceProfile above).
+        DeviceProfileStore(defaults: defaults).update(forKey: "R3CR1234MIG") {
+            $0.videoCodec = "h265"
+        }
         defaults.set(false, forKey: AppState.Keys.profileStoreMigratedKey)
         defaults.set(false, forKey: AppState.Keys.keepRunningInTray)
         let mergeClient = try requireCoreClient(profilePath: mergeFile.path)
-        _ = AppState(coreClient: mergeClient, defaults: defaults)
+        let mergeState = AppState(coreClient: mergeClient, defaults: defaults)
         let merged = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
         XCTAssertEqual(merged.global.keepRunningInTray, true)
         XCTAssertEqual(
@@ -661,5 +673,29 @@ final class WaveBContinuityTests: XCTestCase {
             ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
         )
         XCTAssertEqual(merged.profiles["R3CR1234MIG"]?.mirrorVideoCodec, "h264")
+        XCTAssertTrue(mergeState.wirelessEndpoints.contains { $0.hostPort == "192.0.2.99:5555" })
+
+        // Toggling keepRunningInTray preserves core-only endpoints and lastWifiAdbEndpoint.
+        mergeState.keepRunningInTray = false
+        let afterTrayToggle = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
+        XCTAssertEqual(afterTrayToggle.global.keepRunningInTray, false)
+        XCTAssertEqual(afterTrayToggle.global.lastWifiAdbEndpoint, "192.0.2.99:5555")
+        XCTAssertEqual(
+            Set(afterTrayToggle.global.savedWifiEndpoints.map(\.endpoint)),
+            ["192.0.2.99:5555", "192.0.2.42:5555", "198.51.100.7:5555"]
+        )
+
+        // Updating a single device field patches only that field, preserving core h264 & extended fields.
+        mergeState.devices = [migPhone]
+        mergeState.selectedDeviceId = migPhone.id
+        mergeState.targetFps = 90
+        let afterFpsPatch = try requireCoreClient(profilePath: mergeFile.path).getPrefs()
+        let patchedProfile = try XCTUnwrap(afterFpsPatch.profiles["R3CR1234MIG"])
+        XCTAssertEqual(patchedProfile.mirrorFps, 90)
+        XCTAssertEqual(patchedProfile.mirrorVideoCodec, "h264")
+        XCTAssertEqual(patchedProfile.mirrorWindowZoom, 1.5)
+        XCTAssertEqual(patchedProfile.mirrorDirectHidMode, true)
+        XCTAssertEqual(patchedProfile.mirrorWindowMuted, true)
+        XCTAssertEqual(patchedProfile.mirrorWindowVolume, 0.4)
     }
 }

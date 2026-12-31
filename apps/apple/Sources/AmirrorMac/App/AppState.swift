@@ -145,7 +145,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.videoQuality = videoQuality }
+                updateDeviceProfile(forKey: key, mutate: { $0.videoQuality = videoQuality }) {
+                    $0.mirrorVideoQuality = videoQuality
+                }
             } else {
                 defaults.set(videoQuality, forKey: Keys.videoQuality)
             }
@@ -160,7 +162,9 @@ public final class AppState {
             }
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.videoCodec = normalized }
+                updateDeviceProfile(forKey: key, mutate: { $0.videoCodec = normalized }) {
+                    $0.mirrorVideoCodec = normalized
+                }
             } else {
                 defaults.set(normalized, forKey: Keys.videoCodec)
             }
@@ -170,7 +174,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.targetFps = targetFps }
+                updateDeviceProfile(forKey: key, mutate: { $0.targetFps = targetFps }) {
+                    $0.mirrorFps = targetFps
+                }
             } else {
                 defaults.set(targetFps, forKey: Keys.targetFps)
             }
@@ -180,7 +186,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.audioEnabled = audioEnabled }
+                updateDeviceProfile(forKey: key, mutate: { $0.audioEnabled = audioEnabled }) {
+                    $0.mirrorAudioEnabled = audioEnabled
+                }
             } else {
                 defaults.set(audioEnabled, forKey: Keys.audioEnabled)
             }
@@ -195,7 +203,11 @@ public final class AppState {
             }
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.audioSource = normalized }
+                let preset = AudioSourcePreset.normalize(normalized)
+                updateDeviceProfile(forKey: key, mutate: { $0.audioSource = normalized }) {
+                    $0.mirrorAudioSource = preset.rawValue
+                    $0.mirrorAudioDup = preset.audioDup
+                }
             } else {
                 defaults.set(normalized, forKey: Keys.audioSource)
             }
@@ -211,7 +223,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.autoTurnScreenOff = autoTurnScreenOff }
+                updateDeviceProfile(forKey: key, mutate: { $0.autoTurnScreenOff = autoTurnScreenOff }) {
+                    $0.mirrorAutoScreenOff = autoTurnScreenOff
+                }
             } else {
                 defaults.set(autoTurnScreenOff, forKey: Keys.autoTurnScreenOff)
             }
@@ -221,7 +235,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey {
-                updateDeviceProfile(forKey: key) { $0.powerOffOnClose = powerOffOnClose }
+                updateDeviceProfile(forKey: key, mutate: { $0.powerOffOnClose = powerOffOnClose }) {
+                    $0.mirrorPowerOffOnClose = powerOffOnClose
+                }
             } else {
                 defaults.set(powerOffOnClose, forKey: Keys.powerOffOnClose)
             }
@@ -231,7 +247,9 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
-                updateDeviceProfile(forKey: key) { $0.directHidKeyMode = directHidKeyMode }
+                updateDeviceProfile(forKey: key, mutate: { $0.directHidKeyMode = directHidKeyMode }) {
+                    $0.mirrorDirectHidMode = directHidKeyMode
+                }
                 for win in mirrorWindows.values where win.deviceSerial == serial {
                     win.directHidKeyMode = directHidKeyMode
                 }
@@ -255,7 +273,12 @@ public final class AppState {
         didSet {
             guard !isLoadingDeviceProfile else { return }
             if let key = activeDeviceProfileKey, let serial = selectedDevice?.serial {
-                updateDeviceProfile(forKey: key) { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }
+                let nextClipMode = deviceClipboardAutoSyncEnabled
+                    ? Self.resolveInitialClipboardSyncMode(defaults: defaults)
+                    : "off"
+                updateDeviceProfile(forKey: key, mutate: { $0.clipboardAutoSyncEnabled = deviceClipboardAutoSyncEnabled }) {
+                    $0.mirrorClipboardSyncMode = nextClipMode
+                }
                 for (sid, win) in mirrorWindows where !win.isCastMode && win.deviceSerial == serial {
                     applyClipboardPrivacy(to: sid)
                 }
@@ -298,7 +321,7 @@ public final class AppState {
         didSet {
             defaults.set(keepRunningInTray, forKey: Keys.keepRunningInTray)
             AppDelegateState.shared.keepRunningInTray = keepRunningInTray
-            mirrorGlobalPrefsToCore()
+            mirrorGlobalPrefsToCore(keepRunningInTray: keepRunningInTray)
         }
     }
 
