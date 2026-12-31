@@ -9,7 +9,7 @@ use amirror_adb::{
     parse_adb_devices, parse_battery_dumpsys, parse_remote_submix_audio_state,
     validate_adb_serial_arg, validate_handoff_url, validate_pairing_code_opts, AdbRequest,
     WifiConnectStatus, DEFAULT_WIFI_ADB_PORT, KEYCODE_VOLUME_MUTE,
-    REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
+    REMOTE_SUBMIX_LOW_VOLUME_WARNING, REMOTE_SUBMIX_ZERO_VOLUME_WARNING,
 };
 use amirror_core::{is_valid_hardware_serial, DeviceProfile, GlobalPrefs};
 use amirror_proto::geometry::{
@@ -653,9 +653,13 @@ fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<
         resp.stdout_lossy()
     };
     let state = parse_remote_submix_audio_state(&stdout);
-    let warning = state
-        .is_remote_submix_zero
-        .then_some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING);
+    let warning = if state.is_remote_submix_zero {
+        Some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING)
+    } else if state.is_remote_submix_low {
+        Some(REMOTE_SUBMIX_LOW_VOLUME_WARNING)
+    } else {
+        None
+    };
     Ok(json!({
         "ok": true,
         "found": state.found,
@@ -666,6 +670,7 @@ fn handle_adb_audio_submix_status(h: &SpinaKernelHandle, raw: &Value) -> Result<
         "remote_submix_volume": state.remote_submix_volume,
         "should_attempt_unmute": state.should_attempt_unmute,
         "is_remote_submix_zero": state.is_remote_submix_zero,
+        "is_remote_submix_low": state.is_remote_submix_low,
         "warning": warning,
     }))
 }
@@ -844,9 +849,13 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
         }
         unmuted = key_resp.success() && !state.muted;
     }
-    let warning = state
-        .is_remote_submix_zero
-        .then_some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING);
+    let warning = if state.is_remote_submix_zero {
+        Some(REMOTE_SUBMIX_ZERO_VOLUME_WARNING)
+    } else if state.is_remote_submix_low {
+        Some(REMOTE_SUBMIX_LOW_VOLUME_WARNING)
+    } else {
+        None
+    };
     Ok(json!({
         "ok": true,
         "found": state.found,
@@ -859,6 +868,7 @@ fn handle_adb_unmute_remote_submix(h: &SpinaKernelHandle, raw: &Value) -> Result
         "remote_submix_volume": state.remote_submix_volume,
         "should_attempt_unmute": state.should_attempt_unmute,
         "is_remote_submix_zero": state.is_remote_submix_zero,
+        "is_remote_submix_low": state.is_remote_submix_low,
         "warning": warning,
     }))
 }
@@ -1153,6 +1163,19 @@ mod tests {
             assert_eq!(submix_parse["ok"], true);
             assert_eq!(submix_parse["should_attempt_unmute"], true);
             assert_eq!(submix_parse["is_remote_submix_zero"], true);
+            assert_eq!(submix_parse["is_remote_submix_low"], true);
+
+            let submix_low = call_dispatch(
+                handle,
+                &json!({
+                    "op": "adb_audio_submix_status",
+                    "stdout": "- STREAM_MUSIC:\n   Muted: false\n   Min: 0\n   Max: 25\n   Current: 2 (speaker): 18, 8000 (remote_submix): 6\n"
+                }),
+            );
+            assert_eq!(submix_low["ok"], true);
+            assert_eq!(submix_low["is_remote_submix_zero"], false);
+            assert_eq!(submix_low["is_remote_submix_low"], true);
+            assert_eq!(submix_low["warning"], REMOTE_SUBMIX_LOW_VOLUME_WARNING);
 
             let rec_missing = call_dispatch(
                 handle,

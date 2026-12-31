@@ -1191,25 +1191,17 @@ public final class AppState {
             deviceId: serial,
             hardwareId: hardwareId
         )
+        var overrides: [String: Any] = [
+            "video_quality": effective.videoQuality, "video_codec": effective.videoCodec,
+            "max_fps": max(1, effective.targetFps), "audio_enabled": effective.audioEnabled,
+            "clipboard_sync_mode": effectiveClipMode, "clipboard_auto_sync_enabled": effective.clipboardAutoSyncEnabled,
+            "stay_awake": keepScreenAwake, "power_off_on_close": effective.powerOffOnClose, "auto_reconnect": autoReconnect,
+        ]
+        if let src = explicitAudioSourceOverride(hardwareSerial: hardwareId, serial: serial) { overrides["audio_source"] = src }
         var req: [String: Any] = [
-            "adb_path": adbPath,
-            "port": 5037,
-            "serial": serial,
-            "server_jar_path": serverJarPath,
-            "display_id": max(0, displayId),
-            "clipboard_agent_available": agentOverride ?? self.clipboardAgentAvailable,
-            "overrides": [
-                "video_quality": effective.videoQuality,
-                "video_codec": effective.videoCodec,
-                "max_fps": max(1, effective.targetFps),
-                "audio_enabled": effective.audioEnabled,
-                "audio_source": effective.audioSource,
-                "clipboard_sync_mode": effectiveClipMode,
-                "clipboard_auto_sync_enabled": effective.clipboardAutoSyncEnabled,
-                "stay_awake": keepScreenAwake,
-                "power_off_on_close": effective.powerOffOnClose,
-                "auto_reconnect": autoReconnect,
-            ],
+            "adb_path": adbPath, "port": 5037, "serial": serial, "server_jar_path": serverJarPath,
+            "display_id": max(0, displayId), "clipboard_agent_available": agentOverride ?? self.clipboardAgentAvailable,
+            "overrides": overrides,
         ]
         if let hardwareId, !hardwareId.isEmpty { req["hardware_serial"] = hardwareId }
         if let cameraConfig {
@@ -1222,13 +1214,7 @@ public final class AppState {
         } else {
             if let startApp, !startApp.isEmpty { req["start_app"] = startApp }
             if let newDisplay {
-                req["new_display"] = [
-                    "width": newDisplay.width,
-                    "height": newDisplay.height,
-                    "dpi": newDisplay.dpi,
-                    "flex_display": newDisplay.flexDisplay,
-                    "no_vd_destroy_content": newDisplay.noVdDestroyContent,
-                ]
+                req["new_display"] = ["width": newDisplay.width, "height": newDisplay.height, "dpi": newDisplay.dpi, "flex_display": newDisplay.flexDisplay, "no_vd_destroy_content": newDisplay.noVdDestroyContent]
             }
         }
         return try client.buildSessionConfig(payload: req).configData
@@ -1600,8 +1586,10 @@ public final class AppState {
             statusMessage = "Cannot mirror: all mirror session slots are occupied."
             return
         }
+        let cfgObj = (try? JSONSerialization.jsonObject(with: cfgJSON)) as? [String: Any]
         let effective = effectiveProfileValues(hardwareSerial: hardwareId, serial: device.serial)
-        let effectiveAudioSource = AudioSourcePreset.normalize(effective.audioSource)
+        let effectiveAudioSource: AudioSourcePreset = (cfgObj?["audio_dup"] as? Bool == true) ? .playbackDup
+            : AudioSourcePreset.normalize(cfgObj?["audio_source"] as? String ?? effective.audioSource)
         controller.directHidKeyMode = effective.directHidKeyMode
         controller.trackpadGesturesEnabled = trackpadGesturesEnabled
         controller.audioSourcePreset = effectiveAudioSource
@@ -1622,7 +1610,6 @@ public final class AppState {
             }
         }
         let sid = controller.mirrorSessionId
-        let cfgObj = (try? JSONSerialization.jsonObject(with: cfgJSON)) as? [String: Any]
         if cfgObj?["clipboard_autosync"] as? Bool == true { sessionAutosyncEnabled.insert(sid) }
         controller.onStatusMessage = { [weak self] msg in self?.statusMessage = msg }
         controller.onSessionStateChanged = { [weak self] in

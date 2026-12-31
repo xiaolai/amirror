@@ -176,6 +176,8 @@ final class WaveBContinuityTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let state = AppState(coreClient: nil, defaults: defaults)
+        XCTAssertEqual(state.audioSourcePreset, AudioSourcePreset.playback.rawValue)
+        XCTAssertNil(state.explicitAudioSourceOverride(hardwareSerial: nil, serial: "SER_UNSET"))
         state.videoCodec = "h264"
         state.targetFps = 60
         state.audioSourcePreset = AudioSourcePreset.output.rawValue

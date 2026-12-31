@@ -63,11 +63,13 @@ pub struct NormalizedAudioSource {
 }
 
 /// Normalizes `AudioSourcePreset` identifiers verified against `scrcpy-server` 5.0.1.
+/// Defaults to `"playback"` (unity pre-volume capture on Android 13+) for `None` or unrecognized inputs;
+/// explicit `"output"`, `"playbackDup"`/`"playback_dup"`, and `"mic"` remain intact.
 pub fn normalize_audio_source(raw: Option<&str>) -> NormalizedAudioSource {
     match raw.map(str::trim) {
-        Some("playback") => NormalizedAudioSource {
-            preset: "playback",
-            scrcpy_audio_source: "playback",
+        Some("output") => NormalizedAudioSource {
+            preset: "output",
+            scrcpy_audio_source: "output",
             audio_dup: false,
         },
         Some("playbackDup" | "playback_dup") => NormalizedAudioSource {
@@ -81,11 +83,19 @@ pub fn normalize_audio_source(raw: Option<&str>) -> NormalizedAudioSource {
             audio_dup: false,
         },
         _ => NormalizedAudioSource {
-            preset: "output",
-            scrcpy_audio_source: "output",
+            preset: "playback",
+            scrcpy_audio_source: "playback",
             audio_dup: false,
         },
     }
+}
+
+fn parse_android_major(raw: &str) -> Option<u32> {
+    let head = raw.trim().split(['.', '-', ' ']).next()?;
+    if head.is_empty() || !head.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    head.parse::<u32>().ok()
 }
 
 /// Computes bounded exponential reconnect delay; returns `None` when auto-reconnect is suppressed or disabled.
@@ -153,6 +163,7 @@ pub struct SessionConfigRequest {
     pub hardware_serial: Option<String>,
     pub server_jar_path: String,
     pub display_id: Option<u32>,
+    pub android_version: Option<String>,
     pub start_app: Option<String>,
     pub new_display: Option<VirtualDisplayInput>,
     pub camera_config: Option<CameraConfigInput>,
@@ -219,13 +230,34 @@ pub fn build_session_config(
             .or(req.global_defaults.audio_enabled)
             .unwrap_or(defaults::DEFAULT_MIRROR_AUDIO_ENABLED)
     };
-    let audio_src = normalize_audio_source(
-        req.overrides
-            .audio_source
+    let explicit_audio_source = req
+        .overrides
+        .audio_source
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            profile
+                .and_then(|p| p.mirror_audio_source.as_deref())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            req.global_defaults
+                .audio_source
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let audio_src = match explicit_audio_source {
+        Some(raw) => normalize_audio_source(Some(raw)),
+        None if req
+            .android_version
             .as_deref()
-            .or_else(|| profile.and_then(|p| p.mirror_audio_source.as_deref()))
-            .or(req.global_defaults.audio_source.as_deref()),
-    );
+            .and_then(parse_android_major)
+            .is_some_and(|major| major > 0 && major < 13) =>
+        {
+            normalize_audio_source(Some("output"))
+        }
+        None => normalize_audio_source(None),
+    };
     let clip_mode_raw = req
         .overrides
         .clipboard_sync_mode
@@ -562,7 +594,7 @@ impl SessionCoordinator {
                         suppress_auto_mirror: false,
                         recording_active: false,
                         audio_enabled: true,
-                        audio_source: "output".to_string(),
+                        audio_source: "playback".to_string(),
                         audio_dup: false,
                         video_codec: "h264".to_string(),
                         gain_milli: 1000,
@@ -646,7 +678,19 @@ mod tests {
         assert_eq!(normalize_clipboard_mode("bogus"), "off");
         let dup = normalize_audio_source(Some("playbackDup"));
         assert_eq!((dup.preset, dup.scrcpy_audio_source, dup.audio_dup), ("playbackDup", "playback", true));
-        assert_eq!(normalize_audio_source(Some("weird")).scrcpy_audio_source, "output");
+        let dup_snake = normalize_audio_source(Some("playback_dup"));
+        assert_eq!((dup_snake.preset, dup_snake.scrcpy_audio_source, dup_snake.audio_dup), ("playbackDup", "playback", true));
+        let none_def = normalize_audio_source(None);
+        assert_eq!((none_def.preset, none_def.scrcpy_audio_source, none_def.audio_dup), ("playback", "playback", false));
+        let explicit_out = normalize_audio_source(Some("output"));
+        assert_eq!((explicit_out.preset, explicit_out.scrcpy_audio_source, explicit_out.audio_dup), ("output", "output", false));
+        let weird = normalize_audio_source(Some("weird"));
+        assert_eq!((weird.preset, weird.scrcpy_audio_source, weird.audio_dup), ("playback", "playback", false));
+        assert_eq!(normalize_audio_source(Some("mic")).scrcpy_audio_source, "mic");
+        assert_eq!(parse_android_major("12"), Some(12));
+        assert_eq!(parse_android_major("12.1"), Some(12));
+        assert_eq!(parse_android_major("17 Beta 1"), Some(17));
+        assert_eq!(parse_android_major("unknown"), None);
         assert_eq!(next_reconnect_delay_ms(0, true, false), Some(500));
         assert_eq!(next_reconnect_delay_ms(9, true, false), Some(8_000));
         assert_eq!(next_reconnect_delay_ms(0, true, true), None);
@@ -756,5 +800,68 @@ mod tests {
         assert_eq!(cam.config["camera_torch"], false);
         assert_eq!(cam.config["audio_enabled"], false);
         assert_eq!(cam.config["stay_awake"], false);
+    }
+
+    #[test]
+    fn build_session_config_audio_source_android_version_policy() {
+        let base_req = SessionConfigRequest {
+            adb_path: "/usr/bin/adb".into(),
+            serial: "SER1".into(),
+            server_jar_path: "/tmp/scrcpy.jar".into(),
+            ..Default::default()
+        };
+
+        let def_no_ver = build_session_config(&base_req, None, None).expect("default");
+        assert_eq!(def_no_ver.audio_source_preset, "playback");
+        assert_eq!(def_no_ver.audio_source, "playback");
+        assert!(!def_no_ver.audio_dup);
+
+        for ver in ["13", "14", "17", "17.0"] {
+            let mut req = base_req.clone();
+            req.android_version = Some(ver.into());
+            let built = build_session_config(&req, None, None).expect("android 13+");
+            assert_eq!(built.audio_source, "playback", "ver={ver}");
+            assert!(!built.audio_dup, "ver={ver}");
+        }
+
+        for ver in ["11", "12", "12.1"] {
+            let mut req = base_req.clone();
+            req.android_version = Some(ver.into());
+            let built = build_session_config(&req, None, None).expect("android <13");
+            assert_eq!(built.audio_source_preset, "output", "ver={ver}");
+            assert_eq!(built.audio_source, "output", "ver={ver}");
+            assert!(!built.audio_dup, "ver={ver}");
+        }
+
+        // Explicit override/profile/global wins over Android 12 fallback.
+        let mut override_req = base_req.clone();
+        override_req.android_version = Some("12".into());
+        override_req.overrides.audio_source = Some("playback".into());
+        let ov = build_session_config(&override_req, None, None).expect("override");
+        assert_eq!(ov.audio_source, "playback");
+
+        let mut profile_req = base_req.clone();
+        profile_req.android_version = Some("12".into());
+        let profile = DeviceProfile {
+            mirror_audio_source: Some("playbackDup".into()),
+            ..Default::default()
+        };
+        let pr = build_session_config(&profile_req, Some(&profile), None).expect("profile");
+        assert_eq!(pr.audio_source_preset, "playbackDup");
+        assert_eq!(pr.audio_source, "playback");
+        assert!(pr.audio_dup);
+
+        let mut global_req = base_req.clone();
+        global_req.android_version = Some("12".into());
+        global_req.global_defaults.audio_source = Some("mic".into());
+        let gl = build_session_config(&global_req, None, None).expect("global");
+        assert_eq!(gl.audio_source, "mic");
+
+        // Explicit legacy output wins over Android 17 default.
+        let mut legacy_req = base_req;
+        legacy_req.android_version = Some("17".into());
+        legacy_req.overrides.audio_source = Some("output".into());
+        let lg = build_session_config(&legacy_req, None, None).expect("legacy");
+        assert_eq!(lg.audio_source, "output");
     }
 }

@@ -121,18 +121,18 @@ public enum WirelessAdbHelper {
 // MARK: - Audio Source Presets (verified via dexdump on scrcpy-server 5.0.1)
 
 public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
-    case output
     case playback
     case playbackDup
+    case output
     case mic
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .output: "Device Output (Default)"
-        case .playback: "Playback (App Audio)"
+        case .playback: "Playback (App Audio, Default)"
         case .playbackDup: "Playback + Phone Speaker (Dup)"
+        case .output: "Device Output (Legacy)"
         case .mic: "Microphone"
         }
     }
@@ -140,8 +140,8 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     /// Exact `audio_source` value verified in `com.genymobile.scrcpy.audio.AudioSource`.
     public var scrcpyAudioSource: String {
         switch self {
-        case .output: "output"
         case .playback, .playbackDup: "playback"
+        case .output: "output"
         case .mic: "mic"
         }
     }
@@ -151,8 +151,8 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
     }
 
     public static func normalize(_ raw: String?) -> AudioSourcePreset {
-        guard let raw else { return .output }
-        return AudioSourcePreset(rawValue: raw) ?? .output
+        guard let raw else { return .playback }
+        return AudioSourcePreset(rawValue: raw) ?? .playback
     }
 }
 

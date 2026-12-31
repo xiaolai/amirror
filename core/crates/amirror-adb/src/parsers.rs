@@ -10,6 +10,8 @@ pub const DEFAULT_WIFI_ADB_PORT: u16 = 5555;
 pub const KEYCODE_VOLUME_MUTE: u32 = 164;
 pub const REMOTE_SUBMIX_ZERO_VOLUME_WARNING: &str =
     "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings.";
+pub const REMOTE_SUBMIX_LOW_VOLUME_WARNING: &str =
+    "Android remote audio volume is very low — switch Audio Source to Playback (App Audio) in Settings for full volume.";
 pub const UNAUTHORIZED_BANNER_MESSAGE: &str =
     "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.";
 const MAX_HANDOFF_URL_LEN: usize = 4096;
@@ -45,6 +47,7 @@ pub struct RemoteSubmixAudioState {
     pub remote_submix_volume: Option<i32>,
     pub should_attempt_unmute: bool,
     pub is_remote_submix_zero: bool,
+    pub is_remote_submix_low: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +254,9 @@ pub fn parse_remote_submix_audio_state(output: &str) -> RemoteSubmixAudioState {
         return RemoteSubmixAudioState::default();
     }
     let muted = muted.unwrap_or(false);
+    let is_remote_submix_zero = remote_submix_vol == Some(0);
+    let is_remote_submix_low = remote_submix_vol
+        .is_some_and(|v| v <= 0 || (max_vol >= 15 && i64::from(v) * 4 <= i64::from(max_vol)));
     RemoteSubmixAudioState {
         found: true,
         muted,
@@ -259,7 +265,8 @@ pub fn parse_remote_submix_audio_state(output: &str) -> RemoteSubmixAudioState {
         speaker_volume: speaker_vol,
         remote_submix_volume: remote_submix_vol,
         should_attempt_unmute: muted && speaker_vol.unwrap_or(0) > 0,
-        is_remote_submix_zero: remote_submix_vol == Some(0),
+        is_remote_submix_zero,
+        is_remote_submix_low,
     }
 }
 
@@ -908,8 +915,23 @@ Stream volumes (device):
                 remote_submix_volume: Some(0),
                 should_attempt_unmute: true,
                 is_remote_submix_zero: true,
+                is_remote_submix_low: true,
             }
         );
+
+        let low = "\
+- STREAM_MUSIC:
+   Muted: false
+   Min: 0
+   Max: 25
+   Current: 2 (speaker): 18, 8000 (remote_submix): 6
+";
+        let s_low = parse_remote_submix_audio_state(low);
+        assert!(s_low.found);
+        assert!(!s_low.should_attempt_unmute);
+        assert!(!s_low.is_remote_submix_zero);
+        assert!(s_low.is_remote_submix_low);
+        assert_eq!(s_low.remote_submix_volume, Some(6));
 
         let healthy = "\
 - STREAM_MUSIC:
@@ -922,6 +944,7 @@ Stream volumes (device):
         assert!(s_healthy.found);
         assert!(!s_healthy.should_attempt_unmute);
         assert!(!s_healthy.is_remote_submix_zero);
+        assert!(!s_healthy.is_remote_submix_low);
         assert_eq!(s_healthy.remote_submix_volume, Some(12));
 
         let muted_spk_zero = "\

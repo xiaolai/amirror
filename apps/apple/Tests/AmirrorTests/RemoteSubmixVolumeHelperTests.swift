@@ -84,7 +84,19 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         XCTAssertEqual(s1.remoteSubmixVolume, 0)
         XCTAssertEqual(s1.shouldAttemptUnmute, true)
         XCTAssertEqual(s1.isRemoteSubmixZero, true)
+        XCTAssertEqual(s1.isRemoteSubmixLow, true)
         XCTAssertEqual(s1.warning, RemoteSubmixVolumeHelper.zeroVolumeWarningMessage)
+
+        let sLow = try client.audioSubmixStatus(dumpsysStdout: """
+        - STREAM_MUSIC:
+           Muted: false
+           Min: 0
+           Max: 25
+           Current: 2 (speaker): 18, 8000 (remote_submix): 6
+        """)
+        XCTAssertEqual(sLow.isRemoteSubmixZero, false)
+        XCTAssertEqual(sLow.isRemoteSubmixLow, true)
+        XCTAssertEqual(sLow.warning, RemoteSubmixVolumeHelper.lowVolumeWarningMessage)
 
         let s2 = try client.audioSubmixStatus(dumpsysStdout: unmutedZeroSubmix)
         XCTAssertTrue(s2.found)
@@ -96,6 +108,7 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         XCTAssertEqual(s3.remoteSubmixVolume, 12)
         XCTAssertEqual(s3.shouldAttemptUnmute, false)
         XCTAssertEqual(s3.isRemoteSubmixZero, false)
+        XCTAssertEqual(s3.isRemoteSubmixLow, false)
         XCTAssertNil(s3.warning)
 
         let s4 = try client.audioSubmixStatus(dumpsysStdout: mutedSpeakerZero)
@@ -186,6 +199,26 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
         let log3 = try String(contentsOf: stub3.log, encoding: .utf8)
         XCTAssertFalse(log3.contains("input keyevent"))
 
+        // Case 3b: unmuted low remote_submix=6/25 -> warns suggesting Playback (App Audio).
+        let stubLow = try makeStubAdbScript(body: """
+        printf '%s\\n' "$*" >> "$LOG"
+        cat <<'EOF'
+        - STREAM_MUSIC:
+           Muted: false
+           Min: 0
+           Max: 25
+           Current: 2 (speaker): 18, 8000 (remote_submix): 6
+        EOF
+        """)
+        defer { try? FileManager.default.removeItem(at: stubLow.dir) }
+        let warnLow = await RemoteSubmixVolumeHelper.checkAndRemediate(
+            client: client,
+            adbPath: stubLow.script.path,
+            serial: "SER1",
+            settleMs: 0
+        )
+        XCTAssertEqual(warnLow, RemoteSubmixVolumeHelper.lowVolumeWarningMessage)
+
         // Case 4: cancelled task or ineligible session after status read MUST NEVER call unmuteRemoteSubmix.
         final class CallCounter: @unchecked Sendable {
             private let lock = NSLock()
@@ -260,14 +293,17 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
 
     @MainActor
     func testPlaybackAudioSourcePresetConfigEncoding() throws {
-        XCTAssertEqual(AudioSourcePreset.allCases, [.output, .playback, .playbackDup, .mic])
-        XCTAssertEqual(AudioSourcePreset.playback.title, "Playback (App Audio)")
+        XCTAssertEqual(AudioSourcePreset.allCases, [.playback, .playbackDup, .output, .mic])
+        XCTAssertEqual(AudioSourcePreset.playback.title, "Playback (App Audio, Default)")
         XCTAssertEqual(AudioSourcePreset.playback.scrcpyAudioSource, "playback")
         XCTAssertFalse(AudioSourcePreset.playback.audioDup)
         XCTAssertEqual(AudioSourcePreset.playbackDup.title, "Playback + Phone Speaker (Dup)")
         XCTAssertTrue(AudioSourcePreset.playbackDup.audioDup)
+        XCTAssertEqual(AudioSourcePreset.output.title, "Device Output (Legacy)")
+        XCTAssertEqual(AudioSourcePreset.normalize(nil), .playback)
         XCTAssertEqual(AudioSourcePreset.normalize("playback"), .playback)
-        XCTAssertEqual(AudioSourcePreset.normalize("unknown"), .output)
+        XCTAssertEqual(AudioSourcePreset.normalize("output"), .output)
+        XCTAssertEqual(AudioSourcePreset.normalize("unknown"), .playback)
 
         let suite = "local.adbmirror.audio3969.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

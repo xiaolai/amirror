@@ -165,7 +165,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private var sessionActive = false
     private var sessionReleased = false
     public private(set) var audioWanted = false
-    public var audioSourcePreset: AudioSourcePreset = .output
+    public var audioSourcePreset: AudioSourcePreset = .playback
     private var hasFiredFirstFrame = false
     private var manualClipboardGetPending = 0
     private var lastWatchdogOverlay: String?

@@ -55,6 +55,7 @@ pub struct DeviceEnableWifiResult {
 struct CachedMeta {
     hw_queried: bool,
     hardware_serial: Option<String>,
+    android_version: Option<String>,
     battery: Option<DeviceBatteryInfo>,
 }
 
@@ -499,6 +500,18 @@ impl DeviceCoordinator {
                 } else {
                     None
                 };
+                if enrich_serial && self.cached_android_version(&row.serial, hw.as_deref()).is_none() {
+                    if let Some(ver) =
+                        query_android_version_blocking(&self.adb, &adb_path, port, &row.serial)
+                    {
+                        if let Ok(mut st) = self.inner.lock() {
+                            let entry = st.enriched_cache.entry(row.serial.clone()).or_default();
+                            if entry.android_version.is_none() {
+                                entry.android_version = Some(ver);
+                            }
+                        }
+                    }
+                }
                 let bat = if enrich_battery {
                     query_battery_blocking(&self.adb, &adb_path, port, &row.serial)
                 } else {
@@ -814,6 +827,40 @@ impl DeviceCoordinator {
     pub fn effect_count(&self) -> usize {
         self.inner.lock().map(|st| st.effects.len()).unwrap_or(0)
     }
+
+    pub fn cached_android_version(
+        &self,
+        serial: &str,
+        hardware_serial: Option<&str>,
+    ) -> Option<String> {
+        let Ok(st) = self.inner.lock() else {
+            return None;
+        };
+        if let Some(ver) = st
+            .enriched_cache
+            .get(serial)
+            .and_then(|c| c.android_version.as_deref())
+        {
+            return Some(ver.to_string());
+        }
+        let hw = hardware_serial
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                st.enriched_cache
+                    .get(serial)
+                    .and_then(|c| c.hardware_serial.as_deref())
+            });
+        hw.and_then(|target_hw| {
+            st.enriched_cache
+                .values()
+                .find(|c| {
+                    c.hardware_serial.as_deref() == Some(target_hw)
+                        && c.android_version.is_some()
+                })
+                .and_then(|c| c.android_version.clone())
+        })
+    }
 }
 
 fn relay_adb_path_for_start(inner: &Arc<Mutex<DeviceInner>>) -> PathBuf {
@@ -918,6 +965,7 @@ pub fn snapshot_row_from_adb(
     let meta = CachedMeta {
         hw_queried: hardware_serial.is_some(),
         hardware_serial,
+        android_version: None,
         battery,
     };
     row_from_adb(row, Some(&meta))
@@ -1032,6 +1080,7 @@ fn apply_parsed_rows(
             .unwrap_or_default();
         if !row.online {
             meta.battery = None;
+            meta.android_version = None;
         }
         if let Some(fmap) = fresh {
             if let Some((hw, bat, _hw_was_queried)) = fmap.get(&row.serial) {
@@ -1065,6 +1114,14 @@ fn apply_parsed_rows(
     targets
 }
 
+type EnrichmentUpdate = (
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<DeviceBatteryInfo>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_enrichment_task(
     adb: Arc<AdbClient>,
@@ -1079,7 +1136,7 @@ fn spawn_enrichment_task(
 ) {
     let adb_rt = Arc::clone(&adb);
     adb_rt.runtime().spawn(async move {
-        let mut updates: Vec<(String, bool, Option<String>, Option<DeviceBatteryInfo>)> = Vec::new();
+        let mut updates: Vec<EnrichmentUpdate> = Vec::new();
         for (serial, need_hw, need_bat) in targets {
             if *stop_rx.borrow() {
                 return;
@@ -1101,6 +1158,29 @@ fn spawn_enrichment_task(
             if *stop_rx.borrow() {
                 return;
             }
+            let need_ver = inner.lock().ok().is_some_and(|st| {
+                st.generation == my_gen
+                    && st
+                        .enriched_cache
+                        .get(&serial)
+                        .is_none_or(|c| c.android_version.is_none())
+            });
+            let android_ver = if need_ver {
+                let adb_c = Arc::clone(&adb);
+                let path_c = adb_path.clone();
+                let ser_c = serial.clone();
+                tokio::task::spawn_blocking(move || {
+                    query_android_version_blocking(&adb_c, &path_c, port, &ser_c)
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            if *stop_rx.borrow() {
+                return;
+            }
             let bat = if need_bat {
                 let adb_c = Arc::clone(&adb);
                 let path_c = adb_path.clone();
@@ -1114,7 +1194,7 @@ fn spawn_enrichment_task(
             } else {
                 None
             };
-            updates.push((serial, need_hw, hw, bat));
+            updates.push((serial, need_hw, hw, android_ver, bat));
         }
 
         if updates.is_empty() {
@@ -1129,7 +1209,7 @@ fn spawn_enrichment_task(
             }
             let mut changed = false;
             let st_inner = &mut *st;
-            for (serial, hw_queried, hw, bat) in updates {
+            for (serial, hw_queried, hw, android_ver, bat) in updates {
                 if hw_queried {
                     st_inner.pending_hw_serials.remove(&serial);
                 }
@@ -1147,6 +1227,11 @@ fn spawn_enrichment_task(
                             row.hardware_serial = Some(h);
                             changed = true;
                         }
+                    }
+                }
+                if let Some(ver) = android_ver {
+                    if entry.android_version.is_none() {
+                        entry.android_version = Some(ver);
                     }
                 }
                 if let Some(b) = bat {
@@ -1215,6 +1300,33 @@ fn query_hardware_serial_with_timeout(
     }
     let candidate = resp.stdout_lossy().trim().to_string();
     is_valid_hardware_serial(&candidate).then_some(candidate)
+}
+
+fn query_android_version_blocking(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+) -> Option<String> {
+    let mut req = AdbRequest::new(
+        adb_path.to_path_buf(),
+        port,
+        vec![
+            "-s".to_string(),
+            serial.to_string(),
+            "shell".to_string(),
+            "getprop".to_string(),
+            "ro.build.version.release".to_string(),
+        ],
+    );
+    req.timeout = Duration::from_millis(DEFAULT_ENRICH_TIMEOUT_MS);
+    req.max_output_bytes = 1024;
+    let resp = adb.exec_blocking(&req);
+    if !resp.success() || resp.stdout_truncated {
+        return None;
+    }
+    let trimmed = resp.stdout_lossy().trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 fn to_proto_battery(info: BatteryInfo) -> DeviceBatteryInfo {

@@ -408,7 +408,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let speakerVolume: Int?
         public let remoteSubmixVolume: Int?
         public let shouldAttemptUnmute: Bool?
-        public let isRemoteSubmixZero: Bool?
+        public let isRemoteSubmixZero: Bool?, isRemoteSubmixLow: Bool?
         public let warning: String?
         public let exitCode: Int32?
         public let error: String?
@@ -418,7 +418,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             case speakerVolume = "speaker_volume"
             case remoteSubmixVolume = "remote_submix_volume"
             case shouldAttemptUnmute = "should_attempt_unmute"
-            case isRemoteSubmixZero = "is_remote_submix_zero"
+            case isRemoteSubmixZero = "is_remote_submix_zero", isRemoteSubmixLow = "is_remote_submix_low"
             case exitCode = "exit_code"
         }
     }
@@ -435,7 +435,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
         public let speakerVolume: Int?
         public let remoteSubmixVolume: Int?
         public let shouldAttemptUnmute: Bool?
-        public let isRemoteSubmixZero: Bool?
+        public let isRemoteSubmixZero: Bool?, isRemoteSubmixLow: Bool?
         public let warning: String?
         public let exitCode: Int32?
         public let error: String?
@@ -446,7 +446,7 @@ public final class AmirrorCoreClient: @unchecked Sendable {
             case speakerVolume = "speaker_volume"
             case remoteSubmixVolume = "remote_submix_volume"
             case shouldAttemptUnmute = "should_attempt_unmute"
-            case isRemoteSubmixZero = "is_remote_submix_zero"
+            case isRemoteSubmixZero = "is_remote_submix_zero", isRemoteSubmixLow = "is_remote_submix_low"
             case exitCode = "exit_code"
         }
     }

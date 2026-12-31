@@ -131,6 +131,14 @@ extension AppState {
 
     // MARK: - ProfileStore v2 Single-Writer Bridge & One-Time Legacy Migration
 
+    func explicitAudioSourceOverride(hardwareSerial: String?, serial: String) -> String? {
+        let key = WirelessAdbHelper.profileKey(hardwareSerial: hardwareSerial, transportSerial: serial)
+        for raw in [profileForKey(key)?.mirrorAudioSource, defaults.string(forKey: Keys.audioSource)].compactMap({ $0 }) where !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return AudioSourcePreset.normalize(raw).rawValue
+        }
+        return nil
+    }
+
     func defaultCoreDeviceProfile() -> AmirrorCoreClient.CoreDeviceProfile {
         AmirrorCoreClient.CoreDeviceProfile(
             mirrorVideoQuality: defaults.string(forKey: Keys.videoQuality) ?? SpinaDefaults.mirrorVideoQuality,
@@ -141,7 +149,7 @@ extension AppState {
             mirrorClipboardSyncMode: "textOnly",
             mirrorKeepPhoneScreenAwake: defaults.object(forKey: Keys.keepScreenAwake) != nil ? defaults.bool(forKey: Keys.keepScreenAwake) : SpinaDefaults.mirrorKeepPhoneScreenAwake,
             mirrorVideoCodec: Self.normalizeVideoCodec(defaults.string(forKey: Keys.videoCodec)),
-            mirrorAudioSource: AudioSourcePreset.normalize(defaults.string(forKey: Keys.audioSource)).rawValue,
+            mirrorAudioSource: defaults.string(forKey: Keys.audioSource).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : AudioSourcePreset.normalize($0).rawValue },
             mirrorDirectHidMode: defaults.object(forKey: Keys.directHidKeyMode) != nil ? defaults.bool(forKey: Keys.directHidKeyMode) : true,
             mirrorAutoScreenOff: defaults.bool(forKey: Keys.autoTurnScreenOff),
             mirrorPowerOffOnClose: defaults.bool(forKey: Keys.powerOffOnClose)

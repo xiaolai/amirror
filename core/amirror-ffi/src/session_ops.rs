@@ -55,8 +55,18 @@ fn handle_prefs_migrate_legacy(h: &SpinaKernelHandle, raw: &Value) -> Result<Val
 }
 
 fn handle_session_build_config(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32> {
-    let req: SessionConfigRequest =
+    let mut req: SessionConfigRequest =
         serde_json::from_value(raw.clone()).map_err(|_| ERR_INVALID_ARG)?;
+    if req
+        .android_version
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        req.android_version = h
+            .controller
+            .devices()
+            .cached_android_version(&req.serial, req.hardware_serial.as_deref());
+    }
     let (global, profile) = {
         let hub = h.controller.hub().lock().map_err(|_| ERR_PANIC)?;
         let (g, profiles) = hub.profiles.snapshot().map_err(|_| ERR_PANIC)?;
@@ -181,5 +191,116 @@ fn handle_session_focus(h: &SpinaKernelHandle, raw: &Value) -> Result<Value, i32
             "sessions": sessions,
         })),
         Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn session_build_config_uses_cached_android_version_from_device_refresh() {
+        #[cfg(unix)]
+        {
+            use std::fs;
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = std::env::temp_dir().join(format!(
+                "amirror_session_ops_ver_{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("mkdir");
+            let adb_bin = dir.join("adb");
+            fs::write(
+                &adb_bin,
+                r#"#!/bin/sh
+if [ "$1" = "-H" ]; then shift 2; fi
+if [ "$1" = "-P" ]; then shift 2; fi
+if [ "$1" = "devices" ] && [ "$2" = "-l" ]; then
+  printf 'List of devices attached\nSER_A12\tdevice model:OldPhone\nSER_A17\tdevice model:Pixel_10a\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "getprop" ] && [ "$5" = "ro.serialno" ]; then
+  printf 'HW_%s\n' "$2"
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$3" = "shell" ] && [ "$4" = "getprop" ] && [ "$5" = "ro.build.version.release" ]; then
+  if [ "$2" = "SER_A12" ]; then echo "12.1"; else echo "17"; fi
+  exit 0
+fi
+exit 1
+"#,
+            )
+            .expect("write stub adb");
+            let mut perms = fs::metadata(&adb_bin).expect("stat").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&adb_bin, perms).expect("chmod");
+
+            let profile_path = dir.join("profiles.json");
+            let cfg = json!({ "profile_path": profile_path.to_string_lossy() }).to_string();
+            let mut ptr: *mut SpinaKernelHandle = std::ptr::null_mut();
+            let mut open_buf = crate::SpinaBuf::empty();
+            let rc = unsafe {
+                crate::spina_kernel_open(cfg.as_ptr(), cfg.len(), &mut ptr, &mut open_buf)
+            };
+            unsafe { crate::spina_buf_free(open_buf) };
+            assert_eq!(rc, crate::OK);
+            assert!(!ptr.is_null());
+            let h = unsafe { &*(ptr as *const SpinaKernelHandle) };
+            let (ok, _) = h.controller.device_refresh(
+                PathBuf::from(&adb_bin),
+                5037,
+                Duration::from_secs(5),
+                true,
+                false,
+            );
+            assert!(ok);
+            assert_eq!(
+                h.controller
+                    .devices()
+                    .cached_android_version("SER_A12", Some("HW_SER_A12"))
+                    .as_deref(),
+                Some("12.1")
+            );
+            assert_eq!(
+                h.controller
+                    .devices()
+                    .cached_android_version("SER_A17", Some("HW_SER_A17"))
+                    .as_deref(),
+                Some("17")
+            );
+
+            let res_a12 = handle_session_build_config(
+                h,
+                &json!({
+                    "adb_path": adb_bin.to_string_lossy(),
+                    "serial": "SER_A12",
+                    "hardware_serial": "HW_SER_A12",
+                    "server_jar_path": "/tmp/scrcpy.jar",
+                }),
+            )
+            .expect("build a12");
+            assert_eq!(res_a12["audio_source"], "output");
+            assert_eq!(res_a12["audio_dup"], false);
+
+            let res_a17 = handle_session_build_config(
+                h,
+                &json!({
+                    "adb_path": adb_bin.to_string_lossy(),
+                    "serial": "SER_A17",
+                    "hardware_serial": "HW_SER_A17",
+                    "server_jar_path": "/tmp/scrcpy.jar",
+                }),
+            )
+            .expect("build a17");
+            assert_eq!(res_a17["audio_source"], "playback");
+            assert_eq!(res_a17["audio_dup"], false);
+
+            unsafe { crate::spina_kernel_close(ptr) };
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

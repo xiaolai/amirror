@@ -9,6 +9,8 @@ public enum RemoteSubmixVolumeHelper {
     public static let postUnmuteSettleMs: UInt64 = 150
     public static let zeroVolumeWarningMessage =
         "Android remote audio volume is 0 — press ⌥⌘↑ while audio plays or switch Audio Source to Playback in Settings."
+    public static let lowVolumeWarningMessage =
+        "Android remote audio volume is very low — switch Audio Source to Playback (App Audio) in Settings for full volume."
 
     private final class RequestIdAllocator: @unchecked Sendable {
         private let lock = NSLock()
@@ -87,8 +89,10 @@ public enum RemoteSubmixVolumeHelper {
             guard let res = performUnmute(), res.ok, res.cancelled != true else {
                 return nil
             }
-            return res.isRemoteSubmixZero == true ? (res.warning ?? zeroVolumeWarningMessage) : nil
+            return res.isRemoteSubmixZero == true ? (res.warning ?? zeroVolumeWarningMessage)
+                : (res.isRemoteSubmixLow == true ? (res.warning ?? lowVolumeWarningMessage) : nil)
         }
-        return status.isRemoteSubmixZero == true ? (status.warning ?? zeroVolumeWarningMessage) : nil
+        return status.isRemoteSubmixZero == true ? (status.warning ?? zeroVolumeWarningMessage)
+            : (status.isRemoteSubmixLow == true ? (status.warning ?? lowVolumeWarningMessage) : nil)
     }
 }
