@@ -116,4 +116,29 @@ public sealed class InputMappingTests
         Assert.NotNull(downInside);
         Assert.Equal(0.5, downInside!.Value.X, precision: 4);
     }
+
+    [Fact]
+    public void ShouldSkipFlexResize_AllowsReversalWhilePending()
+    {
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 800, 640, false));
+        Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1000, 640, false));
+        Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, false));
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, true));
+    }
+
+    [Fact]
+    public void ParseRecordingOutcome_PreservesActiveWhenLastEventIsNull()
+    {
+        var (finId, active, msg) = AmirrorCoreSession.ParseRecordingOutcome(
+            """{"active":true,"last_finalized_id":7,"last_event":null,"last_message":null}""");
+        Assert.Equal(7UL, finId);
+        Assert.True(active);
+        Assert.Null(msg);
+
+        var (savedId, savedActive, savedMsg) = AmirrorCoreSession.ParseRecordingOutcome(
+            """{"active":false,"last_finalized_id":8,"last_event":8,"last_message":"clip.mp4"}""");
+        Assert.Equal(8UL, savedId);
+        Assert.False(savedActive);
+        Assert.Equal("Saved recording: clip.mp4", savedMsg);
+    }
 }

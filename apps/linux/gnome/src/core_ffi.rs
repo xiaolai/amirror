@@ -300,6 +300,7 @@ pub struct CoreKernel {
     pub abi_version: u32,
     #[allow(dead_code)]
     pub media_abi_version: u32,
+    persistent_profile_store: bool,
 }
 
 unsafe impl Send for CoreKernel {}
@@ -329,7 +330,12 @@ impl CoreKernel {
             session_id,
             abi_version,
             media_abi_version,
+            persistent_profile_store: profile_path.is_some(),
         })
+    }
+
+    pub fn has_persistent_profile_store(&self) -> bool {
+        self.persistent_profile_store
     }
 
     pub fn set_effect_wakeup<F>(&self, handler: F) -> Result<(), i32>

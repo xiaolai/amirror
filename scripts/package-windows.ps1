@@ -179,6 +179,7 @@ if ([string]::IsNullOrWhiteSpace($AppOutputDir)) {
 if (-not $AppOutputDir -or -not (Test-Path (Join-Path $AppOutputDir "Amirror.Windows.exe"))) {
     throw "Amirror.Windows.exe not found under expected $Platform/$Configuration output directory."
 }
+$AppOutputDir = (Resolve-Path $AppOutputDir).Path
 
 $ExePath = Join-Path $AppOutputDir "Amirror.Windows.exe"
 $ExeBytes = [System.IO.File]::ReadAllBytes($ExePath)

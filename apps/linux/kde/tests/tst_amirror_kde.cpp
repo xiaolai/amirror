@@ -811,8 +811,12 @@ private slots:
     void diagnosticsRedactionAndVersion() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        QFile versionFile(QStringLiteral(AMIRROR_VERSION_FILE));
+        QVERIFY(versionFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString expectedVersion = QString::fromUtf8(versionFile.readAll()).trimmed();
+        QVERIFY(!expectedVersion.isEmpty());
         amirror::kde::AmirrorBackend b(/*demoMode=*/true, dir.filePath(QStringLiteral("profiles.json")));
-        QCOMPARE(b.appVersion(), QStringLiteral("1.8.8"));
+        QCOMPARE(b.appVersion(), expectedVersion);
         const QString raw = QStringLiteral("amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=secret123 /home/alice/x R3CR0001XYZ 198.51.100.5:5555");
         const QString scrubbed = amirror::kde::AmirrorBackend::redactDiagnostics(raw, {QStringLiteral("R3CR0001XYZ")});
         QVERIFY(!scrubbed.contains(QStringLiteral("203.0.113.42")));
@@ -827,7 +831,7 @@ private slots:
         QFile f(outPath);
         QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
         const QString report = QString::fromUtf8(f.readAll());
-        QVERIFY(report.contains(QStringLiteral("App Version: 1.8.8")));
+        QVERIFY(report.contains(QStringLiteral("App Version: %1").arg(expectedVersion)));
         QVERIFY(report.contains(QStringLiteral("Devices:")));
     }
 };

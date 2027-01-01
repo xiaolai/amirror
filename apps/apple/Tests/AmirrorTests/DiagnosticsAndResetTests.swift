@@ -1,4 +1,5 @@
 import XCTest
+import AmirrorCoreFFI
 @testable import AmirrorMac
 
 final class DiagnosticsAndResetTests: XCTestCase {
@@ -68,5 +69,42 @@ final class DiagnosticsAndResetTests: XCTestCase {
         XCTAssertNil(suite.string(forKey: "amirror.defaults.clipboardSyncMode"))
         let reloaded = AppState(defaults: suite, profilePath: profilePath)
         XCTAssertTrue(reloaded.wirelessEndpoints.contains { $0.alias == "Desk" && $0.hostPort == "203.0.113.20:5555" })
+    }
+
+    @MainActor
+    func testResetAllSettingsUsesFreshSnapshotForExternalProfilesAndEndpoints() throws {
+        let suiteName = "DiagnosticsAndResetTests.fresh.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("amirror-rst-fresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let profilePath = tempDir.appendingPathComponent("profiles.json").path
+
+        let state = AppState(defaults: suite, profilePath: profilePath)
+        // Simulate external mutation to profiles.json while AppState is already running.
+        let external = try AmirrorCoreClient(profilePath: profilePath)
+        let extProfile = AmirrorCoreClient.CoreDeviceProfile(
+            mirrorVideoQuality: "high",
+            mirrorFps: 90,
+            mirrorAudioEnabled: false,
+            mirrorAutoReconnect: false,
+            mirrorClipboardSyncMode: "textOnly",
+            mirrorKeepPhoneScreenAwake: true
+        )
+        XCTAssertTrue(try external.setPrefs(serial: "EXTSERIAL1234", profile: extProfile).ok)
+        var extGlobal = try external.getPrefs().global
+        extGlobal.savedWifiEndpoints = [
+            AmirrorSavedWifiEndpoint(alias: "External", endpoint: "198.51.100.7:5555", hardwareSerial: "EXTSERIAL1234"),
+        ]
+        XCTAssertTrue(try external.setPrefs(global: extGlobal).ok)
+
+        state.resetAllSettings()
+
+        let verify = try AmirrorCoreClient(profilePath: profilePath).getPrefs()
+        XCTAssertTrue(verify.ok)
+        XCTAssertNil(verify.profiles["EXTSERIAL1234"])
+        XCTAssertTrue(verify.global.savedWifiEndpoints.contains { $0.alias == "External" && $0.endpoint == "198.51.100.7:5555" })
+        XCTAssertTrue(state.wirelessEndpoints.contains { $0.alias == "External" && $0.hostPort == "198.51.100.7:5555" })
     }
 }

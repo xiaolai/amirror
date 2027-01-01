@@ -471,7 +471,7 @@
   "update_status_local": "本地构建 — 未内置 Sparkle 更新框架",
   "update_status_cask_fmt": "由 Homebrew Cask 管理（{version}）",
   "update_status_sparkle_unconfigured": "已内置 Sparkle（缺少 SUFeedURL 或 SUPublicEDKey）",
-  "update_status_sparkle_active": "Sparkle 自动更新已启用",
+  "update_status_sparkle_active": "Sparkle 更新器已激活",
   "update_status_sparkle_inactive": "已内置 Sparkle（未激活）",
   "update_status_winget": "通过 WinGet / 应用安装程序管理更新。",
   "wifi_unauth_dialog_hint": "设备需要授权 — 请在手机上点击“允许 USB 调试”，然后再次点击“连接”（或关闭对话框后刷新）。",

@@ -94,6 +94,21 @@ public static class InputMapping
             inside);
     }
 
+    public static bool ShouldSkipFlexResize(
+        (int Width, int Height)? lastFrame,
+        (int Width, int Height)? pendingTarget,
+        int targetWidth,
+        int targetHeight,
+        bool force)
+    {
+        if (force) return false;
+        if (pendingTarget is { } pt)
+        {
+            return Math.Abs(pt.Width - targetWidth) <= 2 && Math.Abs(pt.Height - targetHeight) <= 2;
+        }
+        return lastFrame is { } lf && Math.Abs(lf.Width - targetWidth) <= 2 && Math.Abs(lf.Height - targetHeight) <= 2;
+    }
+
     public static bool TryResolvePinchStart(
         double surfaceX,
         double surfaceY,

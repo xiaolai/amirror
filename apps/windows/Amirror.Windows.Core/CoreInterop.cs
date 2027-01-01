@@ -1063,6 +1063,33 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
         return (p1.GetProperty("x").GetDouble(), p1.GetProperty("y").GetDouble(), p2.GetProperty("x").GetDouble(), p2.GetProperty("y").GetDouble());
     }
 
+    public static (ulong LastFinalizedId, bool Active, string? Message) ParseRecordingOutcome(string raw)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var finId = root.TryGetProperty("last_finalized_id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetUInt64(out var parsedId)
+                ? parsedId
+                : 0UL;
+            var active = root.TryGetProperty("active", out var actEl) && actEl.ValueKind == JsonValueKind.True;
+            string? text = null;
+            if (root.TryGetProperty("last_event", out var evEl) && evEl.ValueKind == JsonValueKind.Number && evEl.TryGetUInt32(out var evCode))
+            {
+                var msg = root.TryGetProperty("last_message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+                text = (StatusEvent)evCode switch
+                {
+                    StatusEvent.RecordingSaved => string.IsNullOrWhiteSpace(msg) ? "Saved recording" : $"Saved recording: {msg}",
+                    StatusEvent.RecordingPartial => string.IsNullOrWhiteSpace(msg) ? "Partial recording saved" : $"Partial recording: {msg}",
+                    StatusEvent.RecordingCorrupt => string.IsNullOrWhiteSpace(msg) ? "Recording could not be finalized cleanly" : $"Recording corrupt: {msg}",
+                    _ => null,
+                };
+            }
+            return (finId, active, text);
+        }
+        catch { return (0UL, false, null); }
+    }
+
     public CorePrefsSnapshot GetPrefs()
     {
         var ok = DispatchOk(new { op = "prefs_get" }, out var doc);

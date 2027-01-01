@@ -43,7 +43,8 @@ public static class SpinaStrings
     public static string DeviceStatus(bool online, string transport) =>
         online ? Get("status_online")
         : string.Equals(transport, "Unauthorized", StringComparison.OrdinalIgnoreCase) ? Get("status_unauthorized")
-        : Get("status_offline");
+        : string.Equals(transport, "Offline", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(transport) ? Get("status_offline")
+        : transport;
 
     public static string FavoriteLabel(bool isFavorite) =>
         Get(isFavorite ? "apps_remove_favorite" : "apps_add_favorite");

@@ -121,17 +121,77 @@ pub fn redact_diagnostics(input: &str, known_serials: &[String]) -> String {
 fn scrub_token(tok: &str) -> String {
     if let Some(rest) = tok.strip_prefix("/home/") {
         if let Some((_, tail)) = rest.split_once('/') {
-            return format!("~/{tail}");
+            return format!("~/{}", scrub_embedded_ipv4(tail));
         }
         return "~".to_string();
-    }
-    let core = tok.split(':').next().unwrap_or(tok);
-    let octets: Vec<&str> = core.split('.').collect();
-    if octets.len() == 4 && octets.iter().all(|o| !o.is_empty() && o.len() <= 3 && o.bytes().all(|b| b.is_ascii_digit())) {
-        return "<ip>".to_string();
     }
     if is_hex_run(tok.as_bytes()) {
         return "<hex>".to_string();
     }
-    tok.to_string()
+    scrub_embedded_ipv4(tok)
+}
+
+fn parse_ipv4_span(bytes: &[u8], start: usize) -> Option<usize> {
+    if start > 0 && bytes[start - 1].is_ascii_digit() {
+        return None;
+    }
+    if start >= 2 && bytes[start - 1] == b'.' && bytes[start - 2].is_ascii_digit() {
+        return None;
+    }
+    let mut idx = start;
+    for oct in 0..4 {
+        if oct > 0 {
+            if idx >= bytes.len() || bytes[idx] != b'.' {
+                return None;
+            }
+            idx += 1;
+        }
+        let d_start = idx;
+        let mut val: u32 = 0;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() && idx - d_start < 3 {
+            val = val * 10 + (bytes[idx] - b'0') as u32;
+            idx += 1;
+        }
+        if idx == d_start || val > 255 || (idx < bytes.len() && bytes[idx].is_ascii_digit()) {
+            return None;
+        }
+    }
+    if idx + 1 < bytes.len() && bytes[idx] == b'.' && bytes[idx + 1].is_ascii_digit() {
+        return None;
+    }
+    if idx < bytes.len() && bytes[idx] == b':' {
+        let p_start = idx + 1;
+        let mut p_end = p_start;
+        while p_end < bytes.len() && bytes[p_end].is_ascii_digit() && p_end - p_start < 5 {
+            p_end += 1;
+        }
+        if p_end > p_start && !(p_end < bytes.len() && bytes[p_end].is_ascii_digit()) {
+            idx = p_end;
+        }
+    }
+    Some(idx)
+}
+
+fn scrub_embedded_ipv4(tok: &str) -> String {
+    let bytes = tok.as_bytes();
+    let mut out = String::with_capacity(tok.len());
+    let mut i = 0;
+    let mut copied = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            if let Some(end) = parse_ipv4_span(bytes, i) {
+                out.push_str(&tok[copied..i]);
+                out.push_str("<ip>");
+                i = end;
+                copied = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return tok.to_string();
+    }
+    out.push_str(&tok[copied..]);
+    out
 }

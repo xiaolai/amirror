@@ -38,7 +38,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private long _flexSentGen;
     private ulong _lastReportedRecordingId;
     private static long _captureSeq;
-    private (int Width, int Height)? _pendingFlexTarget;
+    private long _pendingFlexTargetPacked;
+    private static long PackFlexTarget(int w, int h) => ((long)w << 32) | (uint)h;
+    private static (int Width, int Height)? UnpackFlexTarget(long p) => p == 0 ? null : ((int)(p >> 32), (int)(uint)p);
     private double _lastStageWidthDip;
     private double _lastStageHeightDip;
     private double _lastStageRasterScale = 1.0;
@@ -950,7 +952,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _lastReportedRecordingId = 0;
             _sessionLoopActive = true;
             IsMirrorSessionActive = true;
-            if (IsFlexDisplay) _pendingFlexTarget = (flexW, flexH);
+            if (IsFlexDisplay) Volatile.Write(ref _pendingFlexTargetPacked, PackFlexTarget(flexW, flexH));
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
             if (_sessionStartedWithAudio && _activeSessionAudioEnabled && !_sessionAudioUnsupported)
@@ -977,8 +979,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public async Task StopMirrorAsync()
     {
         Interlocked.Increment(ref _flexResizeGen);
-        Volatile.Write(ref _flexSentGen, 0);
-        _pendingFlexTarget = null;
+        Interlocked.Increment(ref _flexSentGen);
+        Volatile.Write(ref _pendingFlexTargetPacked, 0);
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
         _activeSessionKey = null;
@@ -1129,7 +1131,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                         return;
                     }
                     Interlocked.Increment(ref _flexResizeGen);
-                    _pendingFlexTarget = null;
+                    Interlocked.Increment(ref _flexSentGen);
+                    Volatile.Write(ref _pendingFlexTargetPacked, 0);
                     _sessionStartedWithAudio = false;
                     _sessionAudioUnsupported = false;
                     _activeSessionKey = null;
@@ -1333,23 +1336,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         try
         {
             var raw = core.DispatchJson(new { op = AmirrorDispatchOps.RecordingStatus, session_id = core.SessionId });
-            using var doc = JsonDocument.Parse(raw);
-            var root = doc.RootElement;
-            var finId = root.TryGetProperty("last_finalized_id", out var idEl) ? idEl.GetUInt64() : 0UL;
-            var active = root.TryGetProperty("active", out var actEl) && actEl.GetBoolean();
-            string? text = null;
-            if (root.TryGetProperty("last_event", out var evEl))
-            {
-                var msg = root.TryGetProperty("last_message", out var mEl) ? mEl.GetString() ?? "" : "";
-                text = (StatusEvent)evEl.GetUInt32() switch
-                {
-                    StatusEvent.RecordingSaved => string.IsNullOrWhiteSpace(msg) ? "Saved recording" : $"Saved recording: {msg}",
-                    StatusEvent.RecordingPartial => string.IsNullOrWhiteSpace(msg) ? "Partial recording saved" : $"Partial recording: {msg}",
-                    StatusEvent.RecordingCorrupt => string.IsNullOrWhiteSpace(msg) ? "Recording could not be finalized cleanly" : $"Recording corrupt: {msg}",
-                    _ => null,
-                };
-            }
-            return (finId, active, text);
+            return AmirrorCoreSession.ParseRecordingOutcome(raw);
         }
         catch { return (0UL, false, null); }
     }
@@ -1403,21 +1390,21 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (widthDip > 0 && heightDip > 0) { _lastStageWidthDip = widthDip; _lastStageHeightDip = heightDip; _lastStageRasterScale = rasterScale > 0 ? rasterScale : 1.0; }
         if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;
         if (core.NormalizeFlexDisplaySize(widthDip, heightDip, rasterScale) is not { } dims) return;
-        // Keep the original recovery task alive only when the latest resize gen is already the sent pending target.
-        if (!force && Volatile.Read(ref _flexResizeGen) == Volatile.Read(ref _flexSentGen) && _pendingFlexTarget is { } pt && Math.Abs(pt.Width - dims.Width) <= 2 && Math.Abs(pt.Height - dims.Height) <= 2) return;
-        var gen = Interlocked.Increment(ref _flexResizeGen);
+        var probeGen = Interlocked.Increment(ref _flexResizeGen);
         _ = Task.Run(async () => {
             if (!force) await Task.Delay(200);
-            if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
-            if (!force && LatestDecodedFrame is { } f && Math.Abs((int)f.Width - dims.Width) <= 1 && Math.Abs((int)f.Height - dims.Height) <= 1) { _pendingFlexTarget = null; return; }
-            _pendingFlexTarget = dims;
-            Volatile.Write(ref _flexSentGen, gen);
+            if (probeGen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
+            var lastDims = LatestDecodedFrame is { } f ? ((int)f.Width, (int)f.Height) : ((int, int)?)null;
+            var pending = UnpackFlexTarget(Volatile.Read(ref _pendingFlexTargetPacked));
+            if (InputMapping.ShouldSkipFlexResize(lastDims, pending, dims.Width, dims.Height, force)) return;
+            var sentGen = Interlocked.Increment(ref _flexSentGen);
+            Volatile.Write(ref _pendingFlexTargetPacked, PackFlexTarget(dims.Width, dims.Height));
             core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResizeDisplay, dims.Width, dims.Height));
             await Task.Delay(3000);
-            if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
+            if (sentGen != Volatile.Read(ref _flexSentGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
             if (LatestDecodedFrame is { } cur && (Math.Abs((int)cur.Width - dims.Width) > 2 || Math.Abs((int)cur.Height - dims.Height) > 2))
                 core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResetVideo));
-            _pendingFlexTarget = null;
+            Volatile.Write(ref _pendingFlexTargetPacked, 0);
         });
     }
     public void SendPinchGesture(int phase, double cx, double cy, double scaleFactor, uint videoW, uint videoH) {
@@ -2258,39 +2245,60 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public bool ResetAllSettings()
     {
         var core = _core;
-        var storedKeys = _cachedProfiles.Keys.ToList();
-        var failed = false;
-        if (core is not null && !_disposed)
+        if (core is null || _disposed)
         {
-            foreach (var key in storedKeys)
-            {
-                try
-                {
-                    var raw = core.DispatchJson(new { op = "prefs_set", serial = key, delete_profile = true });
-                    using var doc = JsonDocument.Parse(raw);
-                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())
-                        _cachedProfiles.Remove(key);
-                    else
-                        failed = true;
-                }
-                catch { failed = true; }
-            }
-            var resetGlobal = _cachedGlobalPrefs with { KeepRunningInTray = false, SavedWifiEndpoints = _cachedGlobalPrefs.SavedWifiEndpoints ?? [] };
+            StatusMessage = SpinaStrings.Get("settings_reset_fail_core");
+            return false;
+        }
+        CorePrefsSnapshot snap;
+        try
+        {
+            snap = core.GetPrefs();
+        }
+        catch
+        {
+            StatusMessage = SpinaStrings.Get("settings_reset_fail_read");
+            return false;
+        }
+        if (!snap.Ok)
+        {
+            StatusMessage = SpinaStrings.Get("settings_reset_fail_read");
+            return false;
+        }
+        var failed = false;
+        foreach (var key in snap.Profiles.Keys.ToList())
+        {
             try
             {
-                var res = core.SetPrefs(global: resetGlobal);
-                if (res.Ok && res.Global is not null) _cachedGlobalPrefs = res.Global;
-                else failed = true;
+                var raw = core.DispatchJson(new { op = "prefs_set", serial = key, delete_profile = true });
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())
+                    _cachedProfiles.Remove(key);
+                else
+                    failed = true;
             }
             catch { failed = true; }
         }
-        else
-        {
-            failed = true;
-        }
         if (failed)
         {
-            StatusMessage = "Could not reset all settings (failed to save preferences).";
+            StatusMessage = SpinaStrings.Get("settings_reset_fail_clear");
+            return false;
+        }
+        var resetGlobal = snap.Global with { KeepRunningInTray = false, SavedWifiEndpoints = snap.Global.SavedWifiEndpoints ?? [] };
+        try
+        {
+            var res = core.SetPrefs(global: resetGlobal);
+            if (res.Ok && res.Global is not null)
+            {
+                _cachedGlobalPrefs = res.Global;
+                _cachedProfiles.Clear();
+            }
+            else failed = true;
+        }
+        catch { failed = true; }
+        if (failed)
+        {
+            StatusMessage = SpinaStrings.Get("settings_reset_fail_save");
             return false;
         }
         _loadingPrefs = true;

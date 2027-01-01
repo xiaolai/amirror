@@ -44,4 +44,16 @@ public sealed class SpinaStringsTests
 
         Assert.Equal("nonexistent_key_fallback", SpinaStrings.Get("nonexistent_key_fallback", "en-US"));
     }
+
+    [Fact]
+    public void DeviceStatus_LocalizesKnownStatesAndPreservesRawAdbStates()
+    {
+        Assert.Equal(SpinaStrings.Get("status_online"), SpinaStrings.DeviceStatus(true, "USB"));
+        Assert.Equal(SpinaStrings.Get("status_unauthorized"), SpinaStrings.DeviceStatus(false, "Unauthorized"));
+        Assert.Equal(SpinaStrings.Get("status_offline"), SpinaStrings.DeviceStatus(false, "Offline"));
+        Assert.Equal(SpinaStrings.Get("status_offline"), SpinaStrings.DeviceStatus(false, ""));
+        Assert.Equal("recovery", SpinaStrings.DeviceStatus(false, "recovery"));
+        Assert.Equal("sideload", SpinaStrings.DeviceStatus(false, "sideload"));
+        Assert.Equal("bootloader", SpinaStrings.DeviceStatus(false, "bootloader"));
+    }
 }

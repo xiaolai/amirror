@@ -28,7 +28,7 @@ find_package(KF6I18n REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE IMPORTED_TARGET libpipewire-0.3)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec>=63 libavutil libswscale)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec>=60 libavutil libswscale)
 
 get_filename_component(AMIRROR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 get_filename_component(AMIRROR_LINUX_SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../shared" ABSOLUTE)
@@ -155,6 +155,7 @@ add_executable(tst_amirror_kde tests/tst_amirror_kde.cpp)
 target_link_libraries(tst_amirror_kde PRIVATE amirror_kde_core Qt6::Test)
 target_compile_definitions(tst_amirror_kde PRIVATE
     AMIRROR_TEST_DATA_DIR="${AMIRROR_LINUX_SHARED}/testdata"
+    AMIRROR_VERSION_FILE="${AMIRROR_REPO_ROOT}/VERSION"
 )
 set_target_properties(tst_amirror_kde PROPERTIES
     BUILD_RPATH "${AMIRROR_CORE_LIB_DIR}"

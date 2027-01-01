@@ -823,15 +823,35 @@ fn track1c_camera_flex_and_pinch_use_rust_core() {
 
 #[test]
 fn diagnostics_redactor_scrubs_secrets_ips_and_serials() {
-    let raw = "pair=amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=deadbeef1234 path=/home/alice/file serial=R3CR0001XYZ ip=198.51.100.5:5555";
+    let raw = "pair=amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=deadbeef1234 path=/home/alice/file serial=R3CR0001XYZ ip=198.51.100.5:5555 file=phone-203.0.113.42.txt homed=/home/alice/cap-203.0.113.99.txt ver=1.2.3.4.5 invalid=999.0.113.42";
     let clean = crate::portal::redact_diagnostics(raw, &["R3CR0001XYZ".to_string()]);
     assert!(!clean.contains("203.0.113.42"));
+    assert!(!clean.contains("203.0.113.99"));
     assert!(!clean.contains("198.51.100.5"));
     assert!(!clean.contains("deadbeef1234"));
     assert!(!clean.contains("/home/alice"));
     assert!(!clean.contains("R3CR0001XYZ"));
     assert!(clean.contains("amirror://pair?<redacted>"));
     assert!(clean.contains("<serial>"));
+    assert!(clean.contains("file=phone-<ip>.txt"));
+    assert!(clean.contains("homed=~/cap-<ip>.txt"));
+    assert!(clean.contains("ver=1.2.3.4.5"));
+    assert!(clean.contains("invalid=999.0.113.42"));
+}
+
+#[test]
+fn persistent_profile_store_flag_matches_profile_path() {
+    let mem = CoreKernel::open_with_profile_path(None).expect("open in-memory kernel");
+    assert!(!mem.has_persistent_profile_store());
+
+    let tmp_dir = std::env::temp_dir().join(format!("amirror-persist-flag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let profile_path = tmp_dir.join("profiles.json");
+    let backed = CoreKernel::open_with_profile_path(Some(&profile_path)).expect("open file-backed kernel");
+    assert!(backed.has_persistent_profile_store());
+    drop(backed);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]

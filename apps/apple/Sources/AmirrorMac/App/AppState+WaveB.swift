@@ -280,32 +280,44 @@ extension AppState {
     }
 
     public func resetAllSettings() {
-        let storedKeys = Array(cachedDeviceProfiles.keys)
-        var failedKeys: [String] = []
-        var globalOk = true
-        if let client = coreClient {
-            for key in storedKeys {
-                if let res = try? client.setPrefs(serial: key, deleteProfile: true), res.ok {
-                    cachedDeviceProfiles.removeValue(forKey: key)
-                } else {
-                    failedKeys.append(key)
-                }
-            }
-            globalOk = persistGlobalPrefsPatch { global in
-                global.keepRunningInTray = nil
-                global.notificationsEnabled = nil
-                global.notificationRepliesEnabled = nil
-                global.trackpadGesturesEnabled = nil
-                global.notifyAllowedApps = [:]
-            }
-        } else {
+        guard let client = coreClient else {
             statusMessage = "Could not reset all settings (profile store unavailable)."
             return
         }
-        if !failedKeys.isEmpty || !globalOk {
+        guard let snapshot = try? client.getPrefs(), snapshot.ok else {
+            statusMessage = "Could not reset all settings (failed to read saved profiles)."
+            return
+        }
+        let storedKeys = Array(snapshot.profiles.keys)
+        var failedKeys: [String] = []
+        for key in storedKeys {
+            if let res = try? client.setPrefs(serial: key, deleteProfile: true), res.ok {
+                cachedDeviceProfiles.removeValue(forKey: key)
+            } else {
+                failedKeys.append(key)
+            }
+        }
+        guard failedKeys.isEmpty else {
+            loadEffectiveSettingsForSelectedDevice()
+            statusMessage = "Could not reset all settings (failed to clear saved profiles)."
+            return
+        }
+        var nextGlobal = snapshot.global
+        nextGlobal.keepRunningInTray = nil
+        nextGlobal.notificationsEnabled = nil
+        nextGlobal.notificationRepliesEnabled = nil
+        nextGlobal.trackpadGesturesEnabled = nil
+        nextGlobal.notifyAllowedApps = [:]
+        guard let res = try? client.setPrefs(global: nextGlobal), res.ok, let committed = res.global else {
             loadEffectiveSettingsForSelectedDevice()
             statusMessage = "Could not reset all settings (failed to save preferences)."
             return
+        }
+        cachedGlobalPrefs = committed
+        cachedDeviceProfiles.removeAll()
+        lastWifiAdbEndpoint = committed.lastWifiAdbEndpoint
+        wirelessEndpoints = committed.savedWifiEndpoints.map {
+            SavedWirelessEndpoint(alias: $0.alias, hostPort: $0.endpoint, hardwareSerial: $0.hardwareSerial)
         }
         let keysToClear = [
             Keys.videoQuality, Keys.videoCodec, Keys.targetFps, Keys.audioEnabled, Keys.audioSource,

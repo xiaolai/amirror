@@ -45,10 +45,12 @@ updates. Leave the private key in Keychain.
    asset_url="https://github.com/xiaolai/amirror/releases/download/$tag/$asset"
    feed_url="https://raw.githubusercontent.com/xiaolai/amirror/main/updates/appcast.xml"
    cp dist/amirror.zip "$archive"
+   cp dist/amirror.apk "$stage/amirror-$version.apk"
    python3 packaging/generate-appcast.py "$archive" "$stage/appcast.xml" \
      --release-notes-url "https://github.com/xiaolai/amirror/releases/tag/$tag"
    checksum=$(shasum -a 256 < "$archive")
    sha256=${checksum%% *}
+   (cd "$stage" && shasum -a 256 "$asset" "amirror-$version.apk" > SHA256SUMS.txt)
    ```
 
    The generator verifies the extracted app and nested code, checks the Apple
@@ -68,8 +70,8 @@ updates. Leave the private key in Keychain.
    compare its SHA-256 with the staged ZIP before publishing the feed.
 
    ```bash
-   gh release create "$tag" "$archive" --repo xiaolai/amirror \
-     --verify-tag --latest=false --generate-notes
+   gh release create "$tag" "$archive" "$stage/amirror-$version.apk" "$stage/SHA256SUMS.txt" \
+     --repo xiaolai/amirror --verify-tag --latest=false --generate-notes
    curl -q --fail --silent --show-error --location "$asset_url" -o "$stage/public.zip"
    public_checksum=$(shasum -a 256 < "$stage/public.zip")
    test "${public_checksum%% *}" = "$sha256"
@@ -151,7 +153,10 @@ regenerate `$stage/SHA256SUMS.txt` using the versioned filenames (note that
 `gh release create` invocation:
 
 ```sh
+cp dist/amirror.apk "$stage/amirror-$version.apk"
 (cd "$stage" && shasum -a 256 "amirror-$version.zip" "amirror-$version.apk" > SHA256SUMS.txt)
+gh release create "$tag" "$archive" "$stage/amirror-$version.apk" "$stage/SHA256SUMS.txt" \
+  --repo xiaolai/amirror --verify-tag --latest=false --generate-notes
 ```
 
 Download all assets anonymously and verify `shasum -a 256 -c SHA256SUMS.txt`.

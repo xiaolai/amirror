@@ -1389,17 +1389,22 @@ pub fn build_main_window(
         std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(280)); if FLEX_PROBE_GEN.load(Ordering::Acquire) == pgen { gtk::glib::idle_add_once(move || FLEX_RESIZE_MEASURER.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(pgen, false); } })); } });
     }});
     {
-        let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let launch = Rc::clone(&launch_session); let sched = Rc::clone(&schedule_flex_resize);
+        let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let launch = Rc::clone(&launch_session); let sched = Rc::clone(&schedule_flex_resize); let overlay = toast_overlay.clone();
         flex_btn.connect_clicked(move |_| {
-            let (restart, turned_on) = {
+            let (restart, target, turned_on) = {
                 let mut st = state.borrow_mut();
+                let ser = if st.mirror_active { st.active_session_serial.clone() } else { None };
+                if st.mirror_active {
+                    let Some(ref s) = ser else { overlay.add_toast(adw::Toast::new("Active mirror session device not found.")); return; };
+                    if !st.devices.iter().any(|d| d.serial == *s && d.online) { overlay.add_toast(adw::Toast::new("Active mirror device is offline.")); return; }
+                }
                 st.camera_mode = false; st.camera_torch = false;
                 st.flex_display = !st.flex_display;
                 if !st.flex_display { FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel); PENDING_FLEX_TARGET.store(0, Ordering::Release); }
-                (st.mirror_active, st.flex_display)
+                (st.mirror_active, ser, st.flex_display)
             };
             render();
-            if restart { launch(None); if turned_on { sched(); } }
+            if restart { launch(target); if turned_on { sched(); } }
         });
     }
     let (s1, s2, s3, s4, s5) = (Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize));
@@ -2296,6 +2301,11 @@ pub fn build_main_window(
             dlg.connect_response(None, move |_, resp| {
                 if resp != "reset" { return; }
                 if let Some(ref k) = k_cb {
+                    if !k.has_persistent_profile_store() {
+                        state_cb.borrow_mut().status_line = spina_i18n::gettext("settings_reset_fail_core").to_string();
+                        r_cb();
+                        return;
+                    }
                     let all = match k.prefs_get() {
                         Ok(v) => v,
                         Err(_) => {

@@ -24,7 +24,9 @@ public sealed class DiagnosticsAndVersionTests
     [Fact]
     public void VersionMatchesUnifiedRelease_AndInspectorDefaultsCollapsed()
     {
-        Assert.Equal("1.8.8", DiagnosticsFormatter.AppVersionLabel());
+        var expectedVersion = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "VERSION")).Trim();
+        Assert.False(string.IsNullOrEmpty(expectedVersion));
+        Assert.Equal(expectedVersion, DiagnosticsFormatter.AppVersionLabel());
         var nav = new NavigationState();
         Assert.False(nav.IsInspectorOpen);
         var opts = NavigationState.ParseLaunchArgs([]);
