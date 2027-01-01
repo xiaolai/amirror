@@ -2038,7 +2038,7 @@ QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
         const QJsonObject p = has ? ps.value(e->hardwareSerial).toObject() : defaultProfileJson();
         cfgQuality = p.value(QStringLiteral("mirror_video_quality")).toString(defaultVideoQuality_); cfgFps = p.value(QStringLiteral("mirror_fps")).toInt(defaultTargetFps_);
         cfgAudio = p.value(QStringLiteral("mirror_audio_enabled")).toBool(defaultAudioEnabled_); cfgAwake = p.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(defaultKeepPhoneScreenAwake_);
-        cfgRecon = p.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_); cfgClip = has ? p.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(QStringLiteral("off")) : QStringLiteral("off");
+        cfgRecon = p.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_); cfgClip = has ? p.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(QStringLiteral("off")) : defaultClipboardSyncMode_;
     }
 
     activeSessionSerial_ = e->serial;

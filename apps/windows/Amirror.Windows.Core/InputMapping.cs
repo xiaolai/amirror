@@ -296,7 +296,7 @@ public readonly record struct SessionLaunchPrefs(string VideoQuality, int Target
 public static class SessionTargetResolver {
     public static AndroidDeviceRow? ResolveActiveDevice(string? activeSerial, IReadOnlyList<AndroidDeviceRow> allDevices) => string.IsNullOrEmpty(activeSerial) ? null : allDevices.FirstOrDefault(d => d.Serial == activeSerial);
     public static SessionLaunchPrefs ResolvePrefs(AndroidDeviceRow t, AndroidDeviceRow? sel, IReadOnlyDictionary<string, CoreDeviceProfile> profiles, SessionLaunchPrefs live, SessionLaunchPrefs defs) {
-        if (!string.IsNullOrWhiteSpace(t.HardwareSerial) && string.Equals(t.HardwareSerial, sel?.HardwareSerial, StringComparison.Ordinal)) return live;
+        if (string.Equals(t.Serial, sel?.Serial, StringComparison.Ordinal) || (!string.IsNullOrWhiteSpace(t.HardwareSerial) && string.Equals(t.HardwareSerial, sel?.HardwareSerial, StringComparison.Ordinal))) return live;
         return !string.IsNullOrWhiteSpace(t.HardwareSerial) && profiles.TryGetValue(t.HardwareSerial, out var p)
             ? new(p.MirrorVideoQuality, (int)p.MirrorFps, p.MirrorAudioEnabled, p.MirrorKeepPhoneScreenAwake, p.MirrorAutoReconnect) : defs;
     }

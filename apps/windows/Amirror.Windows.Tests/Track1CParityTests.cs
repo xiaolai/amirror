@@ -107,5 +107,8 @@ public sealed class Track1CParityTests
 
         var resolvedNoProfile = SessionTargetResolver.ResolvePrefs(new AndroidDeviceRow("C", "C", "C", "USB", true, "x", "HWC"), devB, profiles, liveB, defaults);
         Assert.Equal(defaults, resolvedNoProfile);
+
+        var emuNoHw = new AndroidDeviceRow("emulator-5554", "emulator-5554", "Emu", "USB", true, "x", null);
+        Assert.Equal(liveB, SessionTargetResolver.ResolvePrefs(emuNoHw, emuNoHw, profiles, liveB, defaults));
     }
 }
