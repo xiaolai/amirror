@@ -75,8 +75,8 @@
                                     Click="OnToggleFavoriteClick"
                                     Tag="{x:Bind}"
                                     Padding="{StaticResource DSPaddingXs}"
-                                    ToolTipService.ToolTip="{x:Bind FavoriteLabel, Mode=OneTime}"
-                                    AutomationProperties.Name="{x:Bind FavoriteLabel, Mode=OneTime}">
+                                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.FavoriteLabel(IsFavorite), Mode=OneTime}"
+                                    AutomationProperties.Name="{x:Bind services:SpinaStrings.FavoriteLabel(IsFavorite), Mode=OneTime}">
                                     <FontIcon Glyph="{x:Bind FavoriteGlyph, Mode=OneTime}" FontSize="{StaticResource DSFontSizeIconSm}" />
                                 </Button>
                                 <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

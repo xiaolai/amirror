@@ -325,8 +325,8 @@ final class AmirrorMacTests: XCTestCase {
         main.addItem(NSMenuItem(title: "Window", action: nil, keyEquivalent: ""))
         MenuBarRepair.apply(to: main, hasActiveMirror: false)
         XCTAssertFalse(main.items.contains { $0.title == "Format" })
-        XCTAssertNotNil(main.items.first { $0.title == "View" })
-        XCTAssertNotNil(main.items.first { $0.title == "Device" })
+        XCTAssertNotNil(main.items.first { $0.title == "View" || $0.title == MenuCommandCatalog.viewMenu })
+        XCTAssertNotNil(main.items.first { $0.title == MenuCommandCatalog.deviceMenu })
     }
 
     @MainActor

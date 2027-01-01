@@ -37,10 +37,13 @@ public enum MenuBarRepair {
         isCameraMode: Bool = false
     ) {
         removeFormatMenu(from: main)
-        deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
+        let fileAliases = ["File", SpinaStrings.tr("menu_file")]
+        let viewAliases = ["View", SpinaStrings.tr("menu_view")]
+        let deviceAliases = ["Device", MenuCommandCatalog.deviceMenu]
+        deduplicateMenu(matching: viewAliases, in: main)
         ensure(
             viewCommands,
-            in: submenu(MenuCommandCatalog.viewMenu, in: main),
+            in: submenu(matching: viewAliases, preferredTitle: MenuCommandCatalog.viewMenu, in: main),
             enabled: hasActiveMirror,
             hasOnlineSelection: false,
             isRecording: false,
@@ -48,7 +51,7 @@ public enum MenuBarRepair {
             isCameraMode: isCameraMode
         )
         ensureDeviceMenu(
-            in: submenu(MenuCommandCatalog.deviceMenu, in: main),
+            in: submenu(matching: deviceAliases, preferredTitle: MenuCommandCatalog.deviceMenu, in: main),
             enabled: hasActiveMirror,
             hasOnlineSelection: hasOnlineSelection,
             isRecording: isRecording,
@@ -57,7 +60,7 @@ public enum MenuBarRepair {
         )
         ensure(
             [.connectWireless, .reconnectDevice, .disconnectDevice],
-            in: submenu(MenuCommandCatalog.fileMenu, in: main),
+            in: submenu(matching: fileAliases, preferredTitle: MenuCommandCatalog.fileMenu, in: main),
             enabled: hasActiveMirror,
             hasOnlineSelection: hasOnlineSelection,
             isRecording: false,
@@ -65,7 +68,7 @@ public enum MenuBarRepair {
             isCameraMode: isCameraMode
         )
         removeFormatMenu(from: main)
-        deduplicateMenu(titled: MenuCommandCatalog.viewMenu, in: main)
+        deduplicateMenu(matching: viewAliases, in: main)
     }
 
     private static func removeFormatMenu(from main: NSMenu) {
@@ -75,25 +78,27 @@ public enum MenuBarRepair {
         main.update()
     }
 
-    private static func deduplicateMenu(titled title: String, in main: NSMenu) {
-        let extras = main.items.filter { $0.title == title || $0.submenu?.title == title }.dropFirst()
+    private static func deduplicateMenu(matching titles: [String], in main: NSMenu) {
+        let titleSet = Set(titles)
+        let extras = main.items.filter { titleSet.contains($0.title) || ($0.submenu.map { titleSet.contains($0.title) } ?? false) }.dropFirst()
         for item in extras {
             main.removeItem(item)
         }
         main.update()
     }
 
-    private static func submenu(_ title: String, in main: NSMenu) -> NSMenu {
-        if let existingItem = main.items.first(where: { $0.title == title || $0.submenu?.title == title }) {
+    private static func submenu(matching titles: [String], preferredTitle: String, in main: NSMenu) -> NSMenu {
+        let titleSet = Set(titles)
+        if let existingItem = main.items.first(where: { titleSet.contains($0.title) || ($0.submenu.map { titleSet.contains($0.title) } ?? false) }) {
             if let existing = existingItem.submenu {
                 return existing
             }
-            let menu = NSMenu(title: title)
+            let menu = NSMenu(title: existingItem.title)
             existingItem.submenu = menu
             return menu
         }
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: title)
+        let item = NSMenuItem(title: preferredTitle, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: preferredTitle)
         item.submenu = menu
         let insertIndex = max(0, main.items.count - 2)
         main.insertItem(item, at: insertIndex)

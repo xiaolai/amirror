@@ -237,7 +237,7 @@ private struct FilePromiseDragBadge: NSViewRepresentable {
                 completionHandler(NSError(
                     domain: "local.adbmirror.files",
                     code: -1,
-                    userInfo: [NSLocalizedDescriptionKey: "Connect an online device with ADB available to pull \(fileName)."]
+                    userInfo: [NSLocalizedDescriptionKey: SpinaStrings.tr("files_drag_need_online_fmt").replacingOccurrences(of: "{name}", with: fileName)]
                 ))
                 return
             }

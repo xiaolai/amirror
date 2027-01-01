@@ -97,10 +97,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _canGoBack;
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private string _appsFilter = string.Empty;
-    [ObservableProperty] private string _appsStatus = "Connect an online Android device to query installed apps.";
-    [ObservableProperty] private string _filesStatus = "Ready — connect an online Android device to browse /sdcard.";
+    [ObservableProperty] private string _appsStatus = SpinaStrings.Get("apps_status_connect");
+    [ObservableProperty] private string _filesStatus = SpinaStrings.Get("files_status_idle");
     [ObservableProperty] private string _clipboardStatus = ClipboardModes.AgentAbsentWarning;
-    [ObservableProperty] private string _updateStatus = "Managed via WinGet / App Installer (manifest template — code signing pending).";
+    [ObservableProperty] private string _updateStatus = SpinaStrings.Get("update_status_winget");
     [ObservableProperty] private string _audioStatus = "Raw 48 kHz stereo PCM ready (Opus UNSUPPORTED in Windows core build)";
     [ObservableProperty] private bool _opusSupported;
     [ObservableProperty] private string _audioCardHeader = "Forward device audio (Raw PCM \u2192 WASAPI)";
@@ -120,7 +120,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _castListenerActive;
     [ObservableProperty] private string _castPairingUrl = string.Empty;
     [ObservableProperty] private string _castFingerprintHex = string.Empty;
-    [ObservableProperty] private string _castListenerStatus = "Not listening";
+    [ObservableProperty] private string _castListenerStatus = SpinaStrings.Get("cast_status_not_listening");
     [ObservableProperty] private byte[]? _castQrPngBytes;
     [ObservableProperty] private bool _hasAdbExecutable;
     [ObservableProperty] private string _lastWifiAdbEndpoint = string.Empty;
@@ -140,7 +140,18 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _notificationAllowedApps = string.Empty;
     [ObservableProperty] private bool _keepRunningInTray;
 
-    public string ClipboardDisplayLabel => ClipboardModes.Label(ClipboardSyncMode);
+    public string VideoQualityDisplayLabel => VideoQuality switch
+    {
+        "LowLatency" => SpinaStrings.Get("settings_quality_low"),
+        "HighDetail" => SpinaStrings.Get("settings_quality_high"),
+        _ => SpinaStrings.Get("settings_quality_balanced"),
+    };
+    public string ClipboardDisplayLabel => ClipboardSyncMode switch
+    {
+        "off" => SpinaStrings.Get("settings_clipboard_off"),
+        "textOnly" => SpinaStrings.Get("settings_clipboard_text_only"),
+        _ => SpinaStrings.Get("settings_clipboard_text_images"),
+    };
     public string DeviceCountLabel => Devices.Count == 1 ? "1 device" : $"{Devices.Count} devices";
     public bool HasSelectedOnlineDevice => SelectedDevice?.Online == true;
     public bool CanStartMirror => HasSelectedOnlineDevice && CoreAvailable && !IsMirrorSessionActive && !_startingMirror;
@@ -170,10 +181,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         TransferQueue.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string FilesEmptyTitle => _hasLoadedRemoteFiles ? SpinaStrings.Get("files_empty_folder") : SpinaStrings.Get("files_no_dir_loaded");
     public string FilesEmptyDetail => _hasLoadedRemoteFiles
-        ? "No entries were returned for this /sdcard folder."
+        ? SpinaStrings.Get("files_empty_no_entries_detail")
         : HasAdbExecutable
-            ? "Select an online Android device and press Refresh."
-            : "adb.exe is not installed on this Windows host. Transfers fail closed until Android Platform-Tools is available.";
+            ? SpinaStrings.Get("files_empty_select_detail")
+            : SpinaStrings.Get("files_empty_no_adb_detail");
 
     public void Initialize(LaunchOptions options, DispatcherQueue? dispatcher = null)
     {
@@ -248,7 +259,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         else if (!HasAdbExecutable)
         {
-            FilesStatus = "Fail-closed: adb.exe not found on PATH or beside app. Install Android Platform-Tools to browse or transfer files.";
+            FilesStatus = SpinaStrings.Get("files_status_no_adb");
         }
     }
 
@@ -305,14 +316,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         Shortcuts.Clear();
-        Shortcuts.Add(new("F5", "Refresh ADB device list", "Global"));
-        Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
-        Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
-        Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
-        Shortcuts.Add(new("Ctrl+1 / 2 / 3 / 4", "Devices / Apps / Files / Settings", "Navigation"));
-        Shortcuts.Add(new("Right-click", "Android Back", "Mirror Surface"));
-        Shortcuts.Add(new("Middle-click", "Android Home", "Mirror Surface"));
-        Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
+        Shortcuts.Add(new("F5", SpinaStrings.Get("shortcut_refresh_devices"), SpinaStrings.Get("scope_global")));
+        Shortcuts.Add(new("Ctrl+F", SpinaStrings.Get("shortcut_focus_search"), SpinaStrings.Get("scope_global")));
+        Shortcuts.Add(new("Alt+Left", SpinaStrings.Get("shortcut_nav_back"), SpinaStrings.Get("scope_global")));
+        Shortcuts.Add(new("Ctrl+I", SpinaStrings.Get("shortcut_toggle_inspector"), SpinaStrings.Get("scope_global")));
+        Shortcuts.Add(new("Ctrl+1 / 2 / 3 / 4", SpinaStrings.Get("shortcut_nav_pages"), SpinaStrings.Get("scope_navigation")));
+        Shortcuts.Add(new("Right-click", SpinaStrings.Get("shortcut_android_back"), SpinaStrings.Get("scope_mirror_surface")));
+        Shortcuts.Add(new("Middle-click", SpinaStrings.Get("shortcut_android_home"), SpinaStrings.Get("scope_mirror_surface")));
+        Shortcuts.Add(new("Esc / Enter", SpinaStrings.Get("shortcut_dismiss_confirm"), SpinaStrings.Get("scope_dialogs")));
 
         TroubleshootingTips.Clear();
         TroubleshootingTips.Add(new(SpinaStrings.Get("help_usb_title"), SpinaStrings.Get("help_usb_body")));
@@ -464,6 +475,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     partial void OnVideoQualityChanged(string value)
     {
         Settings.VideoQuality = value;
+        OnPropertyChanged(nameof(VideoQualityDisplayLabel));
         PersistDeviceProfileIfReady();
     }
 
@@ -644,30 +656,30 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _appsLoadedForSerial = null;
             _allApps.Clear();
             Apps.Clear();
-            AppsStatus = value?.Online == true ? "Press Refresh Apps to load installed Android apps." : "Connect an online Android device to query installed apps.";
+            AppsStatus = value?.Online == true ? SpinaStrings.Get("apps_status_press_refresh") : SpinaStrings.Get("apps_status_connect");
         }
         OnPropertyChanged(nameof(CanRefreshApps));
         FilesStatus = !HasAdbExecutable
-            ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
+            ? SpinaStrings.Get("files_status_no_adb")
             : value?.Online == true
-                ? $"Ready to browse /sdcard on {value.DisplayName}. Press Refresh."
-                : "Ready — connect an online Android device to browse /sdcard.";
+                ? SpinaStrings.Get("files_status_ready_fmt").Replace("{name}", value.DisplayName)
+                : SpinaStrings.Get("files_status_idle");
 
         if (!_previewStreamActive && !IsMirrorSessionActive)
         {
             if (value is null)
             {
-                MirrorStageTitle = "No Device Attached";
-                MirrorStageDetail = "Connect an Android device over USB or Wi-Fi ADB to begin mirroring.";
+                MirrorStageTitle = SpinaStrings.Get("hub_no_device_attached");
+                MirrorStageDetail = SpinaStrings.Get("hub_empty_guidance");
             }
             else if (!value.Online)
             {
-                MirrorStageTitle = $"{value.DisplayName} ({value.TransportLabel})";
-                MirrorStageDetail = "Device is not authorized/online. Resolve ADB prompt on the handset and press Refresh.";
+                MirrorStageTitle = $"{value.DisplayName} ({SpinaStrings.DeviceStatus(false, value.TransportLabel)})";
+                MirrorStageDetail = SpinaStrings.Get("status_device_unauth_detail");
             }
             else
             {
-                MirrorStageTitle = $"{value.DisplayName} — Ready";
+                MirrorStageTitle = SpinaStrings.Get("status_device_ready_fmt").Replace("{name}", value.DisplayName);
                 MirrorStageDetail = "Click Start Mirror to begin Media Foundation H.264/HEVC + D3D11 live mirroring.";
             }
         }
@@ -1713,10 +1725,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             ReplaceDevices(parsed, slice.SelectedSerial);
             var online = parsed.Count(d => d.Online);
             var hasUnauth = parsed.Any(d => d.Unauthorized);
-            StatusMessage = online > 0 ? $"{online} {(online == 1 ? "device" : "devices")} ready"
-                : hasUnauth ? "Device detected (unauthorized)" : SpinaStrings.Get("status_no_device");
-            DeviceBannerMessage = online > 0 ? "Select a device and click Start Mirror to stream over Media Foundation + D3D11."
-                : hasUnauth ? SpinaStrings.Get("status_unauthorized_hint") : "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB.";
+            StatusMessage = online > 0 ? SpinaStrings.Get("status_devices_ready_fmt").Replace("{count}", online.ToString())
+                : hasUnauth ? SpinaStrings.Get("status_device_unauth_short") : SpinaStrings.Get("status_no_device");
+            DeviceBannerMessage = online > 0 ? SpinaStrings.Get("banner_select_device_mirror")
+                : hasUnauth ? SpinaStrings.Get("status_unauthorized_hint") : SpinaStrings.Get("banner_no_online_device");
             UpdateBannerState();
         }
         finally { _applyingCoreSlice = false; }
@@ -1755,19 +1767,24 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var core = _core;
         if (core is null)
         {
-            return (WirelessAdbConnectStatus.Failed, "Core library unavailable.");
+            return (WirelessAdbConnectStatus.Failed, SpinaStrings.Get("core_unavailable"));
         }
 
-        var (epOk, endpoint, validationError) = core.ValidateWifiAdbEndpoint(hostInput, 5555);
+        if (string.IsNullOrWhiteSpace(hostInput))
+        {
+            return (WirelessAdbConnectStatus.Failed, SpinaStrings.Get("wifi_status_empty_endpoint"));
+        }
+
+        var (epOk, endpoint, _) = core.ValidateWifiAdbEndpoint(hostInput, 5555);
         if (!epOk)
         {
-            return (WirelessAdbConnectStatus.Failed, validationError ?? "Invalid endpoint.");
+            return (WirelessAdbConnectStatus.Failed, SpinaStrings.Get("wifi_status_invalid_endpoint"));
         }
 
         var adbPath = LocateAdbPath();
         if (adbPath is null)
         {
-            return (WirelessAdbConnectStatus.Failed, "adb.exe was not found on PATH or beside the app.");
+            return (WirelessAdbConnectStatus.Failed, SpinaStrings.Get("wifi_status_no_adb"));
         }
 
         try
@@ -1796,25 +1813,30 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var core = _core;
         if (core is null)
         {
-            return (false, "Core library unavailable.");
+            return (false, SpinaStrings.Get("core_unavailable"));
         }
 
-        var (epOk, pairEndpoint, endpointError) = core.ValidateWifiAdbEndpoint(pairEndpointInput, defaultPort: 0);
+        if (string.IsNullOrWhiteSpace(pairEndpointInput))
+        {
+            return (false, SpinaStrings.Get("wifi_status_empty_endpoint"));
+        }
+
+        var (epOk, pairEndpoint, _) = core.ValidateWifiAdbEndpoint(pairEndpointInput, defaultPort: 0);
         if (!epOk)
         {
-            return (false, endpointError ?? "Invalid endpoint.");
+            return (false, SpinaStrings.Get("wifi_status_invalid_endpoint"));
         }
 
-        var (codeOk, code, codeError) = core.ValidatePairingCode(pairingCodeInput);
+        var (codeOk, code, _) = core.ValidatePairingCode(pairingCodeInput);
         if (!codeOk)
         {
-            return (false, codeError ?? "Invalid pairing code.");
+            return (false, SpinaStrings.Get("wifi_status_invalid_pair_code"));
         }
 
         var adbPath = LocateAdbPath();
         if (adbPath is null)
         {
-            return (false, "adb.exe was not found on PATH or beside the app.");
+            return (false, SpinaStrings.Get("wifi_status_no_adb"));
         }
 
         try
@@ -1862,9 +1884,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         StopCastListener();
         var core = _core;
-        if (core is null) { CastListenerStatus = "Core library unavailable."; return; }
+        if (core is null) { CastListenerStatus = SpinaStrings.Get("core_unavailable"); return; }
         var lanIp = DetectPrivateLanIpv4();
-        if (string.IsNullOrWhiteSpace(lanIp)) { CastListenerStatus = "No private LAN IPv4 address found."; return; }
+        if (string.IsNullOrWhiteSpace(lanIp)) { CastListenerStatus = SpinaStrings.Get("cast_status_no_lan_ip"); return; }
         try
         {
             var raw = core.DispatchJson(new { op = "cast_start_listener", advertise_ip = lanIp, port = 0, ttl_secs = 120 });
@@ -1872,8 +1894,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var root = doc.RootElement;
             if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()) || !root.TryGetProperty("session", out var sess))
             {
-                var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : "Listener failed to start";
-                CastListenerStatus = err ?? "Listener failed to start";
+                var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null;
+                CastListenerStatus = string.IsNullOrWhiteSpace(err) ? SpinaStrings.Get("cast_status_failed_start") : err;
                 return;
             }
             _castListenerSessionId = sess.GetProperty("session_id").GetUInt64();
@@ -1882,9 +1904,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var port = sess.TryGetProperty("port", out var portEl) ? portEl.GetInt32() : 0;
             CastQrPngBytes = string.IsNullOrEmpty(CastPairingUrl) ? null : QrCodeEncoder.EncodeToPng(CastPairingUrl, quietZone: 4, scale: 6);
             CastListenerActive = true;
-            CastListenerStatus = $"Listening on {lanIp}:{port} — scan QR in aMirror Android app";
+            CastListenerStatus = SpinaStrings.Get("cast_status_listening_fmt").Replace("{addr}", $"{lanIp}:{port}");
         }
-        catch (Exception ex) { CastListenerStatus = $"Listener error: {ex.Message}"; }
+        catch (Exception ex) { CastListenerStatus = $"{SpinaStrings.Get("cast_status_failed_start")}: {ex.Message}"; }
     }
 
     public void StopCastListener()
@@ -1898,7 +1920,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         CastPairingUrl = string.Empty;
         CastFingerprintHex = string.Empty;
         CastQrPngBytes = null;
-        CastListenerStatus = "Not listening";
+        CastListenerStatus = SpinaStrings.Get("cast_status_not_listening");
     }
 
     public void PollCastListenerStatus()
@@ -1917,11 +1939,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 var reason = sess.TryGetProperty("stop_reason", out var srEl) ? srEl.GetString() : "expired";
                 StopCastListener();
-                CastListenerStatus = $"Listener stopped ({reason}). Click New Pairing Code to pair again.";
+                CastListenerStatus = SpinaStrings.Get("cast_status_stopped_fmt").Replace("{reason}", reason ?? "expired");
             }
             else if (connected)
             {
-                CastListenerStatus = $"Helper connected ({frames} frames received)";
+                CastListenerStatus = SpinaStrings.Get("cast_status_connected_frames_fmt").Replace("{frames}", frames.ToString());
             }
         }
         catch { }
@@ -1934,7 +1956,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var adb = LocateAdbPath();
         if (core is null || dev is null || !dev.Online || adb is null)
         {
-            AppsStatus = adb is null ? "Fail-closed: adb.exe not found." : "Connect an online Android device to query installed apps.";
+            AppsStatus = adb is null ? SpinaStrings.Get("apps_status_no_adb") : SpinaStrings.Get("apps_status_connect");
             return;
         }
         var appsGen = Interlocked.Increment(ref _appsRefreshGen);
@@ -1942,7 +1964,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanRefreshApps));
         var serial = dev.Serial;
         var deviceKey = SessionKeyFor(dev);
-        AppsStatus = $"Loading installed apps from {dev.DisplayName}...";
+        AppsStatus = SpinaStrings.Get("apps_status_loading_fmt").Replace("{name}", dev.DisplayName);
         try
         {
             var raw = await Task.Run(() => core.DispatchJson(new { op = "apps_refresh", adb_path = adb, port = 5037, serial, device_key = deviceKey }));
@@ -1952,7 +1974,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()))
             {
                 if (root.TryGetProperty("stale", out var stEl) && stEl.GetBoolean()) return;
-                AppsStatus = root.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "Failed to list apps." : "Failed to list apps.";
+                AppsStatus = root.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? SpinaStrings.Get("apps_status_failed") : SpinaStrings.Get("apps_status_failed");
                 return;
             }
             var favs = new HashSet<string>(StringComparer.Ordinal);
@@ -1974,9 +1996,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
             _appsLoadedForSerial = serial;
             ApplyAppsFilter();
-            AppsStatus = $"{_allApps.Count} apps on {dev.DisplayName}";
+            AppsStatus = SpinaStrings.Get("apps_status_count_fmt")
+                .Replace("{count}", _allApps.Count.ToString())
+                .Replace("{name}", dev.DisplayName);
         }
-        catch (Exception ex) { if (appsGen == Volatile.Read(ref _appsRefreshGen)) AppsStatus = $"App query error: {ex.Message}"; }
+        catch (Exception ex) { if (appsGen == Volatile.Read(ref _appsRefreshGen)) AppsStatus = SpinaStrings.Get("apps_status_error_fmt").Replace("{reason}", ex.Message); }
         finally { if (appsGen == Volatile.Read(ref _appsRefreshGen)) { _appsLoading = false; OnPropertyChanged(nameof(CanRefreshApps)); } }
     }
 
@@ -2023,7 +2047,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         if (_core is null)
         {
-            return (false, "Core library unavailable.");
+            return (false, SpinaStrings.Get("core_unavailable"));
         }
 
         try
@@ -2035,11 +2059,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 var host = root.GetProperty("host").GetString();
                 var port = root.GetProperty("port").GetInt32();
-                return (true, $"Parsed Helper pairing target {host}:{port} (TLS P-256 pinned).");
+                return (true, SpinaStrings.Get("cast_valid_url_msg_fmt").Replace("{addr}", $"{host}:{port}"));
             }
 
-            var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : "Invalid pairing URL";
-            return (false, err ?? "Invalid pairing URL");
+            var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : null;
+            return (false, string.IsNullOrWhiteSpace(err) ? SpinaStrings.Get("cast_invalid_url_msg") : err);
         }
         catch (Exception ex)
         {

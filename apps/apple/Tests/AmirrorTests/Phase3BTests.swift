@@ -52,7 +52,7 @@ final class Phase3BTests: XCTestCase {
         main.addItem(NSMenuItem(title: "File", action: nil, keyEquivalent: ""))
         main.addItem(NSMenuItem(title: "Window", action: nil, keyEquivalent: ""))
         MenuBarRepair.apply(to: main, hasActiveMirror: false, hasOnlineSelection: true)
-        let deviceMenu = main.items.first { $0.title == "Device" }?.submenu
+        let deviceMenu = main.items.first { $0.title == MenuCommandCatalog.deviceMenu }?.submenu
         XCTAssertNotNil(deviceMenu)
         XCTAssertEqual(deviceMenu?.autoenablesItems, false)
     }

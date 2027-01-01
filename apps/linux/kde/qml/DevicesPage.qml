@@ -210,7 +210,7 @@ Kirigami.ScrollablePage {
             Controls.ToolButton {
                 icon.name: "document-send"
                 enabled: amirrorBackend.selectedOnline
-                Accessible.name: "Transfer file to Android"
+                Accessible.name: amirrorBackend.trKey("action_transfer_files")
                 onClicked: fileTransferDialog.open()
                 background: Rectangle { color: "transparent" }
                 contentItem: RowLayout {
@@ -234,7 +234,7 @@ Kirigami.ScrollablePage {
 
             Controls.ToolButton {
                 icon.name: "network-wireless"
-                Accessible.name: "Connect via Wi-Fi ADB"
+                Accessible.name: amirrorBackend.trKey("wifi_title")
                 onClicked: wifiAdbDialog.open()
                 background: Rectangle { color: "transparent" }
                 contentItem: RowLayout {
@@ -821,7 +821,7 @@ Kirigami.ScrollablePage {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                        text: amirrorBackend.statusText + (amirrorBackend.selectedSerial.length > 0 ? " • Serial " + amirrorBackend.selectedSerial : "")
+                        text: amirrorBackend.statusText + (amirrorBackend.selectedSerial.length > 0 ? " • " + amirrorBackend.trKey("status_serial_label") + " " + amirrorBackend.selectedSerial : "")
                     }
                 }
             }

@@ -22,7 +22,7 @@
                         Click="OnMirrorActionClick"
                         IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
                         AutomationProperties.AutomationId="StartStopMirrorButton"
-                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('action_start_mirror')}">
+                        AutomationProperties.Name="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE768;" FontSize="{StaticResource DSFontSizeIconSm}" />
                             <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
@@ -132,7 +132,7 @@
                                 <TextBlock Grid.Column="1" Text="{x:Bind Serial, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Grid.Column="2" Text="{x:Bind TransportLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                 <Border Grid.Column="3" Style="{StaticResource BadgePillStyle}" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                    <TextBlock Text="{x:Bind StatusBadge, Mode=OneTime}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind services:SpinaStrings.DeviceStatus(Online, TransportLabel), Mode=OneTime}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                 </Border>
                                 <TextBlock Grid.Column="4" Text="{x:Bind Resolution, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                             </Grid>

@@ -820,19 +820,24 @@ pub fn build_main_window(
                 while let Some(child) = chips_box.first_child() {
                     chips_box.remove(&child);
                 }
-                chips_box.insert(&make_chip(if st.mirror_active {
-                    "Mirroring"
+                chips_box.insert(&make_chip(spina_i18n::gettext(if st.mirror_active {
+                    "status_mirroring"
                 } else if device.online {
-                    "Connected"
+                    "status_connected"
                 } else {
-                    "Offline"
-                }), -1);
+                    "status_offline"
+                })), -1);
                 chips_box.insert(&make_chip(&device.transport_label), -1);
                 chips_box.insert(&make_chip(&format!("{} fps", prefs.target_fps)), -1);
                 if let Some(bat) = device.battery {
                     chips_box.insert(&make_chip(&bat.label()), -1);
                 }
-                chips_box.insert(&make_chip(&format!("Clipboard: {}", prefs.clipboard_mode_label())), -1);
+                let clip_mode_lbl = spina_i18n::gettext(match prefs.clipboard_sync_mode.as_str() {
+                    "off" => "settings_clipboard_off",
+                    "textOnly" => "settings_clipboard_text_only",
+                    _ => "settings_clipboard_text_images",
+                });
+                chips_box.insert(&make_chip(&format!("{}: {}", spina_i18n::gettext("inspector_clipboard"), clip_mode_lbl)), -1);
 
                 video_stage.update_placeholder(
                     Some(&device),
@@ -853,11 +858,11 @@ pub fn build_main_window(
                     start_btn.remove_css_class("destructive-action");
                     start_btn.add_css_class("suggested-action");
                 }
-                start_btn.set_tooltip_text(Some(if device.online {
-                    "Start/stop live scrcpy + FFmpeg 9 mirroring session"
+                start_btn.set_tooltip_text(Some(spina_i18n::gettext(if device.online {
+                    "status_mirror_btn_tip"
                 } else {
-                    "Connect this Android device to start mirroring"
-                }));
+                    "status_mirror_connect_tip"
+                })));
 
                 files_btn.set_sensitive(device.online);
                 send_file_btn.set_sensitive(device.online);
@@ -895,19 +900,20 @@ pub fn build_main_window(
                     btn.set_sensitive(allow_clip);
                 }
 
+                let serial_lbl = spina_i18n::gettext("status_serial_label");
                 status_label.set_label(&if device.is_unauthorized() {
                     spina_i18n::gettext("status_unauthorized_hint").to_string()
                 } else if st.status_line == spina_i18n::gettext("status_unauthorized_hint")
                     || st.status_line == UNAUTHORIZED_BANNER_MESSAGE
                 {
-                    format!("{} • Serial {}", device.transport_label, device.serial)
+                    format!("{} • {serial_lbl} {}", device.transport_label, device.serial)
                 } else {
-                    format!("{} • Serial {}", st.status_line, device.serial)
+                    format!("{} • {serial_lbl} {}", st.status_line, device.serial)
                 });
             } else {
                 stack.set_visible_child_name("empty");
-                window_title.set_title("aMirror");
-                window_title.set_subtitle("No device selected");
+                window_title.set_title(spina_i18n::gettext("app_name"));
+                window_title.set_subtitle(spina_i18n::gettext("status_no_device_selected"));
                 empty_status.set_description(Some(&st.status_line));
                 send_file_btn.set_sensitive(false);
                 send_img_btn.set_sensitive(false);
@@ -1779,7 +1785,7 @@ pub fn build_main_window(
             if !last_ep.is_empty() {
                 host_row.set_text(&last_ep);
             }
-            host_row.update_property(&[gtk::accessible::Property::Label("Wi-Fi ADB host or IP and port")]);
+            host_row.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("wifi_host_port"))]);
             connect_group.add(&host_row);
             body.append(&connect_group);
 
@@ -2004,7 +2010,7 @@ pub fn build_main_window(
                             Ok(msg) => {
                                 set_status(
                                     "object-select-symbolic",
-                                    &format!("{msg} Enter the connect IP:port above and click Connect."),
+                                    &spina_i18n::gettext("wifi_status_paired_enter_fmt").replace("{msg}", &msg),
                                 );
                             }
                             Err(err) => {
@@ -2026,7 +2032,7 @@ pub fn build_main_window(
                         return;
                     }
                     let Some(ref k) = kernel_c else {
-                        set_status("dialog-error-symbolic", "Core kernel unavailable.");
+                        set_status("dialog-error-symbolic", spina_i18n::gettext("core_unavailable"));
                         return;
                     };
                     let Some(host_row) = host_row_weak.upgrade() else {
@@ -2034,7 +2040,7 @@ pub fn build_main_window(
                     };
                     let host = host_row.text().to_string();
                     set_busy(true, false);
-                    set_status("dialog-information-symbolic", "Running adb connect...");
+                    set_status("dialog-information-symbolic", spina_i18n::gettext("wifi_status_running_connect"));
                     let k_bg = Arc::clone(k);
                     std::thread::spawn(move || {
                         let res = k_bg.adb_wifi_connect(&host);
@@ -2068,7 +2074,7 @@ pub fn build_main_window(
                         return;
                     }
                     let Some(ref k) = kernel_c else {
-                        set_status("dialog-error-symbolic", "Core kernel unavailable.");
+                        set_status("dialog-error-symbolic", spina_i18n::gettext("core_unavailable"));
                         return;
                     };
                     let (Some(pair_ep_row), Some(pair_code_row)) =
@@ -2079,7 +2085,7 @@ pub fn build_main_window(
                     let pair_ep = pair_ep_row.text().to_string();
                     let code = pair_code_row.text().to_string();
                     set_busy(true, true);
-                    set_status("dialog-information-symbolic", "Running adb pair...");
+                    set_status("dialog-information-symbolic", spina_i18n::gettext("wifi_status_running_pair"));
                     let k_bg = Arc::clone(k);
                     std::thread::spawn(move || {
                         let res = k_bg.adb_wifi_pair(&pair_ep, &code);
@@ -2293,7 +2299,7 @@ pub fn build_main_window(
                     let all = match k.prefs_get() {
                         Ok(v) => v,
                         Err(_) => {
-                            state_cb.borrow_mut().status_line = "Could not reset all settings (failed to read saved profiles).".to_string();
+                            state_cb.borrow_mut().status_line = spina_i18n::gettext("settings_reset_fail_read").to_string();
                             r_cb();
                             return;
                         }
@@ -2301,14 +2307,14 @@ pub fn build_main_window(
                     if let Some(obj) = all.get("profiles").and_then(|v| v.as_object()) {
                         for serial in obj.keys() {
                             if k.prefs_delete_device_profile(serial).is_err() {
-                                state_cb.borrow_mut().status_line = "Could not reset all settings (failed to clear saved profiles).".to_string();
+                                state_cb.borrow_mut().status_line = spina_i18n::gettext("settings_reset_fail_clear").to_string();
                                 r_cb();
                                 return;
                             }
                         }
                     }
                 } else {
-                    state_cb.borrow_mut().status_line = "Could not reset all settings (core unavailable).".to_string();
+                    state_cb.borrow_mut().status_line = spina_i18n::gettext("settings_reset_fail_core").to_string();
                     r_cb();
                     return;
                 }
@@ -2330,7 +2336,7 @@ pub fn build_main_window(
                     st.session_clip_user_overridden = false;
                     st.active_session_clip_mode = act_clip.clone();
                     st.active_session_audio_enabled = audio_on;
-                    st.status_line = "All settings reset to defaults.".to_string();
+                    st.status_line = spina_i18n::gettext("settings_reset_done").to_string();
                     (act_clip, audio_on, st.session.is_some(), st.session_started_with_audio, st.session_connected)
                 };
                 if push_live {
@@ -2387,7 +2393,15 @@ pub fn build_main_window(
                         st.selected_index.filter(|&i| i < count).or(Some(0))
                     };
                     st.selected_index = next_idx;
-                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else if online_count == count { format!("{online_count} device(s) connected") } else { format!("{online_count} online ({count} total)") };
+                    st.status_line = if online_count == 0 && has_unauthorized {
+                        spina_i18n::gettext("status_unauthorized_hint").to_string()
+                    } else if online_count == count {
+                        spina_i18n::gettext("status_devices_connected_fmt").replace("{count}", &online_count.to_string())
+                    } else {
+                        spina_i18n::gettext("status_devices_online_fmt")
+                            .replace("{online}", &online_count.to_string())
+                            .replace("{total}", &count.to_string())
+                    };
                     let next_active_hw = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.hardware_serial.clone());
                     let resolved = if st.session.is_some() && next_active_hw.is_some() && next_active_hw != prev_active_hw { next_active_hw } else { None };
                     let act_sel = active_ser.is_some() && next_idx.and_then(|i| st.devices.get(i)).map(|d| d.serial.as_str()) == active_ser.as_deref();

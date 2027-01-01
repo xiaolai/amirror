@@ -232,11 +232,11 @@ public struct FileTransferRow: Identifiable, Hashable, Sendable {
 
     public var stateLabel: String {
         switch state {
-        case "queued": "Queued"
-        case "running": "Running"
-        case "completed": "Done"
-        case "cancelled": "Cancelled"
-        case "failed": failureReason.map { "Failed: \($0)" } ?? "Failed"
+        case "queued": SpinaStrings.tr("files_state_queued")
+        case "running": SpinaStrings.tr("files_state_running")
+        case "completed": SpinaStrings.tr("files_state_completed")
+        case "cancelled": SpinaStrings.tr("files_state_cancelled")
+        case "failed": failureReason.map { SpinaStrings.tr("files_state_failed_fmt").replacingOccurrences(of: "{reason}", with: $0) } ?? SpinaStrings.tr("files_state_failed")
         default: state.capitalized
         }
     }

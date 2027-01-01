@@ -129,6 +129,7 @@ impl AppPreferences {
         self
     }
 
+    #[cfg(test)]
     pub fn clipboard_mode_label(&self) -> &'static str {
         match self.clipboard_sync_mode.as_str() {
             "off" => "Off",

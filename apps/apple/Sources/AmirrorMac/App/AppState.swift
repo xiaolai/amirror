@@ -109,7 +109,7 @@ public final class AppState {
     public var castAdvertiseIP = ""
     public var castListenerPort: UInt16 = 0
     public var castListenerSessionId: UInt64?
-    public var castPairingStatus = "Not listening"
+    public var castPairingStatus = SpinaStrings.tr("cast_status_not_listening")
     public var castVideoMode = "Idle"
     public var clipboardStatusMessage = "" {
         didSet { updateNoticeBanner(from: clipboardStatusMessage) }
@@ -117,9 +117,9 @@ public final class AppState {
     public var clipboardAgentAvailable: Bool
     public var clipboardAgentBundled: Bool
     public var clipboardAgentStatus: ClipboardAgentStatus
-    public var notificationStatusSummary = "Off"
+    public var notificationStatusSummary = SpinaStrings.tr("notify_status_off")
     public var notificationAllowedAppsText = ""
-    public var updateStatusSummary = "Local build — Sparkle framework not embedded"
+    public var updateStatusSummary = SpinaStrings.tr("update_status_local")
     public var wirelessEndpoints: [SavedWirelessEndpoint] = []
     public var deviceBatteryInfo: [String: DeviceBatteryInfo] = [:]
 
@@ -479,15 +479,15 @@ public final class AppState {
 
             if let coreClient {
             self.coreClient = coreClient
-            self.coreStatus = "Ready"
+            self.coreStatus = SpinaStrings.tr("core_ready")
         } else {
             do {
                 let loaded = try AmirrorCoreClient(profilePath: profilePath)
                 self.coreClient = loaded
-                self.coreStatus = "Ready"
+                self.coreStatus = SpinaStrings.tr("core_ready")
             } catch {
                 self.coreClient = nil
-                self.coreStatus = "Core library unavailable"
+                self.coreStatus = SpinaStrings.tr("core_unavailable")
             }
         }
         self.migrateUserDefaultsToProfileStoreIfNeeded()

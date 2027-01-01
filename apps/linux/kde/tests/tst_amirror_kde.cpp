@@ -269,7 +269,7 @@ private slots:
     }
 
     void consumesSpinaTokensAndDefaults() {
-        QCOMPARE(amirror::tokens::kI18nKeyCount, 392);
+        QCOMPARE(amirror::tokens::kI18nKeyCount, 516);
         QCOMPARE(QString::fromLatin1(amirror::tokens::kLightAccent), QStringLiteral("#0066CC"));
         QCOMPARE(QString::fromLatin1(amirror::tokens::kDarkAccent), QStringLiteral("#4DA3FF"));
 

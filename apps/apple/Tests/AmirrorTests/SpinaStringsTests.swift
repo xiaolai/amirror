@@ -52,6 +52,9 @@ final class SpinaStringsTests: XCTestCase {
             SpinaStrings.tr("help_title", locale: nil, preferredLanguages: ["zh-Hans"]),
             "故障排查与快捷键"
         )
+        XCTAssertTrue(SpinaStrings.tr("settings_keyboard_hint", locale: "zh-Hans").contains("CJK"))
+        XCTAssertTrue(SpinaStrings.tr("mirror_send_text_subtitle", locale: "zh-Hans").contains("CJK"))
+        XCTAssertTrue(SpinaStrings.tr("mirror_camera_for_device_fmt", locale: "zh-Hans").contains("{name}"))
         XCTAssertEqual(
             SpinaStrings.tr("action_open_camera", locale: nil, preferredLanguages: ["en-US"]),
             "Open Phone Camera"

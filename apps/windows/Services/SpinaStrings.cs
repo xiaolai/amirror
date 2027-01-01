@@ -40,6 +40,29 @@ public static class SpinaStrings
         return EnTable.Value.TryGetValue(key, out var enValue) ? enValue : key;
     }
 
+    public static string DeviceStatus(bool online, string transport) =>
+        online ? Get("status_online")
+        : string.Equals(transport, "Unauthorized", StringComparison.OrdinalIgnoreCase) ? Get("status_unauthorized")
+        : Get("status_offline");
+
+    public static string FavoriteLabel(bool isFavorite) =>
+        Get(isFavorite ? "apps_remove_favorite" : "apps_add_favorite");
+
+    public static string FileKind(bool isDirectory) =>
+        Get(isDirectory ? "files_kind_folder" : "files_kind_file");
+
+    public static string TransferState(string state, string? failureReason) => state switch
+    {
+        "queued" => Get("files_state_queued"),
+        "running" => Get("files_state_running"),
+        "completed" => Get("files_state_completed"),
+        "cancelled" => Get("files_state_cancelled"),
+        "failed" => string.IsNullOrWhiteSpace(failureReason)
+            ? Get("files_state_failed")
+            : Get("files_state_failed_fmt").Replace("{reason}", failureReason),
+        _ => state,
+    };
+
     private static IReadOnlyDictionary<string, string> LoadReswTable(string logicalName, string relativePath)
     {
         var assembly = Assembly.GetExecutingAssembly();

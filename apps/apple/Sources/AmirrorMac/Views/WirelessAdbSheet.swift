@@ -54,7 +54,7 @@ final class WirelessPairingCoordinator {
             Task { @MainActor in
                 guard let self, self.generation == gen else { return }
                 if case let .failed(err) = newState {
-                    self.lastError = "Bonjour unavailable (\(err.localizedDescription)). Use Manual Pairing below."
+                    self.lastError = SpinaStrings.tr("wifi_status_bonjour_unavail_fmt").replacingOccurrences(of: "{reason}", with: err.localizedDescription)
                 }
             }
         }
@@ -106,14 +106,12 @@ final class WirelessPairingCoordinator {
             guard name.contains(targetService) else { continue }
             let key = "pair:\(name)"
             guard attemptedEndpoints.insert(key).inserted else { continue }
-            pairingStatus = "Phone detected — resolving pairing address…"
+            pairingStatus = SpinaStrings.tr("wifi_status_phone_detected")
             resolveEndpoint(result.endpoint, generation: gen) { [weak self] host, port in
                 Task { @MainActor in
                     guard let self, self.generation == gen, !self.hasPairedCurrentToken else { return }
                     guard let hostPort = Self.formatHostPort(host: host, port: port, client: self.appState?.coreClient) else {
-                        self.lastError = self.appState?.coreClient == nil
-                            ? "Core library unavailable."
-                            : "Could not resolve phone pairing address. Try Manual Pairing."
+                        self.lastError = SpinaStrings.tr(self.appState?.coreClient == nil ? "core_unavailable" : "wifi_status_resolve_failed")
                         return
                     }
                     await self.executeAutoPair(host: host, hostPort: hostPort, generation: gen)
@@ -161,13 +159,13 @@ final class WirelessPairingCoordinator {
                           let hostPort = Self.formatHostPort(host: host, port: port, client: state.coreClient) else { return }
                     self.attemptedEndpoints.insert(key)
                     self.autoConnectPending = false
-                    self.pairingStatus = "Connecting to \(hostPort)…"
+                    self.pairingStatus = SpinaStrings.tr("wifi_status_connecting_to_fmt").replacingOccurrences(of: "{addr}", with: hostPort)
                     let result = await state.connectWirelessAdb(hostPort: hostPort)
                     guard self.generation == gen else { return }
                     switch result {
                     case .success:
                         self.lastError = nil
-                        self.pairingStatus = "Connected to \(hostPort)"
+                        self.pairingStatus = SpinaStrings.tr("wifi_status_connected_to_fmt").replacingOccurrences(of: "{addr}", with: hostPort)
                     case let .failure(err):
                         self.attemptedEndpoints.remove(key)
                         self.autoConnectPending = true
@@ -182,7 +180,7 @@ final class WirelessPairingCoordinator {
         guard self.generation == gen, let state = appState else { return }
         isWorking = true
         lastError = nil
-        pairingStatus = "Pairing with \(hostPort)…"
+        pairingStatus = SpinaStrings.tr("wifi_status_pairing_with_fmt").replacingOccurrences(of: "{addr}", with: hostPort)
         let res = await state.runAdbPair(hostPort: hostPort, passwordOrCode: credentials.password)
         guard self.generation == gen else { return }
         isWorking = false
@@ -191,7 +189,7 @@ final class WirelessPairingCoordinator {
             hasPairedCurrentToken = true
             pairedHostIP = host
             autoConnectPending = true
-            pairingStatus = "Paired with \(hostPort) — waiting for connect port…"
+            pairingStatus = SpinaStrings.tr("wifi_status_paired_waiting_fmt").replacingOccurrences(of: "{addr}", with: hostPort)
             // Re-scan already-discovered connect services because browseResultsChangedHandler
             // may not re-fire if _adb-tls-connect._tcp arrived before pairing finished.
             if let existing = connectBrowser?.browseResults, !existing.isEmpty {
@@ -199,7 +197,7 @@ final class WirelessPairingCoordinator {
             }
         case let .failure(err):
             lastError = err.message
-            pairingStatus = "Pairing failed"
+            pairingStatus = SpinaStrings.tr("wifi_pairing_failed")
         }
     }
 
@@ -505,7 +503,7 @@ struct WirelessAdbSheet: View {
         switch res {
         case let .success(msg):
             feedbackIsError = false
-            feedbackMessage = "\(msg). Now connect using the phone's Wireless debugging port below."
+            feedbackMessage = SpinaStrings.tr("wifi_status_paired_enter_fmt").replacingOccurrences(of: "{msg}", with: msg)
             manualPairCode = ""
         case let .failure(err):
             feedbackIsError = true
@@ -520,7 +518,7 @@ struct WirelessAdbSheet: View {
         switch res {
         case let .success(hostPort):
             feedbackIsError = false
-            feedbackMessage = "Connected wirelessly to \(hostPort)"
+            feedbackMessage = SpinaStrings.tr("wifi_status_connected_to_fmt").replacingOccurrences(of: "{addr}", with: hostPort)
             usbAlias = ""
         case let .failure(err):
             feedbackIsError = true
@@ -532,14 +530,12 @@ struct WirelessAdbSheet: View {
         guard let client = state.coreClient,
               let valid = WirelessAdbHelper.validateHostPort(manualConnectHostPort, client: client) else {
             feedbackIsError = true
-            feedbackMessage = state.coreClient == nil
-                ? "Core library unavailable."
-                : "Enter a valid host:port (for example, 192.0.2.42:5555)."
+            feedbackMessage = SpinaStrings.tr(state.coreClient == nil ? "core_unavailable" : "wifi_status_invalid_endpoint")
             return
         }
         state.saveWirelessEndpoint(alias: endpointAlias, hostPort: valid)
         feedbackIsError = false
-        feedbackMessage = "Saved \(valid)"
+        feedbackMessage = SpinaStrings.tr("wifi_status_saved_fmt").replacingOccurrences(of: "{addr}", with: valid)
         endpointAlias = ""
         manualConnectHostPort = ""
     }
@@ -551,7 +547,7 @@ struct WirelessAdbSheet: View {
         switch res {
         case let .success(connected):
             feedbackIsError = false
-            feedbackMessage = "Connected to \(connected)"
+            feedbackMessage = SpinaStrings.tr("wifi_status_connected_to_fmt").replacingOccurrences(of: "{addr}", with: connected)
         case let .failure(err):
             feedbackIsError = true
             feedbackMessage = err.message

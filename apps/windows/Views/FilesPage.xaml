@@ -97,7 +97,7 @@
                                         <FontIcon Glyph="&#xE8B7;" FontSize="{StaticResource DSFontSizeIconSm}" />
                                         <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="1" Text="{x:Bind KindLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.FileKind(Directory), Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock Grid.Column="2" Text="{x:Bind SizeLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Grid>
                             </DataTemplate>
@@ -145,7 +145,7 @@
                                     <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="1" Text="{x:Bind Direction, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="2" Text="{x:Bind RemoteFolder, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="3" Text="{x:Bind StateLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="{x:Bind services:SpinaStrings.TransferState(State, FailureReason), Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
                                     <Button
                                         Grid.Column="4"
                                         Content="{x:Bind services:SpinaStrings.Get('common_cancel')}"

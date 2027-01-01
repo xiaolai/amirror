@@ -500,7 +500,8 @@ QString AmirrorBackend::findScrcpyServerJar() {
 AmirrorBackend::AmirrorBackend(bool demoMode, const QString& profilePathOverride, QObject* parent)
     : QObject(parent),
       demoMode_(demoMode),
-      profilePath_(profilePathOverride.isEmpty() ? defaultProfilePath() : profilePathOverride) {
+      profilePath_(profilePathOverride.isEmpty() ? defaultProfilePath() : profilePathOverride),
+      decoderStatus_(trKey(QStringLiteral("decoder_ready_ffmpeg9"))) {
     coreReady_ = openKernel(profilePath_);
     if (coreReady_) {
         migrateLegacyLinuxPrefsIfNeeded();
@@ -1315,7 +1316,7 @@ bool AmirrorBackend::exportDiagnosticsToFile(const QString& pathOrUrl) {
     if (localPath.isEmpty()) return false;
     QFile out(localPath);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        statusText_ = QStringLiteral("Diagnostics export failed.");
+        statusText_ = trKey(QStringLiteral("diag_export_failed"));
         emit statusTextChanged();
         emit notificationRequested(statusText_);
         return false;
@@ -1323,8 +1324,8 @@ bool AmirrorBackend::exportDiagnosticsToFile(const QString& pathOrUrl) {
     const QByteArray bytes = buildDiagnosticsReport().toUtf8();
     const bool ok = (out.write(bytes) == bytes.size());
     out.close();
-    statusText_ = ok ? QStringLiteral("Exported diagnostics to %1").arg(QFileInfo(localPath).fileName())
-                     : QStringLiteral("Diagnostics export failed.");
+    statusText_ = ok ? trKey(QStringLiteral("diag_export_ok_fmt")).replace(QStringLiteral("{name}"), QFileInfo(localPath).fileName())
+                     : trKey(QStringLiteral("diag_export_failed"));
     emit statusTextChanged();
     emit notificationRequested(statusText_);
     return ok;
@@ -1335,7 +1336,7 @@ void AmirrorBackend::resetAllSettings() {
         QJsonObject globalObj, profilesObj;
         QString err;
         if (!prefsGetViaCore(&globalObj, &profilesObj, &err)) {
-            statusText_ = QStringLiteral("Could not reset all settings (failed to read saved profiles).");
+            statusText_ = trKey(QStringLiteral("settings_reset_fail_read"));
             emit statusTextChanged();
             emit notificationRequested(statusText_);
             return;
@@ -1343,7 +1344,7 @@ void AmirrorBackend::resetAllSettings() {
         for (auto it = profilesObj.constBegin(); it != profilesObj.constEnd(); ++it) {
             QJsonObject del{{QStringLiteral("op"), QStringLiteral("prefs_set")}, {QStringLiteral("serial"), it.key()}, {QStringLiteral("delete_profile"), true}};
             if (!dispatchJsonObject(kernel_, del).value(QStringLiteral("ok")).toBool(false)) {
-                statusText_ = QStringLiteral("Could not reset all settings (failed to clear saved profiles).");
+                statusText_ = trKey(QStringLiteral("settings_reset_fail_clear"));
                 emit statusTextChanged();
                 emit notificationRequested(statusText_);
                 return;
@@ -1351,13 +1352,13 @@ void AmirrorBackend::resetAllSettings() {
         }
         globalObj.insert(QStringLiteral("keep_running_in_tray"), false);
         if (!prefsSetViaCore(&globalObj, QString(), nullptr, &err)) {
-            statusText_ = QStringLiteral("Could not reset all settings (failed to save preferences).");
+            statusText_ = trKey(QStringLiteral("settings_reset_fail_save"));
             emit statusTextChanged();
             emit notificationRequested(statusText_);
             return;
         }
     } else {
-        statusText_ = QStringLiteral("Could not reset all settings (core unavailable).");
+        statusText_ = trKey(QStringLiteral("settings_reset_fail_core"));
         emit statusTextChanged();
         emit notificationRequested(statusText_);
         return;
@@ -2717,7 +2718,7 @@ void AmirrorBackend::sendClipboardImage() {
         {QStringLiteral("is_image"), true},
     });
     if (!privResp.value(QStringLiteral("allowed")).toBool(false)) {
-        const QString msg = QStringLiteral("Blocked by clipboard privacy policy.");
+        const QString msg = trKey(QStringLiteral("clip_img_blocked"));
         statusText_ = msg;
         emit statusTextChanged();
         emit notificationRequested(msg);
@@ -2725,7 +2726,7 @@ void AmirrorBackend::sendClipboardImage() {
     }
     const QString adbPath = locateAdbExecutable();
     if (adbPath.isEmpty()) {
-        const QString msg = QStringLiteral("adb unavailable on this system.");
+        const QString msg = trKey(QStringLiteral("clip_img_no_adb"));
         statusText_ = msg;
         emit statusTextChanged();
         emit notificationRequested(msg);
@@ -2733,7 +2734,7 @@ void AmirrorBackend::sendClipboardImage() {
     }
     const QString helperApk = findImageClipboardHelperApk();
     if (helperApk.isEmpty()) {
-        const QString msg = QStringLiteral("amirror.apk is not installed (set AMIRROR_APK_PATH).");
+        const QString msg = trKey(QStringLiteral("clip_img_no_apk"));
         statusText_ = msg;
         emit statusTextChanged();
         emit notificationRequested(msg);
@@ -2752,7 +2753,7 @@ void AmirrorBackend::sendClipboardImage() {
     const QString hwSerial = e->hardwareSerial;
     const QString displayName = e->displayName;
     const QString pngB64 = QString::fromLatin1(pngBytes.toBase64());
-    statusText_ = QStringLiteral("Sending clipboard image to %1...").arg(displayName);
+    statusText_ = trKey(QStringLiteral("clip_img_sending_fmt")).replace(QStringLiteral("{name}"), displayName);
     emit statusTextChanged();
     emit notificationRequested(statusText_);
 
@@ -2794,8 +2795,8 @@ void AmirrorBackend::sendClipboardImage() {
             [self, alive, ok, displayName, failMsg]() {
                 if (!alive->load(std::memory_order_acquire) || !self) return;
                 const QString msg = ok
-                    ? QStringLiteral("Sent clipboard image to %1").arg(displayName)
-                    : QStringLiteral("Image clipboard failed: %1").arg(failMsg);
+                    ? self->trKey(QStringLiteral("clip_img_sent_fmt")).replace(QStringLiteral("{name}"), displayName)
+                    : self->trKey(QStringLiteral("clip_img_failed_fmt")).replace(QStringLiteral("{reason}"), failMsg);
                 self->statusText_ = msg;
                 emit self->statusTextChanged();
                 emit self->notificationRequested(msg);

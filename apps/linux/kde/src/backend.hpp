@@ -342,7 +342,7 @@ private:
     int pendingInitialSelect_ = -1;
     QString profilePath_;
     QString statusText_;
-    QString decoderStatus_{QStringLiteral("Decoder: FFmpeg 9 ready (VA-API / CPU fallback)")};
+    QString decoderStatus_;
     QString demoH264Path_;
     QString activeSessionSerial_;
     QString activeSessionClipboardSyncMode_{QStringLiteral("off")};

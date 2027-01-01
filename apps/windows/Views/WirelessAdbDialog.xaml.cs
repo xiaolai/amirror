@@ -62,7 +62,7 @@ public sealed partial class WirelessAdbDialog : ContentDialog
         try
         {
             SetBusy(true);
-            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("status_connecting"), "adb connect…");
+            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("status_connecting"), SpinaStrings.Get("wifi_status_running_connect"));
 
             var (status, message) = await _viewModel.ConnectWirelessAdbAsync(EndpointInput);
             switch (status)
@@ -75,7 +75,7 @@ public sealed partial class WirelessAdbDialog : ContentDialog
                     ShowStatus(
                         InfoBarSeverity.Warning,
                         SpinaStrings.Get("wifi_auth_required"),
-                        SpinaStrings.Get("status_unauthorized_hint"));
+                        SpinaStrings.Get("wifi_unauth_dialog_hint"));
                     return;
                 default:
                     args.Cancel = true;
@@ -100,11 +100,11 @@ public sealed partial class WirelessAdbDialog : ContentDialog
         SetBusy(true, isPair: true);
         try
         {
-            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("wifi_pairing"), "adb pair…");
+            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("wifi_pairing"), SpinaStrings.Get("wifi_status_running_pair"));
             var (ok, message) = await _viewModel.PairWirelessAdbAsync(PairEndpointInput, PairingCodeInput);
             if (ok)
             {
-                ShowStatus(InfoBarSeverity.Success, SpinaStrings.Get("wifi_paired"), message);
+                ShowStatus(InfoBarSeverity.Success, SpinaStrings.Get("wifi_paired"), SpinaStrings.Get("wifi_status_paired_enter_fmt").Replace("{msg}", message));
             }
             else
             {

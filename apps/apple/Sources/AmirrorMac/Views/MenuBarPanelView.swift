@@ -215,7 +215,7 @@ struct MenuBarPanelView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("\(SpinaStrings.tr("action_open_camera")) (⇧⌘V)")
-                .accessibilityLabel("\(SpinaStrings.tr("action_open_camera")) for \(device.displayName)")
+                .accessibilityLabel(SpinaStrings.tr("mirror_camera_for_device_fmt").replacingOccurrences(of: "{name}", with: device.displayName))
             }
 
             if isActive {

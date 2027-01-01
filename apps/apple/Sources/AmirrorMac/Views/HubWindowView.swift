@@ -380,7 +380,7 @@ struct HubWindowView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .help("\(SpinaStrings.tr("action_open_camera")) (⇧⌘V)")
-                            .accessibilityLabel("\(SpinaStrings.tr("action_open_camera")) for \(device.displayName)")
+                            .accessibilityLabel(SpinaStrings.tr("mirror_camera_for_device_fmt").replacingOccurrences(of: "{name}", with: device.displayName))
                         }
 
                         Button(SpinaStrings.tr(isActive ? "hub_show" : "hub_mirror")) {

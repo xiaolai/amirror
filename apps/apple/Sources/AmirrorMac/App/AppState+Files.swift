@@ -95,7 +95,7 @@ extension AppState {
             ]),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   obj["ok"] as? Bool == true else {
-                await MainActor.run { self?.fileStatusMessage = "Could not list /sdcard/\(folderStr)" }
+                await MainActor.run { self?.fileStatusMessage = SpinaStrings.tr("files_list_failed_fmt").replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)") }
                 return
             }
             let rawEntries = (obj["entries"] as? [[String: Any]]) ?? []
@@ -110,22 +110,23 @@ extension AppState {
             await MainActor.run {
                 guard let self else { return }
                 self.remoteFiles = parsed
-                let c = parsed.count
-                self.fileStatusMessage = "\(c) \(c == 1 ? "item" : "items") in /sdcard/\(folderStr)"
+                self.fileStatusMessage = SpinaStrings.tr("files_item_count_fmt")
+                    .replacingOccurrences(of: "{count}", with: "\(parsed.count)")
+                    .replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)")
             }
         }
     }
 
     public func promptPullRemoteFile(_ item: RemoteFileEntry) {
         guard let dev = selectedDevice, dev.online else {
-            fileStatusMessage = "Connect an online device to pull files"
+            fileStatusMessage = SpinaStrings.tr("files_connect_to_pull")
             return
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = item.name
         panel.canCreateDirectories = true
-        panel.prompt = "Save"
-        panel.message = "Save \(item.name) from \(dev.displayName) (never overwrites existing files)."
+        panel.prompt = SpinaStrings.tr("files_save_prompt")
+        panel.message = "\(item.name) — \(dev.displayName)"
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
         enqueuePullFile(remoteName: item.name, destinationURL: destURL)
     }
@@ -134,7 +135,7 @@ extension AppState {
         guard let dev = selectedDevice, dev.online,
               let client = coreClient,
               let adbPath = Self.locateAdbPath() else {
-            fileStatusMessage = "Cannot pull: device, core library, or adb unavailable"
+            fileStatusMessage = SpinaStrings.tr("files_pull_unavailable")
             return
         }
         let folderStr = currentRemoteFolderString

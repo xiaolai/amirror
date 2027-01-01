@@ -867,7 +867,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func updateCameraToolbarItems() {
         let busy = isCameraRestarting || isSessionStartInFlight
         if let flip = flipCameraToolbarItem {
-            let nextLabel = cameraConfig.facing.toggled.displayLabel
+            let nextLabel = SpinaStrings.tr(cameraConfig.facing.toggled == .front ? "mirror_camera_front" : "mirror_camera_back")
             flip.label = SpinaStrings.tr("mirror_flip")
             flip.image = NSImage(systemSymbolName: "camera.rotate", accessibilityDescription: SpinaStrings.tr("mirror_flip_camera"))
             flip.toolTip = busy ? SpinaStrings.tr("mirror_camera_switching") : "\(SpinaStrings.tr("mirror_flip_camera")) (\(nextLabel))"

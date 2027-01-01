@@ -181,14 +181,14 @@ public final class UpdateManager: NSObject {
     public var statusSummary: String {
         switch channel {
         case let .homebrewCask(_, version):
-            return "Managed by Homebrew Cask (\(version))"
+            return SpinaStrings.tr("update_status_cask_fmt").replacingOccurrences(of: "{version}", with: version)
         case let .sparkleEmbedded(_, feedURL, hasPublicKey):
             if feedURL.isEmpty || !hasPublicKey {
-                return "Sparkle framework embedded (missing SUFeedURL or SUPublicEDKey)"
+                return SpinaStrings.tr("update_status_sparkle_unconfigured")
             }
-            return sparkleActivated ? "Sparkle updater active" : "Sparkle framework embedded (inactive)"
+            return SpinaStrings.tr(sparkleActivated ? "update_status_sparkle_active" : "update_status_sparkle_inactive")
         case .localBuild:
-            return "Local build — Sparkle framework not embedded"
+            return SpinaStrings.tr("update_status_local")
         }
     }
 

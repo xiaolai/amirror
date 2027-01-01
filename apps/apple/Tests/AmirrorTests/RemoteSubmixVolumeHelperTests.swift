@@ -294,12 +294,12 @@ final class RemoteSubmixVolumeHelperTests: XCTestCase {
     @MainActor
     func testPlaybackAudioSourcePresetConfigEncoding() throws {
         XCTAssertEqual(AudioSourcePreset.allCases, [.playback, .playbackDup, .output, .mic])
-        XCTAssertEqual(AudioSourcePreset.playback.title, "Playback (App Audio, Default)")
+        XCTAssertEqual(AudioSourcePreset.playback.title, SpinaStrings.tr("settings_audio_playback"))
         XCTAssertEqual(AudioSourcePreset.playback.scrcpyAudioSource, "playback")
         XCTAssertFalse(AudioSourcePreset.playback.audioDup)
-        XCTAssertEqual(AudioSourcePreset.playbackDup.title, "Playback + Phone Speaker (Dup)")
+        XCTAssertEqual(AudioSourcePreset.playbackDup.title, SpinaStrings.tr("settings_audio_playback_dup"))
         XCTAssertTrue(AudioSourcePreset.playbackDup.audioDup)
-        XCTAssertEqual(AudioSourcePreset.output.title, "Device Output (Legacy)")
+        XCTAssertEqual(AudioSourcePreset.output.title, SpinaStrings.tr("settings_audio_output"))
         XCTAssertEqual(AudioSourcePreset.normalize(nil), .playback)
         XCTAssertEqual(AudioSourcePreset.normalize("playback"), .playback)
         XCTAssertEqual(AudioSourcePreset.normalize("output"), .output)

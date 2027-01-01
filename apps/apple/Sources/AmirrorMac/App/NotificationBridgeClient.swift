@@ -62,17 +62,17 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
 
     public nonisolated static func displayStatus(forKey key: String) -> String {
         switch key {
-        case "notify.status.off": return "Off"
-        case "notify.status.active": return "Active"
-        case "notify.status.paused_mirror_open": return "Paused while mirror window is open"
-        case "notify.status.no_companion": return "aMirror APK (amirror.apk) not ready on device"
-        case "notify.status.allowlist_empty": return "Add allowed app package IDs in Settings before alerts flow."
-        case "notify.status.listener_denied": return "Enable Android Notification Access for aMirror."
-        case "notify.status.not_ready": return "Waiting for Android notification listener to become ready."
-        case "notify.status.poll_failed": return "Notification poll failed — retrying."
-        case "notify.status.error": return "Notification bridge error"
-        case "notify.reply.sent": return "Reply sent"
-        case "notify.reply.failed": return "Reply failed"
+        case "notify.status.off": return SpinaStrings.tr("notify_status_off")
+        case "notify.status.active": return SpinaStrings.tr("notify_status_active")
+        case "notify.status.paused_mirror_open": return SpinaStrings.tr("notify_status_paused_mirror")
+        case "notify.status.no_companion": return SpinaStrings.tr("notify_status_no_companion")
+        case "notify.status.allowlist_empty": return SpinaStrings.tr("notify_status_allowlist_empty")
+        case "notify.status.listener_denied": return SpinaStrings.tr("notify_status_listener_denied")
+        case "notify.status.not_ready": return SpinaStrings.tr("notify_status_not_ready")
+        case "notify.status.poll_failed": return SpinaStrings.tr("notify_status_poll_failed")
+        case "notify.status.error": return SpinaStrings.tr("notify_status_error")
+        case "notify.reply.sent": return SpinaStrings.tr("notify_status_reply_sent")
+        case "notify.reply.failed": return SpinaStrings.tr("notify_status_reply_failed")
         default: return key
         }
     }
@@ -81,7 +81,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         guard let state, let client = state.coreClient else { return }
         if !state.notificationsEnabled || state.hasOpenMirrorWindow {
             stopPolling(sendPause: true)
-            state.notificationStatusSummary = state.notificationsEnabled ? Self.displayStatus(forKey: "notify.status.paused_mirror_open") : "Off"
+            state.notificationStatusSummary = state.notificationsEnabled ? Self.displayStatus(forKey: "notify.status.paused_mirror_open") : SpinaStrings.tr("notify_status_off")
             return
         }
         guard let apk = Self.bundledCompanionAPKURL(),
@@ -89,15 +89,13 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
               let adbPath = AppState.locateAdbPath(),
               let dev = state.selectedDevice, dev.online else {
             stopPolling(sendPause: false)
-            state.notificationStatusSummary = Self.bundledCompanionAPKURL() == nil
-                ? "amirror.apk not bundled in this build"
-                : "Waiting for online Android device"
+            state.notificationStatusSummary = SpinaStrings.tr(Self.bundledCompanionAPKURL() == nil ? "notify_status_not_bundled" : "notify_status_waiting_device")
             return
         }
         let allowedApps = state.allowedNotificationApps(forDeviceKey: dev.serial)
         guard !allowedApps.isEmpty else {
             stopPolling(sendPause: true)
-            state.notificationStatusSummary = "Add allowed app package IDs in Settings before alerts flow."
+            state.notificationStatusSummary = SpinaStrings.tr("notify_status_allowlist_empty")
             return
         }
         configureUserNotificationCenterIfAvailable()

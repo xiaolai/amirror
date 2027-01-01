@@ -494,6 +494,125 @@
         }
       }
     },
+    "apps_status_connect": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect an online Android device to query installed apps."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接在线 Android 设备以查询已安装应用。"
+          }
+        }
+      }
+    },
+    "apps_status_count_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{count} apps on {name}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{name} 上共 {count} 个应用"
+          }
+        }
+      }
+    },
+    "apps_status_error_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App query error: {reason}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用查询错误：{reason}"
+          }
+        }
+      }
+    },
+    "apps_status_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to list apps."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取应用列表。"
+          }
+        }
+      }
+    },
+    "apps_status_loading_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading installed apps from {name}…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在从 {name} 加载已安装应用…"
+          }
+        }
+      }
+    },
+    "apps_status_no_adb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adb not found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 adb。"
+          }
+        }
+      }
+    },
+    "apps_status_press_refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click Refresh Apps to load installed Android apps."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击“刷新应用”以加载已安装的 Android 应用。"
+          }
+        }
+      }
+    },
     "apps_title": {
       "extractionState": "manual",
       "localizations": {
@@ -596,6 +715,40 @@
         }
       }
     },
+    "banner_no_online_device": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No online Android device detected. Enable USB debugging or connect via Wi-Fi ADB."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到在线 Android 设备，请开启 USB 调试或通过 Wi-Fi ADB 连接。"
+          }
+        }
+      }
+    },
+    "banner_select_device_mirror": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a device and click Start Mirroring to begin streaming."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择设备并点击“开始镜像”以开始投屏。"
+          }
+        }
+      }
+    },
     "banner_waiting_for_device": {
       "extractionState": "manual",
       "localizations": {
@@ -626,6 +779,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已拒绝"
+          }
+        }
+      }
+    },
+    "cast_invalid_url_msg": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid pairing URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对链接无效"
           }
         }
       }
@@ -749,6 +919,227 @@
         }
       }
     },
+    "cast_status_awaiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helper connected — awaiting status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手已连接 — 正在等待状态"
+          }
+        }
+      }
+    },
+    "cast_status_connected_control": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected (remote control active)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接（远程控制已启用）"
+          }
+        }
+      }
+    },
+    "cast_status_connected_frames_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helper connected ({frames} frames received)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手已连接（已接收 {frames} 帧）"
+          }
+        }
+      }
+    },
+    "cast_status_connected_view": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected (view-only)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接（仅查看）"
+          }
+        }
+      }
+    },
+    "cast_status_disconnected_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helper disconnected ({reason})"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手已断开（{reason}）"
+          }
+        }
+      }
+    },
+    "cast_status_failed_start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to start TLS Helper listener"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动 TLS 助手监听"
+          }
+        }
+      }
+    },
+    "cast_status_handed_off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Handed off seamlessly to ADB mirror"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已无缝切换至 ADB 镜像"
+          }
+        }
+      }
+    },
+    "cast_status_listening_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listening on {addr} (TLS P-256 pinned)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在监听 {addr}（TLS P-256 固定证书）"
+          }
+        }
+      }
+    },
+    "cast_status_no_lan_ip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No private LAN IPv4 address found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到局域网 IPv4 地址。"
+          }
+        }
+      }
+    },
+    "cast_status_not_listening": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not listening"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在监听"
+          }
+        }
+      }
+    },
+    "cast_status_rejected_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejected Helper trust binding: {reason}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝助手信任绑定：{reason}"
+          }
+        }
+      }
+    },
+    "cast_status_slots_busy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot open Cast window: all session slots busy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开投屏窗口：会话槽位已满"
+          }
+        }
+      }
+    },
+    "cast_status_stopped_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listener stopped ({reason}). Generate a new pairing code to pair again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监听已停止（{reason}），请生成新配对码重新配对。"
+          }
+        }
+      }
+    },
     "cast_stop_listener": {
       "extractionState": "manual",
       "localizations": {
@@ -851,6 +1242,23 @@
         }
       }
     },
+    "cast_valid_url_msg_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parsed Helper pairing target {addr} (TLS P-256 pinned)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已解析助手配对目标 {addr}（TLS P-256 固定证书）。"
+          }
+        }
+      }
+    },
     "cast_validate_expander": {
       "extractionState": "manual",
       "localizations": {
@@ -881,6 +1289,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "校验链接"
+          }
+        }
+      }
+    },
+    "clip_img_blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked by clipboard privacy policy."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已被剪贴板隐私策略阻止。"
+          }
+        }
+      }
+    },
+    "clip_img_failed_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image clipboard failed: {reason}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片剪贴板发送失败：{reason}"
+          }
+        }
+      }
+    },
+    "clip_img_no_adb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adb unavailable on this system."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前系统未找到 adb。"
+          }
+        }
+      }
+    },
+    "clip_img_no_apk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "amirror.apk is not installed (set AMIRROR_APK_PATH)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装 amirror.apk（请设置 AMIRROR_APK_PATH）。"
+          }
+        }
+      }
+    },
+    "clip_img_sending_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending clipboard image to {name}…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在将剪贴板图片发送至 {name}…"
+          }
+        }
+      }
+    },
+    "clip_img_sent_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent clipboard image to {name}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将剪贴板图片发送至 {name}"
           }
         }
       }
@@ -1191,6 +1701,108 @@
         }
       }
     },
+    "core_ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "就绪"
+          }
+        }
+      }
+    },
+    "core_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Core library unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核心库不可用"
+          }
+        }
+      }
+    },
+    "decoder_ready_ffmpeg9": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decoder: FFmpeg 9 ready (VA-API / CPU fallback)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解码器：FFmpeg 9 已就绪（VA-API / CPU 回退）"
+          }
+        }
+      }
+    },
+    "diag_export_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostics export failed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出诊断报告失败。"
+          }
+        }
+      }
+    },
+    "diag_export_failed_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to export diagnostics: {reason}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出诊断报告失败：{reason}"
+          }
+        }
+      }
+    },
+    "diag_export_ok_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported diagnostics to {name}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将诊断报告导出至 {name}"
+          }
+        }
+      }
+    },
     "files_col_direction": {
       "extractionState": "manual",
       "localizations": {
@@ -1276,6 +1888,23 @@
         }
       }
     },
+    "files_connect_to_pull": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect an online device to pull files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先连接在线设备后再下载文件"
+          }
+        }
+      }
+    },
     "files_download": {
       "extractionState": "manual",
       "localizations": {
@@ -1289,6 +1918,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载"
+          }
+        }
+      }
+    },
+    "files_drag_need_online_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect an online device with ADB available to pull {name}."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接在线设备并确保 ADB 可用以下载 {name}。"
           }
         }
       }
@@ -1323,6 +1969,125 @@
           "stringUnit": {
             "state": "translated",
             "value": "空文件夹"
+          }
+        }
+      }
+    },
+    "files_empty_no_adb_detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adb.exe is not installed on this Windows host. Transfers stay disabled until Android Platform-Tools is available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Windows 主机未安装 adb.exe，在安装 Android Platform-Tools 前无法传输文件。"
+          }
+        }
+      }
+    },
+    "files_empty_no_entries_detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No entries were returned for this /sdcard folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 /sdcard 文件夹中没有文件或目录。"
+          }
+        }
+      }
+    },
+    "files_empty_select_detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an online Android device and click Refresh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择在线 Android 设备并点击“刷新”。"
+          }
+        }
+      }
+    },
+    "files_item_count_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{count} item(s) in {path}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{path} 中有 {count} 项"
+          }
+        }
+      }
+    },
+    "files_kind_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "files_kind_folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹"
+          }
+        }
+      }
+    },
+    "files_list_failed_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not list {path}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法列出 {path}"
           }
         }
       }
@@ -1395,6 +2160,23 @@
         }
       }
     },
+    "files_pull_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot pull: device, core library, or adb unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法下载：设备、核心库或 adb 不可用"
+          }
+        }
+      }
+    },
     "files_push": {
       "extractionState": "manual",
       "localizations": {
@@ -1408,6 +2190,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传…"
+          }
+        }
+      }
+    },
+    "files_save_prompt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
           }
         }
       }
@@ -1459,6 +2258,159 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用上传和下载按钮浏览并传输 Android 共享存储（/sdcard）中的文件。"
+          }
+        }
+      }
+    },
+    "files_state_cancelled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消"
+          }
+        }
+      }
+    },
+    "files_state_completed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成"
+          }
+        }
+      }
+    },
+    "files_state_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败"
+          }
+        }
+      }
+    },
+    "files_state_failed_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed: {reason}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败：{reason}"
+          }
+        }
+      }
+    },
+    "files_state_queued": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排队中"
+          }
+        }
+      }
+    },
+    "files_state_running": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输中"
+          }
+        }
+      }
+    },
+    "files_status_idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready — connect an online Android device to browse /sdcard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "就绪 — 请连接在线 Android 设备以浏览 /sdcard。"
+          }
+        }
+      }
+    },
+    "files_status_no_adb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adb not found. Install Android Platform-Tools to browse or transfer files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 adb，请安装 Android Platform-Tools 以浏览或传输文件。"
+          }
+        }
+      }
+    },
+    "files_status_ready_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready to browse /sdcard on {name}. Refresh to load."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已准备好浏览 {name} 的 /sdcard，点击刷新加载。"
           }
         }
       }
@@ -2330,6 +3282,23 @@
         }
       }
     },
+    "inspector_toggle_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Inspector (Ctrl+I)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换检查器（Ctrl+I）"
+          }
+        }
+      }
+    },
     "inspector_updates": {
       "extractionState": "manual",
       "localizations": {
@@ -2462,6 +3431,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出诊断报告…"
+          }
+        }
+      }
+    },
+    "menu_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
           }
         }
       }
@@ -2619,6 +3605,23 @@
         }
       }
     },
+    "menu_view": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示"
+          }
+        }
+      }
+    },
     "mirror_actual_size": {
       "extractionState": "manual",
       "localizations": {
@@ -2683,6 +3686,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "后置"
+          }
+        }
+      }
+    },
+    "mirror_camera_for_device_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Phone Camera for {name}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开“{name}”的手机相机"
           }
         }
       }
@@ -3311,7 +4331,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "支持 Unicode 与中文安全输入到当前设备。"
+            "value": "支持 Unicode 与中日韩（CJK）文本安全输入到当前设备。"
           }
         }
       }
@@ -3873,6 +4893,295 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置"
+          }
+        }
+      }
+    },
+    "notify_status_active": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
+          }
+        }
+      }
+    },
+    "notify_status_allowlist_empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add allowed app package IDs in Settings before alerts flow."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在设置中添加允许的应用包名再接收通知。"
+          }
+        }
+      }
+    },
+    "notify_status_error": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notification bridge error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知桥接出错"
+          }
+        }
+      }
+    },
+    "notify_status_listener_denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Android Notification Access for aMirror."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Android 上为 aMirror 开启通知访问权限。"
+          }
+        }
+      }
+    },
+    "notify_status_no_companion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aMirror APK (amirror.apk) not ready on device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备上未就绪 aMirror APK（amirror.apk）"
+          }
+        }
+      }
+    },
+    "notify_status_not_bundled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "amirror.apk not bundled in this build"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前构建未内置 amirror.apk"
+          }
+        }
+      }
+    },
+    "notify_status_not_ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for Android notification listener to become ready."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待 Android 通知监听服务就绪。"
+          }
+        }
+      }
+    },
+    "notify_status_off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭"
+          }
+        }
+      }
+    },
+    "notify_status_paused_mirror": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused while mirror window is open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "镜像窗口打开期间已暂停"
+          }
+        }
+      }
+    },
+    "notify_status_poll_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notification poll failed — retrying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知轮询失败，正在重试。"
+          }
+        }
+      }
+    },
+    "notify_status_reply_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复失败"
+          }
+        }
+      }
+    },
+    "notify_status_reply_sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply sent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复已发送"
+          }
+        }
+      }
+    },
+    "notify_status_waiting_device": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for online Android device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待在线 Android 设备"
+          }
+        }
+      }
+    },
+    "scope_dialogs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dialogs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话框"
+          }
+        }
+      }
+    },
+    "scope_global": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局"
+          }
+        }
+      }
+    },
+    "scope_mirror_surface": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mirror Surface"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "镜像画面"
+          }
+        }
+      }
+    },
+    "scope_navigation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导航"
           }
         }
       }
@@ -4807,7 +6116,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "直连模式将按键零延迟发送到 Android 键盘/输入法；切换至系统输入法可在电脑端直接输入中文。"
+            "value": "直连模式将按键零延迟发送到 Android 键盘/输入法；切换至系统输入法可在电脑端输入中日韩（CJK）文本。"
           }
         }
       }
@@ -4961,6 +6270,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要 Portal"
+          }
+        }
+      }
+    },
+    "settings_profile_applying_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applying to: {name}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在应用于：{name}"
+          }
+        }
+      }
+    },
+    "settings_profile_defaults": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Defaults (no device selected)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认设置（未选择设备）"
           }
         }
       }
@@ -5148,6 +6491,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "已将所有设置恢复为默认值。"
+          }
+        }
+      }
+    },
+    "settings_reset_fail_clear": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reset all settings (failed to clear saved profiles)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重置所有设置（清除已保存配置失败）。"
+          }
+        }
+      }
+    },
+    "settings_reset_fail_core": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reset all settings (core unavailable)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重置所有设置（核心服务不可用）。"
+          }
+        }
+      }
+    },
+    "settings_reset_fail_read": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reset all settings (failed to read saved profiles)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重置所有设置（读取已保存配置失败）。"
+          }
+        }
+      }
+    },
+    "settings_reset_fail_save": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reset all settings (failed to save preferences)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重置所有设置（保存偏好设置失败）。"
           }
         }
       }
@@ -5628,6 +7039,142 @@
         }
       }
     },
+    "shortcut_android_back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android Back"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 返回"
+          }
+        }
+      }
+    },
+    "shortcut_android_home": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android Home"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 主屏幕"
+          }
+        }
+      }
+    },
+    "shortcut_dismiss_confirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss / confirm dialog"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭 / 确认对话框"
+          }
+        }
+      }
+    },
+    "shortcut_focus_search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus titlebar search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚焦标题栏搜索"
+          }
+        }
+      }
+    },
+    "shortcut_nav_back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigate back"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回上一页"
+          }
+        }
+      }
+    },
+    "shortcut_nav_pages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Devices / Apps / Files / Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备 / 应用 / 文件 / 设置"
+          }
+        }
+      }
+    },
+    "shortcut_refresh_devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh ADB device list"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 ADB 设备列表"
+          }
+        }
+      }
+    },
+    "shortcut_toggle_inspector": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Inspector panel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换检查器面板"
+          }
+        }
+      }
+    },
     "status_audio_off": {
       "extractionState": "manual",
       "localizations": {
@@ -5764,6 +7311,57 @@
         }
       }
     },
+    "status_device_ready_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{name} — Ready"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{name} — 已就绪"
+          }
+        }
+      }
+    },
+    "status_device_unauth_detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device is not authorized or online. Approve the prompt on the handset and refresh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备尚未授权或离线，请在手机上确认提示后刷新。"
+          }
+        }
+      }
+    },
+    "status_device_unauth_short": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device detected (unauthorized)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到设备（未授权）"
+          }
+        }
+      }
+    },
     "status_device_unauthorized": {
       "extractionState": "manual",
       "localizations": {
@@ -5781,6 +7379,57 @@
         }
       }
     },
+    "status_devices_connected_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{count} device(s) connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 {count} 台设备"
+          }
+        }
+      }
+    },
+    "status_devices_online_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{online} online ({total} total)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{online} 台在线（共 {total} 台）"
+          }
+        }
+      }
+    },
+    "status_devices_ready_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{count} ready"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{count} 台就绪"
+          }
+        }
+      }
+    },
     "status_idle": {
       "extractionState": "manual",
       "localizations": {
@@ -5794,6 +7443,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "空闲"
+          }
+        }
+      }
+    },
+    "status_mirror_btn_tip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start or stop live mirroring session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始或停止实时镜像会话"
+          }
+        }
+      }
+    },
+    "status_mirror_connect_tip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect this Android device to start mirroring"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接此 Android 设备后即可开始镜像"
           }
         }
       }
@@ -5832,6 +7515,23 @@
         }
       }
     },
+    "status_no_device_selected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No device selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择设备"
+          }
+        }
+      }
+    },
     "status_no_permissions": {
       "extractionState": "manual",
       "localizations": {
@@ -5862,6 +7562,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "离线"
+          }
+        }
+      }
+    },
+    "status_online": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Online"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线"
           }
         }
       }
@@ -5968,6 +7685,23 @@
         }
       }
     },
+    "status_serial_label": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serial"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "序列号"
+          }
+        }
+      }
+    },
     "status_udev_hint": {
       "extractionState": "manual",
       "localizations": {
@@ -6032,6 +7766,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅查看"
+          }
+        }
+      }
+    },
+    "update_status_cask_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed by Homebrew Cask ({version})"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Homebrew Cask 管理（{version}）"
+          }
+        }
+      }
+    },
+    "update_status_local": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local build — Sparkle framework not embedded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地构建 — 未内置 Sparkle 更新框架"
+          }
+        }
+      }
+    },
+    "update_status_sparkle_active": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparkle updater active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparkle 自动更新已启用"
+          }
+        }
+      }
+    },
+    "update_status_sparkle_inactive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparkle framework embedded (inactive)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已内置 Sparkle（未激活）"
+          }
+        }
+      }
+    },
+    "update_status_sparkle_unconfigured": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparkle framework embedded (missing SUFeedURL or SUPublicEDKey)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已内置 Sparkle（缺少 SUFeedURL 或 SUPublicEDKey）"
+          }
+        }
+      }
+    },
+    "update_status_winget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed via WinGet / App Installer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 WinGet / 应用安装程序管理更新。"
           }
         }
       }
@@ -6563,6 +8399,261 @@
         }
       }
     },
+    "wifi_status_bonjour_unavail_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bonjour unavailable ({reason}). Use Manual Pairing below."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bonjour 不可用（{reason}），请使用下方手动配对。"
+          }
+        }
+      }
+    },
+    "wifi_status_connected_to_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to {addr}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接至 {addr}"
+          }
+        }
+      }
+    },
+    "wifi_status_connecting_to_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to {addr}…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接 {addr}…"
+          }
+        }
+      }
+    },
+    "wifi_status_empty_endpoint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a device IP address or hostname."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入设备 IP 地址或主机名。"
+          }
+        }
+      }
+    },
+    "wifi_status_invalid_endpoint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid host:port (for example, 192.0.2.42:5555)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的主机:端口（例如 192.0.2.42:5555）。"
+          }
+        }
+      }
+    },
+    "wifi_status_invalid_pair_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid 6-digit pairing code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的 6 位配对码。"
+          }
+        }
+      }
+    },
+    "wifi_status_no_adb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adb was not found on PATH or beside the app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 PATH 或应用目录中未找到 adb。"
+          }
+        }
+      }
+    },
+    "wifi_status_paired_enter_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{msg} Enter the connect IP:port above and click Connect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{msg} 请在上方输入连接 IP:端口并点击“连接”。"
+          }
+        }
+      }
+    },
+    "wifi_status_paired_waiting_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paired with {addr} — waiting for connect port…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已与 {addr} 配对 — 等待连接端口…"
+          }
+        }
+      }
+    },
+    "wifi_status_pairing_with_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pairing with {addr}…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在与 {addr} 配对…"
+          }
+        }
+      }
+    },
+    "wifi_status_phone_detected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone detected — resolving pairing address…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到手机 — 正在解析配对地址…"
+          }
+        }
+      }
+    },
+    "wifi_status_resolve_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not resolve phone pairing address. Try Manual Pairing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析手机配对地址，请尝试手动配对。"
+          }
+        }
+      }
+    },
+    "wifi_status_running_connect": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running adb connect…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行 adb 连接…"
+          }
+        }
+      }
+    },
+    "wifi_status_running_pair": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running adb pair…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行 adb 配对…"
+          }
+        }
+      }
+    },
+    "wifi_status_saved_fmt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved {addr}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存 {addr}"
+          }
+        }
+      }
+    },
     "wifi_subtitle": {
       "extractionState": "manual",
       "localizations": {
@@ -6610,6 +8701,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "通过 Wi-Fi ADB 连接"
+          }
+        }
+      }
+    },
+    "wifi_unauth_dialog_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device requires authorization — tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备需要授权 — 请在手机上点击“允许 USB 调试”，然后再次点击“连接”（或关闭对话框后刷新）。"
           }
         }
       }

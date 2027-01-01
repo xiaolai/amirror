@@ -38,6 +38,9 @@ public sealed class SpinaStringsTests
         Assert.Equal("搜索应用…", SpinaStrings.Get("apps_search_placeholder", "zh-Hans"));
         Assert.Equal("导出诊断报告…", SpinaStrings.Get("menu_export_diagnostics", "zh-Hans"));
         Assert.Equal("确定重置所有设置？", SpinaStrings.Get("settings_reset_title", "zh-Hans"));
+        Assert.Equal("在线", SpinaStrings.Get("status_online", "zh-Hans"));
+        Assert.Equal("切换检查器（Ctrl+I）", SpinaStrings.Get("inspector_toggle_hint", "zh-Hans"));
+        Assert.Contains("中日韩", SpinaStrings.Get("settings_keyboard_hint", "zh-Hans"));
 
         Assert.Equal("nonexistent_key_fallback", SpinaStrings.Get("nonexistent_key_fallback", "en-US"));
     }

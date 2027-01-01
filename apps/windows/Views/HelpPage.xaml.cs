@@ -46,11 +46,11 @@ public sealed partial class HelpPage : Page
         try
         {
             await FileIO.WriteTextAsync(file, ViewModel.BuildDiagnosticsReport());
-            ShowStatus(InfoBarSeverity.Success, $"Exported redacted diagnostics to {file.Name}.");
+            ShowStatus(InfoBarSeverity.Success, SpinaStrings.Get("diag_export_ok_fmt").Replace("{name}", file.Name));
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, $"Failed to export diagnostics: {ex.Message}");
+            ShowStatus(InfoBarSeverity.Error, SpinaStrings.Get("diag_export_failed_fmt").Replace("{reason}", ex.Message));
         }
     }
 

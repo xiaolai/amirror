@@ -28,9 +28,9 @@ extension AppState {
 
     public var selectedDeviceProfileLabel: String {
         guard let device = selectedDevice else {
-            return "Defaults (no device selected)"
+            return SpinaStrings.tr("settings_profile_defaults")
         }
-        return "Applying to: \(device.displayName)"
+        return SpinaStrings.tr("settings_profile_applying_fmt").replacingOccurrences(of: "{name}", with: device.displayName)
     }
 
     public var selectedDeviceHasProfileOverrides: Bool {

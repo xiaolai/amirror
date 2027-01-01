@@ -72,7 +72,7 @@ extension AppState {
             if let data = try? client.dispatchJSON(payload),
                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                obj["ok"] as? Bool != true {
-                castPairingStatus = "Rejected Helper trust binding: \(obj["outcome"] as? String ?? "mismatch")"
+                castPairingStatus = SpinaStrings.tr("cast_status_rejected_fmt").replacingOccurrences(of: "{reason}", with: obj["outcome"] as? String ?? "mismatch")
                 return false
             }
         }
@@ -96,8 +96,8 @@ extension AppState {
 
     public func startCastListener() {
         stopCastListener()
-        guard let client = coreClient else { castPairingStatus = "Core library unavailable"; return }
-        guard let lanIP = Self.detectPrivateLANIPv4() else { castPairingStatus = "No private LAN IPv4 address found (refusing 127.0.0.1)"; return }
+        guard let client = coreClient else { castPairingStatus = SpinaStrings.tr("core_unavailable"); return }
+        guard let lanIP = Self.detectPrivateLANIPv4() else { castPairingStatus = SpinaStrings.tr("cast_status_no_lan_ip"); return }
         castAdvertiseIP = lanIP
         castPendingBindSerial = (selectedDevice?.online == true) ? selectedDevice.map { resolvedHardwareSerials[$0.serial] ?? $0.serial } : nil
         guard let data = try? client.dispatchJSON(["op": "cast_start_listener", "advertise_ip": lanIP, "port": 0, "ttl_secs": 120]),
@@ -105,7 +105,7 @@ extension AppState {
               obj["ok"] as? Bool == true,
               let sess = obj["session"] as? [String: Any],
               let sidNum = sess["session_id"] as? NSNumber else {
-            castPairingStatus = "Failed to start TLS Helper listener"
+            castPairingStatus = SpinaStrings.tr("cast_status_failed_start")
             return
         }
         let sid = sidNum.uint64Value
@@ -113,7 +113,7 @@ extension AppState {
         castPairingURL = sess["pairing_url"] as? String ?? ""
         castFingerprintHex = sess["pin_hex"] as? String ?? ""
         castListenerPort = UInt16((sess["port"] as? NSNumber)?.intValue ?? 0)
-        castPairingStatus = "Listening on \(lanIP):\(castListenerPort) (TLS P-256 pinned)"
+        castPairingStatus = SpinaStrings.tr("cast_status_listening_fmt").replacingOccurrences(of: "{addr}", with: "\(lanIP):\(castListenerPort)")
         // Re-arm the shared doorbell wakeup (never replace with a Cast-only callback) so all slices keep updating even without ADB.
         client.setEffectWakeup { [weak self] _, _ in self?.scheduleDoorbellDrain() }
         drainCastEventsIfNeeded()
@@ -127,7 +127,7 @@ extension AppState {
         castListenerSessionId = nil; castConnectedDeviceId = nil; castBoundSerial = nil
         castPendingBindSerial = nil; castHandoffTargetSerial = nil
         castPairingURL = ""; castFingerprintHex = ""; castAdvertiseIP = ""; castListenerPort = 0
-        castVideoMode = "Idle"; castPairingStatus = "Not listening"
+        castVideoMode = "Idle"; castPairingStatus = SpinaStrings.tr("cast_status_not_listening")
     }
 
     public func matchesActiveCastDevice(serial: String, hardwareId: String? = nil) -> Bool {
@@ -212,7 +212,7 @@ extension AppState {
             guard let kind = ev["kind"] as? String else { continue }
             switch kind {
             case "connected":
-                castPairingStatus = "Helper connected — awaiting status"
+                castPairingStatus = SpinaStrings.tr("cast_status_awaiting")
                 let key = "cast-\(sessionId)"
                 castHandoffKey = key
                 stepCastHandoff(event: "helper_connected", adbReady: false, helperLive: true)
@@ -239,7 +239,7 @@ extension AppState {
                 guard let win = openCastMirrorWindowIfNeeded(castSessionId: sessionId) else { continue }
                 win.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 win.window?.title = devName
-                castPairingStatus = controls ? "Connected (remote control active)" : "Connected (view-only)"
+                castPairingStatus = SpinaStrings.tr(controls ? "cast_status_connected_control" : "cast_status_connected_view")
             case "clipboard":
                 deliverCastClipboardEvent(ev)
             case "stopped":
@@ -250,7 +250,7 @@ extension AppState {
                     castConnectedDeviceId = nil
                     if castAttachedSessionId == sessionId { castAttachedSessionId = nil }
                 }
-                castPairingStatus = "Helper disconnected (\(reason))"
+                castPairingStatus = SpinaStrings.tr("cast_status_disconnected_fmt").replacingOccurrences(of: "{reason}", with: reason)
                 castMirrorWindow?.exitCastMode()
             default:
                 break
@@ -279,7 +279,7 @@ extension AppState {
             client: client
         )
         guard !controller.allocationFailed, controller.mirrorSessionId != 0 else {
-            castPairingStatus = "Cannot open Cast window: all session slots busy"
+            castPairingStatus = SpinaStrings.tr("cast_status_slots_busy")
             return nil
         }
         controller.enterCastMode(title: "Android Helper Cast")
@@ -396,7 +396,7 @@ extension AppState {
         if !keepLive && event == "adb_first_frame",
            let targetSerial,
            matchesActiveCastDevice(serial: targetSerial, hardwareId: hardwareId) {
-            castPairingStatus = "Handed off seamlessly to ADB mirror"
+            castPairingStatus = SpinaStrings.tr("cast_status_handed_off")
             castMirrorWindow?.exitCastMode()
             castMirrorWindow?.close()
             castMirrorWindow = nil

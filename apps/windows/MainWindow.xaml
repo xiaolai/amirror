@@ -99,9 +99,9 @@
                     Content="{x:Bind services:SpinaStrings.Get('nav_inspector')}"
                     SelectsOnInvoked="False"
                     AccessKey="I"
-                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('inspector_title')}"
+                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('inspector_toggle_hint')}"
                     AutomationProperties.AutomationId="ToggleInspectorNavItem"
-                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('inspector_title')}">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('inspector_toggle_hint')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE946;" />
                     </NavigationViewItem.Icon>
@@ -170,7 +170,7 @@
                                     <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_active_prefs')}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_quality')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.VideoQuality, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.VideoQualityDisplayLabel, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_frame_rate')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
