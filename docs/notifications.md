@@ -33,5 +33,5 @@ with the app name), and validates inline replies before forwarding them through 
 
 Run the notification unit tests with `cargo test -p amirror-notify` and
 `scripts/verify-apple.sh` (or `swift test --package-path apps/apple` with `AMIRROR_CORE_LIB` set).
-The [Android fixture](../tests/android/notifications/smoke.py) exercises the listener (`app.amirror/.notifications.BridgeProvider` in unified `amirror.apk`) on a
+The [Android fixture](../tests/android/notifications/smoke.py) exercises `app.amirror/.notifications.MirrorListener` via `app.amirror/.notifications.BridgeProvider` (in unified `amirror.apk`) on a
 dedicated emulator.
