@@ -125,6 +125,7 @@ private final class MirrorCallbackRelay: @unchecked Sendable {
 /// `MirrorCallbackRelay` until Rust confirms both callbacks are unregistered and drained.
 @MainActor
 public final class MirrorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation {
+    private nonisolated static let pendingTeardownGroup = DispatchGroup()
     private nonisolated static let inputLogger = Logger(subsystem: "local.adbmirror.mac", category: "mirror")
     private let lastInputErrorUptime = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     private static let toolbarIdentifier = NSToolbar.Identifier("local.adbmirror.mirror.toolbar")
@@ -616,6 +617,11 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
+    /// Waits (bounded) for async `windowWillClose` teardowns before app exit.
+    public nonisolated static func waitForPendingTeardowns(timeout: DispatchTimeInterval = .seconds(5)) {
+        _ = pendingTeardownGroup.wait(timeout: .now() + timeout)
+    }
+
     public func stopAndDrain(waitForTeardown: Bool = false) {
         flexResizeWorkItem?.cancel()
         flexResizeWorkItem = nil
@@ -648,24 +654,14 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         // Invalidate queued main-actor callback tasks immediately without blocking @MainActor.
         relay.clearAndInvalidate()
         if let url = drainedRecordingURL {
-            if let final = drainedFinalization,
-               let kind = AmirrorCoreClient.StatusEvent(rawValue: final.event) {
+            if let final = drainedFinalization, let kind = AmirrorCoreClient.StatusEvent(rawValue: final.event) {
                 switch kind {
-                case .recordingSaved:
-                    onStatusMessage?("Saved recording: \(Self.displayRecordingLabel(from: final.message))")
-                case .recordingPartial:
-                    onStatusMessage?("Saved partial recording: \(Self.displayRecordingLabel(from: final.message))")
-                case .recordingCorrupt:
-                    onStatusMessage?(
-                        final.message.isEmpty
-                            ? "Recording ended without saved video"
-                            : "Recording error: \(final.message)"
-                    )
-                default:
-                    onStatusMessage?("Recording ended without saved video")
+                case .recordingSaved: onStatusMessage?("Saved recording: \(Self.displayRecordingLabel(from: final.message))")
+                case .recordingPartial: onStatusMessage?("Saved partial recording: \(Self.displayRecordingLabel(from: final.message))")
+                case .recordingCorrupt: onStatusMessage?(final.message.isEmpty ? "Recording ended without saved video" : "Recording error: \(final.message)")
+                default: onStatusMessage?("Recording ended without saved video")
                 }
-            } else if let rc = drainedRecordingStopRc, rc == 0,
-                      FileManager.default.fileExists(atPath: url.path) {
+            } else if let rc = drainedRecordingStopRc, rc == 0, FileManager.default.fileExists(atPath: url.path) {
                 onStatusMessage?("Recording stopped: \(url.lastPathComponent)")
             } else {
                 onStatusMessage?("Recording ended without saved video")
@@ -704,17 +700,15 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 _ = core.releaseMirrorSession(sid)
             }
         }
-        if waitForTeardown {
-            let group = DispatchGroup()
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                teardownWork()
-                group.leave()
-            }
-            _ = group.wait(timeout: .now() + .seconds(2))
-        } else {
-            DispatchQueue.global(qos: .utility).async(execute: teardownWork)
+        let group = DispatchGroup()
+        Self.pendingTeardownGroup.enter()
+        group.enter()
+        DispatchQueue.global(qos: waitForTeardown ? .userInitiated : .utility).async {
+            teardownWork()
+            group.leave()
+            Self.pendingTeardownGroup.leave()
         }
+        if waitForTeardown { _ = group.wait(timeout: .now() + .seconds(5)) }
     }
 
     private func handleSessionStatus(

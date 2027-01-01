@@ -210,3 +210,72 @@ fn session_start_config_deserializes_audio_source_and_dup_defaults() {
     let cfg_push: SessionStartConfig = serde_json::from_str(push_json).expect("push timeout");
     assert_eq!(cfg_push.adb_push_timeout_ms, Some(45_000));
 }
+
+#[cfg(unix)]
+#[test]
+fn stop_session_kills_remote_scrcpy_before_removing_reverse() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sid = 880_099u64;
+    let scid = 0x414D_0077u32;
+    let dir = std::env::temp_dir().join(format!("amirror-stop-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("adb.log");
+    let adb_sh = dir.join("fake-adb.sh");
+    std::fs::write(
+        &adb_sh,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\n",
+            log_path.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&adb_sh).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&adb_sh, perms).unwrap();
+
+    let adb = Arc::new(AdbClient::new().expect("adb client"));
+    // Include a live spawned task so teardown exercises the abort+timeout drain path off-reactor.
+    let dummy_task = adb.runtime().spawn(std::future::pending::<()>());
+    let (token, _) = begin_session_token(sid).expect("token");
+    active_sessions().lock().unwrap().insert(
+        sid,
+        ActiveSession {
+            token,
+            writer: None,
+            scid,
+            bg_id: 0,
+            adb_path: adb_sh,
+            port: 5037,
+            serial: "192.0.2.10:5555".to_string(),
+            remote_jar_path: "/data/local/tmp/amirror-scrcpy-414d0077.jar".to_string(),
+            adb,
+            live_scids: live_scids().clone(),
+            tasks: vec![dummy_task],
+            recording: new_recording_slot(),
+            stream_cache: Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60))),
+            keyboard_fsm: Arc::new(Mutex::new(KeyboardModeFsm::from_cached(UHID_CACHE_UNKNOWN))),
+            clip_sync: Arc::new((Mutex::new(ClipboardSyncState::default()), Condvar::new())),
+            flex_resize_gen: Arc::new(AtomicU64::new(0)),
+            decoded_frames: Arc::new(AtomicU64::new(0)),
+        },
+    );
+
+    assert_eq!(stop_session_internal(sid), OK);
+    let logged = std::fs::read_to_string(&log_path).expect("log");
+    let lines: Vec<&str> = logged.lines().collect();
+    let kill_idx = lines
+        .iter()
+        .position(|l| l.contains("scid=414d0077' '") && l.contains("kill -TERM"))
+        .expect("remote kill script invoked");
+    let rev_idx = lines
+        .iter()
+        .position(|l| l.contains("reverse --remove localabstract:scrcpy_414d0077"))
+        .expect("reverse removed");
+    assert!(
+        kill_idx < rev_idx,
+        "remote scrcpy kill must precede reverse --remove: {lines:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

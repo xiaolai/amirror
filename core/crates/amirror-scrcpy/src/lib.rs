@@ -14,12 +14,14 @@ pub use audio::{
 };
 pub use config::{
     build_am_start_args, build_am_start_args_with_category, build_am_start_package_args,
-    build_resolve_activity_args, is_valid_android_component, is_valid_android_package,
-    is_valid_camera_size, parse_active_builtin_display, parse_launcher_component,
-    parse_phone_posture, parse_virtual_display_id, shell_single_quote, CameraFacingArg,
-    LiveScidGuard, LiveScidSet, PhonePosture, ServerLaunchConfig, VideoCodecArg, VideoSourceArg,
-    VirtualDisplaySpec, MAX_CAMERA_SIZE, MAX_SCRCPY_BITRATE, MAX_SCRCPY_FPS, MAX_SCRCPY_SIZE,
-    MIN_SCRCPY_BITRATE, PINNED_SCRCPY_SERVER_SHA256, PINNED_SCRCPY_SERVER_VERSION,
+    build_kill_remote_scrcpy_script, build_resolve_activity_args, is_valid_android_component,
+    is_valid_android_package, is_valid_camera_size, is_valid_scid_hex,
+    parse_active_builtin_display, parse_launcher_component, parse_phone_posture,
+    parse_virtual_display_id, shell_single_quote, CameraFacingArg, LiveScidGuard, LiveScidSet,
+    PhonePosture, ServerLaunchConfig, VideoCodecArg, VideoSourceArg, VirtualDisplaySpec,
+    MAX_CAMERA_SIZE, MAX_SCRCPY_BITRATE, MAX_SCRCPY_FPS, MAX_SCRCPY_SIZE, MIN_SCRCPY_BITRATE,
+    PINNED_SCRCPY_SERVER_SHA256, PINNED_SCRCPY_SERVER_VERSION, WATCHDOG_HEARTBEAT_INTERVAL_SECS,
+    WATCHDOG_HEARTBEAT_PAYLOAD, WATCHDOG_TIMEOUT_SECS,
 };
 pub use session::{
     encode_text_commit_frames, is_direct_inject_text_safe, run_device_msg_reader, run_video_reader,

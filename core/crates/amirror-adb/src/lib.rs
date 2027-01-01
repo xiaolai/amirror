@@ -688,6 +688,26 @@ async fn read_until_delimiter(
 
 struct ManagedBgChild {
     child: Child,
+    heartbeat_stop: Option<watch::Sender<bool>>,
+    heartbeat_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn stop_managed_bg_child(mut entry: ManagedBgChild) {
+    if let Some(tx) = entry.heartbeat_stop.take() {
+        let _ = tx.send(true);
+    }
+    if let Some(mut task) = entry.heartbeat_task.take() {
+        if tokio::time::timeout(Duration::from_millis(300), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+        }
+        // Brief grace so the local adb client forwards stdin EOF to adbd before host kill.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = entry.child.kill().await;
+    let _ = entry.child.wait().await;
 }
 
 #[derive(Default)]
@@ -1022,7 +1042,78 @@ impl AdbClient {
             let child = cmd
                 .spawn()
                 .map_err(|e| format!("failed to spawn background adb: {e}"))?;
-            children.lock().await.insert(id, ManagedBgChild { child });
+            children.lock().await.insert(
+                id,
+                ManagedBgChild {
+                    child,
+                    heartbeat_stop: None,
+                    heartbeat_task: None,
+                },
+            );
+            Ok(id)
+        })
+    }
+
+    /// Spawns a long-lived background `adb` child with piped `stdin` fed `payload` every
+    /// `interval`. On stop/drop, `stdin` shuts down cleanly (delivering EOF to the remote
+    /// watchdog) before killing the host `adb` child.
+    pub fn spawn_background_with_heartbeat_blocking(
+        &self,
+        req: &AdbRequest,
+        payload: &'static [u8],
+        interval: Duration,
+    ) -> Result<u64, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let children = Arc::clone(&self.bg_children);
+        let effective_interval = if interval.is_zero() {
+            Duration::from_secs(2)
+        } else {
+            interval
+        };
+        self.runtime().block_on(async move {
+            let mut cmd = configure_command(&req.adb_path, &req.full_args());
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("failed to spawn background adb: {e}"))?;
+            let (stop_tx, mut stop_rx) = watch::channel(false);
+            let heartbeat_task = child.stdin.take().map(|mut stdin| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::io::AsRawFd;
+                    disable_sigpipe_on_fd(stdin.as_raw_fd());
+                }
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(effective_interval);
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        tokio::select! {
+                            changed = stop_rx.changed() => {
+                                if changed.is_err() || *stop_rx.borrow() {
+                                    break;
+                                }
+                            }
+                            _ = tick.tick() => {
+                                if write_pipe_no_sigpipe(&mut stdin, payload).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let _ = stdin.shutdown().await;
+                    drop(stdin);
+                })
+            });
+            children.lock().await.insert(
+                id,
+                ManagedBgChild {
+                    child,
+                    heartbeat_stop: Some(stop_tx),
+                    heartbeat_task,
+                },
+            );
             Ok(id)
         })
     }
@@ -1041,9 +1132,8 @@ impl AdbClient {
     pub fn stop_background_blocking(&self, id: u64) {
         let children = Arc::clone(&self.bg_children);
         self.runtime().block_on(async move {
-            if let Some(mut entry) = children.lock().await.remove(&id) {
-                let _ = entry.child.kill().await;
-                let _ = entry.child.wait().await;
+            if let Some(entry) = children.lock().await.remove(&id) {
+                stop_managed_bg_child(entry).await;
             }
         });
     }
@@ -1298,9 +1388,8 @@ impl AdbClient {
             let mut map = bg.lock().await;
             let entries: Vec<ManagedBgChild> = std::mem::take(&mut *map).into_values().collect();
             drop(map);
-            for mut entry in entries {
-                let _ = entry.child.kill().await;
-                let _ = entry.child.wait().await;
+            for entry in entries {
+                stop_managed_bg_child(entry).await;
             }
             let mut pmap = props.lock().await;
             let conns: Vec<PropertyConnection> =
@@ -1324,6 +1413,12 @@ impl Drop for AdbClient {
             }
             if let Ok(mut bg) = self.bg_children.try_lock() {
                 for entry in bg.values_mut() {
+                    if let Some(tx) = entry.heartbeat_stop.take() {
+                        let _ = tx.send(true);
+                    }
+                    if let Some(task) = entry.heartbeat_task.take() {
+                        task.abort();
+                    }
                     let _ = entry.child.start_kill();
                 }
             }
@@ -1336,5 +1431,48 @@ impl Drop for AdbClient {
                 rt.shutdown_background();
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod heartbeat_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn background_heartbeat_sends_payload_and_closes_stdin_on_stop() {
+        let dir = std::env::temp_dir().join(format!("amirror-hb-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("hb.log");
+        let sh_path = dir.join("fake-adb.sh");
+        std::fs::write(
+            &sh_path,
+            format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do echo \"$line\" >> \"{}\"; done\necho EOF >> \"{}\"\n",
+                out_path.display(),
+                out_path.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&sh_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&sh_path, perms).unwrap();
+
+        let adb = AdbClient::new().expect("adb client");
+        let req = AdbRequest::new(sh_path, 0, vec![]);
+        let bg_id = adb
+            .spawn_background_with_heartbeat_blocking(&req, b"k\n", Duration::from_millis(80))
+            .expect("spawn heartbeat");
+        std::thread::sleep(Duration::from_millis(260));
+        assert!(adb.background_running_blocking(bg_id));
+        adb.stop_background_blocking(bg_id);
+        assert!(!adb.background_running_blocking(bg_id));
+
+        let log = std::fs::read_to_string(&out_path).unwrap_or_default();
+        let beats = log.lines().filter(|l| *l == "k").count();
+        assert!(beats >= 2, "expected >=2 heartbeats, got {beats}: {log:?}");
+        assert!(log.lines().any(|l| l == "EOF"), "expected stdin EOF on stop: {log:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
