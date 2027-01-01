@@ -156,7 +156,7 @@ int main(int argc, char* argv[]) {
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("aMirror — KDE Plasma native shell"));
-    parser.addHelpOption();
+    parser.addHelpOption(); parser.addVersionOption();
     QCommandLineOption demoOpt(QStringLiteral("demo"), QStringLiteral("Populate demo Android devices"));
     QCommandLineOption demoH264Opt(QStringLiteral("demo-h264"), QStringLiteral("Decode real H.264 Annex-B fixture into VideoRhiItem"), QStringLiteral("path"));
     QCommandLineOption pageOpt(QStringLiteral("page"), QStringLiteral("Initial page (devices|settings)"), QStringLiteral("page"), QStringLiteral("devices"));

@@ -40,12 +40,12 @@ struct HelpTroubleshootingView: View {
                     ForEach(tips, id: \.0) { title, body in
                         VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
                             Text(title).font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Text(body).font(.callout).foregroundStyle(.secondary)
                         }
                         .padding(AppleDesignTokens.space12)
                         .background(AppleDesignTokens.controlBackground)
                         .clipShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {

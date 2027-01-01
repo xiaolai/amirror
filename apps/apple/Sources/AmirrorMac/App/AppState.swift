@@ -90,7 +90,7 @@ public final class AppState {
     public private(set) var resolvedHardwareSerials: [String: String] = [:]
     public var scanErrorMessage: String?
     public var noticeBannerMessage: String?
-    public var statusMessage = "No Android device connected" {
+    public var statusMessage = SpinaStrings.tr("status_no_device") {
         didSet { updateNoticeBanner(from: statusMessage) }
     }
     public var coreStatus = "Initializing"
@@ -639,9 +639,9 @@ public final class AppState {
     public static func isActionableNotice(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        if trimmed == "No Android device connected"
+        if trimmed == "No Android device connected" || trimmed == SpinaStrings.tr("status_no_device")
             || trimmed == "No Android device connected (adb not found)"
-            || trimmed.hasSuffix("device ready")
+            || trimmed.hasSuffix("device ready") || trimmed.hasSuffix(SpinaStrings.tr("status_devices_ready_fmt").replacingOccurrences(of: "{count}", with: "").trimmingCharacters(in: .whitespaces))
             || trimmed.hasSuffix("devices ready")
             || trimmed.hasPrefix("Preparing ")
             || trimmed.hasPrefix("Launching ")
@@ -942,8 +942,8 @@ public final class AppState {
             let onlineCount = preview.filter(\.online).count
             scanErrorMessage = nil
             statusMessage = onlineCount == 0
-                ? "No Android device connected"
-                : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
+                ? SpinaStrings.tr("status_no_device")
+                : SpinaStrings.tr("status_devices_ready_fmt").replacingOccurrences(of: "{count}", with: "\(onlineCount)")
             noticeBannerMessage = nil
             completeLaunchRoutingIfNeeded(scanSucceeded: true)
             return
@@ -1095,8 +1095,8 @@ public final class AppState {
         }
         let onlineCount = rows.filter(\.online).count
         statusMessage = onlineCount == 0
-            ? "No Android device connected"
-            : "\(onlineCount) \(onlineCount == 1 ? "device" : "devices") ready"
+            ? SpinaStrings.tr("status_no_device")
+            : SpinaStrings.tr("status_devices_ready_fmt").replacingOccurrences(of: "{count}", with: "\(onlineCount)")
         if let adbPath {
             followFoldablePostureChanges(adbPath: adbPath, rows: rows)
         }
