@@ -79,6 +79,7 @@ impl VideoStage {
         let on_input = Rc::new(on_input);
         let frame_size = Rc::new(Cell::new((0u32, 0u32)));
         let pointer_down = Rc::new(Cell::new(false));
+        let pending_touch_down = Rc::new(Cell::new(None::<(u32, u32, f64, f64)>));
         let last_pointer = Rc::new(Cell::new(None::<(f64, f64)>));
 
         let root = gtk::Box::builder()
@@ -174,6 +175,7 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
+            let pending_touch_down = Rc::clone(&pending_touch_down);
             let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             click.connect_pressed(move |gesture, _n_press, x, y| {
@@ -194,14 +196,13 @@ impl VideoStage {
                             fw,
                             fh,
                         ) {
-                            pointer_down.set(true);
-                            on_input(StageInputEvent::Touch {
-                                action: 0,
-                                frame_w: fw,
-                                frame_h: fh,
-                                nx,
-                                ny,
-                            });
+                            let is_touch = gesture.current_event().and_then(|e| e.device()).map(|d| d.source()) == Some(gtk::gdk::InputSource::Touchscreen);
+                            if is_touch {
+                                pending_touch_down.set(Some((fw, fh, nx, ny)));
+                            } else {
+                                pointer_down.set(true);
+                                on_input(StageInputEvent::Touch { action: 0, frame_w: fw, frame_h: fh, nx, ny });
+                            }
                         }
                     }
                     MouseButtonAction::Back => {
@@ -217,35 +218,27 @@ impl VideoStage {
         {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
+            let (pt_c, pd_c) = (Rc::clone(&pending_touch_down), Rc::clone(&pointer_down));
             let pointer_down = Rc::clone(&pointer_down);
+            let pending_touch_down = Rc::clone(&pending_touch_down);
             let pic_ref = picture.clone();
             click.connect_released(move |gesture, _n_press, x, y| {
-                if gesture.current_button() != 1 || !pointer_down.get() {
-                    return;
-                }
+                if gesture.current_button() != 1 { return; }
+                let deferred = pending_touch_down.take();
+                if deferred.is_none() && !pointer_down.get() { return; }
                 pointer_down.set(false);
                 let (fw, fh) = frame_size.get();
-                if fw == 0 || fh == 0 {
-                    return;
+                if fw == 0 || fh == 0 { return; }
+                if let Some((dfw, dfh, dx, dy)) = deferred {
+                    on_input(StageInputEvent::Touch { action: 0, frame_w: dfw, frame_h: dfh, nx: dx, ny: dy });
                 }
-                if let Some((nx, ny)) = map_pointer_to_normalized(
-                    x,
-                    y,
-                    f64::from(pic_ref.width()),
-                    f64::from(pic_ref.height()),
-                    fw,
-                    fh,
-                ) {
-                    on_input(StageInputEvent::Touch {
-                        action: 1,
-                        frame_w: fw,
-                        frame_h: fh,
-                        nx,
-                        ny,
-                    });
+                if let Some((nx, ny)) = map_pointer_to_normalized(x, y, f64::from(pic_ref.width()), f64::from(pic_ref.height()), fw, fh) {
+                    on_input(StageInputEvent::Touch { action: 1, frame_w: fw, frame_h: fh, nx, ny });
                 }
             });
+            click.connect_cancel(move |_, _| { pt_c.set(None); pd_c.set(false); });
         }
+        let click_for_zoom = click.clone();
         picture.add_controller(click);
 
         let motion = gtk::EventControllerMotion::new();
@@ -253,10 +246,15 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
+            let pending_touch_down = Rc::clone(&pending_touch_down);
             let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             motion.connect_motion(move |_ctrl, x, y| {
                 last_pointer.set(Some((x, y)));
+                if let Some((dfw, dfh, dx, dy)) = pending_touch_down.take() {
+                    pointer_down.set(true);
+                    on_input(StageInputEvent::Touch { action: 0, frame_w: dfw, frame_h: dfh, nx: dx, ny: dy });
+                }
                 if !pointer_down.get() {
                     return;
                 }
@@ -326,14 +324,13 @@ impl VideoStage {
         let zoom = gtk::GestureZoom::new();
         let last_scale = Rc::new(Cell::new(1.0_f64));
         {
-            let (in_b, fs_b, ls_b, pic_b, pd_b, lp_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone(), Rc::clone(&pointer_down), Rc::clone(&last_pointer));
+            let (in_b, fs_b, ls_b, pic_b, pd_b, pt_b, ck_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone(), Rc::clone(&pointer_down), Rc::clone(&pending_touch_down), click_for_zoom);
             zoom.connect_begin(move |g, _| {
                 ls_b.set(1.0);
+                pt_b.set(None);
+                pd_b.set(false);
+                let _ = ck_b.set_state(gtk::EventSequenceState::Denied);
                 let (fw, fh) = fs_b.get(); if fw == 0 || fh == 0 { return; }
-                if pd_b.replace(false) {
-                    let (ux, uy) = lp_b.get().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
-                    in_b(StageInputEvent::Touch { action: 1, frame_w: fw, frame_h: fh, nx: ux, ny: uy });
-                }
                 let (cx, cy) = g.bounding_box_center().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
                 in_b(StageInputEvent::Pinch { phase: 0, cx, cy, factor: 1.0, frame_w: fw, frame_h: fh });
             });

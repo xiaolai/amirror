@@ -826,48 +826,24 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void NotifyModeCommands() {
-        OnPropertyChanged(nameof(CanStartMirror)); OnPropertyChanged(nameof(CanToggleMirror));
-        OnPropertyChanged(nameof(CanStartCamera)); OnPropertyChanged(nameof(CanToggleFlex)); OnPropertyChanged(nameof(CanToggleTorch));
-    }
-
+    private void NotifyModeCommands() { OnPropertyChanged(nameof(CanStartMirror)); OnPropertyChanged(nameof(CanToggleMirror)); OnPropertyChanged(nameof(CanStartCamera)); OnPropertyChanged(nameof(CanToggleFlex)); OnPropertyChanged(nameof(CanToggleTorch)); }
     public async Task StartMirrorAsync() => await StartMirrorForDeviceAsync(SelectedDevice, IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay);
-
-    private async Task StartMirrorForDeviceAsync(AndroidDeviceRow? dev, bool camMode, string camFacing, bool camTorch, bool flexMode)
-    {
+    private async Task StartMirrorForDeviceAsync(AndroidDeviceRow? dev, bool camMode, string camFacing, bool camTorch, bool flexMode) {
         if (_startingMirror || IsMirrorSessionActive) return;
         var core = _core;
-        if (core is null || dev is null || !dev.Online)
-        {
-            IsCameraMode = false; CameraTorch = false;
-            StatusMessage = "Select an online Android device before starting mirroring.";
-            return;
-        }
-
+        if (core is null || dev is null || !dev.Online) { IsCameraMode = false; CameraTorch = false; StatusMessage = "Select an online Android device before starting mirroring."; return; }
         var adbPath = LocateAdbPath();
-        if (adbPath is null)
-        {
-            IsCameraMode = false; CameraTorch = false;
-            StatusMessage = "Fail-closed: adb.exe not found.";
-            DeviceBannerMessage = "Install Android Platform-Tools or set ADB env var before starting a live session.";
-            UpdateBannerState();
-            return;
-        }
-
+        if (adbPath is null) { IsCameraMode = false; CameraTorch = false; StatusMessage = "Fail-closed: adb.exe not found."; DeviceBannerMessage = "Install Android Platform-Tools or set ADB env var before starting a live session."; UpdateBannerState(); return; }
         var serverJar = LocateScrcpyServerJar();
-        if (serverJar is null)
-        {
-            IsCameraMode = false; CameraTorch = false;
-            StatusMessage = "Fail-closed: scrcpy-server payload not found.";
-            DeviceBannerMessage = "Place scrcpy-server alongside Amirror.Windows.exe (or set SCRCPY_SERVER_PATH) to start live mirroring.";
-            UpdateBannerState();
-            return;
-        }
+        if (serverJar is null) { IsCameraMode = false; CameraTorch = false; StatusMessage = "Fail-closed: scrcpy-server payload not found."; DeviceBannerMessage = "Place scrcpy-server alongside Amirror.Windows.exe (or set SCRCPY_SERVER_PATH) to start live mirroring."; UpdateBannerState(); return; }
 
         _startingMirror = true;
         IsCameraMode = camMode; CameraFacing = camFacing; CameraTorch = camMode && camFacing == "back" && camTorch; IsFlexDisplay = !camMode && flexMode;
         NotifyModeCommands();
-        var sessionAudio = !IsCameraMode && AudioEnabled;
+        var sp = SessionTargetResolver.ResolvePrefs(dev, SelectedDevice, _cachedProfiles,
+            new(VideoQuality, TargetFps, AudioEnabled, KeepScreenAwake, AutoReconnect),
+            new(SpinaDefaults.MirrorVideoQuality, (int)SpinaDefaults.MirrorFps, SpinaDefaults.MirrorAudioEnabled, SpinaDefaults.MirrorKeepPhoneScreenAwake, SpinaDefaults.MirrorAutoReconnect));
+        var sessionAudio = !IsCameraMode && sp.AudioEnabled;
         _sessionAudioUnsupported = false;
         _previewStreamActive = false;
         _firstDecodedNotified = false;
@@ -882,7 +858,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             var cfgJson = core.BuildSessionConfigJson(InputMapping.BuildSessionConfigRequest(
                 adbPath, dev.Serial, dev.HardwareSerial, serverJar,
-                VideoQuality, TargetFps, sessionAudio, KeepScreenAwake, AutoReconnect,
+                sp.VideoQuality, sp.TargetFps, sessionAudio, sp.KeepScreenAwake, sp.AutoReconnect,
                 IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay));
             try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
             try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
@@ -1175,36 +1151,30 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         });
     }
 
-    private AndroidDeviceRow? ActiveOrSelectedDevice() =>
-        (!string.IsNullOrEmpty(_activeSessionSerial) ? _allDevices.FirstOrDefault(d => d.Serial == _activeSessionSerial) : null) ?? SelectedDevice;
-
     public async Task ToggleCameraModeAsync() {
         if (_startingMirror) return;
         if (IsCameraMode && IsMirrorSessionActive) { await StopMirrorAsync(); return; }
-        var target = SelectedDevice;
-        if (IsMirrorSessionActive) await StopMirrorAsync();
+        var target = SelectedDevice; if (IsMirrorSessionActive) await StopMirrorAsync();
         await StartMirrorForDeviceAsync(target, true, "back", false, false);
     }
     public async Task FlipCameraAsync() {
         if (_startingMirror || !IsCameraMode) return;
-        var target = ActiveOrSelectedDevice(); var next = CameraFacing == "front" ? "back" : "front"; var live = IsMirrorSessionActive;
-        if (live) await StopMirrorAsync();
-        if (live) await StartMirrorForDeviceAsync(target, true, next, false, false);
-        else { CameraFacing = next; CameraTorch = false; }
+        var live = IsMirrorSessionActive; var target = live ? SessionTargetResolver.ResolveActiveDevice(_activeSessionSerial, _allDevices) : SelectedDevice;
+        var next = CameraFacing == "front" ? "back" : "front";
+        if (live) { await StopMirrorAsync(); if (target is not null) await StartMirrorForDeviceAsync(target, true, next, false, false); } else { CameraFacing = next; CameraTorch = false; }
     }
     public async Task ToggleCameraTorchAsync() {
         if (_startingMirror || !IsCameraMode || CameraFacing != "back") return;
-        var target = ActiveOrSelectedDevice(); var next = !CameraTorch; var live = IsMirrorSessionActive;
-        if (live) await StopMirrorAsync();
-        if (live) await StartMirrorForDeviceAsync(target, true, "back", next, false);
-        else CameraTorch = next;
+        var live = IsMirrorSessionActive; var target = live ? SessionTargetResolver.ResolveActiveDevice(_activeSessionSerial, _allDevices) : SelectedDevice;
+        var next = !CameraTorch;
+        if (live) { await StopMirrorAsync(); if (target is not null) await StartMirrorForDeviceAsync(target, true, "back", next, false); } else CameraTorch = next;
     }
     public async Task ToggleFlexDisplayAsync() {
         if (_startingMirror) return;
-        var target = ActiveOrSelectedDevice(); var next = !IsFlexDisplay; var live = IsMirrorSessionActive;
-        if (live) await StopMirrorAsync();
+        var live = IsMirrorSessionActive; var target = live ? SessionTargetResolver.ResolveActiveDevice(_activeSessionSerial, _allDevices) : SelectedDevice;
+        var next = !IsFlexDisplay; if (live) await StopMirrorAsync();
         IsCameraMode = false; CameraTorch = false; IsFlexDisplay = next;
-        if (live) await StartMirrorForDeviceAsync(target, false, CameraFacing, false, next);
+        if (live && target is not null) await StartMirrorForDeviceAsync(target, false, CameraFacing, false, next);
     }
     public void NotifyMirrorStageResized(double widthDip, double heightDip, double rasterScale) {
         if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;

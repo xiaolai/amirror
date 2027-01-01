@@ -59,6 +59,7 @@ public sealed partial class MirrorSurface : UserControl
     private readonly D3D11VideoPresenter _presenter = new();
     private readonly KeyPressTracker _keyTracker = new();
     private bool _leftButtonDown;
+    private bool _pinchStarted;
     private uint _activePointerId;
 
     public string PresenterStatus => _presenter.StatusSummary;
@@ -174,13 +175,17 @@ public sealed partial class MirrorSurface : UserControl
         UpdateSwapChainPanelLayout();
         ViewModel?.NotifyMirrorStageResized(StageContainer.ActualWidth, StageContainer.ActualHeight, XamlRoot?.RasterizationScale ?? 1.0);
     }
-    private void OnStageManipulationStarting(object s, ManipulationStartingRoutedEventArgs e) { if (ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(0, 0.5, 0.5, 1.0, LastWidth, LastHeight); }
+    private void OnStageManipulationStarting(object s, ManipulationStartingRoutedEventArgs e) { _pinchStarted = false; }
     private void OnStageManipulationDelta(object s, ManipulationDeltaRoutedEventArgs e) {
         if (ViewModel == null || LastWidth == 0 || LastHeight == 0) return;
         var n = InputMapping.NormalizePointer(e.Position.X, e.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+        if (!_pinchStarted) { _pinchStarted = true; ViewModel.SendPinchGesture(0, n.X, n.Y, 1.0, LastWidth, LastHeight); }
         ViewModel.SendPinchGesture(1, n.X, n.Y, e.Delta.Scale, LastWidth, LastHeight); e.Handled = true;
     }
-    private void OnStageManipulationCompleted(object s, ManipulationCompletedRoutedEventArgs e) { if (ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(2, 0.5, 0.5, 1.0, LastWidth, LastHeight); }
+    private void OnStageManipulationCompleted(object s, ManipulationCompletedRoutedEventArgs e) {
+        if (_pinchStarted && ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(2, 0.5, 0.5, 1.0, LastWidth, LastHeight);
+        _pinchStarted = false;
+    }
 
     private void UpdateSwapChainPanelLayout()
     {

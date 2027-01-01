@@ -2024,39 +2024,27 @@ QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
         emit notificationRequested(msg);
         return msg;
     }
-    if (!kernel_ || sessionId_ == 0) {
-        const QString msg = QStringLiteral("Core kernel unavailable.");
-        emit notificationRequested(msg);
-        return msg;
-    }
+    if (!kernel_ || sessionId_ == 0) { cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged(); const QString m = QStringLiteral("Core kernel unavailable."); emit notificationRequested(m); return m; }
     const QString jarPath = findScrcpyServerJar();
-    if (jarPath.isEmpty()) {
-        const QString msg = QStringLiteral("scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.");
-        statusText_ = msg;
-        emit statusTextChanged();
-        emit notificationRequested(msg);
-        return msg;
-    }
-
+    if (jarPath.isEmpty()) { cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged(); statusText_ = QStringLiteral("scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH."); emit statusTextChanged(); emit notificationRequested(statusText_); return statusText_; }
     const QString adbPath = locateAdbExecutable();
-    if (adbPath.isEmpty()) {
-        const QString msg = QStringLiteral("adb was not found on PATH or standard SDK locations.");
-        statusText_ = msg;
-        emit statusTextChanged();
-        emit notificationRequested(msg);
-        return msg;
-    }
-
-    // Ensure previous session teardown completed before reusing sessionId_ callbacks.
-    stopMirrorThreads(/*asyncTeardown=*/false);
-    emit frameCleared();
+    if (adbPath.isEmpty()) { cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged(); statusText_ = QStringLiteral("adb was not found on PATH or standard SDK locations."); emit statusTextChanged(); emit notificationRequested(statusText_); return statusText_; }
+    stopMirrorThreads(/*asyncTeardown=*/false); emit frameCleared();
     const uint64_t gen = sessionGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
     sessionStopRequested_.store(false, std::memory_order_release);
+    QString cfgQuality = videoQuality_, cfgClip = clipboardSyncMode_; int cfgFps = targetFps_; bool cfgAudio = audioEnabled_, cfgAwake = keepPhoneScreenAwake_, cfgRecon = autoReconnect_;
+    if (!serialOverride.isEmpty()) {
+        QJsonObject ps; const bool has = prefsGetViaCore(nullptr, &ps, nullptr) && !e->hardwareSerial.isEmpty() && ps.contains(e->hardwareSerial);
+        const QJsonObject p = has ? ps.value(e->hardwareSerial).toObject() : defaultProfileJson();
+        cfgQuality = p.value(QStringLiteral("mirror_video_quality")).toString(defaultVideoQuality_); cfgFps = p.value(QStringLiteral("mirror_fps")).toInt(defaultTargetFps_);
+        cfgAudio = p.value(QStringLiteral("mirror_audio_enabled")).toBool(defaultAudioEnabled_); cfgAwake = p.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(defaultKeepPhoneScreenAwake_);
+        cfgRecon = p.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_); cfgClip = has ? p.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(QStringLiteral("off")) : QStringLiteral("off");
+    }
 
     activeSessionSerial_ = e->serial;
-    const bool audioOn = !cameraMode_ && audioEnabled_;
-    activeSessionClipboardSyncMode_ = cameraMode_ ? QStringLiteral("off") : clipboardSyncMode_;
-    activeSessionAutoReconnect_ = !cameraMode_ && autoReconnect_;
+    const bool audioOn = !cameraMode_ && cfgAudio;
+    activeSessionClipboardSyncMode_ = cameraMode_ ? QStringLiteral("off") : cfgClip;
+    activeSessionAutoReconnect_ = !cameraMode_ && cfgRecon;
     activeSessionAudioEnabled_ = audioOn;
     sessionStartedWithAudio_ = audioOn;
     sessionConnected_ = false;
@@ -2068,9 +2056,9 @@ QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
         {QStringLiteral("serial"), e->serial}, {QStringLiteral("hardware_serial"), e->hardwareSerial},
         {QStringLiteral("server_jar_path"), jarPath}, {QStringLiteral("clipboard_agent_available"), false},
         {QStringLiteral("overrides"), QJsonObject{
-            {QStringLiteral("video_quality"), videoQuality_}, {QStringLiteral("max_fps"), qMax(1, targetFps_)},
-            {QStringLiteral("audio_enabled"), audioOn}, {QStringLiteral("stay_awake"), !cameraMode_ && keepPhoneScreenAwake_},
-            {QStringLiteral("auto_reconnect"), !cameraMode_ && autoReconnect_},
+            {QStringLiteral("video_quality"), cfgQuality}, {QStringLiteral("max_fps"), qMax(1, cfgFps)},
+            {QStringLiteral("audio_enabled"), audioOn}, {QStringLiteral("stay_awake"), !cameraMode_ && cfgAwake},
+            {QStringLiteral("auto_reconnect"), !cameraMode_ && cfgRecon},
         }},
     };
     if (cameraMode_) {
@@ -2085,6 +2073,7 @@ QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
     }
     const QJsonObject buildResp = dispatchJsonObject(kernel_, cfgReq);
     if (!buildResp.value(QStringLiteral("ok")).toBool(false)) {
+        cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
         const QString msg = buildResp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid session configuration."));
         statusText_ = msg;
         emit statusTextChanged();
@@ -2188,25 +2177,16 @@ void AmirrorBackend::toggleCameraMode() {
     (void)startMirrorForSerial(QString());
 }
 void AmirrorBackend::flipCamera() {
-    if (!cameraMode_) return;
-    const QString target = activeSessionSerial_, nextFacing = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("back") : QStringLiteral("front");
-    const bool live = mirrorActive_;
-    if (live) stopMirroring();
-    cameraMode_ = true; cameraFacing_ = nextFacing; cameraTorch_ = false; emit cameraStateChanged();
-    if (live) (void)startMirrorForSerial(target);
+    if (!cameraMode_) return; const QString t = activeSessionSerial_, nf = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("back") : QStringLiteral("front"); const bool live = mirrorActive_;
+    if (live && t.isEmpty()) return; if (live) stopMirroring(); cameraMode_ = true; cameraFacing_ = nf; cameraTorch_ = false; emit cameraStateChanged(); if (live) (void)startMirrorForSerial(t);
 }
 void AmirrorBackend::toggleCameraTorch() {
-    if (!cameraMode_ || cameraFacing_ != QStringLiteral("back")) return;
-    const QString target = activeSessionSerial_, facing = cameraFacing_; const bool nextTorch = !cameraTorch_, live = mirrorActive_;
-    if (live) stopMirroring();
-    cameraMode_ = true; cameraFacing_ = facing; cameraTorch_ = nextTorch; emit cameraStateChanged();
-    if (live) (void)startMirrorForSerial(target);
+    if (!cameraMode_ || cameraFacing_ != QStringLiteral("back")) return; const QString t = activeSessionSerial_, f = cameraFacing_; const bool nt = !cameraTorch_, live = mirrorActive_;
+    if (live && t.isEmpty()) return; if (live) stopMirroring(); cameraMode_ = true; cameraFacing_ = f; cameraTorch_ = nt; emit cameraStateChanged(); if (live) (void)startMirrorForSerial(t);
 }
 void AmirrorBackend::toggleFlexDisplay() {
-    const QString target = activeSessionSerial_; const bool nextFlex = !flexDisplay_, live = mirrorActive_;
-    if (live) stopMirroring();
-    cameraMode_ = false; cameraTorch_ = false; flexDisplay_ = nextFlex; emit cameraStateChanged();
-    if (live) (void)startMirrorForSerial(target);
+    const QString t = activeSessionSerial_; const bool nf = !flexDisplay_, live = mirrorActive_;
+    if (live && t.isEmpty()) return; if (live) stopMirroring(); cameraMode_ = false; cameraTorch_ = false; flexDisplay_ = nf; emit cameraStateChanged(); if (live) (void)startMirrorForSerial(t);
 }
 bool AmirrorBackend::normalizeFlexDisplayViaCore(double w, double h, double s, int* outW, int* outH) const {
     if (!kernel_) return false;
@@ -2245,7 +2225,7 @@ void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
 void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh, double sw, double sh) {
     if (sessionId_ == 0 || cameraMode_ || fw <= 0 || fh <= 0) return;
     double nx = cx, ny = cy;
-    if (sw > 0.0 && sh > 0.0) (void)mapPointerToNormalized(cx, cy, sw, sh, fw, fh, &nx, &ny);
+    if (sw > 0.0 && sh > 0.0 && !mapPointerToNormalized(cx, cy, sw, sh, fw, fh, &nx, &ny)) return;
     auto solver = [this](double a, double b, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) { return computePinchPointsViaCore(a, b, s, r, w, h, x1, y1, x2, y2); };
     const auto pts = phase == 0 ? pinchTracker_.begin(nx, ny, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver) : pinchTracker_.end(solver));
     for (const auto& pt : pts) {

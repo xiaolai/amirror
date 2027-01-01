@@ -85,4 +85,27 @@ public sealed class Track1CParityTests
         Assert.Equal(InputMapping.TouchActionUp, up[1].Action);
         Assert.Equal(new byte[] { 2, 0, 0, 0, 0, 0, 0, 0 }, InputMapping.EncodePointerIdBytes(2UL));
     }
+
+    [Fact]
+    public void ActiveSessionTargetAndPrefs_FailClosedWithoutCrossDeviceLeak()
+    {
+        var devA = new AndroidDeviceRow("A", "A", "Pixel A", "USB", true, "1080x2400", "HWA");
+        var devB = new AndroidDeviceRow("B", "B", "Pixel B", "USB", true, "1080x2400", "HWB");
+        Assert.Null(SessionTargetResolver.ResolveActiveDevice("A", [devB]));
+        Assert.Equal("A", SessionTargetResolver.ResolveActiveDevice("A", [devA, devB])?.Serial);
+
+        var profiles = new Dictionary<string, CoreDeviceProfile>
+        {
+            ["HWA"] = new() { MirrorAudioEnabled = false, MirrorVideoQuality = "Low bandwidth", MirrorFps = 30 },
+        };
+        var liveB = new SessionLaunchPrefs("High quality", 120, true, true, true);
+        var defaults = new SessionLaunchPrefs("Balanced", 60, false, false, false);
+        var resolvedA = SessionTargetResolver.ResolvePrefs(devA, devB, profiles, liveB, defaults);
+        Assert.False(resolvedA.AudioEnabled);
+        Assert.Equal("Low bandwidth", resolvedA.VideoQuality);
+        Assert.Equal(30, resolvedA.TargetFps);
+
+        var resolvedNoProfile = SessionTargetResolver.ResolvePrefs(new AndroidDeviceRow("C", "C", "C", "USB", true, "x", "HWC"), devB, profiles, liveB, defaults);
+        Assert.Equal(defaults, resolvedNoProfile);
+    }
 }

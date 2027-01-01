@@ -44,6 +44,7 @@ thread_local! {
     static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static WIFI_CONNECT_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<(WifiAdbConnectStatus, String, String), String>>)>> = const { RefCell::new(None) };
     static WIFI_PAIR_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<String, String>>)>> = const { RefCell::new(None) };
+    static FLEX_RESIZE_MEASURER: RefCell<Option<SharedUiCb<u64>>> = const { RefCell::new(None) };
 }
 
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1149,37 +1150,35 @@ pub fn build_main_window(
             render(); if restart { launch(); }
         });
     }
-    // Debounced Flex Virtual Display live resize (RESIZE_DISPLAY [6] + RESET_VIDEO [7] fallback; no glib::timeout_add*)
-    let schedule_flex_resize: Rc<dyn Fn()> = {
-        let state = Rc::clone(&state); let kernel = kernel.clone(); let stage = video_stage.clone();
-        Rc::new(move || {
-            let Some(ref k) = kernel else { return; };
-            { let mut st = state.borrow_mut(); if !st.flex_display || st.camera_mode || !st.mirror_active { return; } st.flex_resize_gen = FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1); }
-            let gen = FLEX_RESIZE_GEN.load(Ordering::Acquire);
-            let (w, h, sc) = stage.viewport_size();
-            let k_bg = Arc::clone(k);
+    // Debounced Flex Virtual Display live resize (post-layout remeasure on main thread; no glib::timeout_add*)
+    {
+        let (st_m, k_m, stage_m) = (Rc::clone(&state), kernel.clone(), video_stage.clone());
+        FLEX_RESIZE_MEASURER.with(|slot| *slot.borrow_mut() = Some(Rc::new(move |gen| {
+            let Some(ref k) = k_m else { return; };
+            if FLEX_RESIZE_GEN.load(Ordering::Acquire) != gen { return; }
+            { let st = st_m.borrow(); if !st.flex_display || st.camera_mode || !st.mirror_active { return; } }
+            let ((w, h, sc), k_bg) = (stage_m.viewport_size(), Arc::clone(k));
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                if FLEX_RESIZE_GEN.load(Ordering::Acquire) != gen { return; }
                 let Some((tw, th)) = k_bg.normalize_flex_display_size(w, h, sc) else { return; };
+                let p = LAST_FRAME_DIMS.load(Ordering::Acquire);
+                if ((p >> 32) as u32).abs_diff(tw) <= 2 && (p as u32).abs_diff(th) <= 2 { return; }
                 let evt = AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESIZE, arg0: tw as i32, arg1: th as i32, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 };
                 if k_bg.send_input(&evt).is_ok() {
                     std::thread::sleep(std::time::Duration::from_secs(3));
-                    let packed = LAST_FRAME_DIMS.load(Ordering::Acquire);
-                    let (lw, lh) = ((packed >> 32) as u32, packed as u32);
-                    if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen && (lw.abs_diff(tw) > 2 || lh.abs_diff(th) > 2) {
-                        let rst = AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESET_VIDEO, arg0: 0, arg1: 0, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 };
-                        let _ = k_bg.send_input(&rst);
+                    let lp = LAST_FRAME_DIMS.load(Ordering::Acquire);
+                    if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen && (((lp >> 32) as u32).abs_diff(tw) > 2 || (lp as u32).abs_diff(th) > 2) {
+                        let _ = k_bg.send_input(&AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESET_VIDEO, arg0: 0, arg1: 0, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 });
                     }
                 }
             });
-        })
-    };
-    { let s = Rc::clone(&schedule_flex_resize); window.connect_default_width_notify(move |_| s()); }
-    { let s = Rc::clone(&schedule_flex_resize); window.connect_default_height_notify(move |_| s()); }
-    { let s = Rc::clone(&schedule_flex_resize); window.connect_maximized_notify(move |_| s()); }
-    { let s = Rc::clone(&schedule_flex_resize); split_view.connect_show_sidebar_notify(move |_| s()); }
-    { let s = Rc::clone(&schedule_flex_resize); split_view.connect_collapsed_notify(move |_| s()); }
+        })));
+    }
+    let schedule_flex_resize: Rc<dyn Fn()> = Rc::new({ let st = Rc::clone(&state); move || {
+        let gen = { let mut s = st.borrow_mut(); if !s.flex_display || s.camera_mode || !s.mirror_active { return; } s.flex_resize_gen = FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1); s.flex_resize_gen };
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(280)); if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen { gtk::glib::idle_add_once(move || FLEX_RESIZE_MEASURER.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(gen); } })); } });
+    }});
+    let (s1, s2, s3, s4, s5) = (Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize));
+    window.connect_default_width_notify(move |_| s1()); window.connect_default_height_notify(move |_| s2()); window.connect_maximized_notify(move |_| s3()); split_view.connect_show_sidebar_notify(move |_| s4()); split_view.connect_collapsed_notify(move |_| s5());
 
     // Focused Wayland clipboard sync (never reads when unfocused on Wayland!)
     {
@@ -2178,6 +2177,7 @@ pub fn build_main_window(
             EFFECT_HANDLER.with(|s| *s.borrow_mut() = None);
             PUSH_HANDLER.with(|s| *s.borrow_mut() = None);
             TEXT_HANDLER.with(|s| *s.borrow_mut() = None);
+            FLEX_RESIZE_MEASURER.with(|s| *s.borrow_mut() = None);
             IMAGE_HANDLER.with(|s| *s.borrow_mut() = None);
             WIFI_CONNECT_HANDLER.with(|s| *s.borrow_mut() = None);
             WIFI_PAIR_HANDLER.with(|s| *s.borrow_mut() = None);

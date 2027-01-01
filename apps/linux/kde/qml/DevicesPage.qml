@@ -507,9 +507,10 @@ Kirigami.ScrollablePage {
                         PinchHandler {
                             property real lastScale: 1.0; target: null
                             function emitPinch(phase, factor) {
-                                const fw = videoSurface.rhiAvailable ? videoSurface.frameWidth : videoSwSurface.frameWidth
-                                const fh = videoSurface.rhiAvailable ? videoSurface.frameHeight : videoSwSurface.frameHeight
-                                amirrorBackend.sendPinchGesture(phase, centroid.position.x, centroid.position.y, factor, fw, fh, stageBox.width, stageBox.height)
+                                const surf = videoSurface.rhiAvailable ? videoSurface : videoSwSurface
+                                if (surf.width <= 0 || surf.height <= 0) return
+                                const pt = stageBox.mapToItem(surf, centroid.position.x, centroid.position.y)
+                                amirrorBackend.sendPinchGesture(phase, pt.x, pt.y, factor, surf.frameWidth, surf.frameHeight, surf.width, surf.height)
                             }
                             onActiveChanged: { if (active) { lastScale = 1.0; emitPinch(0, 1.0) } else emitPinch(2, 1.0) }
                             onActiveScaleChanged: { if (active && activeScale > 0) { emitPinch(1, activeScale / Math.max(0.05, lastScale)); lastScale = activeScale } }

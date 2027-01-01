@@ -292,6 +292,16 @@ public sealed class PinchSession {
     public PinchPoint[] End(Func<double, double, double, double, uint, uint, (double, double, double, double)?> s) { if (!IsActive) return []; var pts = Pair(InputMapping.TouchActionUp, s); IsActive = false; return pts; }
 }
 
+public readonly record struct SessionLaunchPrefs(string VideoQuality, int TargetFps, bool AudioEnabled, bool KeepScreenAwake, bool AutoReconnect);
+public static class SessionTargetResolver {
+    public static AndroidDeviceRow? ResolveActiveDevice(string? activeSerial, IReadOnlyList<AndroidDeviceRow> allDevices) => string.IsNullOrEmpty(activeSerial) ? null : allDevices.FirstOrDefault(d => d.Serial == activeSerial);
+    public static SessionLaunchPrefs ResolvePrefs(AndroidDeviceRow t, AndroidDeviceRow? sel, IReadOnlyDictionary<string, CoreDeviceProfile> profiles, SessionLaunchPrefs live, SessionLaunchPrefs defs) {
+        if (!string.IsNullOrWhiteSpace(t.HardwareSerial) && string.Equals(t.HardwareSerial, sel?.HardwareSerial, StringComparison.Ordinal)) return live;
+        return !string.IsNullOrWhiteSpace(t.HardwareSerial) && profiles.TryGetValue(t.HardwareSerial, out var p)
+            ? new(p.MirrorVideoQuality, (int)p.MirrorFps, p.MirrorAudioEnabled, p.MirrorKeepPhoneScreenAwake, p.MirrorAutoReconnect) : defs;
+    }
+}
+
 /// <summary>
 /// Tracks forwarded Android keycodes across KeyDown/KeyUp so releasing Ctrl/Alt
 /// before a modified key (e.g. Ctrl+C) still emits the matching Android KeyUp.
