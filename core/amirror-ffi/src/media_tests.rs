@@ -279,3 +279,80 @@ fn stop_session_kills_remote_scrcpy_before_removing_reverse() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stop_and_release_wait_for_pending_finalization_outside_registry_locks() {
+    // 1. `stop_session_internal` after video EOF removed ActiveSession.
+    let sid_stop = 881_101u64;
+    let rec1 = new_recording_slot();
+    let cache1 = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60)));
+    insert_dummy_session_for_test(sid_stop, rec1, cache1);
+    let token1 = active_sessions().lock().unwrap().get(&sid_stop).unwrap().token;
+    let (_sess1, guard1) = take_session_for_teardown(sid_stop, token1).expect("taken");
+    assert!(active_sessions().lock().unwrap().get(&sid_stop).is_none());
+    assert!(pending_finalizations().lock().unwrap().contains_key(&sid_stop));
+
+    let finalized1 = Arc::new(AtomicBool::new(false));
+    let finalized1_bg = Arc::clone(&finalized1);
+    let lock_free1 = Arc::new(AtomicBool::new(false));
+    let lock_free1_bg = Arc::clone(&lock_free1);
+    let worker1 = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        // Registry locks must NOT be held by `stop_session_internal` while waiting.
+        let free = active_sessions().try_lock().is_ok()
+            && pending_finalizations().try_lock().is_ok()
+            && cancel_flags().try_lock().is_ok();
+        lock_free1_bg.store(free, Ordering::Release);
+        finalized1_bg.store(true, Ordering::Release);
+        guard1.expect("guard1").finish();
+    });
+    assert_eq!(stop_session_internal(sid_stop), OK);
+    assert!(finalized1.load(Ordering::Acquire), "stop must wait for pending finalization");
+    assert!(lock_free1.load(Ordering::Acquire), "stop must not hold registry locks while waiting");
+    worker1.join().unwrap();
+    assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_stop));
+
+    // 2. `amirror_session_release` after video EOF removed ActiveSession.
+    let sid_rel = 881_102u64;
+    let rec2 = new_recording_slot();
+    let cache2 = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60)));
+    insert_dummy_session_for_test(sid_rel, rec2, cache2);
+    let token2 = active_sessions().lock().unwrap().get(&sid_rel).unwrap().token;
+    let (_sess2, guard2) = take_session_for_teardown(sid_rel, token2).expect("taken");
+    let finalized2 = Arc::new(AtomicBool::new(false));
+    let finalized2_bg = Arc::clone(&finalized2);
+    let lock_free2 = Arc::new(AtomicBool::new(false));
+    let lock_free2_bg = Arc::clone(&lock_free2);
+    let worker2 = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        let free = active_sessions().try_lock().is_ok()
+            && pending_finalizations().try_lock().is_ok()
+            && cancel_flags().try_lock().is_ok();
+        lock_free2_bg.store(free, Ordering::Release);
+        finalized2_bg.store(true, Ordering::Release);
+        guard2.expect("guard2").finish();
+    });
+    assert_eq!(amirror_session_release(sid_rel), OK);
+    assert!(finalized2.load(Ordering::Acquire), "release must wait for pending finalization");
+    assert!(lock_free2.load(Ordering::Acquire), "release must not hold registry locks while waiting");
+    worker2.join().unwrap();
+    assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_rel));
+
+    // 3. Guard drop on panic unwind still notifies waiters and cleans up the map entry.
+    let sid_panic = 881_103u64;
+    let rec3 = new_recording_slot();
+    let cache3 = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60)));
+    insert_dummy_session_for_test(sid_panic, rec3, cache3);
+    let token3 = active_sessions().lock().unwrap().get(&sid_panic).unwrap().token;
+    let (_sess3, guard3) = take_session_for_teardown(sid_panic, token3).expect("taken");
+    let worker3 = std::thread::spawn(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = guard3.expect("guard3");
+            std::thread::sleep(Duration::from_millis(50));
+            panic!("simulated finalizer panic");
+        }));
+    });
+    assert_eq!(stop_session_internal(sid_panic), OK);
+    worker3.join().unwrap();
+    assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_panic));
+}

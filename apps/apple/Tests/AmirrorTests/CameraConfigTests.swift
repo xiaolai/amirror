@@ -291,6 +291,40 @@ final class CameraConfigTests: XCTestCase {
     }
 
     @MainActor
+    func testStopAndDrainReleasesSessionAfterDisconnectedEvent() throws {
+        guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
+              FileManager.default.fileExists(atPath: env) else {
+            throw XCTSkip("AMIRROR_CORE_LIB not set")
+        }
+        let client = try AmirrorCoreClient(libraryPath: env)
+        let sid = client.allocMirrorSession()
+        XCTAssertNotEqual(sid, 0)
+        let win = MirrorWindowController(
+            title: "Pixel 10a",
+            deviceSerial: "PIXEL10A",
+            client: client,
+            mirrorSessionId: sid
+        )
+        let started = expectation(description: "start override finished")
+        win.startSessionOverrideForTesting = { _, finish in
+            finish(0)
+            started.fulfill()
+        }
+        win.startMirrorSession(
+            configJSON: Data(#"{"adb_path":"/usr/bin/true","serial":"PIXEL10A","server_jar_path":"/nope"}"#.utf8),
+            audioEnabled: false
+        )
+        wait(for: [started], timeout: 2.0)
+        win.handleSessionStatusForTesting(event: AmirrorCoreClient.StatusEvent.disconnected.rawValue)
+        win.stopAndDrain(waitForTeardown: true)
+        let rcAfterRelease = client.startSession(
+            sessionId: sid,
+            configJSON: Data(#"{"adb_path":"/usr/bin/true","serial":"PIXEL10A","server_jar_path":"/nope"}"#.utf8)
+        )
+        XCTAssertEqual(rcAfterRelease, -4, "stopAndDrain must release session even after disconnected event")
+    }
+
+    @MainActor
     func testSerializedCameraRestartPreservesRecordingToastAndWatchdogPrecision() throws {
         guard let env = ProcessInfo.processInfo.environment["AMIRROR_CORE_LIB"],
               FileManager.default.fileExists(atPath: env) else {

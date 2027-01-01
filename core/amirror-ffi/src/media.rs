@@ -84,6 +84,7 @@ pub const AMIRROR_STATUS_RECORDING_CORRUPT: u32 = 10;
 pub const AMIRROR_STATUS_RECONNECTING: u32 = 11;
 
 pub(crate) const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PENDING_FINALIZE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct ActiveSession {
     pub(crate) token: u64,
@@ -124,19 +125,190 @@ pub(crate) struct ReconnectContext {
     pub(crate) uhid_fallback: bool,
 }
 
+struct PendingFinalize {
+    id: u64,
+    done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+pub(crate) struct PendingFinalizeGuard {
+    session_id: u64,
+    id: u64,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    finished: bool,
+}
+
+impl PendingFinalizeGuard {
+    #[cfg(test)]
+    pub(crate) fn finish(mut self) {
+        self.complete();
+    }
+
+    fn complete(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Ok(mut map) = pending_finalizations().lock() {
+            if let Some(list) = map.get_mut(&self.session_id) {
+                list.retain(|e| e.id != self.id);
+                if list.is_empty() {
+                    map.remove(&self.session_id);
+                }
+            }
+        }
+        // `done.0` is a leaf lock; never hold registry locks when notifying waiters.
+        if let Ok(mut flag) = self.done.0.lock() {
+            *flag = true;
+            self.done.1.notify_all();
+        }
+    }
+}
+
+impl Drop for PendingFinalizeGuard {
+    fn drop(&mut self) {
+        self.complete();
+    }
+}
+
 static ACTIVE_SESSIONS: OnceLock<Mutex<BTreeMap<u64, ActiveSession>>> = OnceLock::new();
 static CANCEL_FLAGS: OnceLock<CancelFlagMap> = OnceLock::new();
+static PENDING_FINALIZATIONS: OnceLock<Mutex<BTreeMap<u64, Vec<PendingFinalize>>>> =
+    OnceLock::new();
 static CHILD_AUDIO_SLOTS: OnceLock<Mutex<BTreeMap<u64, usize>>> = OnceLock::new();
 static UHID_CACHE: OnceLock<Mutex<UhidSupportCache>> = OnceLock::new();
 static LIVE_SCIDS: OnceLock<LiveScidSet> = OnceLock::new();
 static NEXT_SCID: OnceLock<AtomicU64> = OnceLock::new();
 static NEXT_SESSION_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_FINALIZE_ID: AtomicU64 = AtomicU64::new(1);
 
+// Global lock order: `cancel_flags()` -> `active_sessions()` -> `pending_finalizations()`.
+// Waiters MUST join `done` condvars strictly outside all three registry locks.
 pub(crate) fn active_sessions() -> &'static Mutex<BTreeMap<u64, ActiveSession>> {
     ACTIVE_SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 fn cancel_flags() -> &'static CancelFlagMap {
     CANCEL_FLAGS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+fn pending_finalizations() -> &'static Mutex<BTreeMap<u64, Vec<PendingFinalize>>> {
+    PENDING_FINALIZATIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn register_pending_finalize_locked(session_id: u64) -> Option<PendingFinalizeGuard> {
+    let id = NEXT_FINALIZE_ID.fetch_add(1, Ordering::Relaxed);
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut map = pending_finalizations().lock().ok()?;
+    map.entry(session_id).or_default().push(PendingFinalize {
+        id,
+        done: Arc::clone(&done),
+    });
+    Some(PendingFinalizeGuard {
+        session_id,
+        id,
+        done,
+        finished: false,
+    })
+}
+
+fn snapshot_pending_finalizations_locked(
+    session_id: u64,
+) -> Vec<Arc<(Mutex<bool>, Condvar)>> {
+    pending_finalizations()
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&session_id)
+                .map(|v| v.iter().map(|e| Arc::clone(&e.done)).collect())
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn take_session_for_teardown(
+    session_id: u64,
+    token: u64,
+) -> Option<(ActiveSession, Option<PendingFinalizeGuard>)> {
+    let mut sessions = active_sessions().lock().ok()?;
+    if sessions.get(&session_id).map(|s| s.token) != Some(token) {
+        return None;
+    }
+    let sess = sessions.remove(&session_id)?;
+    let guard = register_pending_finalize_locked(session_id);
+    Some((sess, guard))
+}
+
+fn take_active_session_and_pending(
+    session_id: u64,
+) -> (Option<ActiveSession>, Vec<Arc<(Mutex<bool>, Condvar)>>) {
+    match active_sessions().lock() {
+        Ok(mut m) => {
+            let sess = m.remove(&session_id);
+            let pending = snapshot_pending_finalizations_locked(session_id);
+            (sess, pending)
+        }
+        Err(_) => (None, snapshot_pending_finalizations_locked(session_id)),
+    }
+}
+
+pub(crate) fn wait_pending_finalizations(
+    waiters: &[Arc<(Mutex<bool>, Condvar)>],
+    timeout: Duration,
+) -> bool {
+    if waiters.is_empty() {
+        return true;
+    }
+    let deadline = Instant::now() + timeout;
+    let mut all_done = true;
+    for done in waiters {
+        let Ok(mut flag) = done.0.lock() else {
+            continue;
+        };
+        while !*flag {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                all_done = false;
+                break;
+            }
+            match done.1.wait_timeout(flag, remaining) {
+                Ok((next_flag, _)) => flag = next_flag,
+                Err(_) => {
+                    all_done = false;
+                    break;
+                }
+            }
+        }
+    }
+    all_done
+}
+
+pub(crate) fn publish_session_tasks(
+    session_id: u64,
+    token: u64,
+    tasks: Vec<JoinHandle<()>>,
+    publish_tx: tokio::sync::oneshot::Sender<()>,
+) -> bool {
+    let orphans = match active_sessions().lock() {
+        Ok(mut m) => {
+            if let Some(s) = m.get_mut(&session_id) {
+                if s.token == token {
+                    s.tasks = tasks;
+                    None
+                } else {
+                    Some(tasks)
+                }
+            } else {
+                Some(tasks)
+            }
+        }
+        Err(_) => Some(tasks),
+    };
+    if let Some(orphans) = orphans {
+        drop(publish_tx);
+        for t in orphans {
+            t.abort();
+        }
+        return false;
+    }
+    let _ = publish_tx.send(());
+    true
 }
 fn child_audio_slots() -> &'static Mutex<BTreeMap<u64, usize>> {
     CHILD_AUDIO_SLOTS.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -425,10 +597,9 @@ fn stop_session_internal(session_id: u64) -> i32 {
     // Cancel pending connect AND any sleeping reconnect loop BEFORE inspecting ACTIVE_SESSIONS.
     cancel_session_token(session_id);
     clear_rt_audio_ring(session_id);
-    let taken = active_sessions()
-        .lock()
-        .ok()
-        .and_then(|mut m| m.remove(&session_id));
+    let (taken, pending) = take_active_session_and_pending(session_id);
+    // Join any detached recording finalization outside all registry locks.
+    let _ = wait_pending_finalizations(&pending, PENDING_FINALIZE_WAIT_TIMEOUT);
     if let Some(sess) = taken {
         teardown_session_owned(sess, session_id, true);
     }
@@ -523,10 +694,9 @@ pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
         }
         // Tombstone session BEFORE tearing down so a concurrent start cannot publish an orphan.
         mark_session_released(session_id);
-        let taken = active_sessions()
-            .lock()
-            .ok()
-            .and_then(|mut m| m.remove(&session_id));
+        let (taken, pending) = take_active_session_and_pending(session_id);
+        // Join any detached recording finalization outside registry locks before clearing callbacks.
+        let _ = wait_pending_finalizations(&pending, PENDING_FINALIZE_WAIT_TIMEOUT);
         if let Some(sess) = taken {
             teardown_session_owned(sess, session_id, true);
         }
@@ -1173,6 +1343,7 @@ fn start_session_attempt(
     let launch_serial = cfg.serial.clone();
     let launch_display_id = cfg.display_id;
     let launch_prior_vds = prior_virtual_displays;
+    let (publish_tx, publish_rx) = tokio::sync::oneshot::channel::<()>();
     let tasks = crate::media_streams::spawn_session_streams(crate::media_streams::StreamSpawnContext {
         session_id,
         token,
@@ -1194,21 +1365,11 @@ fn start_session_attempt(
         cfg,
         reconnect_attempts,
         reconnect_started_at,
+        publish_rx,
     });
 
-    let stored = active_sessions().lock().ok().map(|mut m| {
-        if let Some(s) = m.get_mut(&session_id) {
-            if s.token == token {
-                s.tasks = tasks;
-                return Vec::new();
-            }
-        }
-        tasks
-    });
-    if let Some(orphans) = stored {
-        for t in orphans {
-            t.abort();
-        }
+    if !publish_session_tasks(session_id, token, tasks, publish_tx) {
+        return OK;
     }
     if cancelled.load(Ordering::Acquire) {
         if is_token_live(session_id, token) {

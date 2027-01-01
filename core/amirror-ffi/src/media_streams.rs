@@ -1,8 +1,8 @@
 //! Async `scrcpy-server` 5.0.1 video, audio, and control reader tasks.
 
 use crate::media::{
-    active_sessions, is_token_live, kill_and_remove_remote_scrcpy, live_scids,
-    record_runtime_uhid_failure, remove_reverse_tunnel, spawn_reconnect_loop, ReconnectContext,
+    is_token_live, kill_and_remove_remote_scrcpy, live_scids, record_runtime_uhid_failure,
+    remove_reverse_tunnel, spawn_reconnect_loop, take_session_for_teardown, ReconnectContext,
     SessionStartConfig, AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD,
     AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT,
     AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
@@ -72,6 +72,7 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) cfg: SessionStartConfig,
     pub(crate) reconnect_attempts: u64,
     pub(crate) reconnect_started_at: Instant,
+    pub(crate) publish_rx: tokio::sync::oneshot::Receiver<()>,
 }
 
 pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<()>> {
@@ -96,6 +97,7 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         cfg,
         reconnect_attempts,
         reconnect_started_at,
+        publish_rx,
     } = ctx;
     let uhid_fallback_pending = Arc::new(AtomicBool::new(false));
     let uhid_probe_in_flight = Arc::new(AtomicBool::new(false));
@@ -126,6 +128,11 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
     let mut tasks = Vec::new();
     let video_task = adb.runtime().spawn(async move {
         let _guard = scid_guard;
+        // Gate startup until `publish_session_tasks` stores task handles in `ACTIVE_SESSIONS`
+        // so an early disconnect/EOF can never cause orphan cleanup to abort mid-teardown.
+        if publish_rx.await.is_err() {
+            return;
+        }
         let exit = run_video_reader_with_watchdog(
             session_id,
             video_sock,
@@ -185,41 +192,44 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             _ => {}
         }
 
-        // Remove & clean up ONLY if this task still owns the active session token.
-        let taken = active_sessions().lock().ok().and_then(|mut m| {
-            if m.get(&session_id).map(|s| s.token) == Some(token) {
-                m.remove(&session_id)
-            } else {
-                None
-            }
-        });
-        if let Some(mut sess) = taken {
+        // Remove & clean up ONLY if this task still owns the active session token, and
+        // register the pending recording-finalization signal under the same lock.
+        if let Some((mut sess, finalize_guard)) = take_session_for_teardown(session_id, token) {
             let had_decoded = decoded_for_video.load(Ordering::Acquire) > 0;
+            // Finalize recording immediately on a dedicated OS thread without blocking behind
+            // writer shutdown, an in-flight `/dev/uhid` probe, or `adb stop_background_blocking`.
+            let rec_c = Arc::clone(&sess.recording);
+            let rec_thread = std::thread::spawn(move || {
+                let _finalize_guard = finalize_guard;
+                let _ = finalize_recording_arc(&rec_c, session_id, "", true);
+            });
             if let Some(ref w) = sess.writer {
                 let _ = w.shutdown().await;
             }
             // Await any in-flight `/dev/uhid` probe BEFORE aborting sibling tasks, and never
             // abort this `video_task` from inside itself.
-            if let Some(Some(false)) = await_uhid_probe_result(
-                &uhid_in_flight_for_video,
-                &mut uhid_rx_for_video,
-                std::time::Duration::from_secs(5),
-            )
-            .await
-            {
-                if !uhid_handled_for_video.swap(true, Ordering::AcqRel) {
-                    let cache_key = hw_serial_for_video
-                        .as_deref()
-                        .unwrap_or(&cfg_for_video.serial);
-                    if record_runtime_uhid_failure(
-                        if hw_serial_for_video.is_some() {
-                            Some(cache_key)
-                        } else {
-                            None
-                        },
-                        &kb_for_video,
-                    ) {
-                        uhid_fb_for_video.store(true, Ordering::Release);
+            if !cancelled_for_video.load(Ordering::Acquire) {
+                if let Some(Some(false)) = await_uhid_probe_result(
+                    &uhid_in_flight_for_video,
+                    &mut uhid_rx_for_video,
+                    std::time::Duration::from_secs(5),
+                )
+                .await
+                {
+                    if !uhid_handled_for_video.swap(true, Ordering::AcqRel) {
+                        let cache_key = hw_serial_for_video
+                            .as_deref()
+                            .unwrap_or(&cfg_for_video.serial);
+                        if record_runtime_uhid_failure(
+                            if hw_serial_for_video.is_some() {
+                                Some(cache_key)
+                            } else {
+                                None
+                            },
+                            &kb_for_video,
+                        ) {
+                            uhid_fb_for_video.store(true, Ordering::Release);
+                        }
                     }
                 }
             }
@@ -237,7 +247,6 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             }
             let adb_c = Arc::clone(&sess.adb);
             let bg_id = sess.bg_id;
-            let rec_c = Arc::clone(&sess.recording);
             let ap = sess.adb_path.clone();
             let port = sess.port;
             let serial = sess.serial.clone();
@@ -245,7 +254,8 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             let jar_path = remote_jar_path;
             std::thread::spawn(move || {
                 adb_c.stop_background_blocking(bg_id);
-                let _ = finalize_recording_arc(&rec_c, session_id, "", true);
+                // Ensure recording finalization completes before emitting DISCONNECTED / reconnecting.
+                let _ = rec_thread.join();
                 kill_and_remove_remote_scrcpy(
                     &adb_c,
                     &ap,
@@ -576,5 +586,182 @@ mod tests {
             (r, sibling_aborted.load(Ordering::Acquire))
         });
         assert_eq!(observed, (Some(Some(false)), true));
+    }
+
+    fn test_spawn_context(
+        sid: u64,
+        token: u64,
+        adb: Arc<AdbClient>,
+        video_sock: TcpStream,
+        ctrl_reader: Option<ControlReaderHalf>,
+        writer: Option<ControlWriterHandle>,
+        cancelled: Arc<AtomicBool>,
+        publish_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> StreamSpawnContext {
+        let cfg: SessionStartConfig = serde_json::from_str(
+            r#"{"adb_path":"/usr/bin/true","serial":"TEST","server_jar_path":"/nope"}"#,
+        )
+        .expect("cfg");
+        StreamSpawnContext {
+            session_id: sid,
+            token,
+            adb,
+            scid_guard: live_scids().register(0x414D_7700 + (sid as u32 & 0xFF)),
+            video_sock,
+            audio_sock: None,
+            audio_codec: AudioCodecKind::Opus,
+            ctrl_reader,
+            writer,
+            rec_arc: crate::media_recording::new_recording_slot(),
+            stream_cache: Arc::new(Mutex::new(StreamCache::new(
+                amirror_scrcpy::StreamCodec::H264,
+                60,
+            ))),
+            keyboard_fsm: Arc::new(Mutex::new(KeyboardModeFsm::from_cached(
+                amirror_proto::keyboard::UHID_CACHE_UNKNOWN,
+            ))),
+            clip_sync: Arc::new((
+                Mutex::new(crate::media_input::ClipboardSyncState::default()),
+                std::sync::Condvar::new(),
+            )),
+            decoded_frames: Arc::new(AtomicU64::new(0)),
+            cancelled,
+            hw_serial: None,
+            remote_jar_path: String::new(),
+            cfg,
+            reconnect_attempts: 0,
+            reconnect_started_at: Instant::now(),
+            publish_rx,
+        }
+    }
+
+    #[test]
+    fn video_task_waits_for_tasks_published_before_early_eof_teardown() {
+        use std::sync::atomic::AtomicBool;
+        static SAW_DISCONNECTED: AtomicBool = AtomicBool::new(false);
+        SAW_DISCONNECTED.store(false, Ordering::Release);
+        unsafe extern "C" fn cb(
+            _sid: u64,
+            ev: u32,
+            _code: i32,
+            _msg: *const u8,
+            _len: usize,
+            _ud: *mut core::ffi::c_void,
+        ) {
+            if ev == AMIRROR_STATUS_DISCONNECTED {
+                SAW_DISCONNECTED.store(true, Ordering::Release);
+            }
+        }
+
+        let sid = 881_001u64;
+        crate::media_callbacks::amirror_set_status_callback(sid, Some(cb), std::ptr::null_mut());
+        let rec = crate::media_recording::new_recording_slot();
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            amirror_scrcpy::StreamCodec::H264,
+            60,
+        )));
+        crate::media::tests::insert_dummy_session_for_test(sid, Arc::clone(&rec), cache);
+        let (token, adb) = {
+            let m = crate::media::active_sessions().lock().unwrap();
+            let s = m.get(&sid).expect("session inserted");
+            (s.token, Arc::clone(&s.adb))
+        };
+        let (video_sock, ctrl_reader, writer) = adb.runtime().block_on(async {
+            let v_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let v_addr = v_listener.local_addr().unwrap();
+            let v_client = TcpStream::connect(v_addr).await.unwrap();
+            let (v_srv, _) = v_listener.accept().await.unwrap();
+            drop(v_srv); // Immediate video EOF.
+
+            let c_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let c_addr = c_listener.local_addr().unwrap();
+            let c_client = TcpStream::connect(c_addr).await.unwrap();
+            let (c_srv, _) = c_listener.accept().await.unwrap();
+            drop(c_srv); // Immediate control disconnect.
+            let (w, r) = amirror_scrcpy::split_control_stream(c_client);
+            (v_client, r, w)
+        });
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (publish_tx, publish_rx) = tokio::sync::oneshot::channel();
+        let tasks = spawn_session_streams(test_spawn_context(
+            sid,
+            token,
+            adb,
+            video_sock,
+            Some(ctrl_reader),
+            Some(writer),
+            cancelled,
+            publish_rx,
+        ));
+
+        // Before `publish_session_tasks`, video_task must stay gated so ActiveSession remains intact.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(
+            crate::media::active_sessions().lock().unwrap().contains_key(&sid),
+            "video_task must not remove session before task handles are published"
+        );
+        assert!(!SAW_DISCONNECTED.load(Ordering::Acquire));
+
+        assert!(crate::media::publish_session_tasks(sid, token, tasks, publish_tx));
+
+        // After publishing, video_task completes EOF teardown cleanly without being aborted.
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !SAW_DISCONNECTED.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            SAW_DISCONNECTED.load(Ordering::Acquire),
+            "expected video_task to complete teardown and emit DISCONNECTED without self-abort"
+        );
+        assert!(!crate::media::active_sessions().lock().unwrap().contains_key(&sid));
+        let _ = crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
+        crate::media::tests::remove_dummy_session_for_test(sid);
+    }
+
+    #[test]
+    fn orphan_session_before_publish_never_runs_video_teardown() {
+        let sid = 881_002u64;
+        let rec = crate::media_recording::new_recording_slot();
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            amirror_scrcpy::StreamCodec::H264,
+            60,
+        )));
+        crate::media::tests::insert_dummy_session_for_test(sid, Arc::clone(&rec), Arc::clone(&cache));
+        let (stale_token, adb) = {
+            let mut m = crate::media::active_sessions().lock().unwrap();
+            let s = m.remove(&sid).expect("remove stale session");
+            (s.token, Arc::clone(&s.adb))
+        };
+        let video_sock = adb.runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let sock = TcpStream::connect(addr).await.unwrap();
+            let (srv, _) = listener.accept().await.unwrap();
+            drop(srv);
+            sock
+        });
+        let (publish_tx, publish_rx) = tokio::sync::oneshot::channel();
+        let tasks = spawn_session_streams(test_spawn_context(
+            sid,
+            stale_token,
+            adb,
+            video_sock,
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            publish_rx,
+        ));
+        assert!(!crate::media::publish_session_tasks(
+            sid,
+            stale_token,
+            tasks,
+            publish_tx
+        ));
+
+        // Insert a replacement session and confirm the dropped orphan gate never touches it.
+        crate::media::tests::insert_dummy_session_for_test(sid, rec, cache);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(crate::media::active_sessions().lock().unwrap().contains_key(&sid));
+        crate::media::tests::remove_dummy_session_for_test(sid);
     }
 }
