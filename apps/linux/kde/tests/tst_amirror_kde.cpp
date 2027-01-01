@@ -764,6 +764,36 @@ private slots:
             QStringLiteral("Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.")
         );
     }
+
+    void track1cFlexPinchAndCameraGuards() {
+        amirror::kde::AmirrorBackend b(true);
+        int fw = 0, fh = 0;
+        QVERIFY(b.normalizeFlexDisplayViaCore(411.3, 914.7, 2.0, &fw, &fh));
+        QCOMPARE(fw % 2, 0);
+        QCOMPARE(fh % 2, 0);
+        QVERIFY(fw >= 320 && fw <= 4096);
+
+        amirror::kde::PinchTracker tracker;
+        auto solver = [&b](double a, double cy, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) {
+            return b.computePinchPointsViaCore(a, cy, s, r, w, h, x1, y1, x2, y2);
+        };
+        auto down = tracker.begin(0.5, 0.5, 1080, 1920, solver);
+        QCOMPARE(down.size(), size_t(2));
+        QCOMPARE(down[0].pointerId, amirror::kde::kPinchPtrFirst);
+        QCOMPARE(down[1].pointerId, amirror::kde::kPinchPtrSecond);
+        auto moved = tracker.scale(1.5, solver);
+        QVERIFY((moved[1].nx - moved[0].nx) > (down[1].nx - down[0].nx));
+        auto up = tracker.end(solver);
+        QCOMPARE(up[0].pointerId, amirror::kde::kPinchPtrSecond);
+        QCOMPARE(up[1].pointerId, amirror::kde::kPinchPtrFirst);
+
+        b.cameraMode_ = true;
+        b.cameraFacing_ = QStringLiteral("back");
+        QVERIFY(b.canToggleTorch());
+        b.flipCamera();
+        QCOMPARE(b.cameraFacing(), QStringLiteral("front"));
+        QVERIFY(!b.canToggleTorch());
+    }
 };
 
 QTEST_MAIN(TestAmirrorKde)

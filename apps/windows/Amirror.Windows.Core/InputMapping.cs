@@ -27,7 +27,9 @@ public static class InputMapping
     public const uint DisplayActionRecents = 2;
     public const uint DisplayActionExpandNotifications = 3;
     public const uint DisplayActionCollapsePanels = 4;
-    public const uint DisplayActionRotate = 5;
+    public const uint DisplayActionRotate = 5, DisplayActionResizeDisplay = 6, DisplayActionResetVideo = 7;
+    public const ulong PinchPointerIdFirst = 1UL, PinchPointerIdSecond = 2UL;
+    public const double PinchInitialHalfSpan = 0.12, PinchMinHalfSpan = 0.02, PinchMaxHalfSpan = 0.48;
 
     public const uint TouchActionDown = 0;
     public const uint TouchActionUp = 1;
@@ -245,6 +247,47 @@ public static class InputMapping
 
     public static bool IsPrintableVirtualKey(int virtualKey) =>
         virtualKey is >= 0x30 and <= 0x5A or 0x20 or >= 0xBA and <= 0xDE;
+
+    public static byte[] EncodePointerIdBytes(ulong pointerId) => BitConverter.GetBytes(pointerId);
+    public static AmirrorInputEvent CreateDisplayActionEvent(ulong sessionId, uint action, int arg0 = 0, int arg1 = 0) =>
+        new() { SessionId = sessionId, Kind = (uint)InputKind.DisplayAction, Action = action, Arg0 = arg0, Arg1 = arg1 };
+
+    public static object BuildSessionConfigRequest(
+        string adbPath, string serial, string? hwSerial, string serverJar,
+        string videoQuality, int maxFps, bool audioEnabled, bool stayAwake, bool autoReconnect,
+        bool cameraMode, string cameraFacing, bool cameraTorch, bool flexDisplay, int flexW = 1080, int flexH = 1920)
+    {
+        var req = new Dictionary<string, object?> {
+            ["op"] = Spina.Generated.AmirrorDispatchOps.SessionBuildConfig, ["adb_path"] = adbPath, ["port"] = 5037,
+            ["serial"] = serial, ["hardware_serial"] = hwSerial, ["server_jar_path"] = serverJar, ["clipboard_agent_available"] = false,
+            ["overrides"] = new { video_quality = videoQuality, max_fps = maxFps, audio_enabled = audioEnabled, stay_awake = stayAwake, auto_reconnect = autoReconnect },
+        };
+        if (cameraMode) { var f = cameraFacing == "front" ? "front" : "back"; req["camera_config"] = new { facing = f, torch = f == "back" && cameraTorch }; }
+        else if (flexDisplay) req["new_display"] = new { width = flexW, height = flexH, dpi = 240, flex_display = true, no_vd_destroy_content = false };
+        return req;
+    }
+}
+
+public readonly record struct PinchPoint(ulong PointerId, uint Action, double X, double Y);
+public sealed class PinchSession {
+    public bool IsActive { get; private set; }
+    private double _cx = 0.5, _cy = 0.5, _halfSpan = InputMapping.PinchInitialHalfSpan;
+    private uint _vw = 1, _vh = 1;
+    private PinchPoint[] Pair(uint action, Func<double, double, double, double, uint, uint, (double X1, double Y1, double X2, double Y2)?> solver) {
+        if (solver(_cx, _cy, _halfSpan, 0.0, _vw, _vh) is not { } p) return [];
+        var (a, b) = (new PinchPoint(InputMapping.PinchPointerIdFirst, action, p.X1 / _vw, p.Y1 / _vh), new PinchPoint(InputMapping.PinchPointerIdSecond, action, p.X2 / _vw, p.Y2 / _vh));
+        return action == InputMapping.TouchActionUp ? [b, a] : [a, b];
+    }
+    public PinchPoint[] Begin(double cx, double cy, uint vw, uint vh, Func<double, double, double, double, uint, uint, (double, double, double, double)?> s) {
+        IsActive = true; _cx = Math.Clamp(cx, 0.0, 1.0); _cy = Math.Clamp(cy, 0.0, 1.0); _vw = Math.Max(1u, vw); _vh = Math.Max(1u, vh); _halfSpan = InputMapping.PinchInitialHalfSpan;
+        return Pair(InputMapping.TouchActionDown, s);
+    }
+    public PinchPoint[] ScaleBy(double factor, Func<double, double, double, double, uint, uint, (double, double, double, double)?> s) {
+        if (!IsActive || !double.IsFinite(factor)) return [];
+        _halfSpan = Math.Clamp(_halfSpan * Math.Max(0.05, factor), InputMapping.PinchMinHalfSpan, InputMapping.PinchMaxHalfSpan);
+        return Pair(InputMapping.TouchActionMove, s);
+    }
+    public PinchPoint[] End(Func<double, double, double, double, uint, uint, (double, double, double, double)?> s) { if (!IsActive) return []; var pts = Pair(InputMapping.TouchActionUp, s); IsActive = false; return pts; }
 }
 
 /// <summary>

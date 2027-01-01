@@ -1049,6 +1049,20 @@ public sealed unsafe class AmirrorCoreSession : IDisposable
     public CoreAdbCommandResult OpenUrl(string adbPath, string serial, string url, int timeoutMs = 5000, int port = 5037) =>
         ParseAdbCommandResult(DispatchJson(new { op = "adb_open_url", adb_path = adbPath, port, serial, url, timeout_ms = timeoutMs }));
 
+    public (int Width, int Height)? NormalizeFlexDisplaySize(double widthPt, double heightPt, double scale) {
+        using var doc = JsonDocument.Parse(DispatchJson(new { op = "geometry_normalize_flex", width_pt = widthPt, height_pt = heightPt, scale }));
+        var r = doc.RootElement;
+        return r.TryGetProperty("ok", out var ok) && ok.GetBoolean() ? (r.GetProperty("width").GetInt32(), r.GetProperty("height").GetInt32()) : null;
+    }
+
+    public (double X1, double Y1, double X2, double Y2)? ComputePinchPoints(double cx, double cy, double halfSpan, double angleRad, uint videoW, uint videoH) {
+        using var doc = JsonDocument.Parse(DispatchJson(new { op = "geometry_pinch_points", cx, cy, half_span = halfSpan, angle_rad = angleRad, video_w = videoW, video_h = videoH }));
+        var r = doc.RootElement;
+        if (!(r.TryGetProperty("ok", out var ok) && ok.GetBoolean())) return null;
+        var p1 = r.GetProperty("p1"); var p2 = r.GetProperty("p2");
+        return (p1.GetProperty("x").GetDouble(), p1.GetProperty("y").GetDouble(), p2.GetProperty("x").GetDouble(), p2.GetProperty("y").GetDouble());
+    }
+
     public CorePrefsSnapshot GetPrefs()
     {
         var ok = DispatchOk(new { op = "prefs_get" }, out var doc);

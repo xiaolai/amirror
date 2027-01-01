@@ -776,3 +776,42 @@ fn spina_i18n_and_tokens_load_from_generated_artifacts() {
         "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh."
     );
 }
+
+#[test]
+fn track1c_camera_flex_and_pinch_use_rust_core() {
+    use crate::input::{PinchTracker, PINCH_PTR_FIRST, PINCH_PTR_SECOND};
+    let kernel = CoreKernel::open_with_profile_path(None).expect("open kernel");
+
+    let cam_front = kernel.session_build_config(&serde_json::json!({
+        "adb_path": "adb", "serial": "SER1", "server_jar_path": "scrcpy-server",
+        "camera_config": { "facing": "front", "torch": true },
+        "overrides": { "audio_enabled": true }
+    })).expect("front camera cfg");
+    assert_eq!(cam_front["video_source"], "camera");
+    assert_eq!(cam_front["camera_facing"], "front");
+    assert_eq!(cam_front["camera_torch"], false);
+    assert_eq!(cam_front["audio_enabled"], false);
+    assert_eq!(cam_front["clipboard_autosync"], false);
+
+    let (fw, fh) = kernel.normalize_flex_display_size(411.3, 914.7, 2.0).expect("flex size");
+    assert_eq!(fw % 2, 0);
+    assert_eq!(fh % 2, 0);
+    assert!((320..=4096).contains(&fw));
+
+    let flex_cfg = kernel.session_build_config(&serde_json::json!({
+        "adb_path": "adb", "serial": "SER1", "server_jar_path": "scrcpy-server",
+        "new_display": { "width": fw, "height": fh, "dpi": 240, "flex_display": true, "no_vd_destroy_content": false }
+    })).expect("flex cfg");
+    assert_eq!(flex_cfg["new_display"]["flex_display"], true);
+
+    let mut tr = PinchTracker::default();
+    let down = tr.begin(0.5, 0.5, 1080, 1920, |a, b, s, r, w, h| kernel.compute_pinch_points(a, b, s, r, w, h));
+    assert_eq!(down.len(), 2);
+    assert_eq!(down[0].pointer_id, PINCH_PTR_FIRST);
+    assert_eq!(down[1].pointer_id, PINCH_PTR_SECOND);
+    let moved = tr.scale(1.5, |a, b, s, r, w, h| kernel.compute_pinch_points(a, b, s, r, w, h));
+    assert!(moved[1].nx - moved[0].nx > down[1].nx - down[0].nx);
+    let up = tr.end(|a, b, s, r, w, h| kernel.compute_pinch_points(a, b, s, r, w, h));
+    assert_eq!(up[0].pointer_id, PINCH_PTR_SECOND);
+    assert_eq!(up[1].pointer_id, PINCH_PTR_FIRST);
+}

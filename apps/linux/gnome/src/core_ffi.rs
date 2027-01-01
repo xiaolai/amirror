@@ -836,6 +836,18 @@ impl CoreKernel {
         }
     }
 
+    pub fn normalize_flex_display_size(&self, width_pt: f64, height_pt: f64, scale: f64) -> Option<(u32, u32)> {
+        let r = self.dispatch(&serde_json::json!({ "op": "geometry_normalize_flex", "width_pt": width_pt, "height_pt": height_pt, "scale": scale })).ok()?;
+        r.get("ok")?.as_bool()?.then(|| Some((r.get("width")?.as_u64()? as u32, r.get("height")?.as_u64()? as u32))).flatten()
+    }
+
+    pub fn compute_pinch_points(&self, cx: f64, cy: f64, half_span: f64, angle_rad: f64, vw: u32, vh: u32) -> Option<((f64, f64), (f64, f64))> {
+        let r = self.dispatch(&serde_json::json!({ "op": "geometry_pinch_points", "cx": cx, "cy": cy, "half_span": half_span, "angle_rad": angle_rad, "video_w": vw, "video_h": vh })).ok()?;
+        if !r.get("ok")?.as_bool()? { return None; }
+        let (p1, p2) = (r.get("p1")?, r.get("p2")?);
+        Some(((p1.get("x")?.as_f64()?, p1.get("y")?.as_f64()?), (p2.get("x")?.as_f64()?, p2.get("y")?.as_f64()?)))
+    }
+
     pub fn set_clipboard(&self, seq: u64, paste: bool, text: &str) -> Result<(), i32> {
         let rc = unsafe {
             amirror_session_set_clipboard(

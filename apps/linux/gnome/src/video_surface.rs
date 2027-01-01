@@ -36,11 +36,8 @@ pub enum StageInputEvent {
     DisplayAction {
         action: u32, // 0=Back, 1=Home
     },
-    Key {
-        action: u32, // 0=down, 1=up
-        android_keycode: i32,
-        meta_state: i32,
-    },
+    Key { action: u32, android_keycode: i32, meta_state: i32 },
+    Pinch { phase: u8, cx: f64, cy: f64, factor: f64, frame_w: u32, frame_h: u32 },
 }
 
 fn build_bgra_texture(frame: &DecodedFrame) -> Option<gtk::gdk::Texture> {
@@ -66,6 +63,7 @@ fn build_bgra_texture(frame: &DecodedFrame) -> Option<gtk::gdk::Texture> {
 #[derive(Clone)]
 pub struct VideoStage {
     pub root: gtk::Box,
+    viewport: gtk::Overlay,
     picture: gtk::Picture,
     placeholder: gtk::Box,
     status_icon: gtk::Image,
@@ -292,30 +290,25 @@ impl VideoStage {
             let frame_size = Rc::clone(&frame_size);
             let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
-            scroll.connect_scroll(move |_ctrl, dx, dy| {
+            scroll.connect_scroll(move |ctrl, dx, dy| {
                 let (fw, fh) = frame_size.get();
                 if fw == 0 || fh == 0 {
                     return gtk::glib::Propagation::Proceed;
                 }
-                let (px, py) = last_pointer
-                    .get()
-                    .and_then(|(x, y)| {
-                        map_pointer_to_normalized(
-                            x,
-                            y,
-                            f64::from(pic_ref.width()),
-                            f64::from(pic_ref.height()),
-                            fw,
-                            fh,
-                        )
-                    })
-                    .map(|(nx, ny)| {
-                        (
-                            (nx * f64::from(fw)).round() as i32,
-                            (ny * f64::from(fh)).round() as i32,
-                        )
-                    })
-                    .unwrap_or(((fw / 2) as i32, (fh / 2) as i32));
+                let norm = last_pointer.get().and_then(|(x, y)| {
+                    map_pointer_to_normalized(x, y, f64::from(pic_ref.width()), f64::from(pic_ref.height()), fw, fh)
+                }).unwrap_or((0.5, 0.5));
+                if ctrl.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) && dy.abs() > f64::EPSILON {
+                    let factor = if dy < 0.0 { 1.15 } else { 0.87 };
+                    on_input(StageInputEvent::Pinch { phase: 0, cx: norm.0, cy: norm.1, factor: 1.0, frame_w: fw, frame_h: fh });
+                    on_input(StageInputEvent::Pinch { phase: 1, cx: norm.0, cy: norm.1, factor, frame_w: fw, frame_h: fh });
+                    on_input(StageInputEvent::Pinch { phase: 2, cx: norm.0, cy: norm.1, factor: 1.0, frame_w: fw, frame_h: fh });
+                    return gtk::glib::Propagation::Stop;
+                }
+                let (px, py) = (
+                    (norm.0 * f64::from(fw)).round() as i32,
+                    (norm.1 * f64::from(fh)).round() as i32,
+                );
                 let (sx, sy) = map_scroll_delta(dx, dy);
                 on_input(StageInputEvent::Scroll {
                     frame_w: fw,
@@ -329,6 +322,28 @@ impl VideoStage {
             });
         }
         picture.add_controller(scroll);
+
+        let zoom = gtk::GestureZoom::new();
+        let last_scale = Rc::new(Cell::new(1.0_f64));
+        {
+            let (in_b, fs_b, ls_b, pic_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone());
+            zoom.connect_begin(move |g, _| {
+                ls_b.set(1.0);
+                let (fw, fh) = fs_b.get(); if fw == 0 || fh == 0 { return; }
+                let (cx, cy) = g.bounding_box_center().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
+                in_b(StageInputEvent::Pinch { phase: 0, cx, cy, factor: 1.0, frame_w: fw, frame_h: fh });
+            });
+            let (in_s, fs_s, ls_s) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale));
+            zoom.connect_scale_changed(move |_, scale| {
+                let (fw, fh) = fs_s.get(); if fw == 0 || fh == 0 || scale <= 0.0 { return; }
+                let prev = ls_s.get().max(0.05); ls_s.set(scale);
+                in_s(StageInputEvent::Pinch { phase: 1, cx: 0.5, cy: 0.5, factor: scale / prev, frame_w: fw, frame_h: fh });
+            });
+            let (in_e, fs_e, in_c, fs_c) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&on_input), Rc::clone(&frame_size));
+            zoom.connect_end(move |_, _| { let (fw, fh) = fs_e.get(); if fw > 0 && fh > 0 { in_e(StageInputEvent::Pinch { phase: 2, cx: 0.5, cy: 0.5, factor: 1.0, frame_w: fw, frame_h: fh }); } });
+            zoom.connect_cancel(move |_, _| { let (fw, fh) = fs_c.get(); if fw > 0 && fh > 0 { in_c(StageInputEvent::Pinch { phase: 2, cx: 0.5, cy: 0.5, factor: 1.0, frame_w: fw, frame_h: fh }); } });
+        }
+        picture.add_controller(zoom);
 
         let key_ctrl = gtk::EventControllerKey::new();
         {
@@ -370,6 +385,7 @@ impl VideoStage {
 
         Self {
             root,
+            viewport,
             picture,
             placeholder,
             status_icon,
@@ -379,6 +395,16 @@ impl VideoStage {
             audio_hint,
             frame_size,
         }
+    }
+
+    pub fn set_flex_expand(&self, flex: bool) {
+        let align = if flex { gtk::Align::Fill } else { gtk::Align::Center };
+        self.viewport.set_hexpand(flex); self.viewport.set_vexpand(flex);
+        self.viewport.set_halign(align); self.viewport.set_valign(align);
+        self.root.set_halign(align); self.root.set_valign(align);
+    }
+    pub fn viewport_size(&self) -> (f64, f64, f64) {
+        (f64::from(self.viewport.width()), f64::from(self.viewport.height()), f64::from(self.viewport.scale_factor().max(1)))
     }
 
     pub fn update_placeholder(

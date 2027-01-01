@@ -170,10 +170,17 @@ public sealed partial class MirrorSurface : UserControl
         return ok;
     }
 
-    private void OnStageSizeChanged(object sender, SizeChangedEventArgs e)
-    {
+    private void OnStageSizeChanged(object sender, SizeChangedEventArgs e) {
         UpdateSwapChainPanelLayout();
+        ViewModel?.NotifyMirrorStageResized(StageContainer.ActualWidth, StageContainer.ActualHeight, XamlRoot?.RasterizationScale ?? 1.0);
     }
+    private void OnStageManipulationStarting(object s, ManipulationStartingRoutedEventArgs e) { if (ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(0, 0.5, 0.5, 1.0, LastWidth, LastHeight); }
+    private void OnStageManipulationDelta(object s, ManipulationDeltaRoutedEventArgs e) {
+        if (ViewModel == null || LastWidth == 0 || LastHeight == 0) return;
+        var n = InputMapping.NormalizePointer(e.Position.X, e.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+        ViewModel.SendPinchGesture(1, n.X, n.Y, e.Delta.Scale, LastWidth, LastHeight); e.Handled = true;
+    }
+    private void OnStageManipulationCompleted(object s, ManipulationCompletedRoutedEventArgs e) { if (ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(2, 0.5, 0.5, 1.0, LastWidth, LastHeight); }
 
     private void UpdateSwapChainPanelLayout()
     {
@@ -309,6 +316,13 @@ public sealed partial class MirrorSurface : UserControl
         if (ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
         var pt = e.GetCurrentPoint(StageContainer);
         var props = pt.Properties;
+        if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down) && !props.IsHorizontalMouseWheel && props.MouseWheelDelta != 0) {
+            var n = InputMapping.NormalizePointer(pt.Position.X, pt.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+            ViewModel.SendPinchGesture(0, n.X, n.Y, 1.0, LastWidth, LastHeight);
+            ViewModel.SendPinchGesture(1, n.X, n.Y, props.MouseWheelDelta > 0 ? 1.15 : 0.87, LastWidth, LastHeight);
+            ViewModel.SendPinchGesture(2, n.X, n.Y, 1.0, LastWidth, LastHeight);
+            e.Handled = true; return;
+        }
         var deltaY = props.IsHorizontalMouseWheel ? 0 : props.MouseWheelDelta;
         var deltaX = props.IsHorizontalMouseWheel ? props.MouseWheelDelta : 0;
         ViewModel.SendScrollEvent(

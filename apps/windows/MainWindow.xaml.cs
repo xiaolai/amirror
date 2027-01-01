@@ -99,7 +99,7 @@ public sealed partial class MainWindow : Window
 
     private bool HandleWin32Message(uint msg, IntPtr wParam, IntPtr lParam)
     {
-        if (msg == ClipboardPrivacyBridge.WM_CLIPBOARDUPDATE)
+        if (msg == ClipboardPrivacyBridge.WM_CLIPBOARDUPDATE && !ViewModel.IsCameraMode)
         {
             _ = ViewModel.ClipboardBridge.OnClipboardUpdateAsync(ViewModel.CoreSession, ViewModel.ClipboardSyncMode);
             return true;

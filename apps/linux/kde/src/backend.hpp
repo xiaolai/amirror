@@ -61,6 +61,11 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString decoderStatus READ decoderStatus NOTIFY decoderStatusChanged)
     Q_PROPERTY(bool mirrorActive READ mirrorActive NOTIFY mirrorActiveChanged)
+    Q_PROPERTY(bool cameraMode READ cameraMode NOTIFY cameraStateChanged)
+    Q_PROPERTY(QString cameraFacing READ cameraFacing NOTIFY cameraStateChanged)
+    Q_PROPERTY(bool cameraTorch READ cameraTorch NOTIFY cameraStateChanged)
+    Q_PROPERTY(bool canToggleTorch READ canToggleTorch NOTIFY cameraStateChanged)
+    Q_PROPERTY(bool flexDisplay READ flexDisplay NOTIFY cameraStateChanged)
     Q_PROPERTY(bool pipeWireAvailable READ pipeWireAvailable CONSTANT)
     Q_PROPERTY(bool pipeWireRunning READ pipeWireRunning NOTIFY pipeWireRunningChanged)
     Q_PROPERTY(bool darkScheme READ darkScheme WRITE setDarkScheme NOTIFY darkSchemeChanged)
@@ -113,6 +118,8 @@ public:
     QString statusText() const { return statusText_; }
     QString decoderStatus() const { return decoderStatus_; }
     bool mirrorActive() const { return mirrorActive_; }
+    bool cameraMode() const { return cameraMode_; } bool cameraTorch() const { return cameraTorch_; } bool flexDisplay() const { return flexDisplay_; }
+    QString cameraFacing() const { return cameraFacing_; } bool canToggleTorch() const { return cameraMode_ && cameraFacing_ == QStringLiteral("back"); }
     bool pipeWireAvailable() const;
     bool pipeWireRunning() const;
     bool darkScheme() const { return darkScheme_; }
@@ -166,6 +173,11 @@ public:
     Q_INVOKABLE void setAllTogglesOn();
     Q_INVOKABLE QString startMirrorRequested();
     Q_INVOKABLE void stopMirroring();
+    Q_INVOKABLE void toggleCameraMode(); Q_INVOKABLE void flipCamera(); Q_INVOKABLE void toggleCameraTorch(); Q_INVOKABLE void toggleFlexDisplay();
+    Q_INVOKABLE void notifyStageResized(double width, double height, double dpr);
+    Q_INVOKABLE void sendPinchGesture(int phase, double cx, double cy, double factor, int frameW, int frameH);
+    bool normalizeFlexDisplayViaCore(double widthPt, double heightPt, double scale, int* outW, int* outH) const;
+    bool computePinchPointsViaCore(double cx, double cy, double halfSpan, double angleRad, uint32_t vw, uint32_t vh, double* x1, double* y1, double* x2, double* y2) const;
     Q_INVOKABLE void sendText(const QString& text);
     Q_INVOKABLE void sendClipboardImage();
     Q_INVOKABLE void transferFile(const QString& localPathOrUrl);
@@ -251,6 +263,7 @@ signals:
     void statusTextChanged();
     void decoderStatusChanged();
     void mirrorActiveChanged();
+    void cameraStateChanged();
     void pipeWireRunningChanged();
     void darkSchemeChanged();
     void prefsChanged();
@@ -300,7 +313,8 @@ private:
     bool coreReady_ = false;
     bool darkScheme_ = false;
     bool windowFocused_ = true;
-    bool mirrorActive_ = false;
+    bool mirrorActive_ = false, cameraMode_ = false, cameraTorch_ = false, flexDisplay_ = false;
+    QString cameraFacing_{QStringLiteral("back")}; uint64_t flexResizeGen_ = 0; QSize lastFrameSize_{0, 0}; PinchTracker pinchTracker_;
     bool sessionConnected_ = false;
     bool sessionStartedWithAudio_ = false;
     bool activeSessionAudioEnabled_ = false;

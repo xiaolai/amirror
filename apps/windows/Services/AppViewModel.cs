@@ -31,6 +31,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private string? _activeSessionKey;
     private bool _activeSessionAudioEnabled;
     private bool _startingMirror;
+    private readonly PinchSession _pinchSession = new();
+    private long _flexResizeGen;
+    private (int Width, int Height)? _pendingFlexTarget;
 
     private static string SessionKeyFor(AndroidDeviceRow d) =>
         string.IsNullOrWhiteSpace(d.HardwareSerial) ? d.Serial : d.HardwareSerial;
@@ -92,6 +95,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _mirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
     [ObservableProperty] private bool _mirrorConnected;
     [ObservableProperty] private bool _isMirrorSessionActive;
+    [ObservableProperty] private bool _isCameraMode;
+    [ObservableProperty] private string _cameraFacing = "back";
+    [ObservableProperty] private bool _cameraTorch;
+    [ObservableProperty] private bool _isFlexDisplay;
     [ObservableProperty] private bool _hasAdbExecutable;
     [ObservableProperty] private string _lastWifiAdbEndpoint = string.Empty;
     [ObservableProperty] private bool _clipboardListenerAttached;
@@ -124,6 +131,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string WifiAdbLabel => SpinaStrings.Get("action_wifi_adb");
     public string PairHelperLabel => SpinaStrings.Get("action_pair_helper");
     public string MirrorActionLabel => IsMirrorSessionActive ? SpinaStrings.Get("action_stop_mirror") : SpinaStrings.Get("action_start_mirror");
+    public bool CanStartCamera => HasSelectedOnlineDevice && CoreAvailable && !_startingMirror;
+    public bool CanToggleTorch => IsCameraMode && IsMirrorSessionActive && CameraFacing == "back";
+    public string CameraActionLabel => IsCameraMode && IsMirrorSessionActive ? "Exit Camera" : "Phone Camera";
+    public string CameraFacingLabel => CameraFacing == "front" ? "Front" : "Back";
+    public string TorchActionLabel => CameraTorch ? "Torch On" : "Torch Off";
+    public string FlexActionLabel => IsFlexDisplay ? "Flex: On" : "Flex VD";
     public Microsoft.UI.Xaml.Visibility EmptyFilesVisibility =>
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
@@ -509,7 +522,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanStopMirror));
         OnPropertyChanged(nameof(CanToggleMirror));
         OnPropertyChanged(nameof(MirrorActionLabel));
+        OnPropertyChanged(nameof(CanStartCamera));
+        OnPropertyChanged(nameof(CanToggleTorch));
+        OnPropertyChanged(nameof(CameraActionLabel));
     }
+
+    partial void OnIsCameraModeChanged(bool value) { OnPropertyChanged(nameof(CanToggleTorch)); OnPropertyChanged(nameof(CameraActionLabel)); }
+    partial void OnCameraFacingChanged(string value) { if (value != "back" && CameraTorch) CameraTorch = false; OnPropertyChanged(nameof(CanToggleTorch)); OnPropertyChanged(nameof(CameraFacingLabel)); }
+    partial void OnCameraTorchChanged(bool value) => OnPropertyChanged(nameof(TorchActionLabel));
+    partial void OnIsFlexDisplayChanged(bool value) => OnPropertyChanged(nameof(FlexActionLabel));
 
     partial void OnMirrorConnectedChanged(bool value)
     {
@@ -836,7 +857,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _startingMirror = true;
         OnPropertyChanged(nameof(CanStartMirror));
         OnPropertyChanged(nameof(CanToggleMirror));
-        var sessionAudio = AudioEnabled;
+        var sessionAudio = !IsCameraMode && AudioEnabled;
         _sessionAudioUnsupported = false;
         _previewStreamActive = false;
         _firstDecodedNotified = false;
@@ -849,12 +870,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
-            var cfgJson = core.BuildSessionConfigJson(new {
-                op = AmirrorDispatchOps.SessionBuildConfig, adb_path = adbPath, port = 5037,
-                serial = dev.Serial, hardware_serial = dev.HardwareSerial, server_jar_path = serverJar,
-                clipboard_agent_available = false,
-                overrides = new { video_quality = VideoQuality, max_fps = TargetFps, audio_enabled = sessionAudio, stay_awake = KeepScreenAwake, auto_reconnect = AutoReconnect },
-            });
+            var cfgJson = core.BuildSessionConfigJson(InputMapping.BuildSessionConfigRequest(
+                adbPath, dev.Serial, dev.HardwareSerial, serverJar,
+                VideoQuality, TargetFps, sessionAudio, KeepScreenAwake, AutoReconnect,
+                IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay));
             try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
             try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
             var rc = await Task.Run(() => core.StartMirrorSessionJson(cfgJson));
@@ -893,6 +912,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public async Task StopMirrorAsync()
     {
+        Interlocked.Increment(ref _flexResizeGen);
+        _pendingFlexTarget = null;
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
         _activeSessionKey = null;
@@ -1029,6 +1050,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     {
                         return;
                     }
+                    Interlocked.Increment(ref _flexResizeGen);
+                    _pendingFlexTarget = null;
                     _sessionStartedWithAudio = false;
                     _sessionAudioUnsupported = false;
                     _activeSessionKey = null;
@@ -1137,6 +1160,50 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         });
     }
 
+    public async Task ToggleCameraModeAsync() {
+        if (IsCameraMode && IsMirrorSessionActive) { await StopMirrorAsync(); IsCameraMode = false; return; }
+        if (IsMirrorSessionActive) await StopMirrorAsync();
+        IsFlexDisplay = false; IsCameraMode = true; CameraFacing = "back"; CameraTorch = false; await StartMirrorAsync();
+    }
+    public async Task FlipCameraAsync() {
+        if (!IsCameraMode) return;
+        CameraFacing = CameraFacing == "front" ? "back" : "front"; CameraTorch = false;
+        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+    }
+    public async Task ToggleCameraTorchAsync() {
+        if (!IsCameraMode || CameraFacing != "back") return;
+        CameraTorch = !CameraTorch;
+        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+    }
+    public async Task ToggleFlexDisplayAsync() {
+        IsCameraMode = false; IsFlexDisplay = !IsFlexDisplay;
+        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+    }
+    public void NotifyMirrorStageResized(double widthDip, double heightDip, double rasterScale) {
+        if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;
+        var gen = Interlocked.Increment(ref _flexResizeGen);
+        _ = Task.Run(async () => {
+            await Task.Delay(200);
+            if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
+            if (core.NormalizeFlexDisplaySize(widthDip, heightDip, rasterScale) is not { } dims) return;
+            if (_pendingFlexTarget is null && LatestDecodedFrame is { } f && Math.Abs((int)f.Width - dims.Width) <= 1 && Math.Abs((int)f.Height - dims.Height) <= 1) return;
+            _pendingFlexTarget = dims;
+            core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResizeDisplay, dims.Width, dims.Height));
+            await Task.Delay(3000);
+            if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
+            if (LatestDecodedFrame is { } cur && (Math.Abs((int)cur.Width - dims.Width) > 2 || Math.Abs((int)cur.Height - dims.Height) > 2))
+                core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResetVideo));
+            _pendingFlexTarget = null;
+        });
+    }
+    public void SendPinchGesture(int phase, double cx, double cy, double scaleFactor, uint videoW, uint videoH) {
+        if (_core is not { } core || !IsMirrorSessionActive || IsCameraMode || videoW == 0 || videoH == 0) return;
+        PinchPoint[] pts = phase == 0 ? _pinchSession.Begin(cx, cy, videoW, videoH, core.ComputePinchPoints)
+            : (phase == 1 ? _pinchSession.ScaleBy(scaleFactor, core.ComputePinchPoints) : _pinchSession.End(core.ComputePinchPoints));
+        foreach (var pt in pts)
+            core.SendInput(new AmirrorInputEvent { SessionId = core.SessionId, Kind = (uint)InputKind.Touch, Action = pt.Action, Arg0 = (int)Math.Clamp(videoW, 1u, ushort.MaxValue), Arg1 = (int)Math.Clamp(videoH, 1u, ushort.MaxValue), X = pt.X, Y = pt.Y }, InputMapping.EncodePointerIdBytes(pt.PointerId));
+    }
+
     public bool SendPointerEvent(
         MirrorMouseButton button,
         uint touchAction,
@@ -1148,7 +1215,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         uint videoH)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive) return false;
+        if (core is null || !IsMirrorSessionActive || IsCameraMode) return false;
 
         var evt = InputMapping.MapMouseEvent(
             core.SessionId, button, touchAction, surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
@@ -1171,7 +1238,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         double deltaY)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive) return;
+        if (core is null || !IsMirrorSessionActive || IsCameraMode) return;
 
         var norm = InputMapping.NormalizePointer(surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
         var evt = InputMapping.CreateScrollEvent(core.SessionId, videoW, videoH, deltaX, deltaY);
@@ -1182,7 +1249,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void SendKeyEvent(int androidKeycode, uint keyAction, uint metaState = 0)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive || androidKeycode <= 0) return;
+        if (core is null || !IsMirrorSessionActive || IsCameraMode || androidKeycode <= 0) return;
 
         var evt = new AmirrorInputEvent
         {
@@ -1198,7 +1265,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void SendDisplayAction(uint action)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive) return;
+        if (core is null || !IsMirrorSessionActive || IsCameraMode) return;
 
         var evt = new AmirrorInputEvent
         {
@@ -1212,7 +1279,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void SendTextCommit(string text)
     {
         var core = _core;
-        if (core is null || !IsMirrorSessionActive || string.IsNullOrEmpty(text)) return;
+        if (core is null || !IsMirrorSessionActive || IsCameraMode || string.IsNullOrEmpty(text)) return;
         core.InjectText(text);
     }
 

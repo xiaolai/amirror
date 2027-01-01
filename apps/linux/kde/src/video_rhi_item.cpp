@@ -525,8 +525,13 @@ void VideoRhiItem::wheelEvent(QWheelEvent* event) {
     );
     const int px = qBound(0, static_cast<int>(std::lround(nx * frameSize_.width())), frameSize_.width() - 1);
     const int py = qBound(0, static_cast<int>(std::lround(ny * frameSize_.height())), frameSize_.height() - 1);
-    double sx = 0.0, sy = 0.0;
     const QPoint deg = event->angleDelta();
+    if ((event->modifiers() & Qt::ControlModifier) && deg.y() != 0) {
+        const double f = deg.y() > 0 ? 1.15 : 0.87;
+        emit pinchGesture(0, nx, ny, 1.0, frameSize_.width(), frameSize_.height()); emit pinchGesture(1, nx, ny, f, frameSize_.width(), frameSize_.height()); emit pinchGesture(2, nx, ny, 1.0, frameSize_.width(), frameSize_.height());
+        event->accept(); return;
+    }
+    double sx = 0.0, sy = 0.0;
     mapScrollDelta(deg.x(), deg.y(), &sx, &sy);
     emit scrollInput(frameSize_.width(), frameSize_.height(), px, py, sx, sy);
     event->accept();
@@ -683,6 +688,11 @@ void VideoSwItem::wheelEvent(QWheelEvent* event) {
     );
     const int px = qBound(0, static_cast<int>(std::lround(nx * frame_.width())), frame_.width() - 1);
     const int py = qBound(0, static_cast<int>(std::lround(ny * frame_.height())), frame_.height() - 1);
+    if ((event->modifiers() & Qt::ControlModifier) && event->angleDelta().y() != 0) {
+        const double f = event->angleDelta().y() > 0 ? 1.15 : 0.87;
+        emit pinchGesture(0, nx, ny, 1.0, frame_.width(), frame_.height()); emit pinchGesture(1, nx, ny, f, frame_.width(), frame_.height()); emit pinchGesture(2, nx, ny, 1.0, frame_.width(), frame_.height());
+        event->accept(); return;
+    }
     double sx = 0.0, sy = 0.0;
     mapScrollDelta(event->angleDelta().x(), event->angleDelta().y(), &sx, &sy);
     emit scrollInput(frame_.width(), frame_.height(), px, py, sx, sy);

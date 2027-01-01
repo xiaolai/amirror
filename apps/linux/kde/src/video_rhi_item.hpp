@@ -48,6 +48,7 @@ signals:
     void scrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
     void displayActionInput(int action);
     void keyInput(int action, int androidKeycode, int metaState);
+    void pinchGesture(int phase, double cx, double cy, double factor, int frameW, int frameH);
 
 protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
@@ -97,6 +98,7 @@ signals:
     void scrollInput(int frameW, int frameH, int px, int py, double dx, double dy);
     void displayActionInput(int action);
     void keyInput(int action, int androidKeycode, int metaState);
+    void pinchGesture(int phase, double cx, double cy, double factor, int frameW, int frameH);
 
 protected:
     void mousePressEvent(QMouseEvent* event) override;

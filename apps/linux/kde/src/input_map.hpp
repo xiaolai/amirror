@@ -6,6 +6,8 @@
 #include <Qt>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace amirror::kde {
 
@@ -194,6 +196,27 @@ enum class WifiAdbConnectStatus {
     Failed,
 };
 
-inline constexpr int kDefaultWifiAdbPort = 5555;
+inline constexpr int kDefaultWifiAdbPort = 5555, kDisplayActionResizeDisplay = 6, kDisplayActionResetVideo = 7;
+inline constexpr uint64_t kPinchPtrFirst = 1ULL, kPinchPtrSecond = 2ULL;
+
+struct PinchPoint { uint64_t pointerId = 0; uint32_t action = 0; double nx = 0.0, ny = 0.0; };
+struct PinchTracker {
+    bool active = false; double cx = 0.5, cy = 0.5, halfSpan = 0.12; int vw = 1, vh = 1;
+    template <typename S> std::vector<PinchPoint> pair(uint32_t action, S&& solver) const {
+        double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        if (!solver(cx, cy, halfSpan, 0.0, static_cast<uint32_t>(vw), static_cast<uint32_t>(vh), &x1, &y1, &x2, &y2)) return {};
+        const PinchPoint a{kPinchPtrFirst, action, x1 / vw, y1 / vh}, b{kPinchPtrSecond, action, x2 / vw, y2 / vh};
+        return action == 1u ? std::vector<PinchPoint>{b, a} : std::vector<PinchPoint>{a, b};
+    }
+    template <typename S> std::vector<PinchPoint> begin(double x, double y, int w, int h, S&& s) {
+        active = true; cx = std::clamp(x, 0.0, 1.0); cy = std::clamp(y, 0.0, 1.0); halfSpan = 0.12; vw = std::max(1, w); vh = std::max(1, h);
+        return pair(0u, s);
+    }
+    template <typename S> std::vector<PinchPoint> scale(double f, S&& s) {
+        if (!active || !std::isfinite(f)) return {};
+        halfSpan = std::clamp(halfSpan * std::max(0.05, f), 0.02, 0.48); return pair(2u, s);
+    }
+    template <typename S> std::vector<PinchPoint> end(S&& s) { if (!active) return {}; auto p = pair(1u, s); active = false; return p; }
+};
 
 }  // namespace amirror::kde

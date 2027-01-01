@@ -32,6 +32,11 @@ public sealed partial class DevicesPage : Page
         await ViewModel.StartOrStopMirrorAsync();
     }
 
+    private async void OnCameraActionClick(object sender, RoutedEventArgs e) => await ViewModel.ToggleCameraModeAsync();
+    private async void OnFlipCameraClick(object sender, RoutedEventArgs e) => await ViewModel.FlipCameraAsync();
+    private async void OnTorchToggleClick(object sender, RoutedEventArgs e) => await ViewModel.ToggleCameraTorchAsync();
+    private async void OnFlexDisplayClick(object sender, RoutedEventArgs e) => await ViewModel.ToggleFlexDisplayAsync();
+
     private void OnBackActionClick(object sender, RoutedEventArgs e)
     {
         ViewModel.SendDisplayAction(InputMapping.DisplayActionBack);

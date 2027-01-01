@@ -27,6 +27,7 @@
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 #include <cstring>
 
@@ -1327,7 +1328,7 @@ void AmirrorBackend::setWindowFocused(bool focused) {
 }
 
 void AmirrorBackend::onHostClipboardChanged() {
-    if (!sessionConnected_ || sessionId_ == 0 || !windowFocused_) {
+    if (!sessionConnected_ || sessionId_ == 0 || !windowFocused_ || cameraMode_) {
         return;
     }
     // Enforce the ACTIVE SESSION's privacy policy, never the currently selected list row!
@@ -1786,6 +1787,7 @@ void AmirrorBackend::decodeLoop(uint64_t generation) {
                 amirror_session_notify_frame_decoded(sessionId_);
                 {
                     std::lock_guard<std::mutex> guard(latestFrameMutex_);
+                    lastFrameSize_ = img.size();
                     latestFrame_ = std::move(img);
                 }
                 if (!frameEmitPending_.exchange(true, std::memory_order_acq_rel) &&
@@ -1849,8 +1851,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             emit statusTextChanged();
             break;
         case AMIRROR_STATUS_CLIPBOARD:
-            if (sessionConnected_ &&
-                activeSessionClipboardSyncMode_ != QStringLiteral("off") &&
+            if (sessionConnected_ && !cameraMode_ && activeSessionClipboardSyncMode_ != QStringLiteral("off") &&
                 (!isWaylandSession() || windowFocused_)) {
                 if (auto* cb = QApplication::clipboard()) {
                     lastLocalClip_ = message;
@@ -2036,29 +2037,34 @@ QString AmirrorBackend::startMirrorRequested() {
     sessionStopRequested_.store(false, std::memory_order_release);
 
     activeSessionSerial_ = e->serial;
-    activeSessionClipboardSyncMode_ = clipboardSyncMode_;
-    activeSessionAutoReconnect_ = autoReconnect_;
-    activeSessionAudioEnabled_ = audioEnabled_;
-    sessionStartedWithAudio_ = audioEnabled_;
+    const bool audioOn = !cameraMode_ && audioEnabled_;
+    activeSessionClipboardSyncMode_ = cameraMode_ ? QStringLiteral("off") : clipboardSyncMode_;
+    activeSessionAutoReconnect_ = !cameraMode_ && autoReconnect_;
+    activeSessionAudioEnabled_ = audioOn;
+    sessionStartedWithAudio_ = audioOn;
     sessionConnected_ = false;
     lastLocalClip_.clear();
 
-    const QJsonObject buildResp = dispatchJsonObject(kernel_, QJsonObject{
+    QJsonObject cfgReq{
         {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionBuildConfig)},
-        {QStringLiteral("adb_path"), adbPath},
-        {QStringLiteral("port"), 5037},
-        {QStringLiteral("serial"), e->serial},
-        {QStringLiteral("hardware_serial"), e->hardwareSerial},
-        {QStringLiteral("server_jar_path"), jarPath},
-        {QStringLiteral("clipboard_agent_available"), false},
+        {QStringLiteral("adb_path"), adbPath}, {QStringLiteral("port"), 5037},
+        {QStringLiteral("serial"), e->serial}, {QStringLiteral("hardware_serial"), e->hardwareSerial},
+        {QStringLiteral("server_jar_path"), jarPath}, {QStringLiteral("clipboard_agent_available"), false},
         {QStringLiteral("overrides"), QJsonObject{
-            {QStringLiteral("video_quality"), videoQuality_},
-            {QStringLiteral("max_fps"), qMax(1, targetFps_)},
-            {QStringLiteral("audio_enabled"), audioEnabled_},
-            {QStringLiteral("stay_awake"), keepPhoneScreenAwake_},
-            {QStringLiteral("auto_reconnect"), autoReconnect_},
+            {QStringLiteral("video_quality"), videoQuality_}, {QStringLiteral("max_fps"), qMax(1, targetFps_)},
+            {QStringLiteral("audio_enabled"), audioOn}, {QStringLiteral("stay_awake"), !cameraMode_ && keepPhoneScreenAwake_},
+            {QStringLiteral("auto_reconnect"), !cameraMode_ && autoReconnect_},
         }},
-    });
+    };
+    if (cameraMode_) {
+        const QString facing = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("front") : QStringLiteral("back");
+        cfgReq.insert(QStringLiteral("camera_config"), QJsonObject{{QStringLiteral("facing"), facing}, {QStringLiteral("torch"), facing == QStringLiteral("back") && cameraTorch_}});
+    } else if (flexDisplay_) {
+        int fw = 1080, fh = 1920;
+        (void)normalizeFlexDisplayViaCore(lastFrameSize_.width() > 0 ? lastFrameSize_.width() : 540, lastFrameSize_.height() > 0 ? lastFrameSize_.height() : 960, 2.0, &fw, &fh);
+        cfgReq.insert(QStringLiteral("new_display"), QJsonObject{{QStringLiteral("width"), fw}, {QStringLiteral("height"), fh}, {QStringLiteral("dpi"), 240}, {QStringLiteral("flex_display"), true}, {QStringLiteral("no_vd_destroy_content"), false}});
+    }
+    const QJsonObject buildResp = dispatchJsonObject(kernel_, cfgReq);
     if (!buildResp.value(QStringLiteral("ok")).toBool(false)) {
         const QString msg = buildResp.value(QStringLiteral("error")).toString(QStringLiteral("Invalid session configuration."));
         statusText_ = msg;
@@ -2071,7 +2077,7 @@ QString AmirrorBackend::startMirrorRequested() {
     QJsonObject regObj{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("register")}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("serial"), e->serial}, {QStringLiteral("hardware_serial"), e->hardwareSerial}, {QStringLiteral("status"), QStringLiteral("connecting")}};
     for (const char* k : {"audio_enabled", "audio_source", "audio_dup", "video_codec"}) if (cfg.contains(QLatin1String(k))) regObj.insert(QLatin1String(k), cfg.value(QLatin1String(k)));
     (void)dispatchJsonObject(kernel_, regObj);
-    (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("muted"), !audioEnabled_}});
+    (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("muted"), !audioOn}});
 
     activeCbTag_ = std::make_unique<CallbackTag>(CallbackTag{this, gen});
     amirror_set_video_callback(sessionId_, &AmirrorBackend::onVideoPacketCallback, activeCbTag_.get());
@@ -2080,7 +2086,6 @@ QString AmirrorBackend::startMirrorRequested() {
     decodeThread_ = std::thread([this, gen]() { decodeLoop(gen); });
 
     const uint64_t sid = sessionId_;
-    const bool audioOn = audioEnabled_;
     auto alive = alive_;
     QPointer<AmirrorBackend> self(this);
     startThread_ = std::thread([this, self, alive, gen, sid, cfgBytes, audioOn]() {
@@ -2155,8 +2160,67 @@ void AmirrorBackend::stopMirroring() {
     emit notificationRequested(QStringLiteral("Mirroring stopped."));
 }
 
+void AmirrorBackend::toggleCameraMode() {
+    if (cameraMode_ && mirrorActive_) { stopMirroring(); cameraMode_ = false; emit cameraStateChanged(); return; }
+    flexDisplay_ = false; cameraMode_ = true; cameraFacing_ = QStringLiteral("back"); cameraTorch_ = false; emit cameraStateChanged();
+    if (mirrorActive_) stopMirroring(); (void)startMirrorRequested();
+}
+void AmirrorBackend::flipCamera() {
+    if (!cameraMode_) return;
+    cameraFacing_ = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("back") : QStringLiteral("front"); cameraTorch_ = false; emit cameraStateChanged();
+    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+}
+void AmirrorBackend::toggleCameraTorch() {
+    if (!cameraMode_ || cameraFacing_ != QStringLiteral("back")) return;
+    cameraTorch_ = !cameraTorch_; emit cameraStateChanged();
+    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+}
+void AmirrorBackend::toggleFlexDisplay() {
+    cameraMode_ = false; flexDisplay_ = !flexDisplay_; emit cameraStateChanged();
+    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+}
+bool AmirrorBackend::normalizeFlexDisplayViaCore(double w, double h, double s, int* outW, int* outH) const {
+    if (!kernel_) return false;
+    const auto r = dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QStringLiteral("geometry_normalize_flex")}, {QStringLiteral("width_pt"), w}, {QStringLiteral("height_pt"), h}, {QStringLiteral("scale"), s}});
+    if (!r.value(QStringLiteral("ok")).toBool(false)) return false;
+    if (outW) *outW = r.value(QStringLiteral("width")).toInt(); if (outH) *outH = r.value(QStringLiteral("height")).toInt();
+    return true;
+}
+bool AmirrorBackend::computePinchPointsViaCore(double cx, double cy, double hs, double a, uint32_t vw, uint32_t vh, double* x1, double* y1, double* x2, double* y2) const {
+    if (!kernel_) return false;
+    const auto r = dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QStringLiteral("geometry_pinch_points")}, {QStringLiteral("cx"), cx}, {QStringLiteral("cy"), cy}, {QStringLiteral("half_span"), hs}, {QStringLiteral("angle_rad"), a}, {QStringLiteral("video_w"), static_cast<qint64>(vw)}, {QStringLiteral("video_h"), static_cast<qint64>(vh)}});
+    if (!r.value(QStringLiteral("ok")).toBool(false)) return false;
+    const auto p1 = r.value(QStringLiteral("p1")).toObject(), p2 = r.value(QStringLiteral("p2")).toObject();
+    if (x1) *x1 = p1.value(QStringLiteral("x")).toDouble(); if (y1) *y1 = p1.value(QStringLiteral("y")).toDouble();
+    if (x2) *x2 = p2.value(QStringLiteral("x")).toDouble(); if (y2) *y2 = p2.value(QStringLiteral("y")).toDouble();
+    return true;
+}
+void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
+    if (!flexDisplay_ || cameraMode_ || !mirrorActive_ || sessionId_ == 0) return;
+    const uint64_t gen = ++flexResizeGen_; auto alive = alive_; QPointer<AmirrorBackend> self(this);
+    QTimer::singleShot(200, this, [self, alive, gen, w, h, dpr]() {
+        if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != gen || !self->flexDisplay_ || !self->mirrorActive_) return;
+        int tw = 0, th = 0; if (!self->normalizeFlexDisplayViaCore(w, h, dpr > 0 ? dpr : 1.0, &tw, &th)) return;
+        amirror_input_event_t evt{}; evt.session_id = self->sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION; evt.action = kDisplayActionResizeDisplay; evt.arg0 = tw; evt.arg1 = th; (void)amirror_send_input(&evt);
+        QTimer::singleShot(3000, self.data(), [self, alive, gen, tw, th]() {
+            if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != gen || !self->flexDisplay_ || !self->mirrorActive_) return;
+            QSize cur; { std::lock_guard<std::mutex> guard(self->latestFrameMutex_); cur = self->lastFrameSize_; }
+            if (qAbs(cur.width() - tw) > 2 || qAbs(cur.height() - th) > 2) { amirror_input_event_t rst{}; rst.session_id = self->sessionId_; rst.kind = AMIRROR_INPUT_DISPLAY_ACTION; rst.action = kDisplayActionResetVideo; (void)amirror_send_input(&rst); }
+        });
+    });
+}
+void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh) {
+    if (sessionId_ == 0 || cameraMode_ || fw <= 0 || fh <= 0) return;
+    auto solver = [this](double a, double b, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) { return computePinchPointsViaCore(a, b, s, r, w, h, x1, y1, x2, y2); };
+    const auto pts = phase == 0 ? pinchTracker_.begin(cx, cy, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver) : pinchTracker_.end(solver));
+    for (const auto& pt : pts) {
+        uint8_t pid[8]; std::memcpy(pid, &pt.pointerId, 8);
+        amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_TOUCH; evt.action = pt.action; evt.arg0 = fw; evt.arg1 = fh; evt.x = pt.nx; evt.y = pt.ny; evt.data = pid; evt.len = 8; (void)amirror_send_input(&evt);
+    }
+}
+
 void AmirrorBackend::sendText(const QString& text) {
-    if (text.isEmpty()) {
+    if (text.isEmpty() || cameraMode_) {
         return;
     }
     const auto* e = deviceModel_.entryAt(selectedIndex_);
@@ -2251,6 +2315,10 @@ bool AmirrorBackend::validateClipboardImageViaKernel(const QByteArray& pngBytes,
 }
 
 void AmirrorBackend::sendClipboardImage() {
+    if (cameraMode_) {
+        emit notificationRequested(QStringLiteral("Clipboard is disabled in Phone Camera mode."));
+        return;
+    }
     const auto* e = deviceModel_.entryAt(selectedIndex_);
     if (!e || !e->online) {
         const QString msg = QStringLiteral("Connect an online Android device first.");
@@ -2449,7 +2517,7 @@ void AmirrorBackend::transferFile(const QString& localPathOrUrl) {
 }
 
 void AmirrorBackend::sendPointerInput(int action, int frameW, int frameH, double nx, double ny) {
-    if (sessionId_ == 0 || frameW <= 0 || frameH <= 0) {
+    if (sessionId_ == 0 || cameraMode_ || frameW <= 0 || frameH <= 0) {
         return;
     }
     amirror_input_event_t evt{};
@@ -2464,7 +2532,7 @@ void AmirrorBackend::sendPointerInput(int action, int frameW, int frameH, double
 }
 
 void AmirrorBackend::sendScrollInput(int frameW, int frameH, int px, int py, double dx, double dy) {
-    if (sessionId_ == 0 || frameW <= 0 || frameH <= 0) {
+    if (sessionId_ == 0 || cameraMode_ || frameW <= 0 || frameH <= 0) {
         return;
     }
     uint8_t posBytes[8];
@@ -2487,7 +2555,7 @@ void AmirrorBackend::sendScrollInput(int frameW, int frameH, int px, int py, dou
 }
 
 void AmirrorBackend::sendDisplayAction(int action) {
-    if (sessionId_ == 0) {
+    if (sessionId_ == 0 || cameraMode_) {
         return;
     }
     amirror_input_event_t evt{};
@@ -2498,7 +2566,7 @@ void AmirrorBackend::sendDisplayAction(int action) {
 }
 
 void AmirrorBackend::sendKeyInput(int action, int androidKeycode, int metaState) {
-    if (sessionId_ == 0) {
+    if (sessionId_ == 0 || cameraMode_) {
         return;
     }
     amirror_input_event_t evt{};

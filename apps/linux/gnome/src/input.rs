@@ -123,3 +123,35 @@ pub fn map_gdk_modifiers_to_android_meta(state: gtk4::gdk::ModifierType) -> i32 
     }
     meta
 }
+
+pub const PINCH_PTR_FIRST: u64 = 1;
+pub const PINCH_PTR_SECOND: u64 = 2;
+pub const DISPLAY_ACTION_RESIZE: u32 = 6;
+pub const DISPLAY_ACTION_RESET_VIDEO: u32 = 7;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PinchPoint { pub pointer_id: u64, pub action: u32, pub nx: f64, pub ny: f64 }
+
+#[derive(Default)]
+pub struct PinchTracker { active: bool, cx: f64, cy: f64, half_span: f64, vw: u32, vh: u32 }
+
+impl PinchTracker {
+    fn pair<F: FnOnce(f64, f64, f64, f64, u32, u32) -> Option<((f64, f64), (f64, f64))>>(&self, action: u32, solver: F) -> Vec<PinchPoint> {
+        let Some(((x1, y1), (x2, y2))) = solver(self.cx, self.cy, self.half_span, 0.0, self.vw, self.vh) else { return Vec::new(); };
+        let (a, b) = (PinchPoint { pointer_id: PINCH_PTR_FIRST, action, nx: x1 / f64::from(self.vw), ny: y1 / f64::from(self.vh) },
+                      PinchPoint { pointer_id: PINCH_PTR_SECOND, action, nx: x2 / f64::from(self.vw), ny: y2 / f64::from(self.vh) });
+        if action == 1 { vec![b, a] } else { vec![a, b] }
+    }
+    pub fn begin<F: FnOnce(f64, f64, f64, f64, u32, u32) -> Option<((f64, f64), (f64, f64))>>(&mut self, cx: f64, cy: f64, vw: u32, vh: u32, s: F) -> Vec<PinchPoint> {
+        self.active = true; self.cx = cx.clamp(0.0, 1.0); self.cy = cy.clamp(0.0, 1.0);
+        self.half_span = 0.12; self.vw = vw.max(1); self.vh = vh.max(1); self.pair(0, s)
+    }
+    pub fn scale<F: FnOnce(f64, f64, f64, f64, u32, u32) -> Option<((f64, f64), (f64, f64))>>(&mut self, f: f64, s: F) -> Vec<PinchPoint> {
+        if !self.active || !f.is_finite() { return Vec::new(); }
+        self.half_span = (self.half_span * f.max(0.05)).clamp(0.02, 0.48); self.pair(2, s)
+    }
+    pub fn end<F: FnOnce(f64, f64, f64, f64, u32, u32) -> Option<((f64, f64), (f64, f64))>>(&mut self, s: F) -> Vec<PinchPoint> {
+        if !self.active { return Vec::new(); }
+        let out = self.pair(1, s); self.active = false; out
+    }
+}

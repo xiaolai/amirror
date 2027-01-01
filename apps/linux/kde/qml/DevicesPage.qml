@@ -490,7 +490,9 @@ Kirigami.ScrollablePage {
                     }
 
                     Rectangle {
+                        id: stageBox
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.fillWidth: amirrorBackend.flexDisplay
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 16
                         Layout.preferredHeight: Kirigami.Units.gridUnit * 21
                         radius: Kirigami.Units.cornerRadius
@@ -498,6 +500,19 @@ Kirigami.ScrollablePage {
                         border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
                         border.width: 1
                         clip: true
+
+                        onWidthChanged: if (amirrorBackend.flexDisplay) amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+                        onHeightChanged: if (amirrorBackend.flexDisplay) amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+
+                        PinchHandler {
+                            property real lastScale: 1.0; target: null
+                            function emitPinch(phase, factor) {
+                                const fw = videoSurface.rhiAvailable ? videoSurface.frameWidth : 0, fh = videoSurface.rhiAvailable ? videoSurface.frameHeight : 0
+                                amirrorBackend.sendPinchGesture(phase, stageBox.width > 0 ? Math.max(0, Math.min(1, centroid.position.x / stageBox.width)) : 0.5, stageBox.height > 0 ? Math.max(0, Math.min(1, centroid.position.y / stageBox.height)) : 0.5, factor, fw, fh)
+                            }
+                            onActiveChanged: { if (active) { lastScale = 1.0; emitPinch(0, 1.0) } else emitPinch(2, 1.0) }
+                            onActiveScaleChanged: { if (active && activeScale > 0) { emitPinch(1, activeScale / Math.max(0.05, lastScale)); lastScale = activeScale } }
+                        }
 
                         VideoRhiItem {
                             id: videoSurface
@@ -512,6 +527,7 @@ Kirigami.ScrollablePage {
                             onScrollInput: (frameW, frameH, px, py, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, px, py, dx, dy)
                             onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
                             onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
+                            onPinchGesture: (phase, cx, cy, factor, frameW, frameH) => amirrorBackend.sendPinchGesture(phase, cx, cy, factor, frameW, frameH)
                         }
 
                         VideoSwItem {
@@ -526,6 +542,7 @@ Kirigami.ScrollablePage {
                             onScrollInput: (frameW, frameH, px, py, dx, dy) => amirrorBackend.sendScrollInput(frameW, frameH, px, py, dx, dy)
                             onDisplayActionInput: (action) => amirrorBackend.sendDisplayAction(action)
                             onKeyInput: (action, androidKeycode, metaState) => amirrorBackend.sendKeyInput(action, androidKeycode, metaState)
+                            onPinchGesture: (phase, cx, cy, factor, frameW, frameH) => amirrorBackend.sendPinchGesture(phase, cx, cy, factor, frameW, frameH)
                         }
 
                         Connections {
@@ -706,7 +723,7 @@ Kirigami.ScrollablePage {
                             Layout.alignment: Qt.AlignHCenter
                             text: amirrorBackend.trKey("action_send_text")
                             icon.name: "edit-paste"
-                            enabled: amirrorBackend.selectedOnline
+                            enabled: amirrorBackend.selectedOnline && !amirrorBackend.cameraMode
                             leftPadding: Kirigami.Units.largeSpacing
                             rightPadding: Kirigami.Units.largeSpacing
                             topPadding: Kirigami.Units.smallSpacing
@@ -740,7 +757,7 @@ Kirigami.ScrollablePage {
                             Layout.alignment: Qt.AlignHCenter
                             text: "Send Image"
                             icon.name: "image-x-generic"
-                            enabled: amirrorBackend.selectedOnline
+                            enabled: amirrorBackend.selectedOnline && !amirrorBackend.cameraMode
                             leftPadding: Kirigami.Units.largeSpacing
                             rightPadding: Kirigami.Units.largeSpacing
                             topPadding: Kirigami.Units.smallSpacing
@@ -768,6 +785,14 @@ Kirigami.ScrollablePage {
                                 }
                             }
                         }
+                    }
+
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter; spacing: Kirigami.Units.smallSpacing
+                        Controls.Button { text: amirrorBackend.cameraMode && amirrorBackend.mirrorActive ? "Exit Camera" : "Phone Camera"; icon.name: "camera-video"; enabled: amirrorBackend.selectedOnline || amirrorBackend.cameraMode; Accessible.name: "Phone Camera"; onClicked: amirrorBackend.toggleCameraMode() }
+                        Controls.Button { text: amirrorBackend.cameraFacing === "front" ? "Front" : "Back"; icon.name: "camera-rotate"; enabled: amirrorBackend.cameraMode; Accessible.name: "Flip Camera"; onClicked: amirrorBackend.flipCamera() }
+                        Controls.Button { text: amirrorBackend.cameraTorch ? "Torch On" : "Torch Off"; icon.name: "flashlight-on"; enabled: amirrorBackend.canToggleTorch; Accessible.name: "Camera Torch"; onClicked: amirrorBackend.toggleCameraTorch() }
+                        Controls.Button { text: amirrorBackend.flexDisplay ? "Flex: On" : "Flex VD"; icon.name: "video-display"; enabled: amirrorBackend.selectedOnline; Accessible.name: "Flex Virtual Display"; onClicked: amirrorBackend.toggleFlexDisplay() }
                     }
 
                     Controls.Label {

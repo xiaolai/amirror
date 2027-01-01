@@ -12,10 +12,8 @@
         Background="{ThemeResource LayerFillColorAltBrush}"
         MinHeight="{StaticResource DSStageMinHeight}"
         Padding="{StaticResource DSPaddingMd}">
-        <Grid
-            x:Name="StageContainer"
-            SizeChanged="OnStageSizeChanged"
-            Background="Transparent"
+        <Grid x:Name="StageContainer" SizeChanged="OnStageSizeChanged" Background="Transparent" ManipulationMode="Scale"
+            ManipulationStarting="OnStageManipulationStarting" ManipulationDelta="OnStageManipulationDelta" ManipulationCompleted="OnStageManipulationCompleted"
             PointerPressed="OnSurfacePointerPressed"
             PointerMoved="OnSurfacePointerMoved"
             PointerReleased="OnSurfacePointerReleased"

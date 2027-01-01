@@ -69,7 +69,11 @@ cp "$resources/Info.plist" "$bundle/Contents/"
 has_static_opus() {
   local want="$1"
   local d
-  for d in ${OPUS_LIB_DIR:+"$OPUS_LIB_DIR"} /opt/homebrew/lib /usr/local/lib; do
+  local candidates=()
+  [[ -n "${OPUS_LIB_DIR:-}" ]] && candidates+=("$OPUS_LIB_DIR")
+  [[ "$want" == "x86_64" && -n "${HOME:-}" ]] && candidates+=("$HOME/.local/opus-x86_64/lib")
+  candidates+=(/opt/homebrew/lib /usr/local/lib)
+  for d in "${candidates[@]}"; do
     if [[ -f "$d/libopus.a" ]] && lipo -verify_arch "$want" "$d/libopus.a" >/dev/null 2>&1; then
       return 0
     fi
