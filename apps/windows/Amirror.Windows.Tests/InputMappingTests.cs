@@ -122,20 +122,18 @@ public sealed class InputMappingTests
     {
         Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 800, 640, false));
         Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1000, 640, false));
+        Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1002, 640, false));
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1003, 640, false));
+        Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1000, 642, false));
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1000, 643, false));
         Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, false));
         Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, true));
         // If a watchdog clears currentPending while a reversal probe is debouncing, queuedPending keeps the reversal.
         var effectiveAfterTimeout = InputMapping.ResolveEffectiveFlexPending(currentPending: null, queuedPending: (1000, 640));
         Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), effectiveAfterTimeout, 800, 640, false));
         Assert.Equal((900, 640), InputMapping.ResolveEffectiveFlexPending((900, 640), (1000, 640)));
-    }
-
-    [Fact]
-    public void ShouldAbortFlexWatchdog_MatchesTwoPixelTolerance()
-    {
-        Assert.False(InputMapping.ShouldAbortFlexWatchdog((1002, 640), 1000, 640));
-        Assert.True(InputMapping.ShouldAbortFlexWatchdog((800, 640), 1000, 640));
-        Assert.False(InputMapping.ShouldAbortFlexWatchdog(null, 1000, 640));
+        // Returning to A after A's watchdog cleared pending leaves no orphaned pending target.
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), InputMapping.ResolveEffectiveFlexPending(null, null), 1000, 640, false));
     }
 
     [Fact]

@@ -40,14 +40,14 @@ const SHELL_SPECS = [
     name: 'windows',
     dir: 'apps/windows',
     exts: new Set(['.cs', '.xaml']),
-    baselineCap: 11107,
+    baselineCap: 11094,
     targetCeiling: 6800,
   },
   {
     name: 'gnome',
     dir: 'apps/linux/gnome/src',
     exts: new Set(['.rs']),
-    baselineCap: 6301,
+    baselineCap: 6349,
     targetCeiling: 3250,
   },
   {

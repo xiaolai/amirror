@@ -281,11 +281,11 @@ extension AppState {
 
     public func resetAllSettings() {
         guard let client = coreClient else {
-            statusMessage = "Could not reset all settings (profile store unavailable)."
+            statusMessage = SpinaStrings.tr("settings_reset_fail_core")
             return
         }
         guard let snapshot = try? client.getPrefs(), snapshot.ok else {
-            statusMessage = "Could not reset all settings (failed to read saved profiles)."
+            statusMessage = SpinaStrings.tr("settings_reset_fail_read")
             return
         }
         let storedKeys = Array(snapshot.profiles.keys)
@@ -299,12 +299,12 @@ extension AppState {
         }
         guard failedKeys.isEmpty else {
             loadEffectiveSettingsForSelectedDevice()
-            statusMessage = "Could not reset all settings (failed to clear saved profiles)."
+            statusMessage = SpinaStrings.tr("settings_reset_fail_clear")
             return
         }
         guard let latestSnapshot = try? client.getPrefs(), latestSnapshot.ok else {
             loadEffectiveSettingsForSelectedDevice()
-            statusMessage = "Could not reset all settings (failed to read saved profiles)."
+            statusMessage = SpinaStrings.tr("settings_reset_fail_read")
             return
         }
         var nextGlobal = latestSnapshot.global
@@ -315,7 +315,7 @@ extension AppState {
         nextGlobal.notifyAllowedApps = [:]
         guard let res = try? client.setPrefs(global: nextGlobal), res.ok, let committed = res.global else {
             loadEffectiveSettingsForSelectedDevice()
-            statusMessage = "Could not reset all settings (failed to save preferences)."
+            statusMessage = SpinaStrings.tr("settings_reset_fail_save")
             return
         }
         cachedGlobalPrefs = committed

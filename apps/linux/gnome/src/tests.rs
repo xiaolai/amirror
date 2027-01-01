@@ -855,6 +855,56 @@ fn persistent_profile_store_flag_matches_profile_path() {
 }
 
 #[test]
+fn resolve_session_prefs_does_not_leak_selected_device_clipboard_policy() {
+    use crate::model::DeviceRow;
+    let dev_a = DeviceRow {
+        serial: "SER_A".to_string(),
+        hardware_serial: Some("HW_A".to_string()),
+        display_name: "Phone A".to_string(),
+        transport_label: "USB".to_string(),
+        online: true,
+        resolution: "Auto".to_string(),
+        battery: None,
+    };
+    let unverified = DeviceRow {
+        serial: "203.0.113.5:5555".to_string(),
+        hardware_serial: None,
+        display_name: "Wi-Fi Phone".to_string(),
+        transport_label: "Wi-Fi".to_string(),
+        online: true,
+        resolution: "Auto".to_string(),
+        battery: None,
+    };
+    let mut selected_b_prefs = AppPreferences::default();
+    selected_b_prefs.clipboard_sync_mode = "textOnly".to_string();
+    selected_b_prefs.direct_hid_mode = true;
+    let all_prefs = serde_json::json!({
+        "profiles": {
+            "HW_A": {
+                "mirror_clipboard_sync_mode": "off",
+                "mirror_direct_hid_mode": false
+            }
+        }
+    });
+    // Restarting A while B is selected must load A's profile (off), not B's (textOnly).
+    let a_prefs = AppPreferences::resolve_session_prefs(&dev_a, Some("SER_B"), &selected_b_prefs, Some(&all_prefs));
+    assert_eq!(a_prefs.clipboard_sync_mode, "off");
+    assert!(!a_prefs.direct_hid_mode);
+    // Lookup failure fails closed to off / no direct HID.
+    let fail_closed = AppPreferences::resolve_session_prefs(&dev_a, Some("SER_B"), &selected_b_prefs, None);
+    assert_eq!(fail_closed.clipboard_sync_mode, "off");
+    assert!(!fail_closed.direct_hid_mode);
+    // Unverified transient Wi-Fi target fails closed even if all_prefs is present.
+    let unv_prefs = AppPreferences::resolve_session_prefs(&unverified, Some("SER_B"), &selected_b_prefs, Some(&all_prefs));
+    assert_eq!(unv_prefs.clipboard_sync_mode, "off");
+    assert!(!unv_prefs.direct_hid_mode);
+    // When target IS the selected device, preserve live selected prefs.
+    let same_prefs = AppPreferences::resolve_session_prefs(&dev_a, Some("SER_A"), &selected_b_prefs, Some(&all_prefs));
+    assert_eq!(same_prefs.clipboard_sync_mode, "textOnly");
+    assert!(same_prefs.direct_hid_mode);
+}
+
+#[test]
 fn flex_resize_reversal_is_not_dropped_while_pending() {
     use crate::input::should_skip_flex_resize;
     let d800 = (800u64 << 32) | 640u64;

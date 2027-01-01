@@ -204,6 +204,32 @@ impl AppPreferences {
             .unwrap_or(false);
     }
 
+    pub fn resolve_session_prefs(
+        target: &DeviceRow,
+        selected_serial: Option<&str>,
+        selected_prefs: &AppPreferences,
+        all_prefs: Option<&serde_json::Value>,
+    ) -> AppPreferences {
+        if selected_serial == Some(target.serial.as_str()) {
+            return selected_prefs.clone();
+        }
+        let mut prefs = AppPreferences::default();
+        let Some(key) = target.profile_key() else {
+            prefs.clipboard_sync_mode = "off".to_string();
+            prefs.direct_hid_mode = false;
+            return prefs;
+        };
+        if let Some(all) = all_prefs {
+            if let Some(prof) = all.get("profiles").and_then(|p| p.get(key)) {
+                prefs.apply_profile_json(prof);
+            }
+        } else {
+            prefs.clipboard_sync_mode = "off".to_string();
+            prefs.direct_hid_mode = false;
+        }
+        prefs
+    }
+
     pub fn video_quality_index(&self) -> u32 {
         match self.video_quality.as_str() {
             "Low bandwidth" => 0,

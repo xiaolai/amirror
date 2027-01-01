@@ -229,7 +229,7 @@ pub fn build_main_window(
         pending_initial_select,
         prefs: Rc::new(RefCell::new(initial_prefs)),
         status_line: initial_status,
-        decoder_status: "Decoder: FFmpeg 9 ready (VA-API / CPU fallback)".to_string(),
+        decoder_status: "Decoder: FFmpeg ready (VA-API / CPU fallback)".to_string(),
         mirror_active: false,
         session_connected: false,
         session_generation: 0,
@@ -1074,15 +1074,37 @@ pub fn build_main_window(
                 }
                 return;
             }
-            let (device, prefs, cam_mode, cam_facing, cam_torch, flex) = {
+            let (device, selected_serial, selected_prefs, cam_mode, cam_facing, cam_torch, flex) = {
                 let st = state.borrow();
-                let prefs = st.prefs.borrow().clone();
+                let selected_dev = st.selected_index.and_then(|i| st.devices.get(i));
                 let dev = if let Some(ref ser) = serial_override {
                     st.devices.iter().find(|d| d.serial == *ser).cloned()
                 } else {
-                    st.selected_index.and_then(|i| st.devices.get(i)).cloned()
+                    selected_dev.cloned()
                 };
-                (dev, prefs, st.camera_mode, st.camera_facing, st.camera_torch, st.flex_display)
+                let selected_prefs = st.prefs.borrow().clone();
+                (
+                    dev,
+                    selected_dev.map(|d| d.serial.clone()),
+                    selected_prefs,
+                    st.camera_mode,
+                    st.camera_facing,
+                    st.camera_torch,
+                    st.flex_display,
+                )
+            };
+            let prefs = if let Some(ref target) = device {
+                let all_prefs = (selected_serial.as_deref() != Some(target.serial.as_str()))
+                    .then(|| kernel.as_ref().and_then(|k| k.prefs_get().ok()))
+                    .flatten();
+                AppPreferences::resolve_session_prefs(
+                    target,
+                    selected_serial.as_deref(),
+                    &selected_prefs,
+                    all_prefs.as_ref(),
+                )
+            } else {
+                AppPreferences::default()
             };
             if let Some(rec_msg) = stop_active_session(&state, kernel.as_ref()) {
                 overlay.add_toast(plain_toast(&rec_msg));

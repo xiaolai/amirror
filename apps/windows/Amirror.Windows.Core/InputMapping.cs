@@ -99,9 +99,6 @@ public static class InputMapping
         (int Width, int Height)? queuedPending) =>
         currentPending ?? queuedPending;
 
-    public static bool ShouldAbortFlexWatchdog((int Width, int Height)? latestTarget, int sentWidth, int sentHeight)
-        => latestTarget is { } lt && (Math.Abs(lt.Width - sentWidth) > 2 || Math.Abs(lt.Height - sentHeight) > 2);
-
     public static bool ShouldSkipFlexResize(
         (int Width, int Height)? lastFrame,
         (int Width, int Height)? pendingTarget,
