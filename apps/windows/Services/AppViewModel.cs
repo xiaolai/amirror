@@ -1413,7 +1413,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             Volatile.Write(ref _pendingFlexTargetPacked, packedTarget);
             core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResizeDisplay, dims.Width, dims.Height));
             await Task.Delay(3000);
-            if (sentGen != Volatile.Read(ref _flexSentGen) || Volatile.Read(ref _latestFlexTargetPacked) != packedTarget || !IsFlexDisplay || !IsMirrorSessionActive) return;
+            if (sentGen != Volatile.Read(ref _flexSentGen) || InputMapping.ShouldAbortFlexWatchdog(UnpackFlexTarget(Volatile.Read(ref _latestFlexTargetPacked)), dims.Width, dims.Height) || !IsFlexDisplay || !IsMirrorSessionActive) return;
             if (LatestDecodedFrame is { } cur && (Math.Abs((int)cur.Width - dims.Width) > 2 || Math.Abs((int)cur.Height - dims.Height) > 2))
                 core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResetVideo));
             Volatile.Write(ref _pendingFlexTargetPacked, 0);

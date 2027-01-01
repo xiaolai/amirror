@@ -131,6 +131,14 @@ public sealed class InputMappingTests
     }
 
     [Fact]
+    public void ShouldAbortFlexWatchdog_MatchesTwoPixelTolerance()
+    {
+        Assert.False(InputMapping.ShouldAbortFlexWatchdog((1002, 640), 1000, 640));
+        Assert.True(InputMapping.ShouldAbortFlexWatchdog((800, 640), 1000, 640));
+        Assert.False(InputMapping.ShouldAbortFlexWatchdog(null, 1000, 640));
+    }
+
+    [Fact]
     public void ParseRecordingOutcome_PreservesActiveWhenLastEventIsNull()
     {
         var (finId, active, msg) = AmirrorCoreSession.ParseRecordingOutcome(

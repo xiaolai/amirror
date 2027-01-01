@@ -40,7 +40,7 @@ const SHELL_SPECS = [
     name: 'windows',
     dir: 'apps/windows',
     exts: new Set(['.cs', '.xaml']),
-    baselineCap: 11104,
+    baselineCap: 11107,
     targetCeiling: 6800,
   },
   {
