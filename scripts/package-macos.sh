@@ -14,6 +14,46 @@ if [[ ${#notary_args[@]} -gt 0 && -z "${ADB_MIRROR_SIGN_IDENTITY:-}" ]]; then
   exit 2
 fi
 
+SIGN_GUARD_MSG="ERROR: aMirror must be signed with 'Developer ID Application: XIAOLAI LI (G5AR6VCNMA)' (not PANDO K.K./HANDO K.K./Y53RSUA3SM). Set AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1 only to override intentionally."
+is_disallowed_signing_name() {
+  local upper
+  upper="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  [[ "${upper}" == *"PANDO K.K."* || "${upper}" == *"HANDO K.K."* || "${upper}" == *"Y53RSUA3SM"* ]]
+}
+assert_allowed_bundle_authority() {
+  local target="$1"
+  local authorities
+  if [[ -n "${ADB_MIRROR_SIGN_IDENTITY:-}" && "${ADB_MIRROR_SIGN_IDENTITY}" != "-" && "${AMIRROR_ALLOW_NON_XIAOLAI_SIGNING:-0}" != "1" ]]; then
+    authorities="$(codesign -dvv "${target}" 2>&1 | grep -E '^(Authority|TeamIdentifier)=' || true)"
+    if is_disallowed_signing_name "${authorities}"; then
+      echo "${SIGN_GUARD_MSG}" >&2
+      exit 1
+    fi
+  fi
+}
+
+if [[ -n "${ADB_MIRROR_SIGN_IDENTITY:-}" && "${ADB_MIRROR_SIGN_IDENTITY}" != "-" && "${AMIRROR_ALLOW_NON_XIAOLAI_SIGNING:-0}" != "1" ]]; then
+  if is_disallowed_signing_name "${ADB_MIRROR_SIGN_IDENTITY}"; then
+    echo "${SIGN_GUARD_MSG}" >&2
+    exit 1
+  fi
+  if command -v security >/dev/null 2>&1; then
+    SIGN_ID_UPPER="$(printf '%s' "${ADB_MIRROR_SIGN_IDENTITY}" | tr '[:lower:]' '[:upper:]')"
+    while IFS= read -r identity_line; do
+      identity_hash="$(printf '%s' "${identity_line}" | awk '{print toupper($2)}')"
+      identity_name="$(printf '%s' "${identity_line}" | sed -n 's/.*"\(.*\)".*/\1/p')"
+      [[ -n "${identity_name}" ]] || continue
+      identity_name_upper="$(printf '%s' "${identity_name}" | tr '[:lower:]' '[:upper:]')"
+      if [[ "${SIGN_ID_UPPER}" == "${identity_hash}" || "${identity_name_upper}" == *"${SIGN_ID_UPPER}"* ]]; then
+        if is_disallowed_signing_name "${identity_name}"; then
+          echo "${SIGN_GUARD_MSG}" >&2
+          exit 1
+        fi
+      fi
+    done < <(security find-identity -v -p codesigning 2>/dev/null || true)
+  fi
+fi
+
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 stage="$(mktemp -d "$out/.mirror-build.XXXXXXXX")"
@@ -177,6 +217,7 @@ if [[ -d "$bundle/Contents/Frameworks/Sparkle.framework" ]]; then
 fi
 codesign "${sign_args[@]}" "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
+assert_allowed_bundle_authority "$bundle"
 
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$stage/amirror.zip"
 if [[ ${#notary_args[@]} -gt 0 ]]; then

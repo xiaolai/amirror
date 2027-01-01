@@ -16,9 +16,12 @@ updates. Leave the private key in Keychain.
 1. Update `CFBundleShortVersionString` and increment the integer
    `CFBundleVersion` in `apps/apple/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
-2. Run `scripts/package-macos.sh` with the PANDO Developer ID Application identity
-   for team `Y53RSUA3SM` in `ADB_MIRROR_SIGN_IDENTITY` and the notarytool
-   Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. `scripts/package-macos.sh`
+2. Run `scripts/package-macos.sh` with `Developer ID Application: XIAOLAI LI (G5AR6VCNMA)`
+   in `ADB_MIRROR_SIGN_IDENTITY` and the shared `legiod-pando-notary` Keychain
+   profile in `ADB_MIRROR_NOTARY_PROFILE` (`PANDO K.K.` / `Y53RSUA3SM` is
+   reserved for Mochie; `legiod-pando-notary` notarizes `XIAOLAI LI` submissions
+   cleanly). `scripts/package-macos.sh` rejects `PANDO K.K.`, `HANDO K.K.`, and
+   `Y53RSUA3SM` unless `AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1` is set. `scripts/package-macos.sh`
    embeds `Sparkle.framework` conditionally (from `SPARKLE_FRAMEWORK_PATH` or
    `packaging/sparkle-distribution.sh`): ad-hoc local builds warn and continue
    without Sparkle if unavailable, while `AMIRROR_REQUIRE_SPARKLE=1` fails
