@@ -91,6 +91,77 @@ fi
 install -Dm644 "$PWD/packaging/appimage/app.amirror.desktop" "${pkg_root}/share/applications/app.amirror.desktop"
 install -Dm644 "$PWD/apps/linux/gnome/data/app.amirror.svg" "${pkg_root}/share/icons/hicolor/scalable/apps/app.amirror.svg"
 
+mkdir -p "${pkg_root}/share/doc/amirror" "${pkg_root}/share/amirror"
+[[ -f "$PWD/LICENSE" ]] && install -Dm644 "$PWD/LICENSE" "${pkg_root}/share/doc/amirror/LICENSE"
+[[ -f "$PWD/packaging/third-party/NOTICE.txt" ]] && install -Dm644 "$PWD/packaging/third-party/NOTICE.txt" "${pkg_root}/share/doc/amirror/NOTICE.txt"
+
+require_runtime="${AMIRROR_REQUIRE_BUNDLED_RUNTIME:-0}"
+cache_dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/amirror"
+missing_runtime=()
+
+stage_optional_file() {
+  local label="$1"
+  local dest="$2"
+  local mode="$3"
+  shift 3
+  local src=""
+  local cand
+  for cand in "$@"; do
+    if [[ -n "$cand" && -f "$cand" ]]; then
+      src="$cand"
+      break
+    fi
+  done
+  if [[ -n "$src" ]]; then
+    install -D -m "$mode" "$src" "$dest"
+    echo "==> [package-linux] Bundled ${label} from ${src}"
+  else
+    echo "==> [package-linux] NOTICE: omitting optional ${label} (not found)" >&2
+    missing_runtime+=("$label")
+  fi
+}
+
+stage_optional_file "scrcpy-server" \
+  "${pkg_root}/share/amirror/scrcpy-server" 644 \
+  "${AMIRROR_SCRCPY_SERVER_PATH:-}" \
+  "$PWD/dist/scrcpy-server" \
+  "${cache_dir}/scrcpy-server-v5.0.1"
+
+stage_optional_file "amirror-clipboard-agent.jar" \
+  "${pkg_root}/share/amirror/amirror-clipboard-agent.jar" 644 \
+  "${AMIRROR_CLIPBOARD_AGENT_PATH:-}" \
+  "$PWD/dist/amirror-clipboard-agent.jar" \
+  "$PWD/packaging/amirror-clipboard-agent.jar" \
+  "$PWD/android/clipboard-agent/amirror-clipboard-agent.jar"
+
+stage_optional_file "amirror.apk" \
+  "${pkg_root}/share/amirror/amirror.apk" 644 \
+  "${AMIRROR_APK_PATH:-}" \
+  "$PWD/dist/amirror.apk"
+
+adb_src=""
+if [[ -n "${AMIRROR_ADB_PATH:-}" ]]; then
+  if [[ -f "${AMIRROR_ADB_PATH}" ]]; then
+    adb_src="${AMIRROR_ADB_PATH}"
+  elif [[ -f "${AMIRROR_ADB_PATH}/adb" ]]; then
+    adb_src="${AMIRROR_ADB_PATH}/adb"
+  elif [[ -f "${AMIRROR_ADB_PATH}/platform-tools/adb" ]]; then
+    adb_src="${AMIRROR_ADB_PATH}/platform-tools/adb"
+  fi
+fi
+if [[ -n "$adb_src" ]]; then
+  install -D -m 755 "$adb_src" "${pkg_root}/share/amirror/platform-tools/adb"
+  echo "==> [package-linux] Bundled platform-tools/adb from ${adb_src}"
+else
+  echo "==> [package-linux] NOTICE: omitting optional platform-tools/adb (set AMIRROR_ADB_PATH to bundle)" >&2
+  missing_runtime+=("platform-tools/adb")
+fi
+
+if [[ "$require_runtime" == "1" && "${#missing_runtime[@]}" -gt 0 ]]; then
+  echo "FAIL: AMIRROR_REQUIRE_BUNDLED_RUNTIME=1 but missing: ${missing_runtime[*]}" >&2
+  exit 1
+fi
+
 tmp_tar="${stage}/${tar_name}"
 tar -C "$stage" -czf "$tmp_tar" "aMirror-linux-${arch}"
 mv -f "$tmp_tar" "$tar_path"

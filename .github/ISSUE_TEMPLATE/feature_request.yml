@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest an improvement or new capability for aMirror.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: What workflow is missing or harder than it should be?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the simplest design that solves the problem locally (without cloud relay or telemetry).
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Affected platform(s)
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux (GNOME / GTK4)
+        - Linux (KDE / Qt6)
+        - Android (amirror.apk)
+        - Shared Rust core

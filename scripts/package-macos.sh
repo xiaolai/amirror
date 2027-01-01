@@ -240,4 +240,15 @@ fi
 mv "$bundle" "$out/aMirror.app"
 mv -f "$stage/amirror.zip" "$out/amirror.zip"
 [[ -f "$stage/amirror.apk" ]] && mv -f "$stage/amirror.apk" "$out/amirror.apk"
-echo "Packaged $out/aMirror.app"
+(
+  cd "$out"
+  sums_tmp="$stage/SHA256SUMS.txt"
+  : > "$sums_tmp"
+  for name in amirror.zip amirror.apk; do
+    if [[ -f "$name" ]]; then
+      shasum -a 256 "$name" >> "$sums_tmp"
+    fi
+  done
+  mv -f "$sums_tmp" "$out/SHA256SUMS.txt"
+)
+echo "Packaged $out/aMirror.app (+ $out/SHA256SUMS.txt)"

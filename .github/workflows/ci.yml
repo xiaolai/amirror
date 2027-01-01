@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  governance:
+    name: Governance & Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unified version sync
+        run: node scripts/sync-version.mjs --check
+      - name: Verify generated protocol files
+        run: node scripts/gen-protocol.mjs --check
+      - name: Check shell LOC budgets
+        run: node scripts/check-shell-budgets.mjs
+      - name: Verify Android helper layout and scripts
+        run: bash android/build-helpers.sh --verify
+      - name: Check packaging script syntax
+        run: bash -n scripts/package-macos.sh scripts/package-linux.sh
+
+  rust-core:
+    name: Rust Core Workspace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libopus-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  macos-swift:
+    name: macOS SwiftPM
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build amirror-ffi (release)
+        run: |
+          if [[ -f /opt/homebrew/lib/libopus.a ]] && lipo -verify_arch "$(uname -m)" /opt/homebrew/lib/libopus.a >/dev/null 2>&1; then
+            cargo build --release --locked -p amirror-ffi
+          else
+            cargo build --release --locked -p amirror-ffi --no-default-features
+          fi
+      - name: Run SwiftPM tests
+        env:
+          AMIRROR_CORE_LIB: ${{ github.workspace }}/target/release/libamirror_core.dylib
+        run: swift test --package-path apps/apple
+
+  linux-shells:
+    name: Linux Shells (Launcher, GTK4, Qt6)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install Linux build and toolkit dependencies
+        run: |
+          pacman -Sy --noconfirm --needed \
+            base-devel git rust cargo pkgconf cmake make \
+            gtk4 libadwaita pipewire opus ffmpeg \
+            qt6-base qt6-declarative qt6-shadertools \
+            kirigami kiconthemes ki18n kcoreaddons
+      - uses: actions/checkout@v4
+      - name: Build libamirror_core.so (release)
+        run: cargo build --release --locked -p amirror-ffi
+      - name: Test zero-toolkit launcher
+        run: cargo test --manifest-path apps/linux/launcher/Cargo.toml --locked
+      - name: Build and test GNOME GTK4 shell
+        env:
+          AMIRROR_CORE_LIB_DIR: ${{ github.workspace }}/target/release
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path apps/linux/gnome/Cargo.toml --locked
+      - name: Build and test KDE Qt6 shell
+        run: |
+          cmake -G "Unix Makefiles" \
+            -S apps/linux/kde \
+            -B apps/linux/kde/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAMIRROR_CORE_LIB_DIR="$PWD/target/release"
+          cmake --build apps/linux/kde/build -j"$(nproc)"
+          QT_QPA_PLATFORM=offscreen ctest --test-dir apps/linux/kde/build --output-on-failure
+
+  windows-core:
+    name: Windows Core & Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Build amirror_core.dll (+crt-static, raw PCM fallback)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p amirror-ffi --no-default-features
+          New-Item -ItemType Directory -Force -Path apps\windows\native | Out-Null
+          Copy-Item -Force target\release\amirror_core.dll apps\windows\native\amirror_core.dll
+      - name: Run Windows unit tests
+        shell: pwsh
+        env:
+          AMIRROR_EXPECT_OPUS: '0'
+          AMIRROR_CORE_LIB: ${{ github.workspace }}\apps\windows\native\amirror_core.dll
+        run: dotnet test apps/windows/Amirror.Windows.Tests/Amirror.Windows.Tests.csproj -c Release
+
+  android-app:
+    name: Android App & Clipboard Agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Run Android unit tests and release Lint
+        working-directory: android/app
+        run: gradle --no-daemon :testDebugUnitTest :lintRelease
+      - name: Run clipboard agent smoke test
+        run: bash android/build-helpers.sh --test

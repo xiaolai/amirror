@@ -26,7 +26,8 @@ On macOS, notification policy, `BridgeProvider` v2 URI construction, `15s` poll 
 reply TTLs, future-timestamp rejection, and control/bidi format-character filtering live in
 [`core/crates/amirror-notify`](../core/crates/amirror-notify/src/lib.rs). The SwiftPM host client
 [`NotificationBridgeClient.swift`](../apps/apple/Sources/AmirrorMac/App/NotificationBridgeClient.swift)
-persists per-device allowed package IDs in `UserDefaults` (under
+delegates per-device allowed package ID persistence to `ProfileStore` v2 (`profiles.json`, with
+read-only one-time migration from legacy `UserDefaults` key
 `amirror.notifyAllowedApps.v1.<deviceKey>`), pauses polling while a mirror window is open or
 disabled, displays a privacy-safe generic macOS notification body (`New notification on Android`
 with the app name), and validates inline replies before forwarding them through `amirror-core`.

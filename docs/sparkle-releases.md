@@ -17,25 +17,26 @@ updates. Leave the private key in Keychain.
    `CFBundleVersion` in `apps/apple/Resources/Info.plist`. Sparkle compares the
    build number when determining whether an update is newer.
 2. Run `scripts/package-macos.sh` with `Developer ID Application: XIAOLAI LI (G5AR6VCNMA)`
-   in `ADB_MIRROR_SIGN_IDENTITY` and the shared `legiod-pando-notary` Keychain
-   profile in `ADB_MIRROR_NOTARY_PROFILE` (`PANDO K.K.` / `Y53RSUA3SM` is
-   reserved for Mochie; `legiod-pando-notary` notarizes `XIAOLAI LI` submissions
-   cleanly). `scripts/package-macos.sh` rejects `PANDO K.K.`, `HANDO K.K.`, and
-   `Y53RSUA3SM` unless `AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1` is set. `scripts/package-macos.sh`
+   in `ADB_MIRROR_SIGN_IDENTITY` and your Apple `notarytool` Keychain profile
+   (`<your-notarytool-profile>`) in `ADB_MIRROR_NOTARY_PROFILE`.
+   `scripts/package-macos.sh` enforces the publisher's `XIAOLAI LI (G5AR6VCNMA)`
+   identity guardrail and rejects non-publisher identities unless
+   `AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1` is explicitly set. `scripts/package-macos.sh`
    embeds `Sparkle.framework` conditionally (from `SPARKLE_FRAMEWORK_PATH` or
    `packaging/sparkle-distribution.sh`): ad-hoc local builds warn and continue
    without Sparkle if unavailable, while `AMIRROR_REQUIRE_SPARKLE=1` fails
    closed and is set automatically whenever `ADB_MIRROR_SIGN_IDENTITY` or
    notarization flags are supplied. The build creates a
    universal app, signs Sparkle's nested code, submits the archive for
-   notarization, staples the app, and creates the final `dist/amirror.zip`.
+   notarization, staples the app, and creates the final `dist/amirror.zip` and
+   `dist/SHA256SUMS.txt`.
 3. Stage the final ZIP under the asset name `amirror-VERSION.zip` and generate
    the feed with Python 3.9 or later. Run the shell blocks in order in the same
    Bash session from the repository root. Stop if any check fails.
 
    ```bash
    set -euo pipefail
-   version=1.6.4
+   version=1.8.8
    tag="v$version"
    asset="amirror-$version.zip"
    stage=$(mktemp -d)
@@ -125,12 +126,13 @@ repeat its public verification before advancing Latest or Homebrew.
 
 ## Include the Android Helper
 
-For releases that include **Connect with Android Helper…** on the Mac, attach
-`amirror-VERSION.apk` to the same GitHub Release as `amirror-VERSION.zip`.
+For releases that include the unified Android APK on the Mac, attach
+`amirror-VERSION.apk` to the same GitHub Release as `amirror-VERSION.zip` and
+`SHA256SUMS.txt`.
 Build both artifacts from the tagged source in the same `scripts/package-macos.sh` run. Before
-tagging, set `versionName` in `android/app/build.gradle.kts` to the
-release version and set `versionCode` above the last published APK's
-code. Use the macOS build number if it meets that requirement.
+tagging, run `node scripts/sync-version.mjs` (or update `VERSION` / `BUILD_NUMBER` and verify
+with `node scripts/sync-version.mjs --check`) so `versionName` and `versionCode` in
+`android/app/build.gradle.kts` match the macOS release version and build number.
 
 On the signing Mac, set `ADB_MIRROR_ANDROID_SIGNING_DIR` to the persistent
 production signing directory and confirm that it contains the expected

@@ -1,17 +1,65 @@
-aMirror v2 Third-Party Runtime Notices
-=======================================
+aMirror Third-Party Notices
+============================
 
 aMirror itself is licensed under the ISC License (see repository LICENSE).
+Third-party components retain their respective licenses below.
 
-External unmodified runtime payloads verified by SHA-256 in assets.tsv:
+External Unmodified Runtime Payloads (verified by SHA-256 in assets.tsv)
+------------------------------------------------------------------------
 
 1. Android Debug Bridge (adb) — Google Android Platform Tools r37.0.1
-   License: Apache License 2.0 / Google notices (see ADB-NOTICE.txt).
+   Source: https://dl.google.com/android/repository/platform-tools_r37.0.1-darwin.zip
+   License: Apache License 2.0 / Google notices (see ADB-NOTICE.txt when bundled).
 
 2. scrcpy-server v5.0.1 (Java Android server JAR executed via app_process)
    Source: https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1
    License: Apache License 2.0.
    Pinned SHA-256: 764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536
 
-Legacy v1.8.2 static dependencies (SDL3, dav1d, FFmpeg, libusb, upstream scrcpy
-CLI, and scrcpy-hosted) have been permanently removed in v2 Phase 2.
+Desktop & Android Dependencies
+------------------------------
+
+3. Sparkle 2.10.1 (macOS software updater)
+   Source: https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1
+   License: MIT License.
+
+4. libopus 1.6.1 (Opus audio codec)
+   Source: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+   License: BSD-3-Clause License (bundled as opus-COPYING.txt on macOS when linked statically).
+   Source SHA-256: 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+
+5. ZXing Core 3.5.4 (Android QR code scanning/encoding)
+   Source: https://github.com/zxing/zxing
+   License: Apache License 2.0.
+
+6. FFmpeg (libavcodec, libavutil, libswscale — Linux video decoding)
+   Source: https://ffmpeg.org/
+   License: LGPL-2.1-or-later (dynamically linked).
+
+7. PipeWire (libpipewire-0.3 — Linux audio output)
+   Source: https://pipewire.org/
+   License: MIT License (dynamically linked).
+
+8. GTK 4 & Libadwaita (Linux GNOME shell)
+   Source: https://gtk.org/ / https://gnome.pages.gitlab.gnome.org/libadwaita/
+   License: LGPL-2.1-or-later (dynamically linked).
+
+9. Qt 6 & KDE Frameworks 6 Kirigami (Linux KDE Plasma shell)
+   Source: https://www.qt.io/ / https://invent.kde.org/frameworks/kirigami
+   License: LGPL-3.0-only / LGPL-2.1-or-later (strictly dynamically linked).
+
+10. Windows App SDK / .NET 9 / WinUI Community Toolkit (Windows 11 shell)
+    Source: https://github.com/microsoft/WindowsAppSDK
+    License: MIT License.
+
+11. AndroidX & Jetpack Compose / Material 3 (Android amirror.apk)
+    Source: https://developer.android.com/jetpack
+    License: Apache License 2.0.
+
+12. Rust Crates (core workspace, launcher, and GTK4 shell)
+    Licenses: Apache-2.0 / MIT / ISC / BSD-3-Clause (plus BoringSSL/OpenSSL-style
+    notices included in `ring`). Exact crate versions are locked in Cargo.lock
+    and apps/linux/*/Cargo.lock.
+
+Note: Legacy v1.8.2 macOS static dependencies (SDL3, dav1d, FFmpeg, libusb,
+upstream scrcpy CLI, and scrcpy-hosted) were removed in v2 Phase 2.

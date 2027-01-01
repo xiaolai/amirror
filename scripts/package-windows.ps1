@@ -11,7 +11,8 @@ param(
     [string]$OutputDir = "",
     [string]$AppOutputDir = "",
     [string]$CoreDllPath = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$RequireBundledRuntime
 )
 
 $ErrorActionPreference = "Stop"
@@ -179,6 +180,18 @@ if (-not $AppOutputDir -or -not (Test-Path (Join-Path $AppOutputDir "Amirror.Win
     throw "Amirror.Windows.exe not found under expected $Platform/$Configuration output directory."
 }
 
+$ExePath = Join-Path $AppOutputDir "Amirror.Windows.exe"
+$ExeBytes = [System.IO.File]::ReadAllBytes($ExePath)
+$ExePeOff = [System.BitConverter]::ToUInt32($ExeBytes, 0x3C)
+if ([System.Text.Encoding]::ASCII.GetString($ExeBytes, $ExePeOff, 4) -ne "PE`0`0") {
+    throw "Not a valid PE file: $ExePath"
+}
+$ExeMachine = [System.BitConverter]::ToUInt16($ExeBytes, $ExePeOff + 4)
+Write-Host "[package-windows] Exe PE=0x$($ExeMachine.ToString('X4')) (expected 0x$($ExpectedMachine.ToString('X4')))"
+if ($ExeMachine -ne $ExpectedMachine) {
+    throw "Architecture mismatch: Amirror.Windows.exe PE machine 0x$($ExeMachine.ToString('X4')) does not match $Platform / amirror_core.dll (0x$($ExpectedMachine.ToString('X4')))"
+}
+
 $ZipName = "aMirror-win-$ArchSlug.zip"
 $ZipPath = Join-Path $OutputDir $ZipName
 $SumsPath = Join-Path $OutputDir "SHA256SUMS.txt"
@@ -190,12 +203,87 @@ try {
     Copy-Item -Path (Join-Path $AppOutputDir "*") -Destination $StagePkg -Recurse -Force
     Copy-Item -Force $CoreDllPath (Join-Path $StagePkg "amirror_core.dll")
 
+    $LicenseSrc = Join-Path $RepoRoot "LICENSE"
+    if (Test-Path $LicenseSrc) { Copy-Item -Force $LicenseSrc (Join-Path $StagePkg "LICENSE") }
+    $NoticeSrc = Join-Path $RepoRoot "packaging\third-party\NOTICE.txt"
+    if (Test-Path $NoticeSrc) { Copy-Item -Force $NoticeSrc (Join-Path $StagePkg "NOTICE.txt") }
+
+    $MissingRuntime = New-Object 'System.Collections.Generic.List[string]'
+    function Stage-OptionalPayload([string]$Label, [string]$DestName, [string[]]$Candidates) {
+        $found = $Candidates | Where-Object { $_ -and (Test-Path $_ -PathType Leaf) } | Select-Object -First 1
+        if ($found) {
+            Copy-Item -Force $found (Join-Path $StagePkg $DestName)
+            Write-Host "[package-windows] Bundled $Label from $found"
+        } else {
+            Write-Warning "[package-windows] Omitting optional $Label (not found)"
+            $MissingRuntime.Add($Label)
+        }
+    }
+
+    Stage-OptionalPayload "scrcpy-server" "scrcpy-server" @(
+        $env:AMIRROR_SCRCPY_SERVER_PATH,
+        $env:SCRCPY_SERVER_PATH,
+        (Join-Path $RepoRoot "dist\scrcpy-server")
+    )
+    Stage-OptionalPayload "amirror-clipboard-agent.jar" "amirror-clipboard-agent.jar" @(
+        $env:AMIRROR_CLIPBOARD_AGENT_PATH,
+        (Join-Path $RepoRoot "dist\amirror-clipboard-agent.jar"),
+        (Join-Path $RepoRoot "packaging\amirror-clipboard-agent.jar"),
+        (Join-Path $RepoRoot "android\clipboard-agent\amirror-clipboard-agent.jar")
+    )
+    Stage-OptionalPayload "amirror.apk" "amirror.apk" @(
+        $env:AMIRROR_APK_PATH,
+        (Join-Path $RepoRoot "dist\amirror.apk")
+    )
+
+    $AdbEnv = $env:AMIRROR_ADB_PATH
+    $PlatformToolsDst = Join-Path $StagePkg "platform-tools"
+    $BundledAdb = $false
+    if (-not [string]::IsNullOrWhiteSpace($AdbEnv)) {
+        if ((Test-Path $AdbEnv -PathType Container) -and (Test-Path (Join-Path $AdbEnv "adb.exe") -PathType Leaf)) {
+            Copy-Item -Path $AdbEnv -Destination $PlatformToolsDst -Recurse -Force
+            $BundledAdb = $true
+            Write-Host "[package-windows] Bundled platform-tools from $AdbEnv"
+        } elseif ((Test-Path $AdbEnv -PathType Container) -and (Test-Path (Join-Path $AdbEnv "platform-tools\adb.exe") -PathType Leaf)) {
+            Copy-Item -Path (Join-Path $AdbEnv "platform-tools") -Destination $PlatformToolsDst -Recurse -Force
+            $BundledAdb = $true
+            Write-Host "[package-windows] Bundled platform-tools from $AdbEnv\platform-tools"
+        } elseif (Test-Path $AdbEnv -PathType Leaf) {
+            New-Item -ItemType Directory -Force -Path $PlatformToolsDst | Out-Null
+            Copy-Item -Force $AdbEnv (Join-Path $PlatformToolsDst "adb.exe")
+            $BundledAdb = $true
+            Write-Host "[package-windows] Bundled platform-tools\adb.exe from $AdbEnv"
+        }
+    }
+    if (-not $BundledAdb) {
+        Write-Warning "[package-windows] Omitting optional platform-tools/ (set AMIRROR_ADB_PATH to bundle)"
+        $MissingRuntime.Add("platform-tools/")
+    }
+    if ($RequireBundledRuntime -and $MissingRuntime.Count -gt 0) {
+        throw "-RequireBundledRuntime set, but missing: $($MissingRuntime -join ', ')"
+    }
+
     if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($StageRoot, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
     $Hash = (Get-FileHash -Algorithm SHA256 -Path $ZipPath).Hash.ToLowerInvariant()
-    [System.IO.File]::WriteAllText($SumsPath, "$Hash  $ZipName`n", (New-Object System.Text.UTF8Encoding($false)))
+    $SumEntries = @{}
+    if (Test-Path $SumsPath) {
+        foreach ($line in [System.IO.File]::ReadAllLines($SumsPath)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                $existingName = $Matches[2]
+                if ($existingName -ne $ZipName) {
+                    $SumEntries[$existingName] = "$($Matches[1].ToLowerInvariant())  $existingName"
+                }
+            }
+        }
+    }
+    $SumEntries[$ZipName] = "$Hash  $ZipName"
+    $OrderedLines = $SumEntries.Keys | Sort-Object | ForEach-Object { $SumEntries[$_] }
+    $SumsTmp = Join-Path $OutputDir (".SHA256SUMS-" + [Guid]::NewGuid().ToString("N") + ".tmp")
+    [System.IO.File]::WriteAllText($SumsTmp, (($OrderedLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -Force $SumsTmp $SumsPath
     Write-Host "[package-windows] Packaged $ZipPath ($Hash)"
 }
 finally {
