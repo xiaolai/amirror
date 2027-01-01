@@ -124,6 +124,10 @@ public sealed class InputMappingTests
         Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), (1000, 640), 1000, 640, false));
         Assert.True(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, false));
         Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), null, 800, 640, true));
+        // If a watchdog clears currentPending while a reversal probe is debouncing, queuedPending keeps the reversal.
+        var effectiveAfterTimeout = InputMapping.ResolveEffectiveFlexPending(currentPending: null, queuedPending: (1000, 640));
+        Assert.False(InputMapping.ShouldSkipFlexResize((800, 640), effectiveAfterTimeout, 800, 640, false));
+        Assert.Equal((900, 640), InputMapping.ResolveEffectiveFlexPending((900, 640), (1000, 640)));
     }
 
     [Fact]

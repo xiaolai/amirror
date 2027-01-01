@@ -150,7 +150,8 @@ Stage `dist/amirror.apk` under the versioned asset name `amirror-VERSION.apk`,
 regenerate `$stage/SHA256SUMS.txt` using the versioned filenames (note that
 `scripts/package-macos.sh` emits `dist/SHA256SUMS.txt` with unversioned
 `amirror.zip` / `amirror.apk` names), and include all three files in the same
-`gh release create` invocation:
+`gh release create` invocation (recap of Step 1 in **Publish in order** above —
+do not run a second time for the same tag):
 
 ```sh
 cp dist/amirror.apk "$stage/amirror-$version.apk"

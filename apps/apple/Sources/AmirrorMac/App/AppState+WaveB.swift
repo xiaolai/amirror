@@ -302,7 +302,12 @@ extension AppState {
             statusMessage = "Could not reset all settings (failed to clear saved profiles)."
             return
         }
-        var nextGlobal = snapshot.global
+        guard let latestSnapshot = try? client.getPrefs(), latestSnapshot.ok else {
+            loadEffectiveSettingsForSelectedDevice()
+            statusMessage = "Could not reset all settings (failed to read saved profiles)."
+            return
+        }
+        var nextGlobal = latestSnapshot.global
         nextGlobal.keepRunningInTray = nil
         nextGlobal.notificationsEnabled = nil
         nextGlobal.notificationRepliesEnabled = nil

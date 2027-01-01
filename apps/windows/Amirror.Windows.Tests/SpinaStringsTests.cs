@@ -48,12 +48,28 @@ public sealed class SpinaStringsTests
     [Fact]
     public void DeviceStatus_LocalizesKnownStatesAndPreservesRawAdbStates()
     {
-        Assert.Equal(SpinaStrings.Get("status_online"), SpinaStrings.DeviceStatus(true, "USB"));
-        Assert.Equal(SpinaStrings.Get("status_unauthorized"), SpinaStrings.DeviceStatus(false, "Unauthorized"));
-        Assert.Equal(SpinaStrings.Get("status_offline"), SpinaStrings.DeviceStatus(false, "Offline"));
-        Assert.Equal(SpinaStrings.Get("status_offline"), SpinaStrings.DeviceStatus(false, ""));
-        Assert.Equal("recovery", SpinaStrings.DeviceStatus(false, "recovery"));
-        Assert.Equal("sideload", SpinaStrings.DeviceStatus(false, "sideload"));
-        Assert.Equal("bootloader", SpinaStrings.DeviceStatus(false, "bootloader"));
+        var prev = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            Assert.Equal("Online", SpinaStrings.DeviceStatus(true, "USB"));
+            Assert.Equal("Unauthorized", SpinaStrings.DeviceStatus(false, "Unauthorized"));
+            Assert.Equal("Offline", SpinaStrings.DeviceStatus(false, "Offline"));
+            Assert.Equal("Offline", SpinaStrings.DeviceStatus(false, ""));
+            Assert.Equal("recovery", SpinaStrings.DeviceStatus(false, "recovery"));
+            Assert.Equal("sideload", SpinaStrings.DeviceStatus(false, "sideload"));
+            Assert.Equal("bootloader", SpinaStrings.DeviceStatus(false, "bootloader"));
+
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-Hans");
+            Assert.Equal("在线", SpinaStrings.DeviceStatus(true, "USB"));
+            Assert.Equal("未授权", SpinaStrings.DeviceStatus(false, "Unauthorized"));
+            Assert.Equal("离线", SpinaStrings.DeviceStatus(false, "Offline"));
+            Assert.Equal("离线", SpinaStrings.DeviceStatus(false, ""));
+            Assert.Equal("recovery", SpinaStrings.DeviceStatus(false, "recovery"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = prev;
+        }
     }
 }

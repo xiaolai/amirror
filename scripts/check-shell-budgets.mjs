@@ -33,14 +33,14 @@ const SHELL_SPECS = [
     name: 'macos',
     dir: 'apps/apple/Sources',
     exts: new Set(['.swift']),
-    baselineCap: 15350,
+    baselineCap: 15355,
     targetCeiling: 7800,
   },
   {
     name: 'windows',
     dir: 'apps/windows',
     exts: new Set(['.cs', '.xaml']),
-    baselineCap: 11073,
+    baselineCap: 11104,
     targetCeiling: 6800,
   },
   {

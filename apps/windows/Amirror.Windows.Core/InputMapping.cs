@@ -94,6 +94,11 @@ public static class InputMapping
             inside);
     }
 
+    public static (int Width, int Height)? ResolveEffectiveFlexPending(
+        (int Width, int Height)? currentPending,
+        (int Width, int Height)? queuedPending) =>
+        currentPending ?? queuedPending;
+
     public static bool ShouldSkipFlexResize(
         (int Width, int Height)? lastFrame,
         (int Width, int Height)? pendingTarget,
