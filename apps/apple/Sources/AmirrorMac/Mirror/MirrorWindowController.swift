@@ -513,7 +513,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
                 if self.castControlsActive && !self.castScreenLocked {
                     self.onCastClipboardText?(text)
                 } else {
-                    self.onStatusMessage?("Helper controls are off. Enable remote controls in the aMirror Android app before sharing.")
+                    self.onStatusMessage?(self.castScreenLocked
+                        ? "Phone is locked. Unlock your Android device to resume remote controls."
+                        : "Helper controls are off. Enable remote controls in the aMirror Android app before sharing.")
                 }
             } else {
                 self.injectText(text)
@@ -1508,7 +1510,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard !isCameraMode else { return }
         if isCastMode {
             guard castControlsActive && !castScreenLocked else {
-                onStatusMessage?("Helper controls are off. Enable remote controls in the aMirror Android app before sharing.")
+                onStatusMessage?(castScreenLocked
+                    ? "Phone is locked. Unlock your Android device to resume remote controls."
+                    : "Helper controls are off. Enable remote controls in the aMirror Android app before sharing.")
                 return
             }
             let castAction: UInt8? = switch action {

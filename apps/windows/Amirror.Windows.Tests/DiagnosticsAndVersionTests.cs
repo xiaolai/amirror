@@ -16,7 +16,7 @@ public sealed class DiagnosticsAndVersionTests
         Assert.DoesNotContain("deadbeef00001111", scrubbed);
         Assert.DoesNotContain(@"\alice\", scrubbed);
         Assert.DoesNotContain("R3CR0001XYZ", scrubbed);
-        Assert.DoesNotContain("fe80::1ff", scrubbed);
+        Assert.DoesNotContain("fe80", scrubbed);
         Assert.Contains("amirror://pair?<redacted>", scrubbed);
         Assert.Contains("<serial>", scrubbed);
     }

@@ -343,6 +343,7 @@ pub fn build_main_window(
     menu.append(Some("Send Image Clipboard"), Some("win.send-image"));
     menu.append(Some("Transfer File..."), Some("win.transfer-file"));
     menu.append(Some("Preferences"), Some("win.preferences"));
+    menu.append(Some("Help & Troubleshooting"), Some("win.help"));
     menu.append(Some("Export Diagnostics…"), Some("win.export-diagnostics"));
     menu.append(Some("Reset Settings…"), Some("win.reset-settings"));
     menu.append(Some("About aMirror"), Some("win.about"));
@@ -2024,6 +2025,30 @@ pub fn build_main_window(
     }
     window.add_action(&diag_action);
 
+    let help_action = gtk::gio::SimpleAction::new("help", None);
+    {
+        let win_weak = window.downgrade();
+        help_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else { return; };
+            let dlg = adw::AlertDialog::builder()
+                .heading("Help & Troubleshooting")
+                .body("• USB not detected: Use a data-capable USB cable and enable Developer options → USB debugging.\n• Unauthorized: Unlock the phone, tap Allow USB debugging, then refresh.\n• Wi-Fi / Tailscale: Keep both devices on the same private network or Tailscale.\n• Android 13+: For Helper remote controls, open App Info → ⋮ → Allow restricted settings, then enable Accessibility.")
+                .build();
+            dlg.add_response("guide", "Open User Guide");
+            dlg.add_response("close", "Close");
+            dlg.set_default_response(Some("close"));
+            dlg.set_close_response("close");
+            let w_guide = win.clone();
+            dlg.connect_response(None, move |_, resp| {
+                if resp == "guide" {
+                    crate::portal::open_external_uri(&w_guide, "https://github.com/xiaolai/amirror/blob/main/docs/guide.md");
+                }
+            });
+            dlg.present(Some(&win));
+        });
+    }
+    window.add_action(&help_action);
+
     let reset_action = gtk::gio::SimpleAction::new("reset-settings", None);
     {
         let win_weak = window.downgrade();
@@ -2049,16 +2074,52 @@ pub fn build_main_window(
             dlg.connect_response(None, move |_, resp| {
                 if resp != "reset" { return; }
                 if let Some(ref k) = k_cb {
-                    if let Ok(all) = k.prefs_get() {
-                        if let Some(obj) = all.get("profiles").and_then(|v| v.as_object()) {
-                            for serial in obj.keys() { let _ = k.prefs_delete_device_profile(serial); }
+                    let all = match k.prefs_get() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            state_cb.borrow_mut().status_line = "Could not reset all settings (failed to read saved profiles).".to_string();
+                            r_cb();
+                            return;
+                        }
+                    };
+                    if let Some(obj) = all.get("profiles").and_then(|v| v.as_object()) {
+                        for serial in obj.keys() {
+                            if k.prefs_delete_device_profile(serial).is_err() {
+                                state_cb.borrow_mut().status_line = "Could not reset all settings (failed to clear saved profiles).".to_string();
+                                r_cb();
+                                return;
+                            }
                         }
                     }
                 }
-                s_cb.set(true);
-                *state_cb.borrow().prefs.borrow_mut() = AppPreferences::default();
-                s_cb.set(false);
-                state_cb.borrow_mut().status_line = "All settings reset to defaults.".to_string();
+                let (live_clip, live_audio, push_live, started_audio, connected) = {
+                    let mut st = state_cb.borrow_mut();
+                    let sel_verified = st.selected_index.and_then(|i| st.devices.get(i)).and_then(|d| d.profile_key()).is_some();
+                    let active_ser = st.active_session_serial.clone();
+                    let act_verified = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.profile_key()).is_some();
+                    let mut next = AppPreferences::default();
+                    if !sel_verified {
+                        next.clipboard_sync_mode = "off".to_string();
+                        next.direct_hid_mode = false;
+                    }
+                    let act_clip = if act_verified { AppPreferences::default().clipboard_sync_mode } else { "off".to_string() };
+                    let audio_on = next.audio_enabled;
+                    s_cb.set(true);
+                    *st.prefs.borrow_mut() = next;
+                    s_cb.set(false);
+                    st.session_clip_user_overridden = false;
+                    st.active_session_clip_mode = act_clip.clone();
+                    st.active_session_audio_enabled = audio_on;
+                    st.status_line = "All settings reset to defaults.".to_string();
+                    (act_clip, audio_on, st.session.is_some(), st.session_started_with_audio, st.session_connected)
+                };
+                if push_live {
+                    if let Some(ref k) = k_cb {
+                        let _ = k.session_set_audio(None, Some(!live_audio));
+                        if !live_audio { pipewire_audio_stop(); } else if started_audio && connected { let _ = pipewire_audio_start(k.session_id); }
+                        if connected { let _ = k.set_clipboard_privacy(&live_clip, false); }
+                    }
+                }
                 r_cb();
             });
             dlg.present(Some(&win));
@@ -2106,7 +2167,7 @@ pub fn build_main_window(
                         st.selected_index.filter(|&i| i < count).or(Some(0))
                     };
                     st.selected_index = next_idx;
-                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else { format!("{count} device(s) connected") };
+                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else if online_count == count { format!("{online_count} device(s) connected") } else { format!("{online_count} online ({count} total)") };
                     let next_active_hw = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.hardware_serial.clone());
                     let resolved = if st.session.is_some() && next_active_hw.is_some() && next_active_hw != prev_active_hw { next_active_hw } else { None };
                     let act_sel = active_ser.is_some() && next_idx.and_then(|i| st.devices.get(i)).map(|d| d.serial.as_str()) == active_ser.as_deref();

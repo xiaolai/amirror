@@ -280,24 +280,18 @@ extension AppState {
     }
 
     public func resetAllSettings() {
-        let keysToClear = [
-            Keys.videoQuality, Keys.videoCodec, Keys.targetFps, Keys.audioEnabled, Keys.audioSource,
-            Keys.autoReconnect, Keys.keepScreenAwake, Keys.autoTurnScreenOff, Keys.powerOffOnClose,
-            Keys.clipboardSyncMode, Keys.directHidKeyMode, Keys.trackpadGesturesEnabled,
-            Keys.notificationsEnabled, Keys.notificationRepliesEnabled, Keys.automaticUpdateChecks,
-            Keys.dynamicDockIconEnabled, Keys.keepRunningInTray,
-        ]
-        for key in keysToClear { defaults.removeObject(forKey: key) }
-        if coreClient?.profilePath != nil { defaults.set(true, forKey: Keys.profileStoreMigratedKey) }
-        transientProfileOverrides.removeAll()
         let storedKeys = Array(cachedDeviceProfiles.keys)
+        var failedKeys: [String] = []
+        var globalOk = true
         if let client = coreClient {
             for key in storedKeys {
                 if let res = try? client.setPrefs(serial: key, deleteProfile: true), res.ok {
                     cachedDeviceProfiles.removeValue(forKey: key)
+                } else {
+                    failedKeys.append(key)
                 }
             }
-            persistGlobalPrefsPatch { global in
+            globalOk = persistGlobalPrefsPatch { global in
                 global.keepRunningInTray = nil
                 global.notificationsEnabled = nil
                 global.notificationRepliesEnabled = nil
@@ -307,19 +301,38 @@ extension AppState {
         } else {
             cachedDeviceProfiles.removeAll()
         }
+        if !failedKeys.isEmpty || !globalOk {
+            loadEffectiveSettingsForSelectedDevice()
+            statusMessage = "Could not reset all settings (failed to save preferences)."
+            return
+        }
+        let keysToClear = [
+            Keys.videoQuality, Keys.videoCodec, Keys.targetFps, Keys.audioEnabled, Keys.audioSource,
+            Keys.autoReconnect, Keys.keepScreenAwake, Keys.autoTurnScreenOff, Keys.powerOffOnClose,
+            Keys.clipboardSyncMode, Keys.directHidKeyMode, Keys.trackpadGesturesEnabled,
+            Keys.notificationsEnabled, Keys.notificationRepliesEnabled, Keys.automaticUpdateChecks,
+            Keys.dynamicDockIconEnabled, Keys.keepRunningInTray, "amirror.defaults.clipboardSyncMode",
+        ]
+        for key in keysToClear { defaults.removeObject(forKey: key) }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("mirror.profile.") {
+            defaults.removeObject(forKey: key)
+        }
+        if coreClient?.profilePath != nil { defaults.set(true, forKey: Keys.profileStoreMigratedKey) }
+        transientProfileOverrides.removeAll()
         isLoadingDeviceProfile = true
         autoReconnect = SpinaDefaults.mirrorAutoReconnect
         keepScreenAwake = SpinaDefaults.mirrorKeepPhoneScreenAwake
-        clipboardSyncMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
+        clipboardSyncMode = "textAndImages"
         notificationsEnabled = false
         notificationRepliesEnabled = false
         notificationAllowedAppsText = ""
         trackpadGesturesEnabled = true
-        keepRunningInTray = SpinaDefaults.appKeepRunningInTray
-        AppDelegateState.shared.keepRunningInTray = keepRunningInTray
+        keepRunningInTray = true
+        AppDelegateState.shared.keepRunningInTray = true
         automaticUpdateChecks = false
         dynamicDockIconEnabled = false
         isLoadingDeviceProfile = false
+        notificationClient?.syncPollingState()
         loadEffectiveSettingsForSelectedDevice()
         for (sid, win) in mirrorWindows where !win.isCastMode {
             win.directHidKeyMode = directHidKeyMode

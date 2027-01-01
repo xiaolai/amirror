@@ -67,8 +67,10 @@ public sealed partial class HelpPage : Page
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
-            ViewModel.ResetAllSettings();
-            ShowStatus(InfoBarSeverity.Success, "All settings reset to defaults.");
+            if (ViewModel.ResetAllSettings())
+                ShowStatus(InfoBarSeverity.Success, "All settings reset to defaults.");
+            else
+                ShowStatus(InfoBarSeverity.Error, ViewModel.StatusMessage);
         }
     }
 

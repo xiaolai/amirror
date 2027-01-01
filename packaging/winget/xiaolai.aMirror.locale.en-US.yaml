@@ -9,11 +9,10 @@ PackageName: aMirror
 PackageUrl: https://github.com/xiaolai/amirror
 License: ISC
 LicenseUrl: https://github.com/xiaolai/amirror/blob/main/LICENSE
-ShortDescription: Native Android mirroring and control powered by the shared Rust amirror-core kernel.
+ShortDescription: Native Android screen mirroring and control for Windows.
 Description: >-
-  aMirror pairs a thin WinUI 3 Fluent 2 desktop shell with the pure-Rust amirror-core workspace
-  for ADB device discovery, zero-copy mirroring surfaces, privacy-gated clipboard sync, safe
-  /sdcard file transfer, and Helper Wi-Fi Cast pairing.
+  aMirror lets you mirror and control Android devices over USB or Wi-Fi with privacy-aware
+  clipboard sync, shared-storage file transfer, and Android Helper pairing.
 Tags:
   - android
   - adb

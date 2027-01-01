@@ -966,7 +966,9 @@ void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
 
     statusText_ = (onlineCount == 0 && hasUnauthorized)
         ? trKey(QStringLiteral("status_unauthorized_hint"))
-        : QStringLiteral("%1 device(s) connected").arg(count);
+        : (onlineCount == count
+            ? QStringLiteral("%1 device(s) connected").arg(onlineCount)
+            : QStringLiteral("%1 online (%2 total)").arg(onlineCount).arg(count));
     emit selectedIndexChanged();
     emit selectedDeviceChanged();
     emit statusTextChanged();
@@ -1290,15 +1292,37 @@ bool AmirrorBackend::exportDiagnosticsToFile(const QString& pathOrUrl) {
 void AmirrorBackend::resetAllSettings() {
     if (kernel_) {
         QJsonObject globalObj, profilesObj;
-        if (prefsGetViaCore(&globalObj, &profilesObj, nullptr)) {
-            for (auto it = profilesObj.constBegin(); it != profilesObj.constEnd(); ++it) {
-                QJsonObject del{{QStringLiteral("op"), QStringLiteral("prefs_set")}, {QStringLiteral("serial"), it.key()}, {QStringLiteral("delete_profile"), true}};
-                (void)dispatchJsonObject(kernel_, del);
+        QString err;
+        if (!prefsGetViaCore(&globalObj, &profilesObj, &err)) {
+            statusText_ = QStringLiteral("Could not reset all settings (failed to read saved profiles).");
+            emit statusTextChanged();
+            emit notificationRequested(statusText_);
+            return;
+        }
+        for (auto it = profilesObj.constBegin(); it != profilesObj.constEnd(); ++it) {
+            QJsonObject del{{QStringLiteral("op"), QStringLiteral("prefs_set")}, {QStringLiteral("serial"), it.key()}, {QStringLiteral("delete_profile"), true}};
+            if (!dispatchJsonObject(kernel_, del).value(QStringLiteral("ok")).toBool(false)) {
+                statusText_ = QStringLiteral("Could not reset all settings (failed to clear saved profiles).");
+                emit statusTextChanged();
+                emit notificationRequested(statusText_);
+                return;
             }
-            globalObj.insert(QStringLiteral("keep_running_in_tray"), false);
-            (void)prefsSetViaCore(&globalObj, QString(), nullptr, nullptr);
+        }
+        globalObj.insert(QStringLiteral("keep_running_in_tray"), false);
+        if (!prefsSetViaCore(&globalObj, QString(), nullptr, &err)) {
+            statusText_ = QStringLiteral("Could not reset all settings (failed to save preferences).");
+            emit statusTextChanged();
+            emit notificationRequested(statusText_);
+            return;
         }
     }
+    const auto* selDev = deviceModel_.entryAt(selectedIndex_);
+    const bool selVerified = selDev && !selDev->hardwareSerial.isEmpty();
+    const DeviceEntry* actDev = nullptr;
+    for (int i = 0; i < deviceModel_.rowCount(); ++i) {
+        if (const auto* e = deviceModel_.entryAt(i); e && e->serial == activeSessionSerial_) { actDev = e; break; }
+    }
+    const bool actVerified = actDev && !actDev->hardwareSerial.isEmpty();
     suppressPersist_ = true;
     videoQuality_ = defaultVideoQuality_;
     targetFps_ = defaultTargetFps_;
@@ -1306,9 +1330,27 @@ void AmirrorBackend::resetAllSettings() {
     autoReconnect_ = defaultAutoReconnect_;
     keepPhoneScreenAwake_ = defaultKeepPhoneScreenAwake_;
     directHidMode_ = false;
-    clipboardSyncMode_ = defaultClipboardSyncMode_;
+    clipboardSyncMode_ = selVerified ? defaultClipboardSyncMode_ : QStringLiteral("off");
     keepRunningInTray_ = false;
     suppressPersist_ = false;
+    if (mirrorActive_) {
+        activeSessionAudioEnabled_ = audioEnabled_;
+        activeSessionClipboardSyncMode_ = actVerified ? defaultClipboardSyncMode_ : QStringLiteral("off");
+        if (sessionId_ > 0) {
+            if (kernel_) (void)dispatchJsonObject(kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionSetAudio)}, {QStringLiteral("session_id"), static_cast<qint64>(sessionId_)}, {QStringLiteral("muted"), !audioEnabled_}});
+            else (void)amirror_audio_set_muted(sessionId_, audioEnabled_ ? 0 : 1);
+            if (audioEnabled_ && sessionStartedWithAudio_ && sessionConnected_) {
+                (void)audioHook_.start(sessionId_);
+                emit pipeWireRunningChanged();
+            } else if (!audioEnabled_) {
+                audioHook_.stop();
+                emit pipeWireRunningChanged();
+            }
+            if (sessionConnected_) {
+                amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(activeSessionClipboardSyncMode_), 0);
+            }
+        }
+    }
     statusText_ = QStringLiteral("All settings reset to defaults.");
     emit prefsChanged();
     emit statusTextChanged();

@@ -97,7 +97,7 @@ public static partial class DiagnosticsFormatter
     [GeneratedRegex(@"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b")]
     private static partial Regex Ipv4Regex();
 
-    [GeneratedRegex(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b")]
+    [GeneratedRegex(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:){1,7}:[0-9a-fA-F:]+\b|::[0-9a-fA-F:]+\b")]
     private static partial Regex Ipv6Regex();
 
     [GeneratedRegex(@"\b[0-9a-fA-F]{24,}\b")]

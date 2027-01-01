@@ -477,14 +477,14 @@ public final class AppState {
         self.keepRunningInTray = tray
         AppDelegateState.shared.keepRunningInTray = tray
 
-        if let coreClient {
+            if let coreClient {
             self.coreClient = coreClient
-            self.coreStatus = "Core ABI v\(coreClient.kernelAbiVersion) / Media v\(coreClient.mediaAbiVersion)"
+            self.coreStatus = "Ready"
         } else {
             do {
                 let loaded = try AmirrorCoreClient(profilePath: profilePath)
                 self.coreClient = loaded
-                self.coreStatus = "Core ABI v\(loaded.kernelAbiVersion) / Media v\(loaded.mediaAbiVersion)"
+                self.coreStatus = "Ready"
             } catch {
                 self.coreClient = nil
                 self.coreStatus = "Core library unavailable"

@@ -84,22 +84,22 @@ struct SettingsView: View {
                 switch state.clipboardAgentStatus {
                 case .active:
                     Label(
-                        "ClipboardAgent active — IS_SENSITIVE filtering enabled.",
+                        "Clipboard privacy protection active.",
                         systemImage: "checkmark.circle"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 case .starting:
-                    Text("Starting ClipboardAgent on device…")
+                    Text("Starting clipboard privacy protection…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 case .bundledIdle:
-                    Text("ClipboardAgent bundled — starts automatically when mirroring a device.")
+                    Text("Clipboard privacy protection starts automatically while mirroring.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 case let .unavailable(reason):
                     Label(
-                        "ClipboardAgent unavailable — \(reason)",
+                        "Clipboard privacy protection unavailable — \(reason)",
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.caption)

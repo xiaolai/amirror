@@ -11,7 +11,7 @@ final class DiagnosticsAndResetTests: XCTestCase {
         XCTAssertFalse(clean.contains("fedcba9876543210"))
         XCTAssertFalse(clean.contains("/Users/alice"))
         XCTAssertFalse(clean.contains("R3CR0001XYZ"))
-        XCTAssertFalse(clean.contains("fe80::1ff"))
+        XCTAssertFalse(clean.contains("fe80"))
         XCTAssertTrue(clean.contains("amirror://pair?<redacted>"))
         XCTAssertTrue(clean.contains("<serial>"))
         XCTAssertTrue(clean.contains("~"))
@@ -42,22 +42,31 @@ final class DiagnosticsAndResetTests: XCTestCase {
     }
 
     @MainActor
-    func testResetAllSettingsRestoresDefaultsAndPreservesSavedEndpoints() {
+    func testResetAllSettingsRestoresDefaultsAndPreservesSavedEndpoints() throws {
         let suiteName = "DiagnosticsAndResetTests.reset.\(UUID().uuidString)"
         let suite = UserDefaults(suiteName: suiteName)!
         defer { suite.removePersistentDomain(forName: suiteName) }
-        let state = AppState(defaults: suite, profilePath: nil)
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("amirror-rst-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let profilePath = tempDir.appendingPathComponent("profiles.json").path
+        suite.set("off", forKey: "amirror.defaults.clipboardSyncMode")
+        let state = AppState(defaults: suite, profilePath: profilePath)
+        state.saveWirelessEndpoint(alias: "Desk", hostPort: "203.0.113.20:5555")
         state.autoReconnect = false
         state.keepScreenAwake = true
         state.notificationsEnabled = true
         state.notificationAllowedAppsText = "com.example.chat"
         state.dynamicDockIconEnabled = true
         state.keepRunningInTray = false
-        state.wirelessEndpoints = [SavedWirelessEndpoint(alias: "Desk", hostPort: "203.0.113.20:5555")]
         state.resetAllSettings()
         XCTAssertFalse(state.notificationsEnabled)
         XCTAssertEqual(state.notificationAllowedAppsText, "")
         XCTAssertFalse(state.dynamicDockIconEnabled)
-        XCTAssertEqual(state.wirelessEndpoints.count, 1)
+        XCTAssertTrue(state.keepRunningInTray)
+        XCTAssertEqual(state.clipboardSyncMode, "textAndImages")
+        XCTAssertNil(suite.string(forKey: "amirror.defaults.clipboardSyncMode"))
+        let reloaded = AppState(defaults: suite, profilePath: profilePath)
+        XCTAssertTrue(reloaded.wirelessEndpoints.contains { $0.alias == "Desk" && $0.hostPort == "203.0.113.20:5555" })
     }
 }

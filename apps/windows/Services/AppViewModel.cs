@@ -258,17 +258,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         if (opusSupported)
         {
-            AudioCardHeader = "Forward device audio (Opus 48 kHz \u2192 WASAPI)";
-            AudioCardDescription = "Decodes 48 kHz stereo Opus via static BSD-3 opus.lib in amirror_core.dll and renders float32 PCM via WASAPI (automatic raw-PCM fallback if rebuilt without audio-opus).";
-            OpusBadgeText = "Opus: SUPPORTED";
-            AudioToggleA11yName = "Forward device audio via Opus and WASAPI";
+            AudioCardHeader = "Forward device audio (Opus 48 kHz)";
+            AudioCardDescription = "Streams 48 kHz stereo Opus audio with automatic fallback.";
+            OpusBadgeText = "Opus: Supported";
+            AudioToggleA11yName = "Forward device audio";
         }
         else
         {
-            AudioCardHeader = "Forward device audio (Raw PCM \u2192 WASAPI)";
-            AudioCardDescription = "Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Loaded amirror_core.dll does not include audio-opus.";
-            OpusBadgeText = "Opus: UNSUPPORTED";
-            AudioToggleA11yName = "Forward device audio via WASAPI raw PCM";
+            AudioCardHeader = "Forward device audio (PCM 48 kHz)";
+            AudioCardDescription = "Streams 48 kHz stereo PCM audio.";
+            OpusBadgeText = "PCM Audio";
+            AudioToggleA11yName = "Forward device audio";
         }
         AudioStatus = AudioBridge.StatusSummary;
     }
@@ -286,7 +286,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
         Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
         Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
-        Shortcuts.Add(new("Ctrl+1..4", "Devices / Files / Settings", "Navigation"));
+        Shortcuts.Add(new("Ctrl+1 / 3 / 4", "Devices / Files / Settings", "Navigation"));
         Shortcuts.Add(new("Right-click", "Android Back", "Mirror Surface"));
         Shortcuts.Add(new("Middle-click", "Android Home", "Mirror Surface"));
         Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
@@ -522,8 +522,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         ClipboardListenerAttached = attached;
         var prefix = attached
-            ? "Win32 AddClipboardFormatListener active."
-            : $"Win32 AddClipboardFormatListener inactive ({detail}).";
+            ? "Windows clipboard listener active."
+            : $"Windows clipboard listener inactive ({detail}).";
         ClipboardListenerDescription = $"{prefix} Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.";
     }
 
@@ -1838,27 +1838,46 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     public string BuildDiagnosticsReport() => DiagnosticsFormatter.BuildReport(
         DiagnosticsFormatter.AppVersionLabel(), CoreStatus, CodecStatus, AudioStatus,
-        Devices.ToList(), IsMirrorSessionActive, VideoQuality, TargetFps, AudioEnabled,
+        _allDevices.ToList(), IsMirrorSessionActive, VideoQuality, TargetFps, AudioEnabled,
         ClipboardSyncMode, DirectHidKeyMode);
 
-    public void ResetAllSettings()
+    public bool ResetAllSettings()
     {
         var core = _core;
         var storedKeys = _cachedProfiles.Keys.ToList();
-        _cachedProfiles.Clear();
+        var failed = false;
         if (core is not null && !_disposed)
         {
             foreach (var key in storedKeys)
             {
-                try { _ = core.DispatchJson(new { op = "prefs_set", serial = key, delete_profile = true }); } catch { }
+                try
+                {
+                    var raw = core.DispatchJson(new { op = "prefs_set", serial = key, delete_profile = true });
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())
+                        _cachedProfiles.Remove(key);
+                    else
+                        failed = true;
+                }
+                catch { failed = true; }
             }
             var resetGlobal = _cachedGlobalPrefs with { KeepRunningInTray = false, SavedWifiEndpoints = _cachedGlobalPrefs.SavedWifiEndpoints ?? [] };
             try
             {
                 var res = core.SetPrefs(global: resetGlobal);
                 if (res.Ok && res.Global is not null) _cachedGlobalPrefs = res.Global;
+                else failed = true;
             }
-            catch { }
+            catch { failed = true; }
+        }
+        else
+        {
+            _cachedProfiles.Clear();
+        }
+        if (failed)
+        {
+            StatusMessage = "Could not reset all settings (failed to save preferences).";
+            return false;
         }
         _loadingPrefs = true;
         try
@@ -1876,8 +1895,29 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             _loadingPrefs = false;
         }
+        if (IsMirrorSessionActive)
+        {
+            var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
+            if (string.IsNullOrEmpty(_activeSessionKey) || string.Equals(_activeSessionKey, selectedKey, StringComparison.Ordinal))
+            {
+                try { _core?.SessionSetAudio(muted: !AudioEnabled); } catch { }
+                if (AudioEnabled && _sessionStartedWithAudio && !_sessionAudioUnsupported)
+                {
+                    _activeSessionAudioEnabled = true;
+                    AudioBridge.Start(_core);
+                    AudioStatus = AudioBridge.StatusSummary;
+                }
+                else if (!AudioEnabled)
+                {
+                    _activeSessionAudioEnabled = false;
+                    AudioBridge.Stop();
+                    AudioStatus = AudioBridge.StatusSummary;
+                }
+            }
+        }
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
         StatusMessage = "All settings reset to defaults.";
+        return true;
     }
 
     public void Dispose()

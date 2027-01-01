@@ -74,7 +74,7 @@ pub fn present_preferences_dialog(
 
     let audio_row = adw::SwitchRow::builder()
         .title("Forward device audio")
-        .subtitle("Streams stereo 48 kHz PCM via PipeWire RT callback")
+        .subtitle("Streams device audio (48 kHz stereo)")
         .active(prefs.borrow().audio_enabled)
         .build();
     {
@@ -120,7 +120,7 @@ pub fn present_preferences_dialog(
 
     let hid_row = adw::SwitchRow::builder()
         .title("Direct HID key mode")
-        .subtitle("Uses UHID 6KRO keyboard for games with SDK fallback")
+        .subtitle("Low-latency hardware keyboard input for games")
         .active(prefs.borrow().direct_hid_mode)
         .build();
     {
@@ -148,7 +148,7 @@ pub fn present_preferences_dialog(
     let clip_modes = gtk::StringList::new(&["Off", "Text Only", "Text & Images"]);
     let clip_row = adw::ComboRow::builder()
         .title("Focused sync mode")
-        .subtitle("Focused only; needs ClipboardAgent.")
+        .subtitle("Syncs while focused with privacy filtering.")
         .model(&clip_modes)
         .selected(prefs.borrow().clipboard_mode_index())
         .build();

@@ -228,7 +228,9 @@ extension AppState {
                 return
             }
             if win.isCastMode && !Self.canSendCastText(controlsActive: win.castControlsActive, screenLocked: win.castScreenLocked) {
-                statusMessage = "Helper controls are off. Enable remote controls in the aMirror Android app before sharing."
+                statusMessage = win.castScreenLocked
+                    ? "Phone is locked. Unlock your Android device to resume remote controls."
+                    : "Helper controls are off. Enable remote controls in the aMirror Android app before sharing."
                 return
             }
             activeWindow = win
@@ -255,7 +257,9 @@ extension AppState {
         if let activeWindow {
             if activeWindow.isCastMode {
                 guard Self.canSendCastText(controlsActive: activeWindow.castControlsActive, screenLocked: activeWindow.castScreenLocked) else {
-                    statusMessage = "Helper controls are off. Enable remote controls in the aMirror Android app before sharing."
+                    statusMessage = activeWindow.castScreenLocked
+                        ? "Phone is locked. Unlock your Android device to resume remote controls."
+                        : "Helper controls are off. Enable remote controls in the aMirror Android app before sharing."
                     return
                 }
                 sendCastClipboardText(text)

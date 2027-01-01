@@ -14,7 +14,7 @@ public enum DiagnosticsExporter {
             (#"(?i)(token|pin|secret|password|key)=[^\s&\"']+"#, "$1=<redacted>"),
             (#"/Users/[^/\s\"']+"#, "~"),
             (#"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b"#, "<ip>"),
-            (#"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b"#, "<ipv6>"),
+            (#"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:){1,7}:[0-9a-fA-F:]+\b|::[0-9a-fA-F:]+\b"#, "<ipv6>"),
             (#"\b[0-9a-fA-F]{24,}\b"#, "<hex>"),
             (#"\badb-[A-Za-z0-9._-]+-\w+\.\_adb-tls-connect\._tcp\b"#, "<mdns-device>"),
         ]

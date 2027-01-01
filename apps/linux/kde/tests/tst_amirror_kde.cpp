@@ -796,7 +796,9 @@ private slots:
     }
 
     void diagnosticsRedactionAndVersion() {
-        amirror::kde::AmirrorBackend b(/*demoMode=*/true);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        amirror::kde::AmirrorBackend b(/*demoMode=*/true, dir.filePath(QStringLiteral("profiles.json")));
         QCOMPARE(b.appVersion(), QStringLiteral("1.8.8"));
         const QString raw = QStringLiteral("amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=secret123 /home/alice/x R3CR0001XYZ 198.51.100.5:5555");
         const QString scrubbed = amirror::kde::AmirrorBackend::redactDiagnostics(raw, {QStringLiteral("R3CR0001XYZ")});
@@ -805,6 +807,15 @@ private slots:
         QVERIFY(!scrubbed.contains(QStringLiteral("secret123")));
         QVERIFY(!scrubbed.contains(QStringLiteral("/home/alice")));
         QVERIFY(!scrubbed.contains(QStringLiteral("R3CR0001XYZ")));
+        QVERIFY(scrubbed.contains(QStringLiteral("amirror://pair?<redacted>")));
+        QVERIFY(scrubbed.contains(QStringLiteral("<serial>")));
+        const QString outPath = dir.filePath(QStringLiteral("diag.txt"));
+        QVERIFY(b.exportDiagnosticsToFile(outPath));
+        QFile f(outPath);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString report = QString::fromUtf8(f.readAll());
+        QVERIFY(report.contains(QStringLiteral("App Version: 1.8.8")));
+        QVERIFY(report.contains(QStringLiteral("Devices:")));
     }
 };
 

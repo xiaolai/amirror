@@ -33,15 +33,11 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     private var uiState by mutableStateOf(HelperUiState())
     private var scannedAtMs by mutableLongStateOf(0L)
-    private var pendingCastIntent: Intent? = null
     private var askedNotificationPermission = false
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            val pending = pendingCastIntent
-            pendingCastIntent = null
-            if (pending != null) launchCastService(pending)
-            refreshLiveState()
+            proceedToProjectionConsent()
         }
 
     private val cameraPermissionLauncher =
@@ -87,16 +83,7 @@ class MainActivity : ComponentActivity() {
                     askingProjection = false,
                     feedbackResId = 0,
                 )
-                if (Build.VERSION.SDK_INT >= 33 &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                    !askedNotificationPermission
-                ) {
-                    askedNotificationPermission = true
-                    pendingCastIntent = startIntent
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    launchCastService(startIntent)
-                }
+                launchCastService(startIntent)
             } else {
                 uiState = uiState.copy(
                     askingProjection = false,
@@ -109,6 +96,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        if (savedInstanceState != null) {
+            askedNotificationPermission = savedInstanceState.getBoolean(STATE_ASKED_NOTIF, false)
+            val savedQr = savedInstanceState.getString(STATE_PENDING_QR)
+            val savedScannedAt = savedInstanceState.getLong(STATE_SCANNED_AT_MS, 0L)
+            if (savedQr != null && Pairing.parse(savedQr) != null && savedScannedAt > 0L) {
+                scannedAtMs = savedScannedAt
+                uiState = uiState.copy(
+                    pendingQr = savedQr,
+                    pairingRemainingSeconds = HelperUiState.remainingPairingSeconds(
+                        savedScannedAt,
+                        SystemClock.elapsedRealtime(),
+                    ),
+                )
+            }
+        }
 
         uiState = uiState.copy(
             controlsOptIn = DeviceIdentity.controlsOptIn(this),
@@ -142,6 +145,13 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_ASKED_NOTIF, askedNotificationPermission)
+        uiState.pendingQr?.let { outState.putString(STATE_PENDING_QR, it) }
+        if (scannedAtMs > 0L) outState.putLong(STATE_SCANNED_AT_MS, scannedAtMs)
     }
 
     override fun onResume() {
@@ -198,6 +208,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestProjection() {
+        refreshLiveState()
+        if (uiState.askingProjection || uiState.pendingQr == null || CastService.isRunning()) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !askedNotificationPermission
+        ) {
+            askedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        proceedToProjectionConsent()
+    }
+
+    private fun proceedToProjectionConsent() {
         refreshLiveState()
         if (uiState.askingProjection || uiState.pendingQr == null || CastService.isRunning()) {
             return
@@ -292,5 +318,11 @@ class MainActivity : ComponentActivity() {
         } catch (_: ActivityNotFoundException) {
             uiState = uiState.copy(feedbackResId = R.string.control_denied)
         }
+    }
+
+    private companion object {
+        const val STATE_PENDING_QR = "pending_qr"
+        const val STATE_SCANNED_AT_MS = "scanned_at_ms"
+        const val STATE_ASKED_NOTIF = "asked_notif"
     }
 }

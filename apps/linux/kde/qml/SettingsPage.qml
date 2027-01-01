@@ -96,7 +96,7 @@ Kirigami.ScrollablePage {
 
         Controls.Switch {
             Kirigami.FormData.label: "Forward device audio:"
-            text: "Stereo 48 kHz PCM via PipeWire RT callback"
+            text: "Stereo 48 kHz device audio"
             checked: amirrorBackend.audioEnabled
             onToggled: amirrorBackend.audioEnabled = checked
         }
@@ -117,7 +117,7 @@ Kirigami.ScrollablePage {
 
         Controls.Switch {
             Kirigami.FormData.label: "Direct HID key mode:"
-            text: "Uses UHID 6KRO keyboard with SDK fallback"
+            text: "Low-latency hardware keyboard input for games"
             checked: amirrorBackend.directHidMode
             onToggled: amirrorBackend.directHidMode = checked
         }
@@ -161,7 +161,7 @@ Kirigami.ScrollablePage {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 28
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-            text: "Syncs while aMirror is focused; automatic background sync requires ClipboardAgent on Android. Settings persist per device hardware serial."
+            text: "Syncs while aMirror is focused; automatic background sync uses Android clipboard privacy filtering. Settings persist per device hardware serial."
         }
 
         Controls.Label {
@@ -221,6 +221,11 @@ Kirigami.ScrollablePage {
             spacing: Kirigami.Units.mediumSpacing
 
             Controls.Button {
+                text: "Help…"
+                onClicked: helpDialog.open()
+            }
+
+            Controls.Button {
                 text: "Export Diagnostics…"
                 onClicked: diagDialog.open()
             }
@@ -229,6 +234,19 @@ Kirigami.ScrollablePage {
                 text: "Reset Settings…"
                 onClicked: resetDialog.open()
             }
+        }
+    }
+
+    Controls.Dialog {
+        id: helpDialog
+        title: "Help & Troubleshooting"
+        modal: true
+        anchors.centerIn: Controls.Overlay.overlay
+        standardButtons: Controls.Dialog.Close
+
+        Controls.Label {
+            text: "• USB not detected: Use a data-capable USB cable and enable USB debugging.\n• Unauthorized: Unlock the phone, tap Allow USB debugging, then refresh.\n• Wi-Fi / Tailscale: Keep both devices on the same private network or Tailscale.\n• Android 13+: For Helper controls, open App Info → ⋮ → Allow restricted settings."
+            wrapMode: Text.WordWrap
         }
     }
 
@@ -244,7 +262,7 @@ Kirigami.ScrollablePage {
         id: resetDialog
         title: "Reset all settings?"
         modal: true
-        anchors.centerIn: Overlay.overlay
+        anchors.centerIn: Controls.Overlay.overlay
         standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
         onAccepted: amirrorBackend.resetAllSettings()
 
