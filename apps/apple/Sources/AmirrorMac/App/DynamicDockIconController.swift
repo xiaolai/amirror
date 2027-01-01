@@ -413,38 +413,35 @@ public final class DynamicDockIconController {
             return
         }
 
-        Task.detached(priority: .utility) { [weak self] in
-            let composed: CGImage?
-            if let wallpaper = DynamicDockIconCompositor.loadWallpaperImage(from: wallpaperURL),
-               let droid = DynamicDockIconCompositor.loadOverlayImage(from: droidURL),
-               let cable = DynamicDockIconCompositor.loadOverlayImage(from: cableURL) {
-                composed = DynamicDockIconCompositor.composeDockIcon(
+        Task(priority: .utility) { @MainActor [weak self] in
+            let composed: CGImage? = await Task.detached(priority: .utility) {
+                guard let wallpaper = DynamicDockIconCompositor.loadWallpaperImage(from: wallpaperURL),
+                      let droid = DynamicDockIconCompositor.loadOverlayImage(from: droidURL),
+                      let cable = DynamicDockIconCompositor.loadOverlayImage(from: cableURL) else {
+                    return nil
+                }
+                return DynamicDockIconCompositor.composeDockIcon(
                     wallpaper: wallpaper,
                     droidOverlay: droid,
                     cableOverlay: cable,
                     canvasSize: DynamicDockIconCompositor.defaultCanvasSize
                 )
-            } else {
-                composed = nil
+            }.value
+            guard let self,
+                  self.refreshGeneration == generation,
+                  self.isEnabled else {
+                return
             }
-
-            await MainActor.run {
-                guard let self,
-                      self.refreshGeneration == generation,
-                      self.isEnabled else {
-                    return
-                }
-                if let composed {
-                    self.lastRenderedWallpaperKey = wallpaperKey
-                    let size = NSSize(
-                        width: DynamicDockIconCompositor.defaultCanvasSize,
-                        height: DynamicDockIconCompositor.defaultCanvasSize
-                    )
-                    self.applyIcon(NSImage(cgImage: composed, size: size))
-                } else {
-                    self.lastRenderedWallpaperKey = nil
-                    self.applyIcon(nil)
-                }
+            if let composed {
+                self.lastRenderedWallpaperKey = wallpaperKey
+                let size = NSSize(
+                    width: DynamicDockIconCompositor.defaultCanvasSize,
+                    height: DynamicDockIconCompositor.defaultCanvasSize
+                )
+                self.applyIcon(NSImage(cgImage: composed, size: size))
+            } else {
+                self.lastRenderedWallpaperKey = nil
+                self.applyIcon(nil)
             }
         }
     }

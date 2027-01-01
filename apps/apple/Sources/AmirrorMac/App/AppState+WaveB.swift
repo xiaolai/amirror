@@ -620,27 +620,25 @@ extension AppState {
         }
         let hostHint = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "URL"
         statusMessage = "Opening \(hostHint) on phone…"
-        Task.detached { [weak self] in
-            do {
-                let res = try client.openUrlOnPhone(
-                    adbPath: adbPath,
-                    serial: serial,
-                    url: rawURL,
-                    timeoutMs: 8_000
-                )
-                await MainActor.run {
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                do {
+                    let res = try client.openUrlOnPhone(
+                        adbPath: adbPath,
+                        serial: serial,
+                        url: rawURL,
+                        timeoutMs: 8_000
+                    )
                     if res.ok {
                         let host = URLComponents(string: res.url)?.host ?? res.url
-                        self?.statusMessage = "Opened \(host) on phone"
-                    } else {
-                        self?.statusMessage = "Open URL failed: \(res.message)"
+                        return "Opened \(host) on phone"
                     }
+                    return "Open URL failed: \(res.message)"
+                } catch {
+                    return "Open URL failed: \(error.localizedDescription)"
                 }
-            } catch {
-                await MainActor.run {
-                    self?.statusMessage = "Open URL failed: \(error.localizedDescription)"
-                }
-            }
+            }.value
+            self?.statusMessage = msg
         }
     }
 }

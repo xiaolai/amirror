@@ -60,15 +60,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Select Xcode 26+ toolchain (SDK >= 26)
         run: |
-          xcode_app="$(ls -1d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          xcode_app=""
+          sdk_ver=""
+          while IFS= read -r app; do
+            [[ -d "$app/Contents/Developer" ]] || continue
+            ver="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+            if [[ "${ver%%.*}" =~ ^[0-9]+$ ]] && [[ "${ver%%.*}" -ge 26 ]]; then
+              xcode_app="$app"
+              sdk_ver="$ver"
+              break
+            fi
+          done < <(ls -1d /Applications/Xcode_*.app 2>/dev/null | sort -Vr || true)
           if [[ -z "$xcode_app" ]]; then
             echo "FAIL: Xcode 26+ is required on macOS runner (found: $(ls -1d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' '))" >&2
             exit 1
           fi
           sudo xcode-select -s "$xcode_app/Contents/Developer"
-          sdk_ver="$(xcrun --sdk macosx --show-sdk-version)"
           echo "Selected $xcode_app (macOS SDK $sdk_ver)"
-          [[ "${sdk_ver%%.*}" -ge 26 ]] || { echo "FAIL: macOS SDK $sdk_ver < 26" >&2; exit 1; }
       - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build amirror-ffi (release)

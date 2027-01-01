@@ -21,23 +21,25 @@ extension AppState {
             return
         }
         statusMessage = "Sending \(localPaths.count) item(s) to \(displayName)…"
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.filesDrop,
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": serial,
-                "paths": localPaths,
-            ])
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            let succeeded = (obj?["succeeded"] as? NSNumber)?.intValue ?? 0
-            let failed = (obj?["failed"] as? NSNumber)?.intValue ?? 0
-            let skipped = ((obj?["skipped"] as? NSNumber)?.intValue ?? 0) + nonFileCount
-            let firstErr = ((obj?["results"] as? [[String: Any]]) ?? []).compactMap { $0["error"] as? String }.first
-                ?? (obj?["error"] as? String)
-            let msg = Self.formatDropOutcome(ok: ok, succeeded: succeeded, failed: failed, skipped: skipped, displayName: displayName, error: firstErr)
-            await MainActor.run { self?.statusMessage = msg }
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.filesDrop,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": serial,
+                    "paths": localPaths,
+                ])
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ok = obj?["ok"] as? Bool ?? false
+                let succeeded = (obj?["succeeded"] as? NSNumber)?.intValue ?? 0
+                let failed = (obj?["failed"] as? NSNumber)?.intValue ?? 0
+                let skipped = ((obj?["skipped"] as? NSNumber)?.intValue ?? 0) + nonFileCount
+                let firstErr = ((obj?["results"] as? [[String: Any]]) ?? []).compactMap { $0["error"] as? String }.first
+                    ?? (obj?["error"] as? String)
+                return Self.formatDropOutcome(ok: ok, succeeded: succeeded, failed: failed, skipped: skipped, displayName: displayName, error: firstErr)
+            }.value
+            self?.statusMessage = msg
         }
     }
 
@@ -85,35 +87,37 @@ extension AppState {
         }
         let folderStr = targetFolder.joined(separator: "/")
         fileStatusMessage = "Loading /sdcard/\(folderStr)…"
-        Task.detached { [weak self] in
-            guard let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.filesList,
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": dev.serial,
-                "folder": folderStr,
-            ]),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  obj["ok"] as? Bool == true else {
-                await MainActor.run { self?.fileStatusMessage = SpinaStrings.tr("files_list_failed_fmt").replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)") }
+        Task { @MainActor [weak self] in
+            let parsed: [RemoteFileEntry]? = await Task.detached {
+                guard let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.filesList,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": dev.serial,
+                    "folder": folderStr,
+                ]),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      obj["ok"] as? Bool == true else {
+                    return nil
+                }
+                return ((obj["entries"] as? [[String: Any]]) ?? []).compactMap { row -> RemoteFileEntry? in
+                    guard let name = row["name"] as? String else { return nil }
+                    return RemoteFileEntry(
+                        name: name,
+                        directory: row["directory"] as? Bool ?? false,
+                        sizeBytes: (row["size_bytes"] as? NSNumber)?.int64Value
+                    )
+                }
+            }.value
+            guard let self else { return }
+            guard let parsed else {
+                self.fileStatusMessage = SpinaStrings.tr("files_list_failed_fmt").replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)")
                 return
             }
-            let rawEntries = (obj["entries"] as? [[String: Any]]) ?? []
-            let parsed = rawEntries.compactMap { row -> RemoteFileEntry? in
-                guard let name = row["name"] as? String else { return nil }
-                return RemoteFileEntry(
-                    name: name,
-                    directory: row["directory"] as? Bool ?? false,
-                    sizeBytes: (row["size_bytes"] as? NSNumber)?.int64Value
-                )
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.remoteFiles = parsed
-                self.fileStatusMessage = SpinaStrings.tr("files_item_count_fmt")
-                    .replacingOccurrences(of: "{count}", with: "\(parsed.count)")
-                    .replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)")
-            }
+            self.remoteFiles = parsed
+            self.fileStatusMessage = SpinaStrings.tr("files_item_count_fmt")
+                .replacingOccurrences(of: "{count}", with: "\(parsed.count)")
+                .replacingOccurrences(of: "{path}", with: "/sdcard/\(folderStr)")
         }
     }
 
@@ -140,24 +144,25 @@ extension AppState {
         }
         let folderStr = currentRemoteFolderString
         fileStatusMessage = "Queueing pull for \(remoteName)…"
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.filesQueuePull,
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": dev.serial,
-                "folder": folderStr,
-                "remote_name": remoteName,
-                "dest_path": destinationURL.path,
-                "case_sensitive_dest": false,
-            ])
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            Self.applyQuitLockFromResponse(obj, ok: ok)
-            let err = obj?["error"] as? String ?? "pull rejected"
-            await MainActor.run {
-                self?.fileStatusMessage = ok ? "Pulling \(remoteName)…" : "Pull failed: \(err)"
-            }
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.filesQueuePull,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": dev.serial,
+                    "folder": folderStr,
+                    "remote_name": remoteName,
+                    "dest_path": destinationURL.path,
+                    "case_sensitive_dest": false,
+                ])
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ok = obj?["ok"] as? Bool ?? false
+                Self.applyQuitLockFromResponse(obj, ok: ok)
+                let err = obj?["error"] as? String ?? "pull rejected"
+                return ok ? "Pulling \(remoteName)…" : "Pull failed: \(err)"
+            }.value
+            self?.fileStatusMessage = msg
         }
     }
 
@@ -186,30 +191,33 @@ extension AppState {
         let folderStr = currentRemoteFolderString
         let name = localURL.lastPathComponent
         fileStatusMessage = "Queueing push for \(name)…"
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.filesQueuePush,
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": dev.serial,
-                "folder": folderStr,
-                "local_path": localURL.path,
-            ])
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            Self.applyQuitLockFromResponse(obj, ok: ok)
-            let err = obj?["error"] as? String ?? "push rejected"
-            await MainActor.run {
-                self?.fileStatusMessage = ok ? "Pushing \(name)…" : "Push failed: \(err)"
-            }
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.filesQueuePush,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": dev.serial,
+                    "folder": folderStr,
+                    "local_path": localURL.path,
+                ])
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ok = obj?["ok"] as? Bool ?? false
+                Self.applyQuitLockFromResponse(obj, ok: ok)
+                let err = obj?["error"] as? String ?? "push rejected"
+                return ok ? "Pushing \(name)…" : "Push failed: \(err)"
+            }.value
+            self?.fileStatusMessage = msg
         }
     }
 
     public func cancelTransfer(id: String) {
         guard let client = coreClient else { return }
-        Task.detached { [weak self] in
-            _ = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueCancel, "id": id])
-            await MainActor.run { self?.refreshTransferQueueStatus() }
+        Task { @MainActor [weak self] in
+            await Task.detached {
+                _ = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueCancel, "id": id])
+            }.value
+            self?.refreshTransferQueueStatus()
         }
     }
 
@@ -233,13 +241,15 @@ extension AppState {
 
     public func refreshTransferQueueStatus() {
         guard let client = coreClient else { return }
-        Task.detached { [weak self] in
-            guard let data = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  obj["ok"] as? Bool == true else { return }
-            Self.applyQuitLockFromResponse(obj, ok: false)
-            let rows = ((obj["items"] as? [[String: Any]]) ?? []).compactMap { Self.decodeTransferRow($0) }
-            await MainActor.run { self?.fileTransferQueue = rows }
+        Task { @MainActor [weak self] in
+            let rows: [FileTransferRow]? = await Task.detached {
+                guard let data = try? client.dispatchJSON(["op": AmirrorDispatchOp.filesQueueStatus]),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      obj["ok"] as? Bool == true else { return nil }
+                Self.applyQuitLockFromResponse(obj, ok: false)
+                return ((obj["items"] as? [[String: Any]]) ?? []).compactMap { Self.decodeTransferRow($0) }
+            }.value
+            if let rows { self?.fileTransferQueue = rows }
         }
     }
 

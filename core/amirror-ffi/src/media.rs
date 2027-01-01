@@ -242,9 +242,9 @@ pub(crate) fn take_session_for_teardown(
     Some((sess, guard))
 }
 
-fn take_active_session_and_pending(
-    session_id: u64,
-) -> Result<(Option<ActiveSession>, Vec<Arc<(Mutex<bool>, Condvar)>>), i32> {
+type TeardownTakeResult = (Option<ActiveSession>, Vec<Arc<(Mutex<bool>, Condvar)>>);
+
+fn take_active_session_and_pending(session_id: u64) -> Result<TeardownTakeResult, i32> {
     let in_cb = crate::media_callbacks::in_any_callback();
     match active_sessions().lock() {
         Ok(mut m) => {

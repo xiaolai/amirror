@@ -100,29 +100,28 @@ extension AppState {
         let deviceKey = dev.id
         appsMutationSeq &+= 1
         let seq = appsMutationSeq
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.appsRefresh,
-                "adb_path": adbPath,
-                "port": 5037,
-                "serial": dev.serial,
-                "device_key": deviceKey,
-            ])
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            let stale = obj?["stale"] as? Bool ?? false
-            let err = obj?["error"] as? String
-            await MainActor.run {
-                guard let self, self.selectedDeviceId == deviceKey, self.appsMutationSeq == seq else { return }
-                if stale { return }
-                if ok, let obj {
-                    self.applyAppsSlice(obj)
-                } else {
-                    self.launchableApps = []
-                    if let err, !err.isEmpty {
-                        self.statusMessage = "Failed to load apps: \(err)"
-                    }
+        Task { @MainActor [weak self] in
+            let res: (ok: Bool, stale: Bool, err: String?, deviceKey: String?, apps: [LaunchableApp]?) = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.appsRefresh,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "serial": dev.serial,
+                    "device_key": deviceKey,
+                ])
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let apps = (obj?["apps"] as? [[String: Any]])?.compactMap { row -> LaunchableApp? in
+                    guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+                    return LaunchableApp(id: id, name: name)
                 }
+                return (obj?["ok"] as? Bool ?? false, obj?["stale"] as? Bool ?? false, obj?["error"] as? String, obj?["device_key"] as? String, apps)
+            }.value
+            guard let self, self.selectedDeviceId == deviceKey, self.appsMutationSeq == seq, !res.stale else { return }
+            if res.ok {
+                if let dk = res.deviceKey, dk == deviceKey, let apps = res.apps { self.launchableApps = apps }
+            } else {
+                self.launchableApps = []
+                if let err = res.err, !err.isEmpty { self.statusMessage = "Failed to load apps: \(err)" }
             }
         }
     }
@@ -136,30 +135,29 @@ extension AppState {
             statusMessage = "Cannot launch app: core library or adb unavailable"
             return
         }
-        let existingMirror = mirrorWindows.values.first { $0.deviceSerial == dev.serial && !$0.isCastMode }
+        let existingDisplayId = mirrorWindows.values.first { $0.deviceSerial == dev.serial && !$0.isCastMode }?.currentDisplayId
         statusMessage = "Launching \(app.name) on \(dev.displayName)…"
-        Task.detached { [weak self] in
-            let displayId = existingMirror?.currentDisplayId
-                ?? Self.resolveActiveDisplayId(client: client, adbPath: adbPath, serial: dev.serial) ?? 0
-            let data = try? client.dispatchJSON(Self.buildLaunchAppRequest(
-                adbPath: adbPath, serial: dev.serial, package: app.id, displayId: displayId
-            ))
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            let err = obj?["error"] as? String ?? "launch_app failed"
-            await MainActor.run {
-                guard let self else { return }
-                if ok {
-                    self.statusMessage = "Opened \(app.name) on \(dev.displayName)"
-                    if let existing = self.mirrorWindows.values.first(where: { $0.deviceSerial == dev.serial && !$0.isCastMode }) {
-                        existing.showWindow(nil)
-                        NSApp.activate()
-                    } else {
-                        self.startMirroring(dev, resolvedDisplayId: displayId)
-                    }
+        Task { @MainActor [weak self] in
+            let res: (ok: Bool, err: String, displayId: Int) = await Task.detached {
+                let displayId = existingDisplayId
+                    ?? Self.resolveActiveDisplayId(client: client, adbPath: adbPath, serial: dev.serial) ?? 0
+                let data = try? client.dispatchJSON(Self.buildLaunchAppRequest(
+                    adbPath: adbPath, serial: dev.serial, package: app.id, displayId: displayId
+                ))
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                return (obj?["ok"] as? Bool ?? false, obj?["error"] as? String ?? "launch_app failed", displayId)
+            }.value
+            guard let self else { return }
+            if res.ok {
+                self.statusMessage = "Opened \(app.name) on \(dev.displayName)"
+                if let existing = self.mirrorWindows.values.first(where: { $0.deviceSerial == dev.serial && !$0.isCastMode }) {
+                    existing.showWindow(nil)
+                    NSApp.activate()
                 } else {
-                    self.statusMessage = "Failed to open \(app.name): \(err)"
+                    self.startMirroring(dev, resolvedDisplayId: res.displayId)
                 }
+            } else {
+                self.statusMessage = "Failed to open \(app.name): \(res.err)"
             }
         }
     }
@@ -336,29 +334,28 @@ extension AppState {
         let currentMode = clipboardSyncMode
         let lockedAtDispatch = Self.isMacScreenLocked()
         clipboardStatusMessage = "Sending clipboard image to \(displayName)…"
-        Task.detached { [weak self] in
-            if lockedAtDispatch || Self.isMacScreenLocked() {
-                await MainActor.run { self?.clipboardStatusMessage = "Blocked by clipboard privacy policy."; self?.statusMessage = "Blocked by clipboard privacy policy." }
-                return
-            }
-            var req: [String: Any] = [
-                "op": AmirrorDispatchOp.clipboardHostChanged,
-                "adb_path": adbPath, "port": 5037, "serial": serial,
-                "apk_path": apkURL.path, "png_b64": b64, "types": types,
-                "sync_mode": currentMode,
-                "is_screen_locked": lockedAtDispatch, "window_focused": true, "manual_trigger": true,
-            ]
-            if let sourceApp { req["source_app"] = sourceApp }
-            if let hw { req["hw_serial"] = hw }
-            let obj = (try? client.dispatchJSON(req)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = (obj?["ok"] as? Bool ?? false) && (obj?["allowed"] as? Bool ?? false)
-            let reason = (obj?["error"] as? String) ?? (obj?["reason_i18n_key"] as? String).map { Self.displayToastText(forKey: $0) }
-            let msg = ok ? "Sent clipboard image to \(displayName)" : (reason ?? "Image upload failed")
-            await MainActor.run {
-                guard let self else { return }
-                self.clipboardStatusMessage = msg
-                self.statusMessage = msg
-            }
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                if lockedAtDispatch || Self.isMacScreenLocked() {
+                    return "Blocked by clipboard privacy policy."
+                }
+                var req: [String: Any] = [
+                    "op": AmirrorDispatchOp.clipboardHostChanged,
+                    "adb_path": adbPath, "port": 5037, "serial": serial,
+                    "apk_path": apkURL.path, "png_b64": b64, "types": types,
+                    "sync_mode": currentMode,
+                    "is_screen_locked": lockedAtDispatch, "window_focused": true, "manual_trigger": true,
+                ]
+                if let sourceApp { req["source_app"] = sourceApp }
+                if let hw { req["hw_serial"] = hw }
+                let obj = (try? client.dispatchJSON(req)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ok = (obj?["ok"] as? Bool ?? false) && (obj?["allowed"] as? Bool ?? false)
+                let reason = (obj?["error"] as? String) ?? (obj?["reason_i18n_key"] as? String).map { Self.displayToastText(forKey: $0) }
+                return ok ? "Sent clipboard image to \(displayName)" : (reason ?? "Image upload failed")
+            }.value
+            guard let self else { return }
+            self.clipboardStatusMessage = msg
+            self.statusMessage = msg
         }
     }
 }

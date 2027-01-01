@@ -198,20 +198,22 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         }
         let repliesEnabled = state.notificationRepliesEnabled
         let nowSecs = UInt64(max(0, Date().timeIntervalSince1970))
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.notifyReply,
-                "adb_path": adbPath,
-                "port": 5037,
-                "token": token,
-                "text": text,
-                "replies_enabled": repliesEnabled,
-                "now_secs": nowSecs,
-            ])
-            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = obj?["ok"] as? Bool ?? false
-            let msg = ok ? Self.displayStatus(forKey: "notify.reply.sent") : (obj?["error"] as? String ?? Self.displayStatus(forKey: "notify.reply.failed"))
-            await MainActor.run { self?.onStatusMessage?(msg) }
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.notifyReply,
+                    "adb_path": adbPath,
+                    "port": 5037,
+                    "token": token,
+                    "text": text,
+                    "replies_enabled": repliesEnabled,
+                    "now_secs": nowSecs,
+                ])
+                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ok = obj?["ok"] as? Bool ?? false
+                return ok ? Self.displayStatus(forKey: "notify.reply.sent") : (obj?["error"] as? String ?? Self.displayStatus(forKey: "notify.reply.failed"))
+            }.value
+            self?.onStatusMessage?(msg)
         }
     }
 

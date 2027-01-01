@@ -596,6 +596,7 @@ mod tests {
         assert_eq!(observed, (Some(Some(false)), true));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn test_spawn_context(
         sid: u64,
         token: u64,

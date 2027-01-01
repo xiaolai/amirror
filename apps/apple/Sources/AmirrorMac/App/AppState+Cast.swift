@@ -161,16 +161,16 @@ extension AppState {
             statusMessage = "Helper cast listener is not connected"
             return
         }
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": "cast_send_clipboard_text",
-                "session_id": sid,
-                "text": text,
-            ])
-            let ok = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
-            await MainActor.run {
-                self?.statusMessage = ok ? "Sent text to Helper" : "Helper rejected text clipboard"
-            }
+        Task { @MainActor [weak self] in
+            let ok: Bool = await Task.detached {
+                let data = try? client.dispatchJSON([
+                    "op": "cast_send_clipboard_text",
+                    "session_id": sid,
+                    "text": text,
+                ])
+                return data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool ?? false
+            }.value
+            self?.statusMessage = ok ? "Sent text to Helper" : "Helper rejected text clipboard"
         }
     }
 
@@ -180,25 +180,25 @@ extension AppState {
         guard let sessionId = castListenerSessionId, let client = coreClient else { return }
         if castDrainInFlight { castDrainDirty = true; return }
         castDrainInFlight = true
-        Task.detached { [weak self] in
-            let data = try? client.dispatchJSON([
-                "op": AmirrorDispatchOp.castListenerStatus,
-                "session_id": sessionId,
-                "drain_events": true,
-            ])
-            await MainActor.run {
-                guard let self, self.castListenerSessionId == sessionId else { return }
-                self.castDrainInFlight = false
-                if let data,
-                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                   obj["ok"] as? Bool == true,
-                   let sess = obj["session"] as? [String: Any] {
-                    self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
-                }
-                if self.castDrainDirty && self.castListenerSessionId != nil {
-                    self.castDrainDirty = false
-                    self.drainCastEventsIfNeeded()
-                }
+        Task { @MainActor [weak self] in
+            let data: Data? = await Task.detached {
+                try? client.dispatchJSON([
+                    "op": AmirrorDispatchOp.castListenerStatus,
+                    "session_id": sessionId,
+                    "drain_events": true,
+                ])
+            }.value
+            guard let self, self.castListenerSessionId == sessionId else { return }
+            self.castDrainInFlight = false
+            if let data,
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               obj["ok"] as? Bool == true,
+               let sess = obj["session"] as? [String: Any] {
+                self.processCastSnapshot(sessionId: sessionId, snapshot: sess)
+            }
+            if self.castDrainDirty && self.castListenerSessionId != nil {
+                self.castDrainDirty = false
+                self.drainCastEventsIfNeeded()
             }
         }
     }

@@ -122,40 +122,35 @@ extension AppState {
             : nil
         let filename = saveToDesktop ? Self.nextScreenshotFilename() : ""
         statusMessage = "Capturing screenshot…"
-        Task.detached { [weak self] in
-            do {
-                let pngData = try Self.fetchValidatedScreenshotPNG(
-                    client: client,
-                    adbPath: adbPath,
-                    serial: serial,
-                    openDisplay: openDisplay
-                )
-                if saveToDesktop {
-                    let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-                        ?? FileManager.default.temporaryDirectory
-                    let outURL = desktop.appendingPathComponent(filename)
-                    try pngData.write(to: outURL)
-                    await MainActor.run {
-                        self?.statusMessage = "Saved \(outURL.lastPathComponent)"
+        enum ScreenshotOutcome: Sendable { case saved(String), image(Data), error(String) }
+        Task { @MainActor [weak self] in
+            let outcome: ScreenshotOutcome = await Task.detached {
+                do {
+                    let pngData = try Self.fetchValidatedScreenshotPNG(
+                        client: client, adbPath: adbPath, serial: serial, openDisplay: openDisplay
+                    )
+                    if saveToDesktop {
+                        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+                            ?? FileManager.default.temporaryDirectory
+                        let outURL = desktop.appendingPathComponent(filename)
+                        try pngData.write(to: outURL)
+                        return .saved(outURL.lastPathComponent)
                     }
-                } else {
-                    await MainActor.run {
-                        guard let self else { return }
-                        if Self.writeScreenshotToPasteboard(pngData) {
-                            self.statusMessage = "Copied screenshot to clipboard"
-                        } else {
-                            self.statusMessage = "Screenshot failed: could not write clipboard"
-                        }
-                    }
+                    return .image(pngData)
+                } catch let err as AmirrorMessageError {
+                    return .error(err.message)
+                } catch {
+                    return .error("Screenshot failed: \(error.localizedDescription)")
                 }
-            } catch let err as AmirrorMessageError {
-                await MainActor.run {
-                    self?.statusMessage = err.message
-                }
-            } catch {
-                await MainActor.run {
-                    self?.statusMessage = "Screenshot failed: \(error.localizedDescription)"
-                }
+            }.value
+            guard let self else { return }
+            switch outcome {
+            case let .saved(name): self.statusMessage = "Saved \(name)"
+            case let .image(pngData):
+                self.statusMessage = Self.writeScreenshotToPasteboard(pngData)
+                    ? "Copied screenshot to clipboard"
+                    : "Screenshot failed: could not write clipboard"
+            case let .error(msg): self.statusMessage = msg
             }
         }
     }
@@ -276,28 +271,27 @@ extension AppState {
             return
         }
         statusMessage = "Sending text to \(selectedDevice?.displayName ?? serial)…"
-        Task.detached { [weak self] in
-            do {
-                let data = try client.dispatchJSON([
-                    "op": "send_clipboard_text",
-                    "adb_path": adbPath,
-                    "port": 5037,
-                    "serial": serial,
-                    "server_jar_path": jarPath,
-                    "text": text,
-                    "paste": true,
-                ])
-                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                let ok = obj?["ok"] as? Bool ?? false
-                let err = obj?["error"] as? String ?? "send failed"
-                await MainActor.run {
-                    self?.statusMessage = ok ? "Sent text to \(serial)" : "Send text failed: \(err)"
+        Task { @MainActor [weak self] in
+            let msg: String = await Task.detached {
+                do {
+                    let data = try client.dispatchJSON([
+                        "op": "send_clipboard_text",
+                        "adb_path": adbPath,
+                        "port": 5037,
+                        "serial": serial,
+                        "server_jar_path": jarPath,
+                        "text": text,
+                        "paste": true,
+                    ])
+                    let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    let ok = obj?["ok"] as? Bool ?? false
+                    let err = obj?["error"] as? String ?? "send failed"
+                    return ok ? "Sent text to \(serial)" : "Send text failed: \(err)"
+                } catch {
+                    return "Send text failed: \(error.localizedDescription)"
                 }
-            } catch {
-                await MainActor.run {
-                    self?.statusMessage = "Send text failed: \(error.localizedDescription)"
-                }
-            }
+            }.value
+            self?.statusMessage = msg
         }
     }
 

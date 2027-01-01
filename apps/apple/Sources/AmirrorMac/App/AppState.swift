@@ -964,31 +964,30 @@ public final class AppState {
             return
         }
         isRefreshing = true
-        Task.detached { [weak self] in
-            let outcome: Result<(Bool, AmirrorDevicesSlice), Error>
-            do {
-                let res = try client.deviceRefresh(
-                    adbPath: adbPath,
-                    timeoutMs: 5_000,
-                    enrichSerial: true,
-                    enrichBattery: false
-                )
-                outcome = .success((res.ok, res.slice))
-            } catch {
-                outcome = .failure(error)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.isRefreshing = false
-                switch outcome {
-                case let .success((ok, slice)):
-                    self.applyDevicesSlice(slice, adbPath: adbPath, scanSucceeded: ok)
-                case let .failure(err):
-                    let msg = err.localizedDescription
-                    self.scanErrorMessage = msg
-                    self.statusMessage = msg
-                    self.completeLaunchRoutingIfNeeded(scanSucceeded: false)
+        enum RefreshOutcome: Sendable { case success(Bool, AmirrorDevicesSlice), failure(String) }
+        Task { @MainActor [weak self] in
+            let outcome: RefreshOutcome = await Task.detached {
+                do {
+                    let res = try client.deviceRefresh(
+                        adbPath: adbPath,
+                        timeoutMs: 5_000,
+                        enrichSerial: true,
+                        enrichBattery: false
+                    )
+                    return .success(res.ok, res.slice)
+                } catch {
+                    return .failure(error.localizedDescription)
                 }
+            }.value
+            guard let self else { return }
+            self.isRefreshing = false
+            switch outcome {
+            case let .success(ok, slice):
+                self.applyDevicesSlice(slice, adbPath: adbPath, scanSucceeded: ok)
+            case let .failure(msg):
+                self.scanErrorMessage = msg
+                self.statusMessage = msg
+                self.completeLaunchRoutingIfNeeded(scanSucceeded: false)
             }
         }
     }
@@ -1141,14 +1140,13 @@ public final class AppState {
             }
             let currentDisplay = win.currentDisplayId
             let sid = win.mirrorSessionId
-            Task.detached { [weak self] in
-                guard let nextDisplay = Self.resolveActiveDisplayId(
-                    client: client, adbPath: adbPath, serial: serial
-                ), nextDisplay != currentDisplay else { return }
-                await MainActor.run {
-                    guard let self, self.mirrorWindows[sid] != nil, self.pendingStartTokens[serial] == nil else { return }
-                    self.startMirroring(dev, resolvedDisplayId: nextDisplay)
-                }
+            Task { @MainActor [weak self] in
+                let nextDisplay: Int? = await Task.detached {
+                    Self.resolveActiveDisplayId(client: client, adbPath: adbPath, serial: serial)
+                }.value
+                guard let nextDisplay, nextDisplay != currentDisplay,
+                      let self, self.mirrorWindows[sid] != nil, self.pendingStartTokens[serial] == nil else { return }
+                self.startMirroring(dev, resolvedDisplayId: nextDisplay)
             }
         }
     }
@@ -1456,29 +1454,28 @@ public final class AppState {
             ? "Opening \(startApp ?? "app") in virtual display…"
             : "Preparing \(device.displayName)…"
         let knownHardwareId = resolvedHardwareSerials[device.serial]
-        Task.detached { [weak self] in
-            let displayId = resolvedDisplayId ?? (newDisplay != nil ? 0 : (Self.resolveActiveDisplayId(
-                client: client, adbPath: adbPath, serial: device.serial
-            ) ?? 0))
-            let hardwareId = knownHardwareId
-            await MainActor.run {
-                guard let self else { return }
-                if replaceExisting {
-                    guard self.pendingStartTokens[device.serial] == token else { return }
-                    self.pendingStartTokens.removeValue(forKey: device.serial)
-                }
-                self.openMirrorWindow(
-                    device: device,
-                    client: client,
-                    adbPath: adbPath,
-                    jarPath: jarPath,
-                    displayId: displayId,
-                    hardwareId: hardwareId,
-                    startApp: startApp,
-                    newDisplay: newDisplay,
-                    replaceExisting: replaceExisting
-                )
+        Task { @MainActor [weak self] in
+            let displayId: Int = await Task.detached {
+                resolvedDisplayId ?? (newDisplay != nil ? 0 : (Self.resolveActiveDisplayId(
+                    client: client, adbPath: adbPath, serial: device.serial
+                ) ?? 0))
+            }.value
+            guard let self else { return }
+            if replaceExisting {
+                guard self.pendingStartTokens[device.serial] == token else { return }
+                self.pendingStartTokens.removeValue(forKey: device.serial)
             }
+            self.openMirrorWindow(
+                device: device,
+                client: client,
+                adbPath: adbPath,
+                jarPath: jarPath,
+                displayId: displayId,
+                hardwareId: knownHardwareId,
+                startApp: startApp,
+                newDisplay: newDisplay,
+                replaceExisting: replaceExisting
+            )
         }
     }
 
