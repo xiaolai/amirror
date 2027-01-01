@@ -5,13 +5,13 @@
     <link>https://github.com/xiaolai/amirror/releases</link>
     <description>The latest aMirror release.</description>
     <item>
-      <title>aMirror 1.8.5</title>
-      <link>https://github.com/xiaolai/amirror/releases/tag/v1.8.5</link>
-      <pubDate>Fri, 01 Jan 2027 00:46:09 GMT</pubDate>
-      <sparkle:version>33</sparkle:version>
-      <sparkle:shortVersionString>1.8.5</sparkle:shortVersionString>
-      <sparkle:releaseNotesLink>https://github.com/xiaolai/amirror/releases/tag/v1.8.5</sparkle:releaseNotesLink>
-      <enclosure url="https://github.com/xiaolai/amirror/releases/download/v1.8.5/amirror-1.8.5.zip" length="21745502" type="application/octet-stream" sparkle:edSignature="LiCFeM2HMOhtZaVYnmIFzHLisFyhtpaC3i6EjZ0SVJ/bUXJQbaGQvDUoe/hs0oRuFuEN/9o9uvjYO7PaPHOqCA==" />
+      <title>aMirror 1.8.6</title>
+      <link>https://github.com/xiaolai/amirror/releases/tag/v1.8.6</link>
+      <pubDate>Fri, 01 Jan 2027 02:17:11 GMT</pubDate>
+      <sparkle:version>34</sparkle:version>
+      <sparkle:shortVersionString>1.8.6</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink>https://github.com/xiaolai/amirror/releases/tag/v1.8.6</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/xiaolai/amirror/releases/download/v1.8.6/amirror-1.8.6.zip" length="21853428" type="application/octet-stream" sparkle:edSignature="h/+t9syd81H/DQ3RdA1ailOFMGZLVN2ZghRZWYtNdAr5FrTNIKXgcgaDdN1DbqVNvENmcACyh+Jt/BpogKZdCQ==" />
     </item>
   </channel>
 </rss>
