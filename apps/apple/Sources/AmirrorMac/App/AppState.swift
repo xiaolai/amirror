@@ -641,7 +641,7 @@ public final class AppState {
         guard !trimmed.isEmpty else { return false }
         if trimmed == "No Android device connected" || trimmed == SpinaStrings.tr("status_no_device")
             || trimmed == "No Android device connected (adb not found)"
-            || trimmed.hasSuffix("device ready") || trimmed.hasSuffix(SpinaStrings.tr("status_devices_ready_fmt").replacingOccurrences(of: "{count}", with: "").trimmingCharacters(in: .whitespaces))
+            || trimmed.hasSuffix("device ready") || (Int(trimmed.prefix(while: \.isNumber)) != nil && trimmed == SpinaStrings.tr("status_devices_ready_fmt").replacingOccurrences(of: "{count}", with: String(trimmed.prefix(while: \.isNumber))))
             || trimmed.hasSuffix("devices ready")
             || trimmed.hasPrefix("Preparing ")
             || trimmed.hasPrefix("Launching ")
