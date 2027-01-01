@@ -23,6 +23,23 @@ pub const MAX_SCRCPY_SIZE: u32 = 4_096;
 pub const MAX_CAMERA_SIZE: u32 = 8_192;
 pub const MAX_SCRCPY_FPS: u32 = 240;
 
+/// Device-side watchdog heartbeat cadence and silence timeout (seconds).
+/// A 2s heartbeat with a 10s timeout tolerates 4 dropped beats (~8s Wi-Fi blip)
+/// while restoring phone audio ~10-12s after walk-away, Mac sleep, or host SIGKILL.
+pub const WATCHDOG_HEARTBEAT_INTERVAL_SECS: u64 = 2;
+pub const WATCHDOG_TIMEOUT_SECS: u32 = 10;
+pub const WATCHDOG_HEARTBEAT_PAYLOAD: &[u8] = b"k\n";
+
+/// Returns true iff `hex` is a strictly 8-char lowercase 31-bit non-negative hex `scid`.
+pub fn is_valid_scid_hex(hex: &str) -> bool {
+    let bytes = hex.as_bytes();
+    bytes.len() == 8
+        && matches!(bytes[0], b'0'..=b'7')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
 /// Exact `AudioSource` names verified via `dexdump` on `scrcpy-server` 5.0.1.
 pub const ALLOWED_AUDIO_SOURCES: &[&str] = &[
     "output",
@@ -353,6 +370,104 @@ impl ServerLaunchConfig {
         }
         Ok(args)
     }
+
+    /// Builds `adb shell -T <script>` wrapping `com.genymobile.scrcpy.Server` in a POSIX/mksh
+    /// heartbeat watchdog so walk-away, Mac sleep (`SIGSTOP`/lid close), host crash (`SIGKILL`),
+    /// and graceful stdin EOF all terminate `app_process` promptly (`SIGTERM` -> `SIGKILL`).
+    pub fn to_adb_watchdog_shell_args(
+        &self,
+        serial: &str,
+        timeout_secs: u32,
+    ) -> Result<Vec<String>, &'static str> {
+        if !(1..=120).contains(&timeout_secs) {
+            return Err("watchdog timeout_secs must be in [1, 120]");
+        }
+        let raw_args = self.to_adb_shell_args(serial)?;
+        if raw_args.len() < 5 {
+            return Err("invalid scrcpy shell args");
+        }
+        let classpath_arg = &raw_args[3];
+        let Some(jar_path) = classpath_arg.strip_prefix("CLASSPATH=") else {
+            return Err("missing CLASSPATH prefix in scrcpy args");
+        };
+        let mut launch_cmd = format!("CLASSPATH={}", shell_single_quote(jar_path));
+        for arg in &raw_args[4..] {
+            launch_cmd.push(' ');
+            launch_cmd.push_str(&shell_single_quote(arg));
+        }
+        // Zero double quotes, zero newlines, zero backticks for Windows `adb.exe` + Android `mksh` parity.
+        // Parent traps HUP/INT/TERM (adbd disconnect); watchdog loops on fd 3 stdin (`read -t`)
+        // AND parent liveness (`kill -0 $SHPID`). `app_process` closes fd 3 and reads `/dev/null`.
+        let script = format!(
+            "exec 3<&0; SHPID=$$; WP=; {launch_cmd} </dev/null 3<&- >/dev/null 2>&1 & SP=$!; \
+             cleanup() {{ trap '' HUP INT TERM; kill -TERM $SP 2>/dev/null; i=0; \
+             while [ $i -lt 10 ] && kill -0 $SP 2>/dev/null; do \
+             if sleep 0.1 2>/dev/null; then i=$((i+1)); else sleep 1; break; fi; done; \
+             kill -0 $SP 2>/dev/null && kill -KILL $SP 2>/dev/null; }}; \
+             trap 'cleanup; [ $WP ] && kill $WP 2>/dev/null; [ $WP ] && wait $WP 2>/dev/null; exit 129' HUP; \
+             trap 'cleanup; [ $WP ] && kill $WP 2>/dev/null; [ $WP ] && wait $WP 2>/dev/null; exit 143' INT TERM; \
+             ( trap 'exit 0' HUP INT TERM; \
+             while kill -0 $SP 2>/dev/null && kill -0 $SHPID 2>/dev/null; do \
+             IFS= read -r -t {timeout_secs} hb <&3; \
+             if [ $? -ne 0 ]; then cleanup; exit 0; fi; done; \
+             kill -0 $SHPID 2>/dev/null || cleanup ) & \
+             WP=$!; wait $SP; SRC=$?; kill $WP 2>/dev/null; wait $WP 2>/dev/null; exit $SRC"
+        );
+        Ok(vec![
+            "-s".to_string(),
+            serial.to_string(),
+            "shell".to_string(),
+            "-T".to_string(),
+            script,
+        ])
+    }
+}
+
+/// Validates a remote `/data/local/tmp/...` jar path (empty permitted to skip direct removal).
+fn is_valid_remote_jar_path(path: &str) -> bool {
+    path.is_empty()
+        || (path.starts_with("/data/local/tmp/")
+            && !path.contains("..")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b)))
+}
+
+/// Builds a surgical POSIX/mksh script that:
+/// 1. Terminates ONLY `com.genymobile.scrcpy.Server` processes matching `scid={scid:08x}`
+///    (`SIGTERM`, poll up to 1s for graceful `CleanUp`, then `SIGKILL` if still alive).
+/// 2. Removes `remote_jar_path` (if non-empty and valid under `/data/local/tmp/`).
+pub fn build_kill_remote_scrcpy_script(
+    scid: u32,
+    remote_jar_path: &str,
+    _live_scid_hexes: &[String],
+) -> Result<String, &'static str> {
+    if !is_valid_remote_jar_path(remote_jar_path) {
+        return Err("invalid remote_jar_path");
+    }
+    let scid_hex = format!("{:08x}", scid & 0x7FFF_FFFF);
+    let rm_direct = if remote_jar_path.is_empty() {
+        String::new()
+    } else {
+        format!("; rm -f {}", shell_single_quote(remote_jar_path))
+    };
+    // Single `grep -al` pass avoids forking `tr` ~800x over `/proc/[0-9]*` (stays <50ms on Android).
+    Ok(format!(
+        "files=$(grep -al 'com\\.genymobile\\.scrcpy\\.Server' /proc/[0-9]*/cmdline 2>/dev/null); \
+         pids=; \
+         for f in $files; do \
+         pid=${{f#/proc/}}; pid=${{pid%/cmdline}}; [ $pid = $$ ] && continue; \
+         cmd=$(tr '\\000' ' ' < $f 2>/dev/null) || continue; \
+         case $cmd in sh\\ *|/system/bin/sh\\ *|/bin/sh\\ *|mksh\\ *|/system/bin/mksh\\ *) continue ;; esac; \
+         case \" $cmd \" in \
+         *com.genymobile.scrcpy.Server*' 'scid={scid_hex}' '*) pids=\"$pids $pid\" ;; \
+         esac; done; \
+         if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; i=0; \
+         while [ $i -lt 10 ]; do alive=; for pid in $pids; do kill -0 $pid 2>/dev/null && alive=1; done; \
+         [ -z \"$alive\" ] && break; \
+         if sleep 0.1 2>/dev/null; then i=$((i+1)); else sleep 1; break; fi; done; \
+         for pid in $pids; do kill -0 $pid 2>/dev/null && kill -KILL $pid 2>/dev/null; done; fi{rm_direct}"
+    ))
 }
 
 /// Thread-safe set tracking ONLY active 31-bit hex `scid`s owned by this `aMirror` process.
@@ -1047,5 +1162,165 @@ mod tests {
         disp.camera_torch = false;
         disp.camera_facing = Some(CameraFacingArg::Back);
         assert!(disp.validate().is_err());
+    }
+
+    #[test]
+    fn watchdog_shell_args_preserve_playback_and_avoid_double_quotes() {
+        let mut cfg = ServerLaunchConfig::new(0x414D_0007);
+        cfg.audio_enabled = true;
+        cfg.audio_source = Some("playback".to_string());
+        let args = cfg
+            .to_adb_watchdog_shell_args("192.0.2.10:5555", WATCHDOG_TIMEOUT_SECS)
+            .expect("watchdog args");
+        assert_eq!(&args[..4], &["-s", "192.0.2.10:5555", "shell", "-T"]);
+        let script = &args[4];
+        assert!(script.contains("CLASSPATH='/data/local/tmp/amirror-scrcpy-414d0007.jar' 'app_process'"));
+        assert!(script.contains("'scid=414d0007'"));
+        assert!(script.contains("'audio_source=playback'"));
+        assert!(script.contains("read -r -t 10 hb <&3"));
+        assert!(script.contains("</dev/null 3<&- >/dev/null 2>&1 &"));
+        assert!(script.contains("kill -0 $SHPID"));
+        assert!(script.contains("kill -TERM $SP"));
+        assert!(script.contains("kill -KILL $SP"));
+        assert!(!script.contains('"'), "zero double quotes for Windows adb.exe safety");
+        assert!(!script.contains('\n'), "single-line shell command");
+        assert!(cfg.to_adb_watchdog_shell_args("S", 0).is_err());
+        assert!(cfg.to_adb_watchdog_shell_args("S", 121).is_err());
+    }
+
+    #[test]
+    fn kill_remote_scrcpy_script_targets_exact_scid_and_filters_live_jars() {
+        assert!(is_valid_scid_hex("414d0007"));
+        assert!(!is_valid_scid_hex("814d0007"));
+        assert!(!is_valid_scid_hex("414d0007;id"));
+        assert!(!is_valid_scid_hex("414D0007"));
+        assert!(build_kill_remote_scrcpy_script(0x1234, "/tmp/../evil.jar", &[]).is_err());
+
+        let live = vec!["414d0099".to_string(), "bad;rm -rf /".to_string()];
+        let script = build_kill_remote_scrcpy_script(
+            0x414D_0007,
+            "/data/local/tmp/amirror-scrcpy-414d0007.jar",
+            &live,
+        )
+        .expect("kill script");
+        assert!(script.contains("scid=414d0007' '"));
+        assert!(script.contains("rm -f '/data/local/tmp/amirror-scrcpy-414d0007.jar'"));
+        assert!(!script.contains("find /data/local/tmp"));
+        assert!(!script.contains("-mmin"));
+        assert!(!script.contains("amirror-scrcpy-*.jar"));
+        assert!(!script.contains("bad;rm"));
+        assert!(script.contains("kill -TERM $pids"));
+        assert!(script.contains("kill -KILL $pid"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_script_terminates_child_on_eof_and_silence() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        // Pick a POSIX shell supporting `read -t` (mksh on Android, bash on macOS/Linux).
+        let shell_bin = if Command::new("bash")
+            .args(["-c", "IFS= read -r -t 1 x </dev/null; [ $? -ne 0 ]"])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            "bash"
+        } else {
+            return;
+        };
+
+        let dir = std::env::temp_dir().join(format!("amirror-wd-exec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("child.pid");
+        let fake_app = dir.join("app_process");
+        std::fs::write(
+            &fake_app,
+            format!("#!/bin/sh\necho $$ > \"{}\"\nexec sleep 30\n", pid_file.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_app).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_app, perms).unwrap();
+
+        let cfg = ServerLaunchConfig::new(0x414D_0079);
+        let args = cfg.to_adb_watchdog_shell_args("SERIAL", 1).expect("wd args");
+        let script = &args[4];
+        let path_env = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let read_pid = |pf: &std::path::Path| -> u32 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(s) = std::fs::read_to_string(pf) {
+                    if let Ok(pid) = s.trim().parse::<u32>() {
+                        return pid;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("fake app_process did not record pid");
+        };
+        let pid_alive = |pid: u32| -> bool {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+
+        // Case A: stdin EOF terminates child immediately.
+        let mut child = Command::new(shell_bin)
+            .args(["-c", script])
+            .env("PATH", &path_env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn watchdog");
+        let mut stdin = child.stdin.take().unwrap();
+        let spid = read_pid(&pid_file);
+        stdin.write_all(b"k\n").unwrap();
+        stdin.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(pid_alive(spid), "heartbeat must keep child alive");
+        drop(stdin);
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pid_alive(spid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pid_alive(spid), "stdin EOF must terminate child");
+
+        // Case B: silence past timeout (no EOF) terminates child.
+        let _ = std::fs::remove_file(&pid_file);
+        let mut child2 = Command::new(shell_bin)
+            .args(["-c", script])
+            .env("PATH", &path_env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn watchdog 2");
+        let _keep_open = child2.stdin.take().unwrap();
+        let spid2 = read_pid(&pid_file);
+        let deadline2 = Instant::now() + Duration::from_secs(4);
+        while pid_alive(spid2) && Instant::now() < deadline2 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let still_alive = pid_alive(spid2);
+        let _ = child2.kill();
+        let _ = child2.wait();
+        if still_alive {
+            let _ = Command::new("kill").args(["-KILL", &spid2.to_string()]).status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!still_alive, "heartbeat timeout must terminate child even with stdin open");
     }
 }

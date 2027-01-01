@@ -33,7 +33,8 @@ use amirror_proto::scrcpy_msg::encode_uhid_create;
 use amirror_scrcpy::{
     active_audio_codec, split_control_stream, verify_file_sha256, CameraFacingArg,
     ControlWriterHandle, LiveScidSet, ServerLaunchConfig, StreamCodec, VideoCodecArg,
-    VideoSourceArg, PINNED_SCRCPY_SERVER_SHA256,
+    VideoSourceArg, PINNED_SCRCPY_SERVER_SHA256, WATCHDOG_HEARTBEAT_INTERVAL_SECS,
+    WATCHDOG_HEARTBEAT_PAYLOAD, WATCHDOG_TIMEOUT_SECS,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -128,7 +129,7 @@ static CANCEL_FLAGS: OnceLock<CancelFlagMap> = OnceLock::new();
 static CHILD_AUDIO_SLOTS: OnceLock<Mutex<BTreeMap<u64, usize>>> = OnceLock::new();
 static UHID_CACHE: OnceLock<Mutex<UhidSupportCache>> = OnceLock::new();
 static LIVE_SCIDS: OnceLock<LiveScidSet> = OnceLock::new();
-static NEXT_SCID: AtomicU64 = AtomicU64::new(0x414D_0001);
+static NEXT_SCID: OnceLock<AtomicU64> = OnceLock::new();
 static NEXT_SESSION_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn active_sessions() -> &'static Mutex<BTreeMap<u64, ActiveSession>> {
@@ -161,7 +162,7 @@ pub(crate) fn session_belongs_to_handle(handle_session_id: u64, media_session_id
 fn uhid_cache() -> &'static Mutex<UhidSupportCache> {
     UHID_CACHE.get_or_init(|| Mutex::new(UhidSupportCache::default()))
 }
-fn live_scids() -> &'static LiveScidSet {
+pub(crate) fn live_scids() -> &'static LiveScidSet {
     LIVE_SCIDS.get_or_init(LiveScidSet::default)
 }
 
@@ -226,7 +227,22 @@ pub(crate) fn is_token_live(session_id: u64, token: u64) -> bool {
 }
 
 pub(crate) fn alloc_next_scid() -> u32 {
-    (NEXT_SCID.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let counter = NEXT_SCID.get_or_init(|| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        // Keep a 31-bit non-negative seed so independent aMirror processes do not collide on scid.
+        let seed = (h.finish() as u32) & 0x7FFF_FFFF;
+        AtomicU64::new(if seed == 0 { 1 } else { seed as u64 })
+    });
+    let next = (counter.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32;
+    if next == 0 {
+        (counter.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
+    } else {
+        next
+    }
 }
 
 pub(crate) fn record_runtime_uhid_failure(
@@ -247,8 +263,8 @@ pub(crate) fn record_runtime_uhid_failure(
 
 pub use crate::app_launch::amirror_parse_active_display;
 pub(crate) use crate::app_launch::{
-    query_hardware_serial, query_scrcpy_virtual_display_ids, remove_remote_jar,
-    remove_reverse_tunnel,
+    kill_and_remove_remote_scrcpy, query_hardware_serial, query_scrcpy_virtual_display_ids,
+    remove_remote_jar, remove_reverse_tunnel,
 };
 
 
@@ -343,27 +359,63 @@ fn default_bitrate() -> u32 {
     8_000_000
 }
 
+fn cleanup_spawned_server(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    bg_id: u64,
+    scid: u32,
+    remote_jar_path: &str,
+) {
+    adb.stop_background_blocking(bg_id);
+    kill_and_remove_remote_scrcpy(
+        adb,
+        adb_path,
+        port,
+        serial,
+        scid,
+        remote_jar_path,
+        &live_scids().active_hex_ids(),
+    );
+    remove_reverse_tunnel(adb, adb_path, port, serial, scid);
+}
+
 fn teardown_session_owned(mut sess: ActiveSession, session_id: u64, emit_disconnected: bool) {
     let rt = sess.adb.runtime();
     if let Some(ref writer) = sess.writer {
         crate::media_input::flush_pending_paste_restore(&sess.clip_sync, writer, rt);
         rt.block_on(writer.shutdown());
     }
-    for task in sess.tasks.drain(..) {
+    let aborted: Vec<JoinHandle<()>> = std::mem::take(&mut sess.tasks);
+    for task in &aborted {
         task.abort();
+    }
+    if !aborted.is_empty() {
+        // Bound task drain so video_sock, audio_sock, and LiveScidGuard drop before adb teardown.
+        // Wrap `tokio::time::timeout` inside `async {}` so it executes inside the Tokio reactor.
+        let _ = rt.block_on(async {
+            tokio::time::timeout(Duration::from_millis(100), async {
+                for task in aborted {
+                    let _ = task.await;
+                }
+            })
+            .await
+        });
     }
     sess.adb.stop_background_blocking(sess.bg_id);
     let _ = finalize_recording_arc(&sess.recording, session_id, "", true);
-    remove_reverse_tunnel(&sess.adb, &sess.adb_path, sess.port, &sess.serial, sess.scid);
-    remove_remote_jar(
+    kill_and_remove_remote_scrcpy(
         &sess.adb,
         &sess.adb_path,
         sess.port,
         &sess.serial,
+        sess.scid,
         &sess.remote_jar_path,
+        &sess.live_scids.active_hex_ids(),
     );
+    remove_reverse_tunnel(&sess.adb, &sess.adb_path, sess.port, &sess.serial, sess.scid);
     clear_rt_audio_ring(session_id);
-    let _ = sess.live_scids.contains(sess.scid);
     if emit_disconnected {
         emit_status(session_id, AMIRROR_STATUS_DISCONNECTED, 0, "disconnected");
     }
@@ -773,7 +825,7 @@ fn start_session_attempt(
         emit_status(session_id, AMIRROR_STATUS_TEARDOWN_ERROR, ERR_INVALID_ARG, e);
         return ERR_INVALID_ARG;
     }
-    let shell_args = match launch.to_adb_shell_args(&cfg.serial) {
+    let shell_args = match launch.to_adb_watchdog_shell_args(&cfg.serial, WATCHDOG_TIMEOUT_SECS) {
         Ok(a) => a,
         Err(e) => {
             emit_status(session_id, AMIRROR_STATUS_TEARDOWN_ERROR, ERR_INVALID_ARG, e);
@@ -827,6 +879,8 @@ fn start_session_attempt(
     if cancelled.load(Ordering::Acquire) {
         return OK;
     }
+    // Register scid BEFORE `adb push` so concurrent orphan-jar sweeps never delete this jar.
+    let scid_guard = live_scids().register(scid);
     let push_req = AdbRequest {
         adb_path: adb_path.clone(),
         host: "127.0.0.1".to_string(),
@@ -903,7 +957,6 @@ fn start_session_attempt(
         return ERR_IO;
     }
 
-    let scid_guard = live_scids().register(scid);
     if cancelled.load(Ordering::Acquire) {
         remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
         remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
@@ -926,7 +979,11 @@ fn start_session_attempt(
         timeout: Duration::from_secs(86_400),
         max_output_bytes: 64 * 1024,
     };
-    let bg_id = match adb.spawn_background_blocking(&svr_req) {
+    let bg_id = match adb.spawn_background_with_heartbeat_blocking(
+        &svr_req,
+        WATCHDOG_HEARTBEAT_PAYLOAD,
+        Duration::from_secs(WATCHDOG_HEARTBEAT_INTERVAL_SECS),
+    ) {
         Ok(id) => id,
         Err(e) => {
             remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
@@ -959,16 +1016,12 @@ fn start_session_attempt(
     let (video_sock, audio_sock, ctrl_sock) = match accept_res {
         Ok(s) => s,
         Err(Ok(())) => {
-            adb.stop_background_blocking(bg_id);
-            remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-            remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
+            cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &launch.remote_jar_path);
             drop(scid_guard);
             return OK;
         }
         Err(Err(e)) => {
-            adb.stop_background_blocking(bg_id);
-            remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-            remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
+            cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &launch.remote_jar_path);
             drop(scid_guard);
             emit_status(session_id, AMIRROR_STATUS_NO_DATA, ERR_IO, &e);
             return ERR_IO;
@@ -976,9 +1029,10 @@ fn start_session_attempt(
     };
 
     if cancelled.load(Ordering::Acquire) {
-        adb.stop_background_blocking(bg_id);
-        remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-        remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
+        drop(video_sock);
+        drop(audio_sock);
+        drop(ctrl_sock);
+        cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &launch.remote_jar_path);
         drop(scid_guard);
         return OK;
     }
@@ -1012,9 +1066,10 @@ fn start_session_attempt(
                     record_runtime_uhid_failure(hw_serial.as_deref(), &keyboard_fsm);
                 if uhid_failed_retry && cfg.auto_reconnect {
                     adb.runtime().block_on(w.shutdown());
-                    adb.stop_background_blocking(bg_id);
-                    remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-                    remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &launch.remote_jar_path);
+                    drop(video_sock);
+                    drop(audio_sock);
+                    drop(ctrl_reader);
+                    cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &launch.remote_jar_path);
                     drop(scid_guard);
                     spawn_reconnect_loop(ReconnectContext {
                         session_id,
@@ -1049,9 +1104,10 @@ fn start_session_attempt(
             if let Some(ref w) = writer {
                 adb.runtime().block_on(w.shutdown());
             }
-            adb.stop_background_blocking(bg_id);
-            remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-            remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
+            drop(video_sock);
+            drop(audio_sock);
+            drop(ctrl_reader);
+            cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &jar_path);
             drop(scid_guard);
             return ERR_PANIC;
         };
@@ -1063,9 +1119,10 @@ fn start_session_attempt(
             if let Some(ref w) = writer {
                 adb.runtime().block_on(w.shutdown());
             }
-            adb.stop_background_blocking(bg_id);
-            remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-            remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
+            drop(video_sock);
+            drop(audio_sock);
+            drop(ctrl_reader);
+            cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &jar_path);
             drop(scid_guard);
             return ERR_PANIC;
         };
@@ -1101,9 +1158,10 @@ fn start_session_attempt(
         if let Some(ref w) = writer {
             adb.runtime().block_on(w.shutdown());
         }
-        adb.stop_background_blocking(bg_id);
-        remove_reverse_tunnel(&adb, &adb_path, cfg.port, &cfg.serial, scid);
-        remove_remote_jar(&adb, &adb_path, cfg.port, &cfg.serial, &jar_path);
+        drop(video_sock);
+        drop(audio_sock);
+        drop(ctrl_reader);
+        cleanup_spawned_server(&adb, &adb_path, cfg.port, &cfg.serial, bg_id, scid, &jar_path);
         drop(scid_guard);
         return OK;
     }

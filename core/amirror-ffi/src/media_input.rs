@@ -647,8 +647,9 @@ pub(crate) fn send_clipboard_text_standalone(
     launch.control_enabled = true;
     launch.clipboard_autosync = false;
     let shell_args = launch
-        .to_adb_shell_args(serial)
+        .to_adb_watchdog_shell_args(serial, amirror_scrcpy::WATCHDOG_TIMEOUT_SECS)
         .map_err(|e| e.to_string())?;
+    let _scid_guard = crate::media::live_scids().register(scid);
     let ap = PathBuf::from(adb_path);
     let push_req = AdbRequest {
         adb_path: ap.clone(),
@@ -718,7 +719,11 @@ pub(crate) fn send_clipboard_text_standalone(
             timeout: Duration::from_secs(20),
             max_output_bytes: 32 * 1024,
         };
-        let bg_id = adb.spawn_background_blocking(&svr_req)?;
+        let bg_id = adb.spawn_background_with_heartbeat_blocking(
+            &svr_req,
+            amirror_scrcpy::WATCHDOG_HEARTBEAT_PAYLOAD,
+            Duration::from_secs(amirror_scrcpy::WATCHDOG_HEARTBEAT_INTERVAL_SECS),
+        )?;
         let send_res = adb.runtime().block_on(async {
             let (ctrl_sock, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
                 .await
@@ -758,9 +763,21 @@ pub(crate) fn send_clipboard_text_standalone(
             }
         });
         adb.stop_background_blocking(bg_id);
+        crate::media::kill_and_remove_remote_scrcpy(
+            adb,
+            &ap,
+            port,
+            serial,
+            scid,
+            &launch.remote_jar_path,
+            &crate::media::live_scids().active_hex_ids(),
+        );
         send_res
     })();
-    crate::media::remove_remote_jar(adb, &ap, port, serial, &launch.remote_jar_path);
+    if result.is_err() {
+        // Ensure pushed jar is removed even if listener bind or reverse failed before spawn.
+        crate::media::remove_remote_jar(adb, &ap, port, serial, &launch.remote_jar_path);
+    }
     result
 }
 

@@ -3,8 +3,9 @@
 
 use amirror_adb::{AdbClient, AdbRequest};
 use amirror_scrcpy::{
-    build_am_start_args_with_category, build_resolve_activity_args, is_valid_android_package,
-    parse_active_builtin_display, parse_launcher_component, shell_single_quote,
+    build_am_start_args_with_category, build_kill_remote_scrcpy_script,
+    build_resolve_activity_args, is_valid_android_package, parse_active_builtin_display,
+    parse_launcher_component, shell_single_quote,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -348,6 +349,42 @@ pub(crate) fn remove_remote_jar(
     let _ = adb.exec_blocking(&req);
 }
 
+/// Terminates ONLY the remote `com.genymobile.scrcpy.Server` process matching `scid`
+/// and removes its own `remote_jar_path`.
+pub(crate) fn kill_and_remove_remote_scrcpy(
+    adb: &AdbClient,
+    adb_path: &Path,
+    port: u16,
+    serial: &str,
+    scid: u32,
+    remote_jar_path: &str,
+    live_scid_hexes: &[String],
+) {
+    let Ok(script) = build_kill_remote_scrcpy_script(scid, remote_jar_path, live_scid_hexes) else {
+        if !remote_jar_path.is_empty() {
+            remove_remote_jar(adb, adb_path, port, serial, remote_jar_path);
+        }
+        return;
+    };
+    let req = AdbRequest {
+        adb_path: adb_path.to_path_buf(),
+        host: "127.0.0.1".to_string(),
+        port,
+        pin_host: true,
+        args: vec![
+            "-s".to_string(),
+            serial.to_string(),
+            "shell".to_string(),
+            "-T".to_string(),
+            script,
+        ],
+        stdin_data: None,
+        timeout: Duration::from_secs(4),
+        max_output_bytes: 8 * 1024,
+    };
+    let _ = adb.exec_blocking(&req);
+}
+
 pub(crate) fn remove_reverse_tunnel(
     adb: &AdbClient,
     adb_path: &Path,
@@ -435,6 +472,44 @@ esac
         let dumpsys = r#"mBaseDisplayInfo=DisplayInfo{"scrcpy", displayId 42, state ON, type VIRTUAL}"#;
         assert_eq!(parse_scrcpy_virtual_display_ids(dumpsys), BTreeSet::from([42]));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kill_and_remove_remote_scrcpy_invokes_shell_t_with_exact_scid() {
+        let adb = AdbClient::new().expect("adb client");
+        let dir = std::env::temp_dir().join(format!("amirror-kill-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("kill.log");
+        let adb_sh = dir.join("fake-adb.sh");
+        std::fs::write(
+            &adb_sh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+                log_path.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&adb_sh).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&adb_sh, perms).unwrap();
+
+        kill_and_remove_remote_scrcpy(
+            &adb,
+            &adb_sh,
+            5037,
+            "192.0.2.10:5555",
+            0x414D_0007,
+            "/data/local/tmp/amirror-scrcpy-414d0007.jar",
+            &["414d0008".to_string()],
+        );
+        let logged = std::fs::read_to_string(&log_path).unwrap();
+        assert!(logged.contains("-T"));
+        assert!(logged.contains("scid=414d0007' '"));
+        assert!(logged.contains("rm -f '/data/local/tmp/amirror-scrcpy-414d0007.jar'"));
+        assert!(!logged.contains("find /data/local/tmp"));
+        assert!(!logged.contains("amirror-scrcpy-*.jar"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

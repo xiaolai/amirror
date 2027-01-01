@@ -1,11 +1,11 @@
 //! Async `scrcpy-server` 5.0.1 video, audio, and control reader tasks.
 
 use crate::media::{
-    active_sessions, is_token_live, record_runtime_uhid_failure, remove_remote_jar,
-    remove_reverse_tunnel, spawn_reconnect_loop, ReconnectContext, SessionStartConfig,
-    AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_DISCONNECTED,
-    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_TEARDOWN_ERROR,
-    AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
+    active_sessions, is_token_live, kill_and_remove_remote_scrcpy, live_scids,
+    record_runtime_uhid_failure, remove_reverse_tunnel, spawn_reconnect_loop, ReconnectContext,
+    SessionStartConfig, AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD,
+    AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT,
+    AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE, ERR_IO, FIRST_FRAME_TIMEOUT,
 };
 use crate::media_callbacks::{clear_rt_audio_ring, emit_status, emit_video_frame, rt_audio_producer_for_session};
 use crate::media_input::{handle_incoming_clipboard_with_meta, probe_device_uhid, ClipboardSync};
@@ -223,7 +223,18 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
                     }
                 }
             }
-            abort_other_tasks(&mut sess.tasks);
+            let other_tasks: Vec<JoinHandle<()>> = take_other_tasks(&mut sess.tasks);
+            for t in &other_tasks {
+                t.abort();
+            }
+            if !other_tasks.is_empty() {
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                    for t in other_tasks {
+                        let _ = t.await;
+                    }
+                })
+                .await;
+            }
             let adb_c = Arc::clone(&sess.adb);
             let bg_id = sess.bg_id;
             let rec_c = Arc::clone(&sess.recording);
@@ -235,8 +246,16 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
             std::thread::spawn(move || {
                 adb_c.stop_background_blocking(bg_id);
                 let _ = finalize_recording_arc(&rec_c, session_id, "", true);
+                kill_and_remove_remote_scrcpy(
+                    &adb_c,
+                    &ap,
+                    port,
+                    &serial,
+                    scid,
+                    &jar_path,
+                    &live_scids().active_hex_ids(),
+                );
                 remove_reverse_tunnel(&adb_c, &ap, port, &serial, scid);
-                remove_remote_jar(&adb_c, &ap, port, &serial, &jar_path);
                 // Guard shared session_id mutations against a newer restarted session, while
                 // preserving any one-shot UHID-fallback retry scheduled on this session token.
                 let is_uhid_fb = uhid_fb_for_video.swap(false, Ordering::AcqRel);
@@ -474,12 +493,21 @@ async fn await_uhid_probe_result(
     res
 }
 
-fn abort_other_tasks(tasks: &mut Vec<JoinHandle<()>>) {
+fn take_other_tasks(tasks: &mut Vec<JoinHandle<()>>) -> Vec<JoinHandle<()>> {
     let my_id = tokio::task::id();
+    let mut others = Vec::new();
     for t in tasks.drain(..) {
         if t.id() != my_id {
-            t.abort();
+            others.push(t);
         }
+    }
+    others
+}
+
+#[cfg(test)]
+fn abort_other_tasks(tasks: &mut Vec<JoinHandle<()>>) {
+    for t in take_other_tasks(tasks) {
+        t.abort();
     }
 }
 

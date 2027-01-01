@@ -1818,6 +1818,8 @@ public final class AppState {
             win.stopAndDrain(waitForTeardown: true)
             win.close()
         }
+        // Also drain any teardown previously dispatched asynchronously by `windowWillClose`.
+        MirrorWindowController.waitForPendingTeardowns(timeout: .seconds(5))
     }
 
     public func checkForUpdates() {
