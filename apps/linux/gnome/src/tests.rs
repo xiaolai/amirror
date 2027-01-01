@@ -826,3 +826,17 @@ fn diagnostics_redactor_scrubs_secrets_ips_and_serials() {
     assert!(clean.contains("amirror://pair?<redacted>"));
     assert!(clean.contains("<serial>"));
 }
+
+#[test]
+fn flex_resize_reversal_is_not_dropped_while_pending() {
+    use crate::input::should_skip_flex_resize;
+    let d800 = (800u64 << 32) | 640u64;
+    let d1000 = (1000u64 << 32) | 640u64;
+    // Last frame is 800x640, pending resize is 1000x640 -> reversal back to 800x640 MUST NOT be skipped.
+    assert!(!should_skip_flex_resize(d800, d1000, 800, 640, false));
+    // Duplicate of pending 1000x640 -> skipped.
+    assert!(should_skip_flex_resize(d800, d1000, 1000, 640, false));
+    // No pending resize and matches last frame -> skipped unless forced (reconnect replay).
+    assert!(should_skip_flex_resize(d800, 0, 800, 640, false));
+    assert!(!should_skip_flex_resize(d800, 0, 800, 640, true));
+}

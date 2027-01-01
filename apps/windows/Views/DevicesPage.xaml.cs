@@ -36,6 +36,9 @@ public sealed partial class DevicesPage : Page
     private async void OnFlipCameraClick(object sender, RoutedEventArgs e) => await ViewModel.FlipCameraAsync();
     private async void OnTorchToggleClick(object sender, RoutedEventArgs e) => await ViewModel.ToggleCameraTorchAsync();
     private async void OnFlexDisplayClick(object sender, RoutedEventArgs e) => await ViewModel.ToggleFlexDisplayAsync();
+    private void OnRecordToggleClick(object sender, RoutedEventArgs e) => ViewModel.ToggleRecording();
+    private async void OnSaveScreenshotClick(object sender, RoutedEventArgs e) => await ViewModel.SaveScreenshotAsync();
+    private async void OnCopyScreenshotClick(object sender, RoutedEventArgs e) => await ViewModel.CopyScreenshotAsync();
 
     private void OnBackActionClick(object sender, RoutedEventArgs e)
     {

@@ -13,9 +13,11 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <atomic>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -38,6 +40,18 @@ namespace amirror::kde {
 namespace {
 
 constexpr size_t kMaxPacketQueue = 32;
+std::atomic<uint64_t> gCaptureSeq{1};
+
+QString uniqueCapturePath(const QString& dirPath, const QString& ext) {
+    const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+    for (;;) {
+        const uint64_t seq = gCaptureSeq.fetch_add(1, std::memory_order_relaxed);
+        const QString candidate = dirPath + QStringLiteral("/aMirror-%1-%2.%3").arg(ts).arg(seq).arg(ext);
+        if (!QFileInfo::exists(candidate)) {
+            return candidate;
+        }
+    }
+}
 
 QByteArray takeBuf(SpinaBuf buf) {
     QByteArray out;
@@ -64,6 +78,33 @@ QByteArray dispatchWithOwner(const std::shared_ptr<KernelOwner>& owner, const QB
         return {};
     }
     return payload;
+}
+
+struct RecordingOutcome {
+    uint64_t lastFinalizedId = 0;
+    bool active = false;
+    QString message;
+};
+
+RecordingOutcome readRecordingOutcomeViaCore(const std::shared_ptr<KernelOwner>& owner, uint64_t sid) {
+    RecordingOutcome out;
+    if (!owner || sid == 0) return out;
+    const QByteArray payload = dispatchWithOwner(owner, QJsonDocument(QJsonObject{
+        {QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kRecordingStatus)},
+        {QStringLiteral("session_id"), static_cast<qint64>(sid)},
+    }).toJson(QJsonDocument::Compact));
+    const auto obj = QJsonDocument::fromJson(payload).object();
+    out.lastFinalizedId = static_cast<uint64_t>(obj.value(QStringLiteral("last_finalized_id")).toDouble(0));
+    out.active = obj.value(QStringLiteral("active")).toBool(false);
+    const int ev = obj.value(QStringLiteral("last_event")).toInt(-1);
+    const QString msg = obj.value(QStringLiteral("last_message")).toString();
+    if (ev == AMIRROR_STATUS_RECORDING_SAVED || ev == AMIRROR_STATUS_RECORDING_PARTIAL || ev == AMIRROR_STATUS_RECORDING_CORRUPT) {
+        const QString prefix = ev == AMIRROR_STATUS_RECORDING_SAVED
+            ? QStringLiteral("Saved recording")
+            : (ev == AMIRROR_STATUS_RECORDING_PARTIAL ? QStringLiteral("Partial recording") : QStringLiteral("Recording corrupt"));
+        out.message = msg.isEmpty() ? prefix : QStringLiteral("%1: %2").arg(prefix, msg);
+    }
+    return out;
 }
 
 uint32_t clipboardModeToU32(const QString& mode) {
@@ -1990,14 +2031,60 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
                 emit pipeWireRunningChanged();
             }
             amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(activeSessionClipboardSyncMode_), 0);
-            if (flexDisplay_ && !cameraMode_ && pendingFlexResize_.width() > 0 && pendingFlexResize_.height() > 0) {
-                amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION;
-                evt.action = kDisplayActionResizeDisplay; evt.arg0 = pendingFlexResize_.width(); evt.arg1 = pendingFlexResize_.height();
-                if (amirror_send_input(&evt) == 0) pendingFlexResize_ = QSize(0, 0);
+            if (flexDisplay_ && !cameraMode_) {
+                int tw = 0, th = 0;
+                // Check latest normalized stage size before pendingFlexResize_ so reconnect uses newer B instead of stale A.
+                if (lastStageSize_.width() > 0 && lastStageSize_.height() > 0) {
+                    (void)normalizeFlexDisplayViaCore(lastStageSize_.width(), lastStageSize_.height(), lastStageDpr_ > 0 ? lastStageDpr_ : 1.0, &tw, &th);
+                }
+                if (tw <= 0 || th <= 0) { tw = pendingFlexResize_.width(); th = pendingFlexResize_.height(); }
+                if (tw <= 0 || th <= 0) { tw = lastAppliedFlexSize_.width(); th = lastAppliedFlexSize_.height(); }
+                if (tw > 0 && th > 0) {
+                    amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION;
+                    evt.action = kDisplayActionResizeDisplay; evt.arg0 = tw; evt.arg1 = th;
+                    if (amirror_send_input(&evt) == 0) {
+                        lastAppliedFlexSize_ = QSize(tw, th);
+                        pendingFlexResize_ = QSize(0, 0);
+                        const uint64_t rgen = ++flexResizeGen_;
+                        auto alive = alive_; QPointer<AmirrorBackend> self(this);
+                        QTimer::singleShot(3000, this, [self, alive, rgen, tw, th]() {
+                            if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != rgen || !self->flexDisplay_ || !self->mirrorActive_) return;
+                            QSize cur; { std::lock_guard<std::mutex> guard(self->latestFrameMutex_); cur = self->lastFrameSize_; }
+                            if (qAbs(cur.width() - tw) > 2 || qAbs(cur.height() - th) > 2) { amirror_input_event_t rst{}; rst.session_id = self->sessionId_; rst.kind = AMIRROR_INPUT_DISPLAY_ACTION; rst.action = kDisplayActionResetVideo; (void)amirror_send_input(&rst); }
+                        });
+                    } else {
+                        pendingFlexResize_ = QSize(tw, th);
+                    }
+                }
             }
             statusText_ = QStringLiteral("Live mirroring active");
             emit statusTextChanged();
             break;
+        case AMIRROR_STATUS_RECORDING_SAVED:
+        case AMIRROR_STATUS_RECORDING_PARTIAL:
+        case AMIRROR_STATUS_RECORDING_CORRUPT: {
+            const auto out = readRecordingOutcomeViaCore(kernel_, sessionId_);
+            if (out.lastFinalizedId > 0 && out.lastFinalizedId <= lastReportedRecordingId_) {
+                break;
+            }
+            if (out.lastFinalizedId > lastReportedRecordingId_) {
+                lastReportedRecordingId_ = out.lastFinalizedId;
+            }
+            const QString prefix = eventKind == AMIRROR_STATUS_RECORDING_SAVED
+                ? QStringLiteral("Saved recording")
+                : (eventKind == AMIRROR_STATUS_RECORDING_PARTIAL
+                    ? QStringLiteral("Partial recording")
+                    : QStringLiteral("Recording corrupt"));
+            const QString text = message.isEmpty() ? prefix : QStringLiteral("%1: %2").arg(prefix, message);
+            if (!out.active) {
+                isRecording_ = false;
+                emit recordingChanged();
+                statusText_ = text;
+                emit statusTextChanged();
+            }
+            emit notificationRequested(text);
+            break;
+        }
         case AMIRROR_STATUS_CLIPBOARD:
             if (sessionConnected_ && !cameraMode_ && activeSessionClipboardSyncMode_ != QStringLiteral("off") &&
                 (!isWaylandSession() || windowFocused_)) {
@@ -2084,10 +2171,15 @@ void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
     std::thread oldStart;
     std::thread oldDecode;
     std::unique_ptr<CallbackTag> oldTag;
+    bool wasRecording = false;
     {
         std::lock_guard<std::mutex> lock(lifecycleMutex_);
         ++flexResizeGen_;
         pendingFlexResize_ = QSize(0, 0);
+        lastAppliedFlexSize_ = QSize(0, 0);
+        wasRecording = isRecording_;
+        isRecording_ = false;
+        lastReportedRecordingId_ = 0;
         sessionGeneration_.fetch_add(1, std::memory_order_acq_rel);
         sessionStopRequested_.store(true, std::memory_order_release);
         sessionConnected_ = false;
@@ -2110,6 +2202,18 @@ void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
 
     const uint64_t sid = sessionId_;
     auto owner = kernel_;
+    if (wasRecording) {
+        emit recordingChanged();
+        if (sid > 0 && owner) {
+            (void)amirror_session_stop_recording(sid);
+            const auto out = readRecordingOutcomeViaCore(owner, sid);
+            if (!out.message.isEmpty()) {
+                statusText_ = out.message;
+                emit statusTextChanged();
+                emit notificationRequested(out.message);
+            }
+        }
+    }
 
     auto teardown = [owner, sid, prev = std::move(prevTeardown), s = std::move(oldStart), d = std::move(oldDecode), t = std::move(oldTag)]() mutable {
         if (prev.joinable()) {
@@ -2181,7 +2285,7 @@ QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
         const QJsonObject p = has ? ps.value(e->hardwareSerial).toObject() : defaultProfileJson();
         cfgQuality = p.value(QStringLiteral("mirror_video_quality")).toString(defaultVideoQuality_); cfgFps = p.value(QStringLiteral("mirror_fps")).toInt(defaultTargetFps_);
         cfgAudio = p.value(QStringLiteral("mirror_audio_enabled")).toBool(defaultAudioEnabled_); cfgAwake = p.value(QStringLiteral("mirror_keep_phone_screen_awake")).toBool(defaultKeepPhoneScreenAwake_);
-        cfgRecon = p.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_); cfgClip = has ? p.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(QStringLiteral("off")) : defaultClipboardSyncMode_;
+        cfgRecon = p.value(QStringLiteral("mirror_auto_reconnect")).toBool(defaultAutoReconnect_); cfgClip = has ? p.value(QStringLiteral("mirror_clipboard_sync_mode")).toString(defaultClipboardSyncMode_) : defaultClipboardSyncMode_;
     }
 
     activeSessionSerial_ = e->serial;
@@ -2304,6 +2408,7 @@ void AmirrorBackend::stopMirroring() {
     }
     mirrorActive_ = false;
     cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
+    if (isRecording_) { isRecording_ = false; emit recordingChanged(); }
     activeSessionSerial_.clear();
     emit mirrorActiveChanged();
     emit pipeWireRunningChanged();
@@ -2329,7 +2434,92 @@ void AmirrorBackend::toggleCameraTorch() {
 }
 void AmirrorBackend::toggleFlexDisplay() {
     const QString t = activeSessionSerial_; const bool nf = !flexDisplay_, live = mirrorActive_;
-    if (live && t.isEmpty()) return; if (live) stopMirroring(); cameraMode_ = false; cameraTorch_ = false; flexDisplay_ = nf; emit cameraStateChanged(); if (live) (void)startMirrorForSerial(t);
+    if (live && t.isEmpty()) return; if (live) stopMirroring(); cameraMode_ = false; cameraTorch_ = false; flexDisplay_ = nf; if (!nf) lastAppliedFlexSize_ = QSize(0, 0); emit cameraStateChanged(); if (live) (void)startMirrorForSerial(t);
+}
+void AmirrorBackend::toggleRecording() {
+    if (sessionId_ == 0 || (!mirrorActive_ && !isRecording_)) {
+        emit notificationRequested(QStringLiteral("Start mirroring before recording."));
+        return;
+    }
+    if (isRecording_) {
+        const int32_t rc = amirror_session_stop_recording(sessionId_);
+        if (rc != 0) {
+            isRecording_ = false;
+            emit recordingChanged();
+            emit notificationRequested(QStringLiteral("Stop recording failed (rc=%1).").arg(rc));
+        } else {
+            const auto out = readRecordingOutcomeViaCore(kernel_, sessionId_);
+            if (out.lastFinalizedId > lastReportedRecordingId_) {
+                lastReportedRecordingId_ = out.lastFinalizedId;
+            }
+            if (!out.active) {
+                isRecording_ = false;
+                emit recordingChanged();
+                if (!out.message.isEmpty()) {
+                    statusText_ = out.message;
+                    emit statusTextChanged();
+                }
+            }
+            if (!out.message.isEmpty()) {
+                emit notificationRequested(out.message);
+            }
+        }
+        return;
+    }
+    QString base = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (base.isEmpty()) base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (base.isEmpty()) base = QDir::homePath();
+    const QString dirPath = base + QStringLiteral("/aMirror");
+    if (!QDir().mkpath(dirPath)) {
+        emit notificationRequested(QStringLiteral("Failed to create recording folder."));
+        return;
+    }
+    const QString filePath = uniqueCapturePath(dirPath, QStringLiteral("mp4"));
+    const QByteArray utf8 = filePath.toUtf8();
+    const int32_t rc = amirror_session_start_recording(sessionId_, reinterpret_cast<const uint8_t*>(utf8.constData()), static_cast<size_t>(utf8.size()));
+    if (rc == 0) {
+        isRecording_ = true;
+        emit recordingChanged();
+        statusText_ = QStringLiteral("Recording to %1").arg(filePath);
+        emit statusTextChanged();
+        emit notificationRequested(QStringLiteral("Recording started: %1").arg(filePath));
+    } else {
+        emit notificationRequested(QStringLiteral("Could not start recording (rc=%1).").arg(rc));
+    }
+}
+void AmirrorBackend::saveScreenshot() {
+    const QImage img = latestDecodedFrame();
+    if (img.isNull()) {
+        emit notificationRequested(QStringLiteral("No video frame available yet."));
+        return;
+    }
+    QString base = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (base.isEmpty()) base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (base.isEmpty()) base = QDir::homePath();
+    const QString dirPath = base + QStringLiteral("/aMirror");
+    if (!QDir().mkpath(dirPath)) {
+        emit notificationRequested(QStringLiteral("Failed to create screenshot folder."));
+        return;
+    }
+    const QString filePath = uniqueCapturePath(dirPath, QStringLiteral("png"));
+    if (img.save(filePath, "PNG")) {
+        emit notificationRequested(QStringLiteral("Saved screenshot: %1").arg(filePath));
+    } else {
+        emit notificationRequested(QStringLiteral("Failed to save screenshot."));
+    }
+}
+void AmirrorBackend::copyScreenshot() {
+    const QImage img = latestDecodedFrame();
+    if (img.isNull()) {
+        emit notificationRequested(QStringLiteral("No video frame available yet."));
+        return;
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setImage(img);
+        emit notificationRequested(QStringLiteral("Screenshot copied to clipboard."));
+    } else {
+        emit notificationRequested(QStringLiteral("Clipboard unavailable."));
+    }
 }
 bool AmirrorBackend::normalizeFlexDisplayViaCore(double w, double h, double s, int* outW, int* outH) const {
     if (!kernel_) return false;
@@ -2357,6 +2547,7 @@ void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
         if (!self->sessionConnected_) { self->pendingFlexResize_ = QSize(tw, th); return; }
         amirror_input_event_t evt{}; evt.session_id = self->sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION; evt.action = kDisplayActionResizeDisplay; evt.arg0 = tw; evt.arg1 = th;
         if (amirror_send_input(&evt) != 0) { self->pendingFlexResize_ = QSize(tw, th); return; }
+        self->lastAppliedFlexSize_ = QSize(tw, th);
         self->pendingFlexResize_ = QSize(0, 0);
         QTimer::singleShot(3000, self.data(), [self, alive, gen, tw, th]() {
             if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != gen || !self->flexDisplay_ || !self->mirrorActive_) return;
@@ -2365,12 +2556,12 @@ void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
         });
     });
 }
-void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh, double sw, double sh) {
+void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh, double sw, double sh, double deltaRotRad) {
     if (sessionId_ == 0 || cameraMode_ || fw <= 0 || fh <= 0) return;
     double nx = cx, ny = cy;
     if (sw > 0.0 && sh > 0.0 && !mapPointerToNormalized(cx, cy, sw, sh, fw, fh, &nx, &ny)) return;
     auto solver = [this](double a, double b, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) { return computePinchPointsViaCore(a, b, s, r, w, h, x1, y1, x2, y2); };
-    const auto pts = phase == 0 ? pinchTracker_.begin(nx, ny, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver) : pinchTracker_.end(solver));
+    const auto pts = phase == 0 ? pinchTracker_.begin(nx, ny, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver, deltaRotRad) : pinchTracker_.end(solver));
     for (const auto& pt : pts) {
         uint8_t pid[8]; std::memcpy(pid, &pt.pointerId, 8);
         amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_TOUCH; evt.action = pt.action; evt.arg0 = fw; evt.arg1 = fh; evt.x = pt.nx; evt.y = pt.ny; evt.data = pid; evt.len = 8; (void)amirror_send_input(&evt);

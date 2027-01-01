@@ -19,8 +19,9 @@
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
-                    IsEnabled="False"
-                    ToolTipService.ToolTip="App launching is not available yet on Windows"
+                    Click="OnRefreshAppsClick"
+                    IsEnabled="{x:Bind ViewModel.CanRefreshApps, Mode=OneWay}"
+                    ToolTipService.ToolTip="Refresh launchable Android apps"
                     AutomationProperties.AutomationId="QueryAppsButton"
                     AutomationProperties.Name="Query Android apps">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
@@ -36,8 +37,8 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="Not available yet"
-            Message="App launching on Windows is not available yet. Mirror your device from Devices to launch apps on screen." />
+            Title="Virtual Display Launch"
+            Message="Launch any Android app in its own virtual display window. Star favorites to pin them to the top." />
 
         <TextBox
             Grid.Row="2"
@@ -53,10 +54,11 @@
                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
-                    ColumnDefinitions="2*,2*,Auto">
-                    <TextBlock Text="APP" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="PACKAGE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    ColumnDefinitions="Auto,2*,2*,Auto">
+                    <TextBlock Text="FAV" Width="36" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="APP" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="PACKAGE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="3" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <ListView
@@ -67,10 +69,18 @@
                     AutomationProperties.Name="Installed Android apps">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="core:LaunchableApp">
-                            <Grid Padding="{StaticResource DSTableRowPadding}" ColumnDefinitions="2*,2*,Auto">
-                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="1" Text="{x:Bind Id, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                <Button Grid.Column="2" Content="Launch" IsEnabled="False" AutomationProperties.AutomationId="LaunchAppRowButton" AutomationProperties.Name="Launch app (requires live session)" />
+                            <Grid Padding="{StaticResource DSTableRowPadding}" ColumnDefinitions="Auto,2*,2*,Auto" ColumnSpacing="8">
+                                <Button
+                                    Click="OnToggleFavoriteClick"
+                                    Tag="{x:Bind}"
+                                    Padding="{StaticResource DSPaddingXs}"
+                                    ToolTipService.ToolTip="{x:Bind FavoriteLabel, Mode=OneTime}"
+                                    AutomationProperties.Name="{x:Bind FavoriteLabel, Mode=OneTime}">
+                                    <FontIcon Glyph="{x:Bind FavoriteGlyph, Mode=OneTime}" FontSize="{StaticResource DSFontSizeIconSm}" />
+                                </Button>
+                                <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind Id, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <Button Grid.Column="3" Content="Launch" Tag="{x:Bind}" Click="OnLaunchAppClick" AutomationProperties.AutomationId="LaunchAppRowButton" AutomationProperties.Name="Launch app in virtual display" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>

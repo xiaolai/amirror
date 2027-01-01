@@ -1,3 +1,4 @@
+using Amirror.Windows.Core;
 using Amirror.Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,6 +22,28 @@ public sealed partial class AppsPage : Page
         {
             ViewModel = vm;
             Bindings.Update();
+        }
+        if (ViewModel.CanRefreshApps && ViewModel.Apps.Count == 0)
+        {
+            _ = ViewModel.RefreshAppsAsync();
+        }
+    }
+
+    private async void OnRefreshAppsClick(object sender, RoutedEventArgs e) => await ViewModel.RefreshAppsAsync();
+
+    private async void OnToggleFavoriteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: LaunchableApp app })
+        {
+            await ViewModel.ToggleFavoriteAppAsync(app);
+        }
+    }
+
+    private async void OnLaunchAppClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: LaunchableApp app })
+        {
+            await ViewModel.LaunchAppAsync(app);
         }
     }
 }

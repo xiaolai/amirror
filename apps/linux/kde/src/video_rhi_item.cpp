@@ -450,6 +450,8 @@ void VideoRhiItem::mousePressEvent(QMouseEvent* event) {
                 &nx,
                 &ny)) {
             leftDown_ = true;
+            lastNormX_ = nx;
+            lastNormY_ = ny;
             emit pointerInput(0, frameSize_.width(), frameSize_.height(), nx, ny);
             event->accept();
             return;
@@ -473,6 +475,8 @@ void VideoRhiItem::mouseMoveEvent(QMouseEvent* event) {
             frameSize_.height(),
             &nx,
             &ny)) {
+        lastNormX_ = nx;
+        lastNormY_ = ny;
         emit pointerInput(2, frameSize_.width(), frameSize_.height(), nx, ny);
         event->accept();
         return;
@@ -500,11 +504,23 @@ void VideoRhiItem::mouseReleaseEvent(QMouseEvent* event) {
             frameSize_.height(),
             &nx,
             &ny)) {
+        lastNormX_ = nx;
+        lastNormY_ = ny;
         emit pointerInput(1, frameSize_.width(), frameSize_.height(), nx, ny);
         event->accept();
         return;
     }
     event->ignore();
+}
+
+void VideoRhiItem::mouseUngrabEvent() {
+    if (!leftDown_) {
+        return;
+    }
+    leftDown_ = false;
+    if (hasFrame_ && frameSize_.width() > 0 && frameSize_.height() > 0) {
+        emit pointerInput(1, frameSize_.width(), frameSize_.height(), lastNormX_, lastNormY_);
+    }
 }
 
 void VideoRhiItem::wheelEvent(QWheelEvent* event) {
@@ -625,6 +641,8 @@ void VideoSwItem::mousePressEvent(QMouseEvent* event) {
                 event->position().x(), event->position().y(),
                 width(), height(), frame_.width(), frame_.height(), &nx, &ny)) {
             leftDown_ = true;
+            lastNormX_ = nx;
+            lastNormY_ = ny;
             emit pointerInput(0, frame_.width(), frame_.height(), nx, ny);
             event->accept();
             return;
@@ -642,6 +660,8 @@ void VideoSwItem::mouseMoveEvent(QMouseEvent* event) {
     if (mapPointerToNormalized(
             event->position().x(), event->position().y(),
             width(), height(), frame_.width(), frame_.height(), &nx, &ny)) {
+        lastNormX_ = nx;
+        lastNormY_ = ny;
         emit pointerInput(2, frame_.width(), frame_.height(), nx, ny);
         event->accept();
         return;
@@ -663,11 +683,23 @@ void VideoSwItem::mouseReleaseEvent(QMouseEvent* event) {
     if (mapPointerToNormalized(
             event->position().x(), event->position().y(),
             width(), height(), frame_.width(), frame_.height(), &nx, &ny)) {
+        lastNormX_ = nx;
+        lastNormY_ = ny;
         emit pointerInput(1, frame_.width(), frame_.height(), nx, ny);
         event->accept();
         return;
     }
     event->ignore();
+}
+
+void VideoSwItem::mouseUngrabEvent() {
+    if (!leftDown_) {
+        return;
+    }
+    leftDown_ = false;
+    if (!frame_.isNull() && frame_.width() > 0 && frame_.height() > 0) {
+        emit pointerInput(1, frame_.width(), frame_.height(), lastNormX_, lastNormY_);
+    }
 }
 
 void VideoSwItem::wheelEvent(QWheelEvent* event) {

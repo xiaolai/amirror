@@ -60,7 +60,11 @@ public sealed partial class MirrorSurface : UserControl
     private readonly KeyPressTracker _keyTracker = new();
     private bool _leftButtonDown;
     private bool _pinchStarted;
+    private bool _pinchActive;
     private uint _activePointerId;
+    private Pointer? _capturedPointer;
+    private double _lastPointerX;
+    private double _lastPointerY;
 
     public string PresenterStatus => _presenter.StatusSummary;
 
@@ -175,16 +179,37 @@ public sealed partial class MirrorSurface : UserControl
         UpdateSwapChainPanelLayout();
         ViewModel?.NotifyMirrorStageResized(StageContainer.ActualWidth, StageContainer.ActualHeight, XamlRoot?.RasterizationScale ?? 1.0);
     }
-    private void OnStageManipulationStarting(object s, ManipulationStartingRoutedEventArgs e) { _pinchStarted = false; }
+    private void ReleaseActivePointerForPinch()
+    {
+        if (!_leftButtonDown) return;
+        _leftButtonDown = false;
+        if (_capturedPointer is { } ptr)
+        {
+            StageContainer.ReleasePointerCapture(ptr);
+            _capturedPointer = null;
+        }
+        if (ViewModel is not null && LastWidth > 0 && LastHeight > 0)
+        {
+            ViewModel.SendPointerEvent(MirrorMouseButton.Left, InputMapping.TouchActionUp, _lastPointerX, _lastPointerY, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+        }
+    }
+    private void OnStageManipulationStarting(object s, ManipulationStartingRoutedEventArgs e) { _pinchStarted = false; _pinchActive = false; }
     private void OnStageManipulationDelta(object s, ManipulationDeltaRoutedEventArgs e) {
         if (ViewModel == null || LastWidth == 0 || LastHeight == 0) return;
-        var n = InputMapping.NormalizePointer(e.Position.X, e.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
-        if (!_pinchStarted) { _pinchStarted = true; ViewModel.SendPinchGesture(0, n.X, n.Y, 1.0, LastWidth, LastHeight); }
+        NormalizedPointer n;
+        if (!_pinchStarted) {
+            if (!InputMapping.TryResolvePinchStart(e.Position.X, e.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight, out n)) return;
+            ReleaseActivePointerForPinch();
+            _pinchActive = true; _pinchStarted = true;
+            ViewModel.SendPinchGesture(0, n.X, n.Y, 1.0, LastWidth, LastHeight);
+        } else {
+            n = InputMapping.NormalizePointer(e.Position.X, e.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+        }
         ViewModel.SendPinchGesture(1, n.X, n.Y, e.Delta.Scale, LastWidth, LastHeight); e.Handled = true;
     }
     private void OnStageManipulationCompleted(object s, ManipulationCompletedRoutedEventArgs e) {
         if (_pinchStarted && ViewModel != null && LastWidth > 0 && LastHeight > 0) ViewModel.SendPinchGesture(2, 0.5, 0.5, 1.0, LastWidth, LastHeight);
-        _pinchStarted = false;
+        _pinchStarted = false; _pinchActive = false;
     }
 
     private void UpdateSwapChainPanelLayout()
@@ -222,8 +247,8 @@ public sealed partial class MirrorSurface : UserControl
         }
         else if (props.IsLeftButtonPressed)
         {
-            // Ignore secondary touch/pointer presses while a primary drag is already captured.
-            if (_leftButtonDown)
+            // Ignore secondary or touch contacts while a drag or pinch is already active.
+            if (_leftButtonDown || (_pinchActive && e.Pointer.PointerDeviceType == PointerDeviceType.Touch))
             {
                 return;
             }
@@ -248,6 +273,9 @@ public sealed partial class MirrorSurface : UserControl
         {
             _leftButtonDown = true;
             _activePointerId = pt.PointerId;
+            _capturedPointer = e.Pointer;
+            _lastPointerX = pt.Position.X;
+            _lastPointerY = pt.Position.Y;
             StageContainer.CapturePointer(e.Pointer);
         }
         if (accepted)
@@ -258,9 +286,11 @@ public sealed partial class MirrorSurface : UserControl
 
     private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (!_leftButtonDown || ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
+        if (!_leftButtonDown || _pinchActive || ViewModel is null || LastWidth == 0 || LastHeight == 0) return;
         var pt = e.GetCurrentPoint(StageContainer);
         if (pt.PointerId != _activePointerId) return;
+        _lastPointerX = pt.Position.X;
+        _lastPointerY = pt.Position.Y;
 
         ViewModel.SendPointerEvent(
             MirrorMouseButton.Left,
@@ -281,6 +311,7 @@ public sealed partial class MirrorSurface : UserControl
         if (pt.PointerId != _activePointerId) return;
 
         _leftButtonDown = false;
+        _capturedPointer = null;
         StageContainer.ReleasePointerCapture(e.Pointer);
         ViewModel.SendPointerEvent(
             MirrorMouseButton.Left,
@@ -314,6 +345,7 @@ public sealed partial class MirrorSurface : UserControl
                 LastHeight);
         }
         _leftButtonDown = false;
+        _capturedPointer = null;
     }
 
     private void OnSurfacePointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -322,7 +354,7 @@ public sealed partial class MirrorSurface : UserControl
         var pt = e.GetCurrentPoint(StageContainer);
         var props = pt.Properties;
         if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down) && !props.IsHorizontalMouseWheel && props.MouseWheelDelta != 0) {
-            var n = InputMapping.NormalizePointer(pt.Position.X, pt.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight);
+            if (!InputMapping.TryResolvePinchStart(pt.Position.X, pt.Position.Y, StageContainer.ActualWidth, StageContainer.ActualHeight, LastWidth, LastHeight, out var n)) return;
             ViewModel.SendPinchGesture(0, n.X, n.Y, 1.0, LastWidth, LastHeight);
             ViewModel.SendPinchGesture(1, n.X, n.Y, props.MouseWheelDelta > 0 ? 1.15 : 0.87, LastWidth, LastHeight);
             ViewModel.SendPinchGesture(2, n.X, n.Y, 1.0, LastWidth, LastHeight);

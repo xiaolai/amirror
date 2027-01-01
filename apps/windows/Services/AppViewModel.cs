@@ -31,10 +31,24 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private string? _activeSessionKey;
     private string? _activeSessionSerial;
     private bool _activeSessionAudioEnabled;
+    private bool _activeSessionAutoReconnect;
     private bool _startingMirror;
     private readonly PinchSession _pinchSession = new();
     private long _flexResizeGen;
+    private long _flexSentGen;
+    private ulong _lastReportedRecordingId;
+    private static long _captureSeq;
     private (int Width, int Height)? _pendingFlexTarget;
+    private double _lastStageWidthDip;
+    private double _lastStageHeightDip;
+    private double _lastStageRasterScale = 1.0;
+    private bool _sessionLoopActive;
+    private readonly List<LaunchableApp> _allApps = [];
+    private string? _appsLoadedForSerial;
+    private long _appsRefreshGen;
+    private bool _appsLoading;
+    private ulong? _castListenerSessionId;
+    public Action? RequestNavigateDevices { get; set; }
 
     private static string SessionKeyFor(AndroidDeviceRow d) =>
         string.IsNullOrWhiteSpace(d.HardwareSerial) ? d.Serial : d.HardwareSerial;
@@ -102,6 +116,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _cameraFacing = "back";
     [ObservableProperty] private bool _cameraTorch;
     [ObservableProperty] private bool _isFlexDisplay;
+    [ObservableProperty] private bool _isRecording;
+    [ObservableProperty] private bool _castListenerActive;
+    [ObservableProperty] private string _castPairingUrl = string.Empty;
+    [ObservableProperty] private string _castFingerprintHex = string.Empty;
+    [ObservableProperty] private string _castListenerStatus = "Not listening";
+    [ObservableProperty] private byte[]? _castQrPngBytes;
     [ObservableProperty] private bool _hasAdbExecutable;
     [ObservableProperty] private string _lastWifiAdbEndpoint = string.Empty;
     [ObservableProperty] private bool _clipboardListenerAttached;
@@ -134,13 +154,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string WifiAdbLabel => SpinaStrings.Get("action_wifi_adb");
     public string PairHelperLabel => SpinaStrings.Get("action_pair_helper");
     public string MirrorActionLabel => IsMirrorSessionActive ? SpinaStrings.Get("action_stop_mirror") : SpinaStrings.Get("action_start_mirror");
-    public bool CanStartCamera => HasSelectedOnlineDevice && CoreAvailable && !_startingMirror;
+    public bool CanStartCamera => (IsCameraMode && IsMirrorSessionActive) || (HasSelectedOnlineDevice && CoreAvailable && !_startingMirror);
     public bool CanToggleFlex => HasSelectedOnlineDevice && !_startingMirror;
     public bool CanToggleTorch => IsCameraMode && IsMirrorSessionActive && CameraFacing == "back";
+    public bool CanToggleRecording => (IsMirrorSessionActive && CoreAvailable) || IsRecording;
+    public bool CanRefreshApps => HasSelectedOnlineDevice && HasAdbExecutable && CoreAvailable && !_appsLoading;
     public string CameraActionLabel => IsCameraMode && IsMirrorSessionActive ? "Exit Camera" : "Phone Camera";
     public string CameraFacingLabel => CameraFacing == "front" ? "Front" : "Back";
     public string TorchActionLabel => CameraTorch ? "Torch On" : "Torch Off";
     public string FlexActionLabel => IsFlexDisplay ? "Flex: On" : "Flex VD";
+    public string RecordActionLabel => IsRecording ? "Stop Rec" : "Record";
     public Microsoft.UI.Xaml.Visibility EmptyFilesVisibility =>
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
@@ -286,7 +309,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
         Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
         Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
-        Shortcuts.Add(new("Ctrl+1 / 3 / 4", "Devices / Files / Settings", "Navigation"));
+        Shortcuts.Add(new("Ctrl+1 / 2 / 3 / 4", "Devices / Apps / Files / Settings", "Navigation"));
         Shortcuts.Add(new("Right-click", "Android Back", "Mirror Surface"));
         Shortcuts.Add(new("Middle-click", "Android Home", "Mirror Surface"));
         Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
@@ -535,8 +558,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MirrorActionLabel));
         OnPropertyChanged(nameof(CanStartCamera));
         OnPropertyChanged(nameof(CanToggleTorch));
+        OnPropertyChanged(nameof(CanToggleRecording));
         OnPropertyChanged(nameof(CameraActionLabel));
     }
+
+    partial void OnIsRecordingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanToggleRecording));
+        OnPropertyChanged(nameof(RecordActionLabel));
+    }
+
+    partial void OnAppsFilterChanged(string value) => ApplyAppsFilter();
 
     partial void OnIsCameraModeChanged(bool value) { OnPropertyChanged(nameof(CanToggleTorch)); OnPropertyChanged(nameof(CameraActionLabel)); }
     partial void OnCameraFacingChanged(string value) { if (value != "back" && CameraTorch) CameraTorch = false; OnPropertyChanged(nameof(CanToggleTorch)); OnPropertyChanged(nameof(CameraFacingLabel)); }
@@ -605,6 +637,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanStartCamera));
         OnPropertyChanged(nameof(CanToggleFlex));
         OnPropertyChanged(nameof(CanPushFiles));
+        if (!string.Equals(_appsLoadedForSerial, value?.Serial, StringComparison.Ordinal))
+        {
+            Interlocked.Increment(ref _appsRefreshGen);
+            _appsLoading = false;
+            _appsLoadedForSerial = null;
+            _allApps.Clear();
+            Apps.Clear();
+            AppsStatus = value?.Online == true ? "Press Refresh Apps to load installed Android apps." : "Connect an online Android device to query installed apps.";
+        }
+        OnPropertyChanged(nameof(CanRefreshApps));
         FilesStatus = !HasAdbExecutable
             ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
             : value?.Online == true
@@ -841,9 +883,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void NotifyModeCommands() { OnPropertyChanged(nameof(CanStartMirror)); OnPropertyChanged(nameof(CanToggleMirror)); OnPropertyChanged(nameof(CanStartCamera)); OnPropertyChanged(nameof(CanToggleFlex)); OnPropertyChanged(nameof(CanToggleTorch)); }
+    private void NotifyModeCommands() { OnPropertyChanged(nameof(CanStartMirror)); OnPropertyChanged(nameof(CanToggleMirror)); OnPropertyChanged(nameof(CanStartCamera)); OnPropertyChanged(nameof(CanToggleFlex)); OnPropertyChanged(nameof(CanToggleTorch)); OnPropertyChanged(nameof(CanToggleRecording)); }
     public async Task StartMirrorAsync() => await StartMirrorForDeviceAsync(SelectedDevice, IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay);
-    private async Task StartMirrorForDeviceAsync(AndroidDeviceRow? dev, bool camMode, string camFacing, bool camTorch, bool flexMode) {
+    private async Task StartMirrorForDeviceAsync(AndroidDeviceRow? dev, bool camMode, string camFacing, bool camTorch, bool flexMode, string? startApp = null) {
         if (_startingMirror || IsMirrorSessionActive) return;
         var core = _core;
         if (core is null || dev is null || !dev.Online) { IsCameraMode = false; CameraTorch = false; StatusMessage = "Select an online Android device before starting mirroring."; return; }
@@ -853,7 +895,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (serverJar is null) { IsCameraMode = false; CameraTorch = false; StatusMessage = "Fail-closed: scrcpy-server payload not found."; DeviceBannerMessage = "Place scrcpy-server alongside Amirror.Windows.exe (or set SCRCPY_SERVER_PATH) to start live mirroring."; UpdateBannerState(); return; }
 
         _startingMirror = true;
-        IsCameraMode = camMode; CameraFacing = camFacing; CameraTorch = camMode && camFacing == "back" && camTorch; IsFlexDisplay = !camMode && flexMode;
+        IsCameraMode = camMode; CameraFacing = camFacing; CameraTorch = camMode && camFacing == "back" && camTorch; IsFlexDisplay = !camMode && flexMode && string.IsNullOrWhiteSpace(startApp);
         NotifyModeCommands();
         var sp = SessionTargetResolver.ResolvePrefs(dev, SelectedDevice, _cachedProfiles,
             new(VideoQuality, TargetFps, AudioEnabled, KeepScreenAwake, AutoReconnect),
@@ -871,10 +913,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         try
         {
+            var (flexW, flexH) = (1080, 1920);
+            if (IsFlexDisplay && _lastStageWidthDip > 0 && _lastStageHeightDip > 0 && core.NormalizeFlexDisplaySize(_lastStageWidthDip, _lastStageHeightDip, _lastStageRasterScale) is { } normDims)
+            {
+                (flexW, flexH) = normDims;
+            }
             var cfgJson = core.BuildSessionConfigJson(InputMapping.BuildSessionConfigRequest(
                 adbPath, dev.Serial, dev.HardwareSerial, serverJar,
                 sp.VideoQuality, sp.TargetFps, sessionAudio, sp.KeepScreenAwake, sp.AutoReconnect,
-                IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay));
+                IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay, flexW, flexH, startApp));
             try { core.SessionFocus("register", dev.Serial, dev.HardwareSerial, "connecting", cfgJson); } catch { }
             try { core.SessionSetAudio(muted: !sessionAudio); } catch { }
             var rc = await Task.Run(() => core.StartMirrorSessionJson(cfgJson));
@@ -887,7 +934,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 HasScanError = true; NotifyModeCommands(); UpdateBannerState(); return;
             }
             _sessionStartedWithAudio = sessionAudio; _activeSessionKey = SessionKeyFor(dev); _activeSessionSerial = dev.Serial; _activeSessionAudioEnabled = sessionAudio;
+            _activeSessionAutoReconnect = !IsCameraMode && sp.AutoReconnect;
+            _lastReportedRecordingId = 0;
+            _sessionLoopActive = true;
             IsMirrorSessionActive = true;
+            if (IsFlexDisplay) _pendingFlexTarget = (flexW, flexH);
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
             if (_sessionStartedWithAudio && _activeSessionAudioEnabled && !_sessionAudioUnsupported)
@@ -914,17 +965,28 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public async Task StopMirrorAsync()
     {
         Interlocked.Increment(ref _flexResizeGen);
+        Volatile.Write(ref _flexSentGen, 0);
         _pendingFlexTarget = null;
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
         _activeSessionKey = null;
         _activeSessionSerial = null;
         _activeSessionAudioEnabled = false;
+        _activeSessionAutoReconnect = false;
+        _sessionLoopActive = false;
+        var core = _core;
+        string? recOutcome = null;
+        if (IsRecording && core is not null)
+        {
+            _ = core.StopRecording();
+            recOutcome = ReadRecordingOutcome(core).Message;
+        }
+        _lastReportedRecordingId = 0;
+        IsRecording = false;
         IsCameraMode = false; CameraTorch = false;
         AudioBridge.Stop();
         AudioStatus = AudioBridge.StatusSummary;
         StopDecodeWorker();
-        var core = _core;
         if (core is not null)
         {
             try { core.SessionFocus("close"); } catch { }
@@ -936,6 +998,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         MirrorConnected = false;
         _previewStreamActive = false;
         LatestDecodedFrame = null;
+        if (!string.IsNullOrWhiteSpace(recOutcome)) StatusMessage = recOutcome;
         MirrorStageTitle = SelectedDevice is null ? "No Device Attached" : $"{SelectedDevice.DisplayName} — Stopped";
         MirrorStageDetail = "Mirror session stopped cleanly.";
         UpdateBannerState();
@@ -1060,6 +1123,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     _activeSessionKey = null;
                     _activeSessionSerial = null;
                     _activeSessionAudioEnabled = false;
+                    _activeSessionAutoReconnect = false;
+                    _sessionLoopActive = false;
+                    IsRecording = false;
                     IsCameraMode = false; CameraTorch = false;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
@@ -1116,6 +1182,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 case StatusEvent.Connected:
                     try { _core?.SessionFocus("update", status: "connected"); } catch { }
                     _firstDecodedNotified = false;
+                    _sessionLoopActive = true;
                     IsMirrorSessionActive = true;
                     if (_videoChannel is null)
                     {
@@ -1126,8 +1193,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                         AudioBridge.Start(_core);
                         AudioStatus = AudioBridge.StatusSummary;
                     }
+                    if (IsFlexDisplay && !IsCameraMode && _lastStageWidthDip > 0 && _lastStageHeightDip > 0)
+                    {
+                        NotifyMirrorStageResized(_lastStageWidthDip, _lastStageHeightDip, _lastStageRasterScale, force: true);
+                    }
                     StatusMessage = "Connected — awaiting first decoded frame";
                     UpdateBannerState();
+                    break;
+                case StatusEvent.RecordingSaved:
+                case StatusEvent.RecordingPartial:
+                case StatusEvent.RecordingCorrupt:
+                    HandleQueuedRecordingStatus(evt.Kind, evt.Message);
                     break;
                 case StatusEvent.Reconnecting:
                     try { _core?.SessionFocus("update", status: "reconnecting"); } catch { }
@@ -1152,9 +1228,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     AudioBridge.Stop();
                     AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;
+                    IsRecording = false;
                     IsCameraMode = false; CameraTorch = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
+                    if (!_activeSessionAutoReconnect) _sessionLoopActive = false;
                     StatusMessage = string.IsNullOrWhiteSpace(evt.Message) ? "Disconnected" : $"Disconnected: {evt.Message}";
                     UpdateBannerState();
                     break;
@@ -1186,20 +1264,142 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     }
     public async Task ToggleFlexDisplayAsync() {
         if (_startingMirror) return;
-        var live = IsMirrorSessionActive; var target = live ? SessionTargetResolver.ResolveActiveDevice(_activeSessionSerial, _allDevices) : SelectedDevice;
+        var live = IsMirrorSessionActive || _sessionLoopActive; var target = live ? SessionTargetResolver.ResolveActiveDevice(_activeSessionSerial, _allDevices) : SelectedDevice;
         var next = !IsFlexDisplay; if (live) await StopMirrorAsync();
         IsCameraMode = false; CameraTorch = false; IsFlexDisplay = next;
         if (live && target is not null) await StartMirrorForDeviceAsync(target, false, CameraFacing, false, next);
     }
-    public void NotifyMirrorStageResized(double widthDip, double heightDip, double rasterScale) {
+    public void ToggleRecording()
+    {
+        var core = _core;
+        if (core is null || (!IsMirrorSessionActive && !IsRecording)) { StatusMessage = "Start mirroring before recording."; return; }
+        if (IsRecording)
+        {
+            StatusMessage = "Stopping recording...";
+            var rc = core.StopRecording();
+            if (rc != 0) { IsRecording = false; StatusMessage = $"Stop recording failed (code {rc})."; }
+            else
+            {
+                var (finId, recActive, msg) = ReadRecordingOutcome(core);
+                if (finId > _lastReportedRecordingId) _lastReportedRecordingId = finId;
+                if (!recActive)
+                {
+                    IsRecording = false;
+                    if (msg is not null) StatusMessage = msg;
+                }
+            }
+            return;
+        }
+        try
+        {
+            var path = BuildCapturePath(videos: true, "mp4");
+            var rc = core.StartRecording(path);
+            if (rc == 0) { IsRecording = true; StatusMessage = $"Recording to {path}"; }
+            else StatusMessage = $"Could not start recording (code {rc}).";
+        }
+        catch (Exception ex) { StatusMessage = $"Recording error: {ex.Message}"; }
+    }
+    private void HandleQueuedRecordingStatus(StatusEvent kind, string? message)
+    {
+        var (finId, recActive, _) = _core is { } core ? ReadRecordingOutcome(core) : (0UL, false, (string?)null);
+        if (finId > 0 && finId <= _lastReportedRecordingId) return;
+        if (finId > _lastReportedRecordingId) _lastReportedRecordingId = finId;
+        if (!recActive)
+        {
+            IsRecording = false;
+            StatusMessage = kind switch
+            {
+                StatusEvent.RecordingSaved => string.IsNullOrWhiteSpace(message) ? "Saved recording" : $"Saved recording: {message}",
+                StatusEvent.RecordingPartial => string.IsNullOrWhiteSpace(message) ? "Partial recording saved" : $"Partial recording: {message}",
+                _ => string.IsNullOrWhiteSpace(message) ? "Recording could not be finalized cleanly" : $"Recording corrupt: {message}",
+            };
+            UpdateBannerState();
+        }
+    }
+    private static (ulong LastFinalizedId, bool Active, string? Message) ReadRecordingOutcome(AmirrorCoreSession core)
+    {
+        try
+        {
+            var raw = core.DispatchJson(new { op = AmirrorDispatchOps.RecordingStatus, session_id = core.SessionId });
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var finId = root.TryGetProperty("last_finalized_id", out var idEl) ? idEl.GetUInt64() : 0UL;
+            var active = root.TryGetProperty("active", out var actEl) && actEl.GetBoolean();
+            string? text = null;
+            if (root.TryGetProperty("last_event", out var evEl))
+            {
+                var msg = root.TryGetProperty("last_message", out var mEl) ? mEl.GetString() ?? "" : "";
+                text = (StatusEvent)evEl.GetUInt32() switch
+                {
+                    StatusEvent.RecordingSaved => string.IsNullOrWhiteSpace(msg) ? "Saved recording" : $"Saved recording: {msg}",
+                    StatusEvent.RecordingPartial => string.IsNullOrWhiteSpace(msg) ? "Partial recording saved" : $"Partial recording: {msg}",
+                    StatusEvent.RecordingCorrupt => string.IsNullOrWhiteSpace(msg) ? "Recording could not be finalized cleanly" : $"Recording corrupt: {msg}",
+                    _ => null,
+                };
+            }
+            return (finId, active, text);
+        }
+        catch { return (0UL, false, null); }
+    }
+    public async Task SaveScreenshotAsync()
+    {
+        if (LatestDecodedFrame is not { } frame) { StatusMessage = "No video frame available yet."; return; }
+        try
+        {
+            var path = BuildCapturePath(videos: false, "png");
+            var png = await Task.Run(() => PngEncoder.EncodeBgraToPng(frame.Width, frame.Height, frame.StrideBytes, frame.BgraPixels));
+            await File.WriteAllBytesAsync(path, png);
+            StatusMessage = $"Saved screenshot: {path}";
+        }
+        catch (Exception ex) { StatusMessage = $"Screenshot failed: {ex.Message}"; }
+    }
+    public async Task CopyScreenshotAsync()
+    {
+        if (LatestDecodedFrame is not { } frame) { StatusMessage = "No video frame available yet."; return; }
+        try
+        {
+            var png = await Task.Run(() => PngEncoder.EncodeBgraToPng(frame.Width, frame.Height, frame.StrideBytes, frame.BgraPixels));
+            var stream = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using (var writer = new global::Windows.Storage.Streams.DataWriter(stream.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(png);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+            }
+            var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+            pkg.SetBitmap(global::Windows.Storage.Streams.RandomAccessStreamReference.CreateFromStream(stream));
+            global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+            StatusMessage = "Screenshot copied to clipboard.";
+        }
+        catch (Exception ex) { StatusMessage = $"Copy screenshot failed: {ex.Message}"; }
+    }
+    private static string BuildCapturePath(bool videos, string ext)
+    {
+        var baseDir = Environment.GetFolderPath(videos ? Environment.SpecialFolder.MyVideos : Environment.SpecialFolder.MyPictures);
+        if (string.IsNullOrWhiteSpace(baseDir)) baseDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dir = Path.Combine(baseDir, "aMirror");
+        Directory.CreateDirectory(dir);
+        var ts = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+        while (true)
+        {
+            var seq = Interlocked.Increment(ref _captureSeq);
+            var candidate = Path.Combine(dir, $"aMirror-{ts}-{seq}.{ext}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+    }
+    public void NotifyMirrorStageResized(double widthDip, double heightDip, double rasterScale, bool force = false) {
+        if (widthDip > 0 && heightDip > 0) { _lastStageWidthDip = widthDip; _lastStageHeightDip = heightDip; _lastStageRasterScale = rasterScale > 0 ? rasterScale : 1.0; }
         if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;
+        if (core.NormalizeFlexDisplaySize(widthDip, heightDip, rasterScale) is not { } dims) return;
+        // Keep the original recovery task alive only when the latest resize gen is already the sent pending target.
+        if (!force && Volatile.Read(ref _flexResizeGen) == Volatile.Read(ref _flexSentGen) && _pendingFlexTarget is { } pt && Math.Abs(pt.Width - dims.Width) <= 2 && Math.Abs(pt.Height - dims.Height) <= 2) return;
         var gen = Interlocked.Increment(ref _flexResizeGen);
         _ = Task.Run(async () => {
-            await Task.Delay(200);
+            if (!force) await Task.Delay(200);
             if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
-            if (core.NormalizeFlexDisplaySize(widthDip, heightDip, rasterScale) is not { } dims) return;
-            if (_pendingFlexTarget is null && LatestDecodedFrame is { } f && Math.Abs((int)f.Width - dims.Width) <= 1 && Math.Abs((int)f.Height - dims.Height) <= 1) return;
+            if (!force && LatestDecodedFrame is { } f && Math.Abs((int)f.Width - dims.Width) <= 1 && Math.Abs((int)f.Height - dims.Height) <= 1) { _pendingFlexTarget = null; return; }
             _pendingFlexTarget = dims;
+            Volatile.Write(ref _flexSentGen, gen);
             core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResizeDisplay, dims.Width, dims.Height));
             await Task.Delay(3000);
             if (gen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
@@ -1629,6 +1829,196 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
+    public static string? DetectPrivateLanIpv4()
+    {
+        var candidates = new List<(string Ip, int Priority)>();
+        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+            if (nic.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+            var label = $"{nic.Name} {nic.Description}".ToLowerInvariant();
+            var isVirtual = label.Contains("hyper-v") || label.Contains("vethernet") || label.Contains("wsl") || label.Contains("virtualbox") || label.Contains("vmware") || label.Contains("docker");
+            var props = nic.GetIPProperties();
+            var hasGateway = props.GatewayAddresses.Any(g => g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !g.Address.Equals(System.Net.IPAddress.Any));
+            foreach (var ua in props.UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                var b = ua.Address.GetAddressBytes();
+                var isRfc1918 = b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] is >= 16 and <= 31);
+                var isLinkOrCgnat = (b[0] == 169 && b[1] == 254) || (b[0] == 100 && b[1] is >= 64 and <= 127);
+                if (!isRfc1918 && !isLinkOrCgnat) continue;
+                var prio = (!isVirtual && hasGateway && isRfc1918) ? 0
+                    : (!isVirtual && isRfc1918) ? 1
+                    : (hasGateway && isRfc1918) ? 2
+                    : (!isVirtual && isLinkOrCgnat) ? 3
+                    : isRfc1918 ? 4 : 5;
+                candidates.Add((ua.Address.ToString(), prio));
+            }
+        }
+        return candidates.OrderBy(c => c.Priority).ThenBy(c => c.Ip, StringComparer.Ordinal).FirstOrDefault().Ip;
+    }
+
+    public void StartCastListener()
+    {
+        StopCastListener();
+        var core = _core;
+        if (core is null) { CastListenerStatus = "Core library unavailable."; return; }
+        var lanIp = DetectPrivateLanIpv4();
+        if (string.IsNullOrWhiteSpace(lanIp)) { CastListenerStatus = "No private LAN IPv4 address found."; return; }
+        try
+        {
+            var raw = core.DispatchJson(new { op = "cast_start_listener", advertise_ip = lanIp, port = 0, ttl_secs = 120 });
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()) || !root.TryGetProperty("session", out var sess))
+            {
+                var err = root.TryGetProperty("error", out var errEl) ? errEl.GetString() : "Listener failed to start";
+                CastListenerStatus = err ?? "Listener failed to start";
+                return;
+            }
+            _castListenerSessionId = sess.GetProperty("session_id").GetUInt64();
+            CastPairingUrl = sess.GetProperty("pairing_url").GetString() ?? string.Empty;
+            CastFingerprintHex = sess.TryGetProperty("pin_hex", out var pinEl) ? pinEl.GetString() ?? string.Empty : string.Empty;
+            var port = sess.TryGetProperty("port", out var portEl) ? portEl.GetInt32() : 0;
+            CastQrPngBytes = string.IsNullOrEmpty(CastPairingUrl) ? null : QrCodeEncoder.EncodeToPng(CastPairingUrl, quietZone: 4, scale: 6);
+            CastListenerActive = true;
+            CastListenerStatus = $"Listening on {lanIp}:{port} — scan QR in aMirror Android app";
+        }
+        catch (Exception ex) { CastListenerStatus = $"Listener error: {ex.Message}"; }
+    }
+
+    public void StopCastListener()
+    {
+        if (_castListenerSessionId is { } sid && _core is { } core && !_disposed)
+        {
+            try { core.DispatchJson(new { op = "cast_stop_listener", session_id = sid }); } catch { }
+        }
+        _castListenerSessionId = null;
+        CastListenerActive = false;
+        CastPairingUrl = string.Empty;
+        CastFingerprintHex = string.Empty;
+        CastQrPngBytes = null;
+        CastListenerStatus = "Not listening";
+    }
+
+    public void PollCastListenerStatus()
+    {
+        if (_castListenerSessionId is not { } sid || _core is not { } core || _disposed) return;
+        try
+        {
+            var raw = core.DispatchJson(new { op = "cast_listener_status", session_id = sid, drain_events = false });
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()) || !root.TryGetProperty("session", out var sess)) return;
+            var stopped = sess.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
+            var connected = sess.TryGetProperty("connected", out var cnEl) && cnEl.GetBoolean();
+            var frames = sess.TryGetProperty("frame_count", out var fcEl) ? fcEl.GetUInt64() : 0UL;
+            if (stopped)
+            {
+                var reason = sess.TryGetProperty("stop_reason", out var srEl) ? srEl.GetString() : "expired";
+                StopCastListener();
+                CastListenerStatus = $"Listener stopped ({reason}). Click New Pairing Code to pair again.";
+            }
+            else if (connected)
+            {
+                CastListenerStatus = $"Helper connected ({frames} frames received)";
+            }
+        }
+        catch { }
+    }
+
+    public async Task RefreshAppsAsync()
+    {
+        var core = _core;
+        var dev = SelectedDevice;
+        var adb = LocateAdbPath();
+        if (core is null || dev is null || !dev.Online || adb is null)
+        {
+            AppsStatus = adb is null ? "Fail-closed: adb.exe not found." : "Connect an online Android device to query installed apps.";
+            return;
+        }
+        var appsGen = Interlocked.Increment(ref _appsRefreshGen);
+        _appsLoading = true;
+        OnPropertyChanged(nameof(CanRefreshApps));
+        var serial = dev.Serial;
+        var deviceKey = SessionKeyFor(dev);
+        AppsStatus = $"Loading installed apps from {dev.DisplayName}...";
+        try
+        {
+            var raw = await Task.Run(() => core.DispatchJson(new { op = "apps_refresh", adb_path = adb, port = 5037, serial, device_key = deviceKey }));
+            if (appsGen != Volatile.Read(ref _appsRefreshGen) || !string.Equals(SelectedDevice?.Serial, serial, StringComparison.Ordinal)) return;
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()))
+            {
+                if (root.TryGetProperty("stale", out var stEl) && stEl.GetBoolean()) return;
+                AppsStatus = root.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "Failed to list apps." : "Failed to list apps.";
+                return;
+            }
+            var favs = new HashSet<string>(StringComparer.Ordinal);
+            if (root.TryGetProperty("favorite_ids", out var favEl) && favEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var f in favEl.EnumerateArray()) if (f.GetString() is { } fid) favs.Add(fid);
+            }
+            _allApps.Clear();
+            if (root.TryGetProperty("apps", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    if (string.IsNullOrEmpty(id)) continue;
+                    var name = item.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? id : id;
+                    var fav = (item.TryGetProperty("favorite", out var fEl) && fEl.GetBoolean()) || favs.Contains(id);
+                    _allApps.Add(new LaunchableApp(id, name, fav));
+                }
+            }
+            _appsLoadedForSerial = serial;
+            ApplyAppsFilter();
+            AppsStatus = $"{_allApps.Count} apps on {dev.DisplayName}";
+        }
+        catch (Exception ex) { if (appsGen == Volatile.Read(ref _appsRefreshGen)) AppsStatus = $"App query error: {ex.Message}"; }
+        finally { if (appsGen == Volatile.Read(ref _appsRefreshGen)) { _appsLoading = false; OnPropertyChanged(nameof(CanRefreshApps)); } }
+    }
+
+    public async Task ToggleFavoriteAppAsync(LaunchableApp app)
+    {
+        var core = _core;
+        var dev = SelectedDevice;
+        if (core is null || dev is null) return;
+        var deviceKey = SessionKeyFor(dev);
+        var raw = await Task.Run(() => core.DispatchJson(new { op = "apps_toggle_favorite", device_key = deviceKey, package = app.Id }));
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        if (!(root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())) return;
+        var nowFav = root.TryGetProperty("favorite", out var fEl) && fEl.GetBoolean();
+        for (var i = 0; i < _allApps.Count; i++)
+        {
+            if (_allApps[i].Id == app.Id) _allApps[i] = _allApps[i] with { IsFavorite = nowFav };
+        }
+        ApplyAppsFilter();
+    }
+
+    public async Task LaunchAppAsync(LaunchableApp app)
+    {
+        var dev = SelectedDevice;
+        if (dev is null || !dev.Online) { AppsStatus = "Select an online Android device first."; return; }
+        if (IsMirrorSessionActive || _sessionLoopActive) await StopMirrorAsync();
+        await StartMirrorForDeviceAsync(dev, false, "back", false, false, startApp: app.Id);
+        if (IsMirrorSessionActive) RequestNavigateDevices?.Invoke();
+    }
+
+    private void ApplyAppsFilter()
+    {
+        var q = AppsFilter.Trim();
+        var filtered = _allApps
+            .Where(a => string.IsNullOrEmpty(q) || a.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || a.Id.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(a => a.IsFavorite)
+            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        Apps.Clear();
+        foreach (var row in filtered) Apps.Add(row);
+    }
+
     public (bool Ok, string Message) ParseCastPairingUrl(string pairingUrl)
     {
         if (_core is null)
@@ -1925,6 +2315,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             try { _core?.DeviceStopTracking(); } catch { }
         }
         _core?.SetEffectWakeup(null);
+        StopCastListener();
         StopDecodeWorker();
         AudioBridge.Dispose();
         ClipboardBridge.Dispose();

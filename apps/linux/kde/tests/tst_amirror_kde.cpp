@@ -769,9 +769,8 @@ private slots:
         amirror::kde::AmirrorBackend b(true);
         int fw = 0, fh = 0;
         QVERIFY(b.normalizeFlexDisplayViaCore(411.3, 914.7, 2.0, &fw, &fh));
-        QCOMPARE(fw % 2, 0);
-        QCOMPARE(fh % 2, 0);
-        QVERIFY(fw >= 320 && fw <= 4096);
+        QCOMPARE(fw, 822);
+        QCOMPARE(fh, 1828);
 
         amirror::kde::PinchTracker tracker;
         auto solver = [&b](double a, double cy, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) {
@@ -783,6 +782,12 @@ private slots:
         QCOMPARE(down[1].pointerId, amirror::kde::kPinchPtrSecond);
         auto moved = tracker.scale(1.5, solver);
         QVERIFY((moved[1].nx - moved[0].nx) > (down[1].nx - down[0].nx));
+        // Accumulate two +45deg deltas to reach +90deg and verify signed direction.
+        auto rot45 = tracker.scale(1.0, solver, 0.7853981633974483);
+        QVERIFY(rot45[1].ny > rot45[0].ny && rot45[1].nx > rot45[0].nx);
+        auto rotated = tracker.scale(1.0, solver, 0.7853981633974483);
+        QVERIFY(rotated[1].ny > rotated[0].ny);
+        QVERIFY(std::abs(rotated[1].nx - rotated[0].nx) < 0.02);
         auto up = tracker.end(solver);
         QCOMPARE(up[0].pointerId, amirror::kde::kPinchPtrSecond);
         QCOMPARE(up[1].pointerId, amirror::kde::kPinchPtrFirst);

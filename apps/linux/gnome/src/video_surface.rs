@@ -13,8 +13,14 @@ use crate::model::DeviceRow;
 use gtk4 as gtk;
 use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TOUCH_DOWN_GEN: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static TOUCH_DOWN_FLUSH: RefCell<Option<Rc<dyn Fn(u64)>>> = const { RefCell::new(None) };
+}
 
 #[derive(Clone, Debug)]
 pub enum StageInputEvent {
@@ -72,15 +78,31 @@ pub struct VideoStage {
     decoder_hint: gtk::Label,
     audio_hint: gtk::Label,
     frame_size: Rc<Cell<(u32, u32)>>,
+    last_texture: Rc<RefCell<Option<gtk::gdk::Texture>>>,
 }
 
 impl VideoStage {
     pub fn new(on_input: impl Fn(StageInputEvent) + 'static) -> Self {
         let on_input = Rc::new(on_input);
         let frame_size = Rc::new(Cell::new((0u32, 0u32)));
+        let last_texture: Rc<RefCell<Option<gtk::gdk::Texture>>> = Rc::new(RefCell::new(None));
         let pointer_down = Rc::new(Cell::new(false));
-        let pending_touch_down = Rc::new(Cell::new(None::<(u32, u32, f64, f64)>));
+        let pending_touch = Rc::new(Cell::new(None::<(u64, u32, u32, f64, f64)>));
+        let active_touch = Rc::new(Cell::new(None::<(u32, u32, f64, f64)>));
         let last_pointer = Rc::new(Cell::new(None::<(f64, f64)>));
+        {
+            let (in_t, pt_t, pd_t, at_t) = (Rc::clone(&on_input), Rc::clone(&pending_touch), Rc::clone(&pointer_down), Rc::clone(&active_touch));
+            TOUCH_DOWN_FLUSH.with(|slot| *slot.borrow_mut() = Some(Rc::new(move |gen| {
+                if TOUCH_DOWN_GEN.load(Ordering::Acquire) != gen { return; }
+                if let Some((pgen, fw, fh, nx, ny)) = pt_t.take() {
+                    if pgen == gen {
+                        pd_t.set(true);
+                        at_t.set(Some((fw, fh, nx, ny)));
+                        in_t(StageInputEvent::Touch { action: 0, frame_w: fw, frame_h: fh, nx, ny });
+                    }
+                }
+            })));
+        }
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -175,7 +197,8 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
-            let pending_touch_down = Rc::clone(&pending_touch_down);
+            let pending_touch = Rc::clone(&pending_touch);
+            let active_touch = Rc::clone(&active_touch);
             let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             click.connect_pressed(move |gesture, _n_press, x, y| {
@@ -198,9 +221,21 @@ impl VideoStage {
                         ) {
                             let is_touch = gesture.current_event().and_then(|e| e.device()).map(|d| d.source()) == Some(gtk::gdk::InputSource::Touchscreen);
                             if is_touch {
-                                pending_touch_down.set(Some((fw, fh, nx, ny)));
+                                // Short hold delay prevents a stray tap if a 2nd finger starts pinch,
+                                // while still delivering DOWN well before Android's ~400ms long-press threshold.
+                                let gen = TOUCH_DOWN_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                                pending_touch.set(Some((gen, fw, fh, nx, ny)));
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(120));
+                                    if TOUCH_DOWN_GEN.load(Ordering::Acquire) == gen {
+                                        gtk::glib::idle_add_once(move || {
+                                            TOUCH_DOWN_FLUSH.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(gen); } });
+                                        });
+                                    }
+                                });
                             } else {
                                 pointer_down.set(true);
+                                active_touch.set(Some((fw, fh, nx, ny)));
                                 on_input(StageInputEvent::Touch { action: 0, frame_w: fw, frame_h: fh, nx, ny });
                             }
                         }
@@ -218,25 +253,39 @@ impl VideoStage {
         {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
-            let (pt_c, pd_c) = (Rc::clone(&pending_touch_down), Rc::clone(&pointer_down));
+            let (in_c, pt_c, at_c, pd_c) = (Rc::clone(&on_input), Rc::clone(&pending_touch), Rc::clone(&active_touch), Rc::clone(&pointer_down));
             let pointer_down = Rc::clone(&pointer_down);
-            let pending_touch_down = Rc::clone(&pending_touch_down);
+            let pending_touch = Rc::clone(&pending_touch);
+            let active_touch = Rc::clone(&active_touch);
             let pic_ref = picture.clone();
             click.connect_released(move |gesture, _n_press, x, y| {
                 if gesture.current_button() != 1 { return; }
-                let deferred = pending_touch_down.take();
-                if deferred.is_none() && !pointer_down.get() { return; }
+                let deferred = pending_touch.take();
+                if deferred.is_some() { TOUCH_DOWN_GEN.fetch_add(1, Ordering::AcqRel); }
+                let prev = active_touch.take();
+                if deferred.is_none() && !pointer_down.replace(false) && prev.is_none() { return; }
                 pointer_down.set(false);
                 let (fw, fh) = frame_size.get();
                 if fw == 0 || fh == 0 { return; }
-                if let Some((dfw, dfh, dx, dy)) = deferred {
+                if let Some((_, dfw, dfh, dx, dy)) = deferred {
                     on_input(StageInputEvent::Touch { action: 0, frame_w: dfw, frame_h: dfh, nx: dx, ny: dy });
                 }
                 if let Some((nx, ny)) = map_pointer_to_normalized(x, y, f64::from(pic_ref.width()), f64::from(pic_ref.height()), fw, fh) {
                     on_input(StageInputEvent::Touch { action: 1, frame_w: fw, frame_h: fh, nx, ny });
+                } else if let Some((pfw, pfh, px, py)) = prev {
+                    on_input(StageInputEvent::Touch { action: 1, frame_w: pfw, frame_h: pfh, nx: px, ny: py });
                 }
             });
-            click.connect_cancel(move |_, _| { pt_c.set(None); pd_c.set(false); });
+            click.connect_cancel(move |_, _| {
+                if pt_c.take().is_some() { TOUCH_DOWN_GEN.fetch_add(1, Ordering::AcqRel); }
+                if let Some((pfw, pfh, px, py)) = at_c.take() {
+                    if pd_c.replace(false) {
+                        in_c(StageInputEvent::Touch { action: 1, frame_w: pfw, frame_h: pfh, nx: px, ny: py });
+                    }
+                } else {
+                    pd_c.set(false);
+                }
+            });
         }
         let click_for_zoom = click.clone();
         picture.add_controller(click);
@@ -246,13 +295,16 @@ impl VideoStage {
             let on_input = Rc::clone(&on_input);
             let frame_size = Rc::clone(&frame_size);
             let pointer_down = Rc::clone(&pointer_down);
-            let pending_touch_down = Rc::clone(&pending_touch_down);
+            let pending_touch = Rc::clone(&pending_touch);
+            let active_touch = Rc::clone(&active_touch);
             let last_pointer = Rc::clone(&last_pointer);
             let pic_ref = picture.clone();
             motion.connect_motion(move |_ctrl, x, y| {
                 last_pointer.set(Some((x, y)));
-                if let Some((dfw, dfh, dx, dy)) = pending_touch_down.take() {
+                if let Some((_, dfw, dfh, dx, dy)) = pending_touch.take() {
+                    TOUCH_DOWN_GEN.fetch_add(1, Ordering::AcqRel);
                     pointer_down.set(true);
+                    active_touch.set(Some((dfw, dfh, dx, dy)));
                     on_input(StageInputEvent::Touch { action: 0, frame_w: dfw, frame_h: dfh, nx: dx, ny: dy });
                 }
                 if !pointer_down.get() {
@@ -270,6 +322,7 @@ impl VideoStage {
                     fw,
                     fh,
                 ) {
+                    active_touch.set(Some((fw, fh, nx, ny)));
                     on_input(StageInputEvent::Touch {
                         action: 2,
                         frame_w: fw,
@@ -324,11 +377,18 @@ impl VideoStage {
         let zoom = gtk::GestureZoom::new();
         let last_scale = Rc::new(Cell::new(1.0_f64));
         {
-            let (in_b, fs_b, ls_b, pic_b, pd_b, pt_b, ck_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone(), Rc::clone(&pointer_down), Rc::clone(&pending_touch_down), click_for_zoom);
+            let (in_b, fs_b, ls_b, pic_b, pd_b, pt_b, at_b, ck_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone(), Rc::clone(&pointer_down), Rc::clone(&pending_touch), Rc::clone(&active_touch), click_for_zoom);
             zoom.connect_begin(move |g, _| {
                 ls_b.set(1.0);
-                pt_b.set(None);
-                pd_b.set(false);
+                // Cancel any pending first-finger touch before DOWN fires so pinch never injects a tap.
+                if pt_b.take().is_some() { TOUCH_DOWN_GEN.fetch_add(1, Ordering::AcqRel); }
+                if let Some((pfw, pfh, px, py)) = at_b.take() {
+                    if pd_b.replace(false) {
+                        in_b(StageInputEvent::Touch { action: 1, frame_w: pfw, frame_h: pfh, nx: px, ny: py });
+                    }
+                } else {
+                    pd_b.set(false);
+                }
                 let _ = ck_b.set_state(gtk::EventSequenceState::Denied);
                 let (fw, fh) = fs_b.get(); if fw == 0 || fh == 0 { return; }
                 let (cx, cy) = g.bounding_box_center().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
@@ -395,6 +455,7 @@ impl VideoStage {
             decoder_hint,
             audio_hint,
             frame_size,
+            last_texture,
         }
     }
 
@@ -452,14 +513,20 @@ impl VideoStage {
             return "empty";
         };
         self.frame_size.set((frame.width, frame.height));
+        *self.last_texture.borrow_mut() = Some(tex.clone());
         self.picture.set_paintable(Some(&tex));
         self.picture.set_visible(true);
         self.placeholder.set_visible(false);
         "bgra"
     }
 
+    pub fn snapshot_texture(&self) -> Option<gtk::gdk::Texture> {
+        self.last_texture.borrow().clone()
+    }
+
     pub fn clear_frame(&self) {
         self.frame_size.set((0, 0));
+        *self.last_texture.borrow_mut() = None;
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_visible(false);
         self.placeholder.set_visible(true);

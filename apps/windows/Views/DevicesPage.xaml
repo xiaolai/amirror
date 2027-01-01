@@ -83,6 +83,9 @@
                 <Button Click="OnFlipCameraClick" IsEnabled="{x:Bind ViewModel.IsCameraMode, Mode=OneWay}" ToolTipService.ToolTip="Flip front/back camera" AutomationProperties.AutomationId="FlipCameraButton" AutomationProperties.Name="Flip Camera" Content="{x:Bind ViewModel.CameraFacingLabel, Mode=OneWay}" />
                 <Button Click="OnTorchToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleTorch, Mode=OneWay}" ToolTipService.ToolTip="Toggle back camera torch" AutomationProperties.AutomationId="CameraTorchButton" AutomationProperties.Name="Camera Torch" Content="{x:Bind ViewModel.TorchActionLabel, Mode=OneWay}" />
                 <Button Click="OnFlexDisplayClick" IsEnabled="{x:Bind ViewModel.CanToggleFlex, Mode=OneWay}" ToolTipService.ToolTip="Toggle resizable virtual display" AutomationProperties.AutomationId="FlexDisplayButton" AutomationProperties.Name="Flex Virtual Display" Content="{x:Bind ViewModel.FlexActionLabel, Mode=OneWay}" />
+                <Button Click="OnRecordToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleRecording, Mode=OneWay}" ToolTipService.ToolTip="Record session to MP4" AutomationProperties.AutomationId="RecordSessionButton" AutomationProperties.Name="Record MP4" Content="{x:Bind ViewModel.RecordActionLabel, Mode=OneWay}" />
+                <Button Click="OnSaveScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="Save current frame as PNG" AutomationProperties.AutomationId="SaveScreenshotButton" AutomationProperties.Name="Save Screenshot" Content="Screenshot" />
+                <Button Click="OnCopyScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="Copy current frame to clipboard" AutomationProperties.AutomationId="CopyScreenshotButton" AutomationProperties.Name="Copy Screenshot" Content="Copy Shot" />
             </StackPanel>
         </StackPanel>
 

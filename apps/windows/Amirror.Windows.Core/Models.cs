@@ -15,7 +15,11 @@ public sealed record AndroidDeviceRow(
     public string StatusBadge => Online ? "Online" : TransportLabel;
 }
 
-public sealed record LaunchableApp(string Id, string Name, bool IsFavorite = false);
+public sealed record LaunchableApp(string Id, string Name, bool IsFavorite = false)
+{
+    public string FavoriteGlyph => IsFavorite ? "\uE735" : "\uE734";
+    public string FavoriteLabel => IsFavorite ? "Remove from favorites" : "Add to favorites";
+}
 
 public sealed record RemoteFileEntry(string Name, bool Directory, long? SizeBytes = null)
 {

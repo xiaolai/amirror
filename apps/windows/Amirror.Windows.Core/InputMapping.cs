@@ -94,6 +94,19 @@ public static class InputMapping
             inside);
     }
 
+    public static bool TryResolvePinchStart(
+        double surfaceX,
+        double surfaceY,
+        double surfaceW,
+        double surfaceH,
+        uint videoW,
+        uint videoH,
+        out NormalizedPointer norm)
+    {
+        norm = NormalizePointer(surfaceX, surfaceY, surfaceW, surfaceH, videoW, videoH);
+        return norm.InsideVideo;
+    }
+
     public static AmirrorInputEvent? MapMouseEvent(
         ulong sessionId,
         MirrorMouseButton button,
@@ -255,7 +268,7 @@ public static class InputMapping
     public static object BuildSessionConfigRequest(
         string adbPath, string serial, string? hwSerial, string serverJar,
         string videoQuality, int maxFps, bool audioEnabled, bool stayAwake, bool autoReconnect,
-        bool cameraMode, string cameraFacing, bool cameraTorch, bool flexDisplay, int flexW = 1080, int flexH = 1920)
+        bool cameraMode, string cameraFacing, bool cameraTorch, bool flexDisplay, int flexW = 1080, int flexH = 1920, string? startApp = null)
     {
         var req = new Dictionary<string, object?> {
             ["op"] = Spina.Generated.AmirrorDispatchOps.SessionBuildConfig, ["adb_path"] = adbPath, ["port"] = 5037,
@@ -263,6 +276,7 @@ public static class InputMapping
             ["overrides"] = new { video_quality = videoQuality, max_fps = maxFps, audio_enabled = audioEnabled, stay_awake = stayAwake, auto_reconnect = autoReconnect },
         };
         if (cameraMode) { var f = cameraFacing == "front" ? "front" : "back"; req["camera_config"] = new { facing = f, torch = f == "back" && cameraTorch }; }
+        else if (!string.IsNullOrWhiteSpace(startApp)) { req["start_app"] = startApp.Trim(); req["new_display"] = new { width = flexW, height = flexH, dpi = 240, flex_display = false, no_vd_destroy_content = false }; }
         else if (flexDisplay) req["new_display"] = new { width = flexW, height = flexH, dpi = 240, flex_display = true, no_vd_destroy_content = false };
         return req;
     }

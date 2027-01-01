@@ -71,7 +71,6 @@
                     x:Name="NavAppsItem"
                     Tag="apps"
                     Content="Apps"
-                    Visibility="Collapsed"
                     AccessKey="A"
                     AutomationProperties.AutomationId="NavAppsItem"
                     AutomationProperties.Name="Apps">

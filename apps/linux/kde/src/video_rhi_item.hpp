@@ -55,6 +55,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseUngrabEvent() override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -65,6 +66,8 @@ private:
     bool hasFrame_ = false;
     QSize frameSize_{0, 0};
     bool leftDown_ = false;
+    double lastNormX_ = 0.5;
+    double lastNormY_ = 0.5;
 
     mutable std::mutex frameMutex_;
     QImage latestFrame_;
@@ -108,6 +111,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseUngrabEvent() override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -116,6 +120,8 @@ private:
     QColor backdropColor_{QColor::fromRgb(20, 20, 22)};
     QImage frame_;
     bool leftDown_ = false;
+    double lastNormX_ = 0.5;
+    double lastNormY_ = 0.5;
 };
 
 /* Runs VideoRhiItem's exact .qsb shaders, QRhiTexture/Sampler/SRB/GraphicsPipeline,

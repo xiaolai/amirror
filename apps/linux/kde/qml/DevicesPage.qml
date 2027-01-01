@@ -491,29 +491,36 @@ Kirigami.ScrollablePage {
 
                     Rectangle {
                         id: stageBox
+                        readonly property real stageDpr: Screen.devicePixelRatio
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: amirrorBackend.flexDisplay
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 16
-                        Layout.preferredHeight: Kirigami.Units.gridUnit * 21
+                        Layout.preferredHeight: amirrorBackend.flexDisplay
+                            ? Math.max(Kirigami.Units.gridUnit * 21, devicesPage.availableHeight - Kirigami.Units.gridUnit * 14)
+                            : Kirigami.Units.gridUnit * 21
                         radius: Kirigami.Units.cornerRadius
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkSurfaceElevated : SpinaTokens.lightSurface
                         border.color: amirrorBackend.darkScheme ? SpinaTokens.darkBorder : SpinaTokens.lightBorder
                         border.width: 1
                         clip: true
 
-                        onWidthChanged: amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
-                        onHeightChanged: amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+                        onWidthChanged: amirrorBackend.notifyStageResized(width, height, stageDpr)
+                        onHeightChanged: amirrorBackend.notifyStageResized(width, height, stageDpr)
+                        onStageDprChanged: amirrorBackend.notifyStageResized(width, height, stageDpr)
 
                         PinchHandler {
-                            property real lastScale: 1.0; target: null
-                            function emitPinch(phase, factor) {
+                            property real lastScale: 1.0
+                            property real lastRotation: 0.0
+                            target: null
+                            function emitPinch(phase, factor, deltaRotRad) {
                                 const surf = videoSurface.rhiAvailable ? videoSurface : videoSwSurface
                                 if (surf.width <= 0 || surf.height <= 0) return
                                 const pt = stageBox.mapToItem(surf, centroid.position.x, centroid.position.y)
-                                amirrorBackend.sendPinchGesture(phase, pt.x, pt.y, factor, surf.frameWidth, surf.frameHeight, surf.width, surf.height)
+                                amirrorBackend.sendPinchGesture(phase, pt.x, pt.y, factor, surf.frameWidth, surf.frameHeight, surf.width, surf.height, deltaRotRad)
                             }
-                            onActiveChanged: { if (active) { lastScale = 1.0; emitPinch(0, 1.0) } else emitPinch(2, 1.0) }
-                            onActiveScaleChanged: { if (active && activeScale > 0) { emitPinch(1, activeScale / Math.max(0.05, lastScale)); lastScale = activeScale } }
+                            onActiveChanged: { if (active) { lastScale = 1.0; lastRotation = 0.0; emitPinch(0, 1.0, 0.0) } else emitPinch(2, 1.0, 0.0) }
+                            onActiveScaleChanged: { if (active && activeScale > 0) { emitPinch(1, activeScale / Math.max(0.05, lastScale), 0.0); lastScale = activeScale } }
+                            onActiveRotationChanged: { if (active) { const dr = (activeRotation - lastRotation) * Math.PI / 180.0; lastRotation = activeRotation; emitPinch(1, 1.0, dr) } }
                         }
 
                         VideoRhiItem {
@@ -563,7 +570,7 @@ Kirigami.ScrollablePage {
                         }
 
                         Component.onCompleted: {
-                            amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+                            amirrorBackend.notifyStageResized(width, height, stageDpr)
                             if (amirrorBackend.mirrorActive) {
                                 const initialFrame = amirrorBackend.latestDecodedFrame()
                                 if (videoSurface.rhiAvailable) {
@@ -796,6 +803,9 @@ Kirigami.ScrollablePage {
                         Controls.Button { text: amirrorBackend.cameraFacing === "front" ? "Front" : "Back"; icon.name: "camera-rotate"; enabled: amirrorBackend.cameraMode; Accessible.name: "Flip Camera"; onClicked: amirrorBackend.flipCamera() }
                         Controls.Button { text: amirrorBackend.cameraTorch ? "Torch On" : "Torch Off"; icon.name: "flashlight-on"; enabled: amirrorBackend.canToggleTorch; Accessible.name: "Camera Torch"; onClicked: amirrorBackend.toggleCameraTorch() }
                         Controls.Button { text: amirrorBackend.flexDisplay ? "Flex: On" : "Flex VD"; icon.name: "video-display"; enabled: amirrorBackend.selectedOnline; Accessible.name: "Flex Virtual Display"; onClicked: amirrorBackend.toggleFlexDisplay() }
+                        Controls.Button { text: amirrorBackend.isRecording ? "Stop Rec" : "Record"; icon.name: amirrorBackend.isRecording ? "media-playback-stop" : "media-record"; enabled: amirrorBackend.mirrorActive || amirrorBackend.isRecording; Accessible.name: "Record MP4"; onClicked: amirrorBackend.toggleRecording() }
+                        Controls.Button { text: "Screenshot"; icon.name: "camera-photo"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: "Save Screenshot"; onClicked: amirrorBackend.saveScreenshot() }
+                        Controls.Button { text: "Copy Shot"; icon.name: "edit-copy"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: "Copy Screenshot"; onClicked: amirrorBackend.copyScreenshot() }
                     }
 
                     Controls.Label {

@@ -53,6 +53,9 @@ pub const AMIRROR_STATUS_UNDECODABLE: u32 = 4;
 pub const AMIRROR_STATUS_TEARDOWN_ERROR: u32 = 5;
 pub const AMIRROR_STATUS_AUDIO_UNSUPPORTED: u32 = 6;
 pub const AMIRROR_STATUS_DISCONNECTED: u32 = 7;
+pub const AMIRROR_STATUS_RECORDING_SAVED: u32 = 8;
+pub const AMIRROR_STATUS_RECORDING_PARTIAL: u32 = 9;
+pub const AMIRROR_STATUS_RECORDING_CORRUPT: u32 = 10;
 pub const AMIRROR_STATUS_RECONNECTING: u32 = 11;
 
 #[repr(C)]
@@ -136,6 +139,8 @@ extern "C" {
     fn amirror_send_input(evt: *const AmirrorInputEvent) -> i32;
     fn amirror_session_start(session_id: u64, cfg_json: *const u8, cfg_len: usize) -> i32;
     fn amirror_session_stop(session_id: u64) -> i32;
+    fn amirror_session_start_recording(session_id: u64, path_utf8: *const u8, path_len: usize) -> i32;
+    fn amirror_session_stop_recording(session_id: u64) -> i32;
     fn amirror_session_set_clipboard(
         session_id: u64,
         seq: u64,
@@ -826,6 +831,17 @@ impl CoreKernel {
         } else {
             Err(rc)
         }
+    }
+
+    pub fn start_recording(&self, path: &Path) -> Result<(), i32> {
+        let s = path.to_string_lossy();
+        let rc = unsafe { amirror_session_start_recording(self.session_id, s.as_ptr(), s.len()) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
+    }
+
+    pub fn stop_recording(&self) -> Result<(), i32> {
+        let rc = unsafe { amirror_session_stop_recording(self.session_id) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
     }
 
     pub fn notify_frame_decoded(&self) {

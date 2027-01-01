@@ -155,3 +155,11 @@ impl PinchTracker {
         let out = self.pair(1, s); self.active = false; out
     }
 }
+
+pub fn should_skip_flex_resize(last_frame: u64, pending: u64, tw: u32, th: u32, force: bool) -> bool {
+    if force { return false; }
+    if pending != 0 {
+        return ((pending >> 32) as u32).abs_diff(tw) <= 2 && (pending as u32).abs_diff(th) <= 2;
+    }
+    ((last_frame >> 32) as u32).abs_diff(tw) <= 2 && (last_frame as u32).abs_diff(th) <= 2
+}

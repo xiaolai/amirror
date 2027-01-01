@@ -5,7 +5,8 @@ use crate::core_ffi::{
     pipewire_audio_start, pipewire_audio_stop, AmirrorVideoPacket, CoreKernel,
     AMIRROR_CODEC_HEVC, AMIRROR_STATUS_AUDIO_UNSUPPORTED, AMIRROR_STATUS_CLIPBOARD,
     AMIRROR_STATUS_CONNECTED, AMIRROR_STATUS_CONNECTING, AMIRROR_STATUS_DISCONNECTED,
-    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECONNECTING, AMIRROR_STATUS_TEARDOWN_ERROR,
+    AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT, AMIRROR_STATUS_RECORDING_PARTIAL,
+    AMIRROR_STATUS_RECORDING_SAVED, AMIRROR_STATUS_RECONNECTING, AMIRROR_STATUS_TEARDOWN_ERROR,
     AMIRROR_STATUS_UNDECODABLE, AMIRROR_VIDEO_FLAG_CONFIG,
 };
 use crate::ffmpeg::{DecodedFrame, FfmpegDecoder, VideoCodecKind};
@@ -141,6 +142,15 @@ pub fn describe_status_kind(kind: u32, msg: &str) -> String {
             } else {
                 format!("Disconnected ({msg})")
             }
+        }
+        AMIRROR_STATUS_RECORDING_SAVED => {
+            if msg.is_empty() { "Saved recording".to_string() } else { format!("Saved recording: {msg}") }
+        }
+        AMIRROR_STATUS_RECORDING_PARTIAL => {
+            if msg.is_empty() { "Partial recording saved".to_string() } else { format!("Partial recording: {msg}") }
+        }
+        AMIRROR_STATUS_RECORDING_CORRUPT => {
+            if msg.is_empty() { "Recording could not be finalized cleanly".to_string() } else { format!("Recording corrupt: {msg}") }
         }
         AMIRROR_STATUS_RECONNECTING => format!("Reconnecting ({msg})..."),
         _ => msg.to_string(),

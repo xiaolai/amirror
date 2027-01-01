@@ -81,6 +81,7 @@ public sealed partial class MainWindow : Window
         };
 
         InspectorPanel.Visibility = ViewModel.IsInspectorOpen ? Visibility.Visible : Visibility.Collapsed;
+        ViewModel.RequestNavigateDevices = () => DispatcherQueue.TryEnqueue(() => NavigateTo(NavSection.Devices));
         NavigateTo(launchOptions.InitialSection, recordHistory: false);
 
         Closed += (_, _) =>

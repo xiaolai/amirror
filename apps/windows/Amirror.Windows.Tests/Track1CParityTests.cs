@@ -53,9 +53,8 @@ public sealed class Track1CParityTests
 
         var dims = core.NormalizeFlexDisplaySize(411.3, 914.7, 2.0);
         Assert.NotNull(dims);
-        Assert.Equal(0, dims!.Value.Width % 2);
-        Assert.Equal(0, dims.Value.Height % 2);
-        Assert.InRange(dims.Value.Width, 320, 4096);
+        Assert.Equal(822, dims!.Value.Width);
+        Assert.Equal(1828, dims.Value.Height);
 
         var resizeEvt = InputMapping.CreateDisplayActionEvent(7, InputMapping.DisplayActionResizeDisplay, dims.Value.Width, dims.Value.Height);
         Assert.Equal((uint)InputKind.DisplayAction, resizeEvt.Kind);
@@ -110,5 +109,44 @@ public sealed class Track1CParityTests
 
         var emuNoHw = new AndroidDeviceRow("emulator-5554", "emulator-5554", "Emu", "USB", true, "x", null);
         Assert.Equal(liveB, SessionTargetResolver.ResolvePrefs(emuNoHw, emuNoHw, profiles, liveB, defaults));
+    }
+
+    [Fact]
+    public void WaveP3A_AppLaunchConfig_PngEncoder_And_QrCodeEncoder()
+    {
+        using var core = TestCoreHelper.OpenLiveSession();
+        var appCfg = core.BuildSessionConfigJson(InputMapping.BuildSessionConfigRequest(
+            "adb.exe", "SER1", "HW1", "scrcpy-server", "Balanced", 60, true, false, true,
+            cameraMode: false, cameraFacing: "back", cameraTorch: false, flexDisplay: false, flexW: 720, flexH: 1280, startApp: "org.mozilla.firefox"));
+        using (var doc = JsonDocument.Parse(appCfg))
+        {
+            Assert.Equal("org.mozilla.firefox", doc.RootElement.GetProperty("start_app").GetString());
+            Assert.Equal(720, doc.RootElement.GetProperty("new_display").GetProperty("width").GetInt32());
+        }
+
+        // BGRA -> valid PNG signature and IHDR chunk
+        var bgra = new byte[] { 0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        var png = PngEncoder.EncodeBgraToPng(2, 2, 8, bgra);
+        Assert.True(png.Length > 33);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png[..8]);
+        Assert.Equal("IHDR"u8.ToArray(), png[12..16]);
+
+        // Margin pinch rejection guard returns false outside video bounds and true inside.
+        Assert.False(InputMapping.TryResolvePinchStart(10, 100, 200, 200, 100, 200, out _));
+        Assert.True(InputMapping.TryResolvePinchStart(100, 100, 200, 200, 100, 200, out var insideNorm));
+        Assert.InRange(insideNorm.X, 0.49, 0.51);
+
+        // Full 184-byte helper pairing URL encodes to QR Version 10 (57x57) matrix & PNG.
+        var pin = new string('a', 64);
+        var tok = new string('b', 64);
+        var url = $"amirror://pair?v=1&host=192.0.2.42&port=54321&pin={pin}&token={tok}";
+        var matrix = QrCodeEncoder.Encode(url);
+        Assert.Equal(57, matrix.GetLength(0));
+        Assert.True(matrix[0, 0]);
+        Assert.True(matrix[0, matrix.GetLength(0) - 1]);
+        Assert.True(matrix[matrix.GetLength(0) - 1, 0]);
+        Assert.True(matrix[matrix.GetLength(0) - 8, 8]); // dark module
+        var qrPng = QrCodeEncoder.EncodeToPng(url);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, qrPng[..8]);
     }
 }

@@ -6,12 +6,13 @@ use crate::core_ffi::{
     pipewire_audio_available, pipewire_audio_running, pipewire_audio_start, pipewire_audio_stop,
     AmirrorInputEvent, CoreKernel, AMIRROR_INPUT_DISPLAY_ACTION, AMIRROR_INPUT_KEYCODE,
     AMIRROR_INPUT_SCROLL, AMIRROR_INPUT_TOUCH, AMIRROR_STATUS_CLIPBOARD, AMIRROR_STATUS_CONNECTED,
-    AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_TEARDOWN_ERROR,
-    AMIRROR_STATUS_UNDECODABLE,
+    AMIRROR_STATUS_DISCONNECTED, AMIRROR_STATUS_NO_DATA, AMIRROR_STATUS_RECORDING_CORRUPT,
+    AMIRROR_STATUS_RECORDING_PARTIAL, AMIRROR_STATUS_RECORDING_SAVED,
+    AMIRROR_STATUS_TEARDOWN_ERROR, AMIRROR_STATUS_UNDECODABLE,
 };
 use crate::ds_tokens;
 use crate::ffmpeg::{decode_annexb_file, VideoCodecKind};
-use crate::input::{PinchTracker, DISPLAY_ACTION_RESET_VIDEO, DISPLAY_ACTION_RESIZE};
+use crate::input::{should_skip_flex_resize, PinchTracker, DISPLAY_ACTION_RESET_VIDEO, DISPLAY_ACTION_RESIZE};
 use crate::model::{
     demo_devices, AppPreferences, DeviceRow, LaunchOptions, WifiAdbConnectStatus,
     UNAUTHORIZED_BANNER_MESSAGE,
@@ -44,14 +45,57 @@ thread_local! {
     static IMAGE_HANDLER: RefCell<Option<MainUiCb<Result<String, String>>>> = const { RefCell::new(None) };
     static WIFI_CONNECT_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<(WifiAdbConnectStatus, String, String), String>>)>> = const { RefCell::new(None) };
     static WIFI_PAIR_HANDLER: RefCell<Option<(u64, SharedUiCb<Result<String, String>>)>> = const { RefCell::new(None) };
-    static FLEX_RESIZE_MEASURER: RefCell<Option<SharedUiCb<u64>>> = const { RefCell::new(None) };
+    static FLEX_RESIZE_MEASURER: RefCell<Option<Rc<dyn Fn(u64, bool)>>> = const { RefCell::new(None) };
 }
 
 static CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(1);
+static FLEX_PROBE_GEN: AtomicU64 = AtomicU64::new(0);
 static FLEX_RESIZE_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_FRAME_DIMS: AtomicU64 = AtomicU64::new(0);
+static PENDING_FLEX_TARGET: AtomicU64 = AtomicU64::new(0);
+static FORCE_FLEX_RESIZE: AtomicBool = AtomicBool::new(false);
 static WIFI_DIALOG_GEN: AtomicU64 = AtomicU64::new(0);
 static WAKEUP_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn pack_dims(w: u32, h: u32) -> u64 { (u64::from(w) << 32) | u64::from(h) }
+
+fn format_recording_outcome(k: &CoreKernel) -> (u64, bool, Option<String>) {
+    let Ok(st) = k.dispatch(&serde_json::json!({ "op": "recording_status", "session_id": k.session_id })) else {
+        return (0, false, None);
+    };
+    let fin_id = st.get("last_finalized_id").and_then(|v| v.as_u64()).unwrap_or(0);
+    let active = st.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ev = st.get("last_event").and_then(|v| v.as_u64()).unwrap_or(u64::MAX) as u32;
+    let msg = st.get("last_message").and_then(|v| v.as_str()).unwrap_or("");
+    let text = match ev {
+        AMIRROR_STATUS_RECORDING_SAVED | AMIRROR_STATUS_RECORDING_PARTIAL | AMIRROR_STATUS_RECORDING_CORRUPT => Some(describe_status_kind(ev, msg)),
+        _ => None,
+    };
+    (fin_id, active, text)
+}
+
+fn capture_output_path(videos: bool, ext: &str) -> Result<std::path::PathBuf, String> {
+    let base = if videos {
+        gtk::glib::user_special_dir(gtk::glib::UserDirectory::Videos)
+    } else {
+        gtk::glib::user_special_dir(gtk::glib::UserDirectory::Pictures)
+    }
+    .or_else(|| gtk::glib::user_special_dir(gtk::glib::UserDirectory::Downloads))
+    .unwrap_or_else(gtk::glib::home_dir);
+    let dir = base.join("aMirror");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create capture folder: {e}"))?;
+    let (ts, ms) = gtk::glib::DateTime::now_local()
+        .map(|dt| (dt.format("%Y%m%d-%H%M%S").map(|s| s.to_string()).unwrap_or_else(|_| "capture".to_string()), dt.microsecond() / 1000))
+        .unwrap_or_else(|_| ("capture".to_string(), 0));
+    loop {
+        let seq = CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!("aMirror-{ts}-{ms:03}-{seq}.{ext}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+}
 
 fn spawn_device_refresh(kernel: Arc<CoreKernel>) {
     std::thread::spawn(move || {
@@ -109,6 +153,8 @@ struct AppUiState {
     camera_facing: &'static str,
     camera_torch: bool,
     flex_display: bool,
+    is_recording: bool,
+    last_reported_recording_id: u64,
     last_frame_size: (u32, u32),
     flex_resize_gen: u64,
     session: Option<LiveMirrorSession>,
@@ -197,6 +243,8 @@ pub fn build_main_window(
         camera_facing: "back",
         camera_torch: false,
         flex_display: false,
+        is_recording: false,
+        last_reported_recording_id: 0,
         last_frame_size: (0, 0),
         flex_resize_gen: 0,
         session: None,
@@ -521,6 +569,16 @@ pub fn build_main_window(
     let flip_btn = gtk::Button::builder().label("Flip").build(); flip_btn.add_css_class("pill");
     let torch_btn = gtk::Button::builder().label("Torch").build(); torch_btn.add_css_class("pill");
     let flex_btn = gtk::Button::builder().label("Flex VD").build(); flex_btn.add_css_class("pill");
+    let record_btn = gtk::Button::builder().label("Record").build();
+    record_btn.add_css_class("pill");
+    record_btn.set_tooltip_text(Some("Record mirrored session to MP4"));
+    let shot_btn = gtk::Button::builder().label("Screenshot").build();
+    shot_btn.add_css_class("pill");
+    shot_btn.set_tooltip_text(Some("Save current video frame as PNG"));
+    let copy_shot_btn = gtk::Button::builder().label("Copy Shot").build();
+    copy_shot_btn.add_css_class("pill");
+    copy_shot_btn.update_property(&[gtk::accessible::Property::Label("Copy Screenshot")]);
+    copy_shot_btn.set_tooltip_text(Some("Copy current video frame to clipboard"));
 
     let files_btn = gtk::Button::builder().label(spina_i18n::gettext("action_transfer_files")).build();
     files_btn.add_css_class("pill");
@@ -537,6 +595,9 @@ pub fn build_main_window(
     actions_box.insert(&flip_btn, -1);
     actions_box.insert(&torch_btn, -1);
     actions_box.insert(&flex_btn, -1);
+    actions_box.insert(&record_btn, -1);
+    actions_box.insert(&shot_btn, -1);
+    actions_box.insert(&copy_shot_btn, -1);
     actions_box.insert(&files_btn, -1);
     actions_box.insert(&clip_btn, -1);
     actions_box.insert(&send_img_btn, -1);
@@ -730,6 +791,9 @@ pub fn build_main_window(
         let flip_btn = flip_btn.clone();
         let torch_btn = torch_btn.clone();
         let flex_btn = flex_btn.clone();
+        let record_btn = record_btn.clone();
+        let shot_btn = shot_btn.clone();
+        let copy_shot_btn = copy_shot_btn.clone();
         let files_btn = files_btn.clone();
         let clip_btn = clip_btn.clone();
         let send_img_btn = send_img_btn.clone();
@@ -805,12 +869,23 @@ pub fn build_main_window(
                 send_image_action.set_enabled(allow_clip);
                 cam_btn.set_sensitive(device.online || st.camera_mode);
                 cam_btn.set_label(if st.camera_mode && st.mirror_active { "Exit Camera" } else { "Phone Camera" });
-                flip_btn.set_sensitive(st.camera_mode);
+                let cam_matches_sel = st.camera_mode && (!st.mirror_active || st.active_session_serial.as_deref() == Some(device.serial.as_str()));
+                flip_btn.set_sensitive(cam_matches_sel);
                 flip_btn.set_label(if st.camera_facing == "front" { "Front" } else { "Back" });
-                torch_btn.set_sensitive(st.camera_mode && st.camera_facing == "back");
+                torch_btn.set_sensitive(cam_matches_sel && st.camera_facing == "back");
                 torch_btn.set_label(if st.camera_torch { "Torch On" } else { "Torch Off" });
                 flex_btn.set_sensitive(device.online);
                 flex_btn.set_label(if st.flex_display { "Flex: On" } else { "Flex VD" });
+                record_btn.set_sensitive((st.mirror_active && st.session_connected) || st.is_recording);
+                record_btn.set_label(if st.is_recording { "Stop Rec" } else { "Record" });
+                if st.is_recording {
+                    record_btn.add_css_class("destructive-action");
+                } else {
+                    record_btn.remove_css_class("destructive-action");
+                }
+                let has_frame = video_stage.has_frame();
+                shot_btn.set_sensitive(has_frame);
+                copy_shot_btn.set_sensitive(has_frame);
                 video_stage.set_flex_expand(st.flex_display && !st.camera_mode);
                 if let Some(btn) = active_prefs_send_image_btn
                     .borrow()
@@ -836,6 +911,9 @@ pub fn build_main_window(
                 empty_status.set_description(Some(&st.status_line));
                 send_file_btn.set_sensitive(false);
                 send_img_btn.set_sensitive(false);
+                record_btn.set_sensitive(st.is_recording);
+                shot_btn.set_sensitive(false);
+                copy_shot_btn.set_sensitive(false);
                 send_text_action.set_enabled(false);
                 send_image_action.set_enabled(false);
                 transfer_action.set_enabled(false);
@@ -968,14 +1046,14 @@ pub fn build_main_window(
     }
 
     // Start / Stop live mirroring (shared by Mirror, Phone Camera, Flip, Torch, Flex VD)
-    let launch_session: Rc<dyn Fn()> = {
+    let launch_session: Rc<dyn Fn(Option<String>)> = {
         let state = Rc::clone(&state);
         let kernel = kernel.clone();
         let overlay = toast_overlay.clone();
         let render = Rc::clone(&render_detail);
         let stage = video_stage.clone();
         let demo_h264 = opts.demo_h264.clone();
-        Rc::new(move || {
+        Rc::new(move |serial_override: Option<String>| {
             if let Some(ref h264_path) = demo_h264 {
                 if let Ok(frame) = decode_annexb_file(Path::new(h264_path), VideoCodecKind::H264, true) {
                     let (fw, fh, backend) = (frame.width, frame.height, frame.backend_name.clone());
@@ -983,7 +1061,7 @@ pub fn build_main_window(
                     let mut st = state.borrow_mut();
                     st.mirror_active = true;
                     st.last_frame_size = (fw, fh);
-                    LAST_FRAME_DIMS.store((u64::from(fw) << 32) | u64::from(fh), Ordering::Release);
+                    LAST_FRAME_DIMS.store(pack_dims(fw, fh), Ordering::Release);
                     st.decoder_status = format!("Decoded {fw}×{fh} H.264 via {backend}");
                     drop(st);
                     render();
@@ -993,20 +1071,27 @@ pub fn build_main_window(
             let (device, prefs, cam_mode, cam_facing, cam_torch, flex) = {
                 let st = state.borrow();
                 let prefs = st.prefs.borrow().clone();
-                (st.selected_index.and_then(|i| st.devices.get(i)).cloned(), prefs,
-                 st.camera_mode, st.camera_facing, st.camera_torch, st.flex_display)
+                let dev = if let Some(ref ser) = serial_override {
+                    st.devices.iter().find(|d| d.serial == *ser).cloned()
+                } else {
+                    st.selected_index.and_then(|i| st.devices.get(i)).cloned()
+                };
+                (dev, prefs, st.camera_mode, st.camera_facing, st.camera_torch, st.flex_display)
             };
-            stop_active_session(&state);
+            if let Some(rec_msg) = stop_active_session(&state, kernel.as_ref()) {
+                overlay.add_toast(plain_toast(&rec_msg));
+            }
+            stage.clear_frame();
             { let mut st = state.borrow_mut(); st.camera_mode = cam_mode; st.camera_facing = cam_facing; st.camera_torch = cam_torch; st.flex_display = flex; }
-            let Some(device) = device.filter(|d| d.online) else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new("Select an online Android device first.")); return; };
-            let Some(ref k) = kernel else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new("Core kernel unavailable.")); return; };
+            let Some(device) = device.filter(|d| d.online) else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame(); render(); overlay.add_toast(adw::Toast::new("Select an online Android device first.")); return; };
+            let Some(ref k) = kernel else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame(); render(); overlay.add_toast(adw::Toast::new("Core kernel unavailable.")); return; };
             let Some(jar_path) = find_scrcpy_server_jar() else {
-                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false;
+                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame();
                 state.borrow_mut().status_line = "scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.".to_string();
                 render(); overlay.add_toast(adw::Toast::new("scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.")); return;
             };
             let Some(adb_path) = locate_adb_path() else {
-                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false;
+                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame();
                 state.borrow_mut().status_line = "adb was not found on PATH or standard SDK locations.".to_string();
                 render(); overlay.add_toast(adw::Toast::new("adb was not found on PATH or standard SDK locations.")); return;
             };
@@ -1030,7 +1115,7 @@ pub fn build_main_window(
             }
             let cfg = match k.session_build_config(&cfg_req) {
                 Ok(c) => c,
-                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new(&err)); return; }
+                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame(); render(); overlay.add_toast(adw::Toast::new(&err)); return; }
             };
             k.session_focus("register", Some(&device.serial), device.hardware_serial.as_deref(), Some("connecting"), Some(&cfg));
             let _ = k.session_set_audio(None, Some(!audio_on));
@@ -1042,9 +1127,16 @@ pub fn build_main_window(
                 SessionUiEvent::FrameReady => {
                     let frame_opt = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame());
                     if let Some(frame) = frame_opt {
-                        st_cb.borrow_mut().last_frame_size = (frame.width, frame.height);
-                        LAST_FRAME_DIMS.store((u64::from(frame.width) << 32) | u64::from(frame.height), Ordering::Release);
+                        let (fw, fh) = (frame.width, frame.height);
+                        let was_empty = !stage_cb.has_frame();
+                        st_cb.borrow_mut().last_frame_size = (fw, fh);
+                        LAST_FRAME_DIMS.store(pack_dims(fw, fh), Ordering::Release);
+                        let p = PENDING_FLEX_TARGET.load(Ordering::Acquire);
+                        if p != 0 && ((p >> 32) as u32).abs_diff(fw) <= 2 && (p as u32).abs_diff(fh) <= 2 {
+                            PENDING_FLEX_TARGET.store(0, Ordering::Release);
+                        }
                         stage_cb.present_frame(frame);
+                        if was_empty { render_cb(); }
                     }
                 }
                 SessionUiEvent::DecoderBackend(backend) => { st_cb.borrow_mut().decoder_status = format!("Decoder: {backend}"); render_cb(); }
@@ -1054,14 +1146,32 @@ pub fn build_main_window(
                     match kind {
                         AMIRROR_STATUS_CONNECTED => {
                             k_cb.session_focus("update", None, None, Some("connected"), None);
-                            let (started_audio, active_audio, clip_mode, in_cam) = {
+                            let (started_audio, active_audio, clip_mode, in_cam, is_flex) = {
                                 let mut st = st_cb.borrow_mut();
                                 st.session_connected = true; st.status_line = desc;
-                                (st.session_started_with_audio, st.active_session_audio_enabled, st.active_session_clip_mode.clone(), st.camera_mode)
+                                (st.session_started_with_audio, st.active_session_audio_enabled, st.active_session_clip_mode.clone(), st.camera_mode, st.flex_display)
                             };
                             if started_audio && active_audio { let _ = pipewire_audio_start(k_cb.session_id); }
                             let _ = k_cb.set_clipboard_privacy(if in_cam { "off" } else { &clip_mode }, false);
+                            if is_flex && !in_cam {
+                                FORCE_FLEX_RESIZE.store(true, Ordering::Release);
+                                let pgen = FLEX_PROBE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                                gtk::glib::idle_add_once(move || FLEX_RESIZE_MEASURER.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(pgen, true); } }));
+                            }
                             render_cb();
+                        }
+                        AMIRROR_STATUS_RECORDING_SAVED | AMIRROR_STATUS_RECORDING_PARTIAL | AMIRROR_STATUS_RECORDING_CORRUPT => {
+                            let (fin_id, rec_active, _) = format_recording_outcome(&k_cb);
+                            let mut st = st_cb.borrow_mut();
+                            if fin_id > 0 && fin_id <= st.last_reported_recording_id { return; }
+                            if fin_id > st.last_reported_recording_id { st.last_reported_recording_id = fin_id; }
+                            if !rec_active {
+                                st.is_recording = false;
+                                st.status_line = desc.clone();
+                            }
+                            drop(st);
+                            render_cb();
+                            overlay_cb.add_toast(plain_toast(&desc));
                         }
                         AMIRROR_STATUS_CLIPBOARD => {
                             let (focused, mode, connected, in_cam) = {
@@ -1084,14 +1194,18 @@ pub fn build_main_window(
                                 let mut st = st_cb.borrow_mut(); st.session_connected = false;
                                 st.status_line = format!("{desc} — waiting for auto-reconnect");
                             } else {
-                                stop_active_session(&st_cb); st_cb.borrow_mut().status_line = desc.clone();
+                                let rec_msg = stop_active_session(&st_cb, Some(&k_cb));
+                                st_cb.borrow_mut().status_line = rec_msg.clone().unwrap_or_else(|| desc.clone());
+                                if let Some(m) = rec_msg { overlay_cb.add_toast(plain_toast(&m)); }
                             }
                             stage_cb.clear_frame(); render_cb(); overlay_cb.add_toast(plain_toast(&desc));
                         }
                         AMIRROR_STATUS_UNDECODABLE | AMIRROR_STATUS_TEARDOWN_ERROR => {
                             let was_active = st_cb.borrow().mirror_active || st_cb.borrow().session.is_some();
-                            stop_active_session(&st_cb); st_cb.borrow_mut().status_line = desc.clone();
+                            let rec_msg = stop_active_session(&st_cb, Some(&k_cb));
+                            st_cb.borrow_mut().status_line = rec_msg.clone().unwrap_or_else(|| desc.clone());
                             stage_cb.clear_frame(); render_cb();
+                            if let Some(m) = rec_msg { overlay_cb.add_toast(plain_toast(&m)); }
                             if was_active { overlay_cb.add_toast(plain_toast(&desc)); }
                         }
                         _ => { st_cb.borrow_mut().status_line = desc; render_cb(); }
@@ -1105,81 +1219,183 @@ pub fn build_main_window(
                     st.active_session_serial = Some(active_serial); st.active_session_clip_mode = sync_mode;
                     st.session_clip_user_overridden = false; st.active_session_auto_reconnect = auto_recon;
                     st.active_session_audio_enabled = audio_on; st.session_started_with_audio = audio_on;
+                    st.last_reported_recording_id = 0;
                     st.last_local_clip.clear(); st.status_line = "Starting live mirroring session...".to_string();
                     drop(st); render();
                 }
-                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; k.session_focus("close", None, None, None, None); render(); overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}"))); }
+                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; stage.clear_frame(); k.session_focus("close", None, None, None, None); render(); overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}"))); }
             }
         })
     };
     {
-        let state = Rc::clone(&state); let overlay = toast_overlay.clone();
+        let state = Rc::clone(&state); let overlay = toast_overlay.clone(); let k_st = kernel.clone();
         let render = Rc::clone(&render_detail); let stage = video_stage.clone(); let launch = Rc::clone(&launch_session);
         start_btn.connect_clicked(move |_| {
             if state.borrow().mirror_active {
-                stop_active_session(&state); state.borrow_mut().status_line = "Mirroring stopped".to_string();
-                stage.clear_frame(); render(); overlay.add_toast(adw::Toast::new("Mirroring stopped."));
-            } else { launch(); }
+                let rec_msg = stop_active_session(&state, k_st.as_ref());
+                state.borrow_mut().status_line = rec_msg.clone().unwrap_or_else(|| "Mirroring stopped".to_string());
+                stage.clear_frame(); render();
+                overlay.add_toast(plain_toast(rec_msg.as_deref().unwrap_or("Mirroring stopped.")));
+            } else { launch(None); }
         });
     }
     {
-        let state = Rc::clone(&state); let render = Rc::clone(&render_detail);
+        let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let k_st = kernel.clone(); let overlay = toast_overlay.clone();
         let stage = video_stage.clone(); let launch = Rc::clone(&launch_session);
         cam_btn.connect_clicked(move |_| {
             let (in_cam, active) = { let st = state.borrow(); (st.camera_mode, st.mirror_active) };
-            if in_cam && active { stop_active_session(&state); state.borrow_mut().camera_mode = false; stage.clear_frame(); render(); return; }
+            if in_cam && active {
+                if let Some(m) = stop_active_session(&state, k_st.as_ref()) { overlay.add_toast(plain_toast(&m)); }
+                state.borrow_mut().camera_mode = false; stage.clear_frame(); render(); return;
+            }
             { let mut st = state.borrow_mut(); st.flex_display = false; st.camera_mode = true; st.camera_facing = "back"; st.camera_torch = false; }
-            launch();
+            launch(None);
         });
     }
     {
-        let state = Rc::clone(&state); let launch = Rc::clone(&launch_session);
+        let state = Rc::clone(&state); let launch = Rc::clone(&launch_session); let overlay = toast_overlay.clone();
         flip_btn.connect_clicked(move |_| {
-            let restart = { let mut st = state.borrow_mut(); if !st.camera_mode { return; } st.camera_facing = if st.camera_facing == "front" { "back" } else { "front" }; st.camera_torch = false; st.mirror_active };
-            if restart { launch(); }
+            let (restart, target) = {
+                let mut st = state.borrow_mut();
+                if !st.camera_mode { return; }
+                let ser = if st.mirror_active { st.active_session_serial.clone() } else { None };
+                if st.mirror_active && ser.is_none() { overlay.add_toast(adw::Toast::new("Active camera session device not found.")); return; }
+                if let Some(ref s) = ser {
+                    if !st.devices.iter().any(|d| d.serial == *s && d.online) { overlay.add_toast(adw::Toast::new("Active camera device is offline.")); return; }
+                }
+                st.camera_facing = if st.camera_facing == "front" { "back" } else { "front" };
+                st.camera_torch = false;
+                (st.mirror_active, ser)
+            };
+            if restart { launch(target); }
         });
     }
     {
-        let state = Rc::clone(&state); let launch = Rc::clone(&launch_session);
+        let state = Rc::clone(&state); let launch = Rc::clone(&launch_session); let overlay = toast_overlay.clone();
         torch_btn.connect_clicked(move |_| {
-            let restart = { let mut st = state.borrow_mut(); if !st.camera_mode || st.camera_facing != "back" { return; } st.camera_torch = !st.camera_torch; st.mirror_active };
-            if restart { launch(); }
+            let (restart, target) = {
+                let mut st = state.borrow_mut();
+                if !st.camera_mode || st.camera_facing != "back" { return; }
+                let ser = if st.mirror_active { st.active_session_serial.clone() } else { None };
+                if st.mirror_active && ser.is_none() { overlay.add_toast(adw::Toast::new("Active camera session device not found.")); return; }
+                if let Some(ref s) = ser {
+                    if !st.devices.iter().any(|d| d.serial == *s && d.online) { overlay.add_toast(adw::Toast::new("Active camera device is offline.")); return; }
+                }
+                st.camera_torch = !st.camera_torch;
+                (st.mirror_active, ser)
+            };
+            if restart { launch(target); }
         });
     }
     {
-        let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let launch = Rc::clone(&launch_session);
-        flex_btn.connect_clicked(move |_| {
-            let restart = { let mut st = state.borrow_mut(); st.camera_mode = false; st.camera_torch = false; st.flex_display = !st.flex_display; if !st.flex_display { FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel); } st.mirror_active };
-            render(); if restart { launch(); }
+        let state = Rc::clone(&state); let k_rec = kernel.clone(); let overlay = toast_overlay.clone(); let render = Rc::clone(&render_detail);
+        record_btn.connect_clicked(move |_| {
+            let Some(ref k) = k_rec else { overlay.add_toast(adw::Toast::new("Core kernel unavailable.")); return; };
+            let active = state.borrow().is_recording;
+            if active {
+                match k.stop_recording() {
+                    Ok(()) => {
+                        let (fin_id, rec_active, outcome) = format_recording_outcome(k);
+                        let mut st = state.borrow_mut();
+                        if fin_id > st.last_reported_recording_id { st.last_reported_recording_id = fin_id; }
+                        if !rec_active { st.is_recording = false; }
+                        if let Some(ref msg) = outcome { if !rec_active { st.status_line = msg.clone(); } }
+                        drop(st); render();
+                        if let Some(msg) = outcome { overlay.add_toast(plain_toast(&msg)); }
+                    }
+                    Err(rc) => { state.borrow_mut().is_recording = false; render(); overlay.add_toast(plain_toast(&format!("Stop recording failed ({rc})."))); }
+                }
+            } else {
+                match capture_output_path(true, "mp4") {
+                    Ok(path) => match k.start_recording(&path) {
+                        Ok(()) => {
+                            let mut st = state.borrow_mut(); st.is_recording = true;
+                            st.status_line = format!("Recording to {}", path.display());
+                            drop(st); render(); overlay.add_toast(plain_toast(&format!("Recording started: {}", path.display())));
+                        }
+                        Err(rc) => overlay.add_toast(plain_toast(&format!("Could not start recording ({rc})."))),
+                    },
+                    Err(err) => overlay.add_toast(plain_toast(&err)),
+                }
+            }
+        });
+    }
+    {
+        let stage = video_stage.clone(); let overlay = toast_overlay.clone();
+        shot_btn.connect_clicked(move |_| {
+            let Some(tex) = stage.snapshot_texture() else { overlay.add_toast(adw::Toast::new("No video frame available yet.")); return; };
+            match capture_output_path(false, "png") {
+                Ok(path) => match std::fs::write(&path, tex.save_to_png_bytes().as_ref()) {
+                    Ok(()) => overlay.add_toast(plain_toast(&format!("Saved screenshot: {}", path.display()))),
+                    Err(e) => overlay.add_toast(plain_toast(&format!("Failed to save screenshot: {e}"))),
+                },
+                Err(err) => overlay.add_toast(plain_toast(&err)),
+            }
+        });
+    }
+    {
+        let stage = video_stage.clone(); let overlay = toast_overlay.clone();
+        copy_shot_btn.connect_clicked(move |_| {
+            let Some(tex) = stage.snapshot_texture() else { overlay.add_toast(adw::Toast::new("No video frame available yet.")); return; };
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_texture(&tex);
+                overlay.add_toast(adw::Toast::new("Screenshot copied to clipboard."));
+            } else {
+                overlay.add_toast(adw::Toast::new("Display clipboard unavailable."));
+            }
         });
     }
     // Debounced Flex Virtual Display live resize (post-layout remeasure on main thread; no glib::timeout_add*)
     {
         let (st_m, k_m, stage_m) = (Rc::clone(&state), kernel.clone(), video_stage.clone());
-        FLEX_RESIZE_MEASURER.with(|slot| *slot.borrow_mut() = Some(Rc::new(move |gen| {
+        FLEX_RESIZE_MEASURER.with(|slot| *slot.borrow_mut() = Some(Rc::new(move |probe_gen, force| {
             let Some(ref k) = k_m else { return; };
-            if FLEX_RESIZE_GEN.load(Ordering::Acquire) != gen { return; }
-            { let st = st_m.borrow(); if !st.flex_display || st.camera_mode || !st.mirror_active { return; } }
+            if FLEX_PROBE_GEN.load(Ordering::Acquire) != probe_gen { return; }
+            { let st = st_m.borrow(); if !st.flex_display || st.camera_mode || !st.mirror_active || !st.session_connected { return; } }
+            let eff_force = force || FORCE_FLEX_RESIZE.swap(false, Ordering::AcqRel);
             let ((w, h, sc), k_bg) = (stage_m.viewport_size(), Arc::clone(k));
             std::thread::spawn(move || {
                 let Some((tw, th)) = k_bg.normalize_flex_display_size(w, h, sc) else { return; };
-                let p = LAST_FRAME_DIMS.load(Ordering::Acquire);
-                if ((p >> 32) as u32).abs_diff(tw) <= 2 && (p as u32).abs_diff(th) <= 2 { return; }
+                let last_p = LAST_FRAME_DIMS.load(Ordering::Acquire);
+                let pend_p = PENDING_FLEX_TARGET.load(Ordering::Acquire);
+                // Keep the original watchdog alive when duplicate notifications resolve to the pending target.
+                if should_skip_flex_resize(last_p, pend_p, tw, th, eff_force) { return; }
+                let gen = FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                PENDING_FLEX_TARGET.store(pack_dims(tw, th), Ordering::Release);
                 let evt = AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESIZE, arg0: tw as i32, arg1: th as i32, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 };
                 if k_bg.send_input(&evt).is_ok() {
                     std::thread::sleep(std::time::Duration::from_secs(3));
-                    let lp = LAST_FRAME_DIMS.load(Ordering::Acquire);
-                    if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen && (((lp >> 32) as u32).abs_diff(tw) > 2 || (lp as u32).abs_diff(th) > 2) {
-                        let _ = k_bg.send_input(&AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESET_VIDEO, arg0: 0, arg1: 0, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 });
+                    if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen {
+                        let lp = LAST_FRAME_DIMS.load(Ordering::Acquire);
+                        PENDING_FLEX_TARGET.store(0, Ordering::Release);
+                        if ((lp >> 32) as u32).abs_diff(tw) > 2 || (lp as u32).abs_diff(th) > 2 {
+                            let _ = k_bg.send_input(&AmirrorInputEvent { session_id: k_bg.session_id, kind: AMIRROR_INPUT_DISPLAY_ACTION, action: DISPLAY_ACTION_RESET_VIDEO, arg0: 0, arg1: 0, x: 0.0, y: 0.0, data: std::ptr::null(), len: 0 });
+                        }
                     }
+                } else {
+                    if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen { PENDING_FLEX_TARGET.store(0, Ordering::Release); }
                 }
             });
         })));
     }
     let schedule_flex_resize: Rc<dyn Fn()> = Rc::new({ let st = Rc::clone(&state); move || {
-        let gen = { let mut s = st.borrow_mut(); if !s.flex_display || s.camera_mode || !s.mirror_active { return; } s.flex_resize_gen = FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1); s.flex_resize_gen };
-        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(280)); if FLEX_RESIZE_GEN.load(Ordering::Acquire) == gen { gtk::glib::idle_add_once(move || FLEX_RESIZE_MEASURER.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(gen); } })); } });
+        let pgen = { let mut s = st.borrow_mut(); if !s.flex_display || s.camera_mode || !s.mirror_active { return; } s.flex_resize_gen = FLEX_PROBE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1); s.flex_resize_gen };
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(280)); if FLEX_PROBE_GEN.load(Ordering::Acquire) == pgen { gtk::glib::idle_add_once(move || FLEX_RESIZE_MEASURER.with(|s| { if let Some(cb) = s.borrow().as_ref() { cb(pgen, false); } })); } });
     }});
+    {
+        let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let launch = Rc::clone(&launch_session); let sched = Rc::clone(&schedule_flex_resize);
+        flex_btn.connect_clicked(move |_| {
+            let (restart, turned_on) = {
+                let mut st = state.borrow_mut();
+                st.camera_mode = false; st.camera_torch = false;
+                st.flex_display = !st.flex_display;
+                if !st.flex_display { FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel); PENDING_FLEX_TARGET.store(0, Ordering::Release); }
+                (st.mirror_active, st.flex_display)
+            };
+            render();
+            if restart { launch(None); if turned_on { sched(); } }
+        });
+    }
     let (s1, s2, s3, s4, s5) = (Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize), Rc::clone(&schedule_flex_resize));
     window.connect_default_width_notify(move |_| s1()); window.connect_default_height_notify(move |_| s2()); window.connect_maximized_notify(move |_| s3()); split_view.connect_show_sidebar_notify(move |_| s4()); split_view.connect_collapsed_notify(move |_| s5());
 
@@ -1927,7 +2143,7 @@ pub fn build_main_window(
                         .and_then(|i| st.devices.get(i))
                         .map(|d| d.online)
                         .unwrap_or(false);
-                    (Rc::clone(&st.prefs), online)
+                    (Rc::clone(&st.prefs), online && !st.camera_mode)
                 };
                 let render = Rc::clone(&render_detail);
                 let persist = Rc::clone(&persist);
@@ -2329,7 +2545,7 @@ pub fn build_main_window(
         let state = Rc::clone(&state);
         let k_close = kernel.clone();
         window.connect_close_request(move |_| {
-            stop_active_session(&state);
+            let _ = stop_active_session(&state, k_close.as_ref());
             if let Some(ref k) = k_close {
                 let _ = k.device_stop_tracking();
                 k.clear_effect_wakeup();
@@ -2391,7 +2607,7 @@ pub fn build_main_window(
                 .and_then(|i| st.devices.get(i))
                 .map(|d| d.online)
                 .unwrap_or(false);
-            (Rc::clone(&st.prefs), online)
+            (Rc::clone(&st.prefs), online && !st.camera_mode)
         };
         let render = Rc::clone(&render_detail);
         let persist = Rc::clone(&persist_current_profile);
@@ -2417,12 +2633,26 @@ pub fn build_main_window(
     }
 }
 
-fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
+fn stop_active_session(state: &Rc<RefCell<AppUiState>>, kernel: Option<&Arc<CoreKernel>>) -> Option<String> {
+    FLEX_PROBE_GEN.fetch_add(1, Ordering::AcqRel);
     FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel);
+    PENDING_FLEX_TARGET.store(0, Ordering::Release);
+    FORCE_FLEX_RESIZE.store(false, Ordering::Release);
+    let was_recording = state.borrow().is_recording;
+    let rec_outcome = if was_recording {
+        kernel.and_then(|k| {
+            let _ = k.stop_recording();
+            format_recording_outcome(k).2
+        })
+    } else {
+        None
+    };
     let taken = {
         let mut st = state.borrow_mut();
         st.mirror_active = false;
         st.session_connected = false;
+        st.is_recording = false;
+        st.last_reported_recording_id = 0;
         st.camera_mode = false;
         st.camera_torch = false;
         st.session_generation = st.session_generation.wrapping_add(1);
@@ -2440,6 +2670,7 @@ fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
     } else {
         pipewire_audio_stop();
     }
+    rec_outcome
 }
 
 fn make_chip(text: &str) -> gtk::Label {
