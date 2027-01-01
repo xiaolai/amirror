@@ -27,10 +27,6 @@
                             <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
                         </StackPanel>
                     </Button>
-                    <Button Click="OnCameraActionClick" IsEnabled="{x:Bind ViewModel.CanStartCamera, Mode=OneWay}" ToolTipService.ToolTip="Stream phone camera" AutomationProperties.AutomationId="PhoneCameraButton" AutomationProperties.Name="Phone Camera" Content="{x:Bind ViewModel.CameraActionLabel, Mode=OneWay}" />
-                    <Button Click="OnFlipCameraClick" IsEnabled="{x:Bind ViewModel.IsCameraMode, Mode=OneWay}" ToolTipService.ToolTip="Flip front/back camera" AutomationProperties.AutomationId="FlipCameraButton" AutomationProperties.Name="Flip Camera" Content="{x:Bind ViewModel.CameraFacingLabel, Mode=OneWay}" />
-                    <Button Click="OnTorchToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleTorch, Mode=OneWay}" ToolTipService.ToolTip="Toggle back camera torch" AutomationProperties.AutomationId="CameraTorchButton" AutomationProperties.Name="Camera Torch" Content="{x:Bind ViewModel.TorchActionLabel, Mode=OneWay}" />
-                    <Button Click="OnFlexDisplayClick" IsEnabled="{x:Bind ViewModel.HasSelectedOnlineDevice, Mode=OneWay}" ToolTipService.ToolTip="Toggle resizable virtual display" AutomationProperties.AutomationId="FlexDisplayButton" AutomationProperties.Name="Flex Virtual Display" Content="{x:Bind ViewModel.FlexActionLabel, Mode=OneWay}" />
                     <Button
                         Click="OnBackActionClick"
                         IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
@@ -82,6 +78,12 @@
                 Style="{StaticResource BodyTextBlockStyle}"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" Margin="{StaticResource DSMarginTopSm}">
+                <Button Click="OnCameraActionClick" IsEnabled="{x:Bind ViewModel.CanStartCamera, Mode=OneWay}" ToolTipService.ToolTip="Stream phone camera" AutomationProperties.AutomationId="PhoneCameraButton" AutomationProperties.Name="Phone Camera" Content="{x:Bind ViewModel.CameraActionLabel, Mode=OneWay}" />
+                <Button Click="OnFlipCameraClick" IsEnabled="{x:Bind ViewModel.IsCameraMode, Mode=OneWay}" ToolTipService.ToolTip="Flip front/back camera" AutomationProperties.AutomationId="FlipCameraButton" AutomationProperties.Name="Flip Camera" Content="{x:Bind ViewModel.CameraFacingLabel, Mode=OneWay}" />
+                <Button Click="OnTorchToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleTorch, Mode=OneWay}" ToolTipService.ToolTip="Toggle back camera torch" AutomationProperties.AutomationId="CameraTorchButton" AutomationProperties.Name="Camera Torch" Content="{x:Bind ViewModel.TorchActionLabel, Mode=OneWay}" />
+                <Button Click="OnFlexDisplayClick" IsEnabled="{x:Bind ViewModel.CanToggleFlex, Mode=OneWay}" ToolTipService.ToolTip="Toggle resizable virtual display" AutomationProperties.AutomationId="FlexDisplayButton" AutomationProperties.Name="Flex Virtual Display" Content="{x:Bind ViewModel.FlexActionLabel, Mode=OneWay}" />
+            </StackPanel>
         </StackPanel>
 
         <InfoBar

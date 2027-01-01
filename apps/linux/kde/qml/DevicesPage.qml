@@ -501,14 +501,15 @@ Kirigami.ScrollablePage {
                         border.width: 1
                         clip: true
 
-                        onWidthChanged: if (amirrorBackend.flexDisplay) amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
-                        onHeightChanged: if (amirrorBackend.flexDisplay) amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+                        onWidthChanged: amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
+                        onHeightChanged: amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
 
                         PinchHandler {
                             property real lastScale: 1.0; target: null
                             function emitPinch(phase, factor) {
-                                const fw = videoSurface.rhiAvailable ? videoSurface.frameWidth : 0, fh = videoSurface.rhiAvailable ? videoSurface.frameHeight : 0
-                                amirrorBackend.sendPinchGesture(phase, stageBox.width > 0 ? Math.max(0, Math.min(1, centroid.position.x / stageBox.width)) : 0.5, stageBox.height > 0 ? Math.max(0, Math.min(1, centroid.position.y / stageBox.height)) : 0.5, factor, fw, fh)
+                                const fw = videoSurface.rhiAvailable ? videoSurface.frameWidth : videoSwSurface.frameWidth
+                                const fh = videoSurface.rhiAvailable ? videoSurface.frameHeight : videoSwSurface.frameHeight
+                                amirrorBackend.sendPinchGesture(phase, centroid.position.x, centroid.position.y, factor, fw, fh, stageBox.width, stageBox.height)
                             }
                             onActiveChanged: { if (active) { lastScale = 1.0; emitPinch(0, 1.0) } else emitPinch(2, 1.0) }
                             onActiveScaleChanged: { if (active && activeScale > 0) { emitPinch(1, activeScale / Math.max(0.05, lastScale)); lastScale = activeScale } }
@@ -561,6 +562,7 @@ Kirigami.ScrollablePage {
                         }
 
                         Component.onCompleted: {
+                            amirrorBackend.notifyStageResized(width, height, Screen.devicePixelRatio)
                             if (amirrorBackend.mirrorActive) {
                                 const initialFrame = amirrorBackend.latestDecodedFrame()
                                 if (videoSurface.rhiAvailable) {

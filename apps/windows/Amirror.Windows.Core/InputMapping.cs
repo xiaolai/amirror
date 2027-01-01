@@ -282,8 +282,10 @@ public sealed class PinchSession {
         IsActive = true; _cx = Math.Clamp(cx, 0.0, 1.0); _cy = Math.Clamp(cy, 0.0, 1.0); _vw = Math.Max(1u, vw); _vh = Math.Max(1u, vh); _halfSpan = InputMapping.PinchInitialHalfSpan;
         return Pair(InputMapping.TouchActionDown, s);
     }
-    public PinchPoint[] ScaleBy(double factor, Func<double, double, double, double, uint, uint, (double, double, double, double)?> s) {
+    public PinchPoint[] ScaleBy(double factor, Func<double, double, double, double, uint, uint, (double, double, double, double)?> s, double? cx = null, double? cy = null) {
         if (!IsActive || !double.IsFinite(factor)) return [];
+        if (cx is { } x) _cx = Math.Clamp(x, 0.0, 1.0);
+        if (cy is { } y) _cy = Math.Clamp(y, 0.0, 1.0);
         _halfSpan = Math.Clamp(_halfSpan * Math.Max(0.05, factor), InputMapping.PinchMinHalfSpan, InputMapping.PinchMaxHalfSpan);
         return Pair(InputMapping.TouchActionMove, s);
     }

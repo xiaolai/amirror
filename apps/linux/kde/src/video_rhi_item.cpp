@@ -576,9 +576,9 @@ void VideoSwItem::presentFrame(const QImage& bgraFrame) {
     if (bgraFrame.isNull() || bgraFrame.width() <= 0 || bgraFrame.height() <= 0) {
         return;
     }
-    const bool wasEmpty = frame_.isNull();
+    const QSize prevSize = frame_.size();
     frame_ = bgraFrame.copy();
-    if (wasEmpty) {
+    if (prevSize != frame_.size()) {
         emit hasFrameChanged();
     }
     update();

@@ -29,6 +29,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _sessionStartedWithAudio;
     private bool _sessionAudioUnsupported;
     private string? _activeSessionKey;
+    private string? _activeSessionSerial;
     private bool _activeSessionAudioEnabled;
     private bool _startingMirror;
     private readonly PinchSession _pinchSession = new();
@@ -132,6 +133,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string PairHelperLabel => SpinaStrings.Get("action_pair_helper");
     public string MirrorActionLabel => IsMirrorSessionActive ? SpinaStrings.Get("action_stop_mirror") : SpinaStrings.Get("action_start_mirror");
     public bool CanStartCamera => HasSelectedOnlineDevice && CoreAvailable && !_startingMirror;
+    public bool CanToggleFlex => HasSelectedOnlineDevice && !_startingMirror;
     public bool CanToggleTorch => IsCameraMode && IsMirrorSessionActive && CameraFacing == "back";
     public string CameraActionLabel => IsCameraMode && IsMirrorSessionActive ? "Exit Camera" : "Phone Camera";
     public string CameraFacingLabel => CameraFacing == "front" ? "Front" : "Back";
@@ -585,6 +587,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasSelectedOnlineDevice));
         OnPropertyChanged(nameof(CanStartMirror));
         OnPropertyChanged(nameof(CanToggleMirror));
+        OnPropertyChanged(nameof(CanStartCamera));
+        OnPropertyChanged(nameof(CanToggleFlex));
         OnPropertyChanged(nameof(CanPushFiles));
         FilesStatus = !HasAdbExecutable
             ? "Fail-closed: adb.exe not found. Install Android Platform-Tools to browse or transfer files."
@@ -822,16 +826,20 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task StartMirrorAsync()
+    private void NotifyModeCommands() {
+        OnPropertyChanged(nameof(CanStartMirror)); OnPropertyChanged(nameof(CanToggleMirror));
+        OnPropertyChanged(nameof(CanStartCamera)); OnPropertyChanged(nameof(CanToggleFlex)); OnPropertyChanged(nameof(CanToggleTorch));
+    }
+
+    public async Task StartMirrorAsync() => await StartMirrorForDeviceAsync(SelectedDevice, IsCameraMode, CameraFacing, CameraTorch, IsFlexDisplay);
+
+    private async Task StartMirrorForDeviceAsync(AndroidDeviceRow? dev, bool camMode, string camFacing, bool camTorch, bool flexMode)
     {
-        if (_startingMirror || IsMirrorSessionActive)
-        {
-            return;
-        }
+        if (_startingMirror || IsMirrorSessionActive) return;
         var core = _core;
-        var dev = SelectedDevice;
         if (core is null || dev is null || !dev.Online)
         {
+            IsCameraMode = false; CameraTorch = false;
             StatusMessage = "Select an online Android device before starting mirroring.";
             return;
         }
@@ -839,6 +847,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var adbPath = LocateAdbPath();
         if (adbPath is null)
         {
+            IsCameraMode = false; CameraTorch = false;
             StatusMessage = "Fail-closed: adb.exe not found.";
             DeviceBannerMessage = "Install Android Platform-Tools or set ADB env var before starting a live session.";
             UpdateBannerState();
@@ -848,6 +857,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         var serverJar = LocateScrcpyServerJar();
         if (serverJar is null)
         {
+            IsCameraMode = false; CameraTorch = false;
             StatusMessage = "Fail-closed: scrcpy-server payload not found.";
             DeviceBannerMessage = "Place scrcpy-server alongside Amirror.Windows.exe (or set SCRCPY_SERVER_PATH) to start live mirroring.";
             UpdateBannerState();
@@ -855,8 +865,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         _startingMirror = true;
-        OnPropertyChanged(nameof(CanStartMirror));
-        OnPropertyChanged(nameof(CanToggleMirror));
+        IsCameraMode = camMode; CameraFacing = camFacing; CameraTorch = camMode && camFacing == "back" && camTorch; IsFlexDisplay = !camMode && flexMode;
+        NotifyModeCommands();
         var sessionAudio = !IsCameraMode && AudioEnabled;
         _sessionAudioUnsupported = false;
         _previewStreamActive = false;
@@ -881,11 +891,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 try { core.SessionFocus("close"); } catch { }
                 StopDecodeWorker(); core.SetVideoCallback(null); core.SetStatusCallback(null);
-                _startingMirror = false; StatusMessage = $"Session start failed (code {rc})";
+                IsCameraMode = false; CameraTorch = false; _startingMirror = false; StatusMessage = $"Session start failed (code {rc})";
                 DeviceBannerMessage = $"amirror_session_start returned error {rc}. Check ADB connection and scrcpy-server SHA-256.";
-                HasScanError = true; UpdateBannerState(); return;
+                HasScanError = true; NotifyModeCommands(); UpdateBannerState(); return;
             }
-            _sessionStartedWithAudio = sessionAudio; _activeSessionKey = SessionKeyFor(dev); _activeSessionAudioEnabled = sessionAudio;
+            _sessionStartedWithAudio = sessionAudio; _activeSessionKey = SessionKeyFor(dev); _activeSessionSerial = dev.Serial; _activeSessionAudioEnabled = sessionAudio;
             IsMirrorSessionActive = true;
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
@@ -899,13 +909,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         catch (Exception ex) {
             try { core.SessionFocus("close"); } catch { }
             StopDecodeWorker(); core.SetVideoCallback(null); core.SetStatusCallback(null);
+            IsCameraMode = false; CameraTorch = false;
             StatusMessage = $"Session start failed: {ex.Message}"; DeviceBannerMessage = ex.Message; HasScanError = true;
         }
         finally
         {
             _startingMirror = false;
-            OnPropertyChanged(nameof(CanStartMirror));
-            OnPropertyChanged(nameof(CanToggleMirror));
+            NotifyModeCommands();
             UpdateBannerState();
         }
     }
@@ -917,7 +927,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
         _activeSessionKey = null;
+        _activeSessionSerial = null;
         _activeSessionAudioEnabled = false;
+        IsCameraMode = false; CameraTorch = false;
         AudioBridge.Stop();
         AudioStatus = AudioBridge.StatusSummary;
         StopDecodeWorker();
@@ -1055,7 +1067,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     _sessionStartedWithAudio = false;
                     _sessionAudioUnsupported = false;
                     _activeSessionKey = null;
+                    _activeSessionSerial = null;
                     _activeSessionAudioEnabled = false;
+                    IsCameraMode = false; CameraTorch = false;
                     IsMirrorSessionActive = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
@@ -1147,6 +1161,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     AudioBridge.Stop();
                     AudioStatus = AudioBridge.StatusSummary;
                     IsMirrorSessionActive = false;
+                    IsCameraMode = false; CameraTorch = false;
                     MirrorConnected = false;
                     LatestDecodedFrame = null;
                     StatusMessage = string.IsNullOrWhiteSpace(evt.Message) ? "Disconnected" : $"Disconnected: {evt.Message}";
@@ -1160,24 +1175,36 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         });
     }
 
+    private AndroidDeviceRow? ActiveOrSelectedDevice() =>
+        (!string.IsNullOrEmpty(_activeSessionSerial) ? _allDevices.FirstOrDefault(d => d.Serial == _activeSessionSerial) : null) ?? SelectedDevice;
+
     public async Task ToggleCameraModeAsync() {
-        if (IsCameraMode && IsMirrorSessionActive) { await StopMirrorAsync(); IsCameraMode = false; return; }
+        if (_startingMirror) return;
+        if (IsCameraMode && IsMirrorSessionActive) { await StopMirrorAsync(); return; }
+        var target = SelectedDevice;
         if (IsMirrorSessionActive) await StopMirrorAsync();
-        IsFlexDisplay = false; IsCameraMode = true; CameraFacing = "back"; CameraTorch = false; await StartMirrorAsync();
+        await StartMirrorForDeviceAsync(target, true, "back", false, false);
     }
     public async Task FlipCameraAsync() {
-        if (!IsCameraMode) return;
-        CameraFacing = CameraFacing == "front" ? "back" : "front"; CameraTorch = false;
-        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+        if (_startingMirror || !IsCameraMode) return;
+        var target = ActiveOrSelectedDevice(); var next = CameraFacing == "front" ? "back" : "front"; var live = IsMirrorSessionActive;
+        if (live) await StopMirrorAsync();
+        if (live) await StartMirrorForDeviceAsync(target, true, next, false, false);
+        else { CameraFacing = next; CameraTorch = false; }
     }
     public async Task ToggleCameraTorchAsync() {
-        if (!IsCameraMode || CameraFacing != "back") return;
-        CameraTorch = !CameraTorch;
-        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+        if (_startingMirror || !IsCameraMode || CameraFacing != "back") return;
+        var target = ActiveOrSelectedDevice(); var next = !CameraTorch; var live = IsMirrorSessionActive;
+        if (live) await StopMirrorAsync();
+        if (live) await StartMirrorForDeviceAsync(target, true, "back", next, false);
+        else CameraTorch = next;
     }
     public async Task ToggleFlexDisplayAsync() {
-        IsCameraMode = false; IsFlexDisplay = !IsFlexDisplay;
-        if (IsMirrorSessionActive) { await StopMirrorAsync(); await StartMirrorAsync(); }
+        if (_startingMirror) return;
+        var target = ActiveOrSelectedDevice(); var next = !IsFlexDisplay; var live = IsMirrorSessionActive;
+        if (live) await StopMirrorAsync();
+        IsCameraMode = false; CameraTorch = false; IsFlexDisplay = next;
+        if (live) await StartMirrorForDeviceAsync(target, false, CameraFacing, false, next);
     }
     public void NotifyMirrorStageResized(double widthDip, double heightDip, double rasterScale) {
         if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;
@@ -1199,7 +1226,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public void SendPinchGesture(int phase, double cx, double cy, double scaleFactor, uint videoW, uint videoH) {
         if (_core is not { } core || !IsMirrorSessionActive || IsCameraMode || videoW == 0 || videoH == 0) return;
         PinchPoint[] pts = phase == 0 ? _pinchSession.Begin(cx, cy, videoW, videoH, core.ComputePinchPoints)
-            : (phase == 1 ? _pinchSession.ScaleBy(scaleFactor, core.ComputePinchPoints) : _pinchSession.End(core.ComputePinchPoints));
+            : (phase == 1 ? _pinchSession.ScaleBy(scaleFactor, core.ComputePinchPoints, cx, cy) : _pinchSession.End(core.ComputePinchPoints));
         foreach (var pt in pts)
             core.SendInput(new AmirrorInputEvent { SessionId = core.SessionId, Kind = (uint)InputKind.Touch, Action = pt.Action, Arg0 = (int)Math.Clamp(videoW, 1u, ushort.MaxValue), Arg1 = (int)Math.Clamp(videoH, 1u, ushort.MaxValue), X = pt.X, Y = pt.Y }, InputMapping.EncodePointerIdBytes(pt.PointerId));
     }

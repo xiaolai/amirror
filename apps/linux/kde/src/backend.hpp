@@ -172,10 +172,11 @@ public:
     Q_INVOKABLE void clearWifiAdbStatus();
     Q_INVOKABLE void setAllTogglesOn();
     Q_INVOKABLE QString startMirrorRequested();
+    Q_INVOKABLE QString startMirrorForSerial(const QString& serialOverride);
     Q_INVOKABLE void stopMirroring();
     Q_INVOKABLE void toggleCameraMode(); Q_INVOKABLE void flipCamera(); Q_INVOKABLE void toggleCameraTorch(); Q_INVOKABLE void toggleFlexDisplay();
     Q_INVOKABLE void notifyStageResized(double width, double height, double dpr);
-    Q_INVOKABLE void sendPinchGesture(int phase, double cx, double cy, double factor, int frameW, int frameH);
+    Q_INVOKABLE void sendPinchGesture(int phase, double cx, double cy, double factor, int frameW, int frameH, double stageW = 0.0, double stageH = 0.0);
     bool normalizeFlexDisplayViaCore(double widthPt, double heightPt, double scale, int* outW, int* outH) const;
     bool computePinchPointsViaCore(double cx, double cy, double halfSpan, double angleRad, uint32_t vw, uint32_t vh, double* x1, double* y1, double* x2, double* y2) const;
     Q_INVOKABLE void sendText(const QString& text);
@@ -314,7 +315,7 @@ private:
     bool darkScheme_ = false;
     bool windowFocused_ = true;
     bool mirrorActive_ = false, cameraMode_ = false, cameraTorch_ = false, flexDisplay_ = false;
-    QString cameraFacing_{QStringLiteral("back")}; uint64_t flexResizeGen_ = 0; QSize lastFrameSize_{0, 0}; PinchTracker pinchTracker_;
+    QString cameraFacing_{QStringLiteral("back")}; uint64_t flexResizeGen_ = 0; QSize lastFrameSize_{0, 0}; QSizeF lastStageSize_{0.0, 0.0}; double lastStageDpr_ = 1.0; QSize pendingFlexResize_{0, 0}; PinchTracker pinchTracker_;
     bool sessionConnected_ = false;
     bool sessionStartedWithAudio_ = false;
     bool activeSessionAudioEnabled_ = false;

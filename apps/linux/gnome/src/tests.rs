@@ -794,9 +794,7 @@ fn track1c_camera_flex_and_pinch_use_rust_core() {
     assert_eq!(cam_front["clipboard_autosync"], false);
 
     let (fw, fh) = kernel.normalize_flex_display_size(411.3, 914.7, 2.0).expect("flex size");
-    assert_eq!(fw % 2, 0);
-    assert_eq!(fh % 2, 0);
-    assert!((320..=4096).contains(&fw));
+    assert_eq!((fw, fh), (822, 1828));
 
     let flex_cfg = kernel.session_build_config(&serde_json::json!({
         "adb_path": "adb", "serial": "SER1", "server_jar_path": "scrcpy-server",

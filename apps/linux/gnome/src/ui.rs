@@ -986,20 +986,23 @@ pub fn build_main_window(
                 }
                 return;
             }
-            stop_active_session(&state);
-            let Some(ref k) = kernel else { overlay.add_toast(adw::Toast::new("Core kernel unavailable.")); return; };
             let (device, prefs, cam_mode, cam_facing, cam_torch, flex) = {
                 let st = state.borrow();
                 let prefs = st.prefs.borrow().clone();
                 (st.selected_index.and_then(|i| st.devices.get(i)).cloned(), prefs,
                  st.camera_mode, st.camera_facing, st.camera_torch, st.flex_display)
             };
-            let Some(device) = device.filter(|d| d.online) else { overlay.add_toast(adw::Toast::new("Select an online Android device first.")); return; };
+            stop_active_session(&state);
+            { let mut st = state.borrow_mut(); st.camera_mode = cam_mode; st.camera_facing = cam_facing; st.camera_torch = cam_torch; st.flex_display = flex; }
+            let Some(device) = device.filter(|d| d.online) else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new("Select an online Android device first.")); return; };
+            let Some(ref k) = kernel else { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new("Core kernel unavailable.")); return; };
             let Some(jar_path) = find_scrcpy_server_jar() else {
+                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false;
                 state.borrow_mut().status_line = "scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.".to_string();
                 render(); overlay.add_toast(adw::Toast::new("scrcpy-server 5.0.1 jar not found — set AMIRROR_SCRCPY_SERVER_PATH.")); return;
             };
             let Some(adb_path) = locate_adb_path() else {
+                state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false;
                 state.borrow_mut().status_line = "adb was not found on PATH or standard SDK locations.".to_string();
                 render(); overlay.add_toast(adw::Toast::new("adb was not found on PATH or standard SDK locations.")); return;
             };
@@ -1023,7 +1026,7 @@ pub fn build_main_window(
             }
             let cfg = match k.session_build_config(&cfg_req) {
                 Ok(c) => c,
-                Err(err) => { overlay.add_toast(adw::Toast::new(&err)); return; }
+                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; render(); overlay.add_toast(adw::Toast::new(&err)); return; }
             };
             k.session_focus("register", Some(&device.serial), device.hardware_serial.as_deref(), Some("connecting"), Some(&cfg));
             let _ = k.session_set_audio(None, Some(!audio_on));
@@ -1033,7 +1036,8 @@ pub fn build_main_window(
             let active_serial = device.serial.clone(); let auto_recon = !cam_mode && prefs.auto_reconnect;
             match LiveMirrorSession::start(Arc::clone(k), cfg, audio_on, move |ev| match ev {
                 SessionUiEvent::FrameReady => {
-                    if let Some(frame) = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame()) {
+                    let frame_opt = st_cb.borrow().session.as_ref().and_then(|s| s.take_latest_frame());
+                    if let Some(frame) = frame_opt {
                         st_cb.borrow_mut().last_frame_size = (frame.width, frame.height);
                         LAST_FRAME_DIMS.store((u64::from(frame.width) << 32) | u64::from(frame.height), Ordering::Release);
                         stage_cb.present_frame(frame);
@@ -1100,7 +1104,7 @@ pub fn build_main_window(
                     st.last_local_clip.clear(); st.status_line = "Starting live mirroring session...".to_string();
                     drop(st); render();
                 }
-                Err(err) => { k.session_focus("close", None, None, None, None); overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}"))); }
+                Err(err) => { state.borrow_mut().camera_mode = false; state.borrow_mut().camera_torch = false; k.session_focus("close", None, None, None, None); render(); overlay.add_toast(plain_toast(&format!("Failed to start mirror: {err}"))); }
             }
         })
     };
@@ -1141,7 +1145,7 @@ pub fn build_main_window(
     {
         let state = Rc::clone(&state); let render = Rc::clone(&render_detail); let launch = Rc::clone(&launch_session);
         flex_btn.connect_clicked(move |_| {
-            let restart = { let mut st = state.borrow_mut(); st.camera_mode = false; st.flex_display = !st.flex_display; st.mirror_active };
+            let restart = { let mut st = state.borrow_mut(); st.camera_mode = false; st.camera_torch = false; st.flex_display = !st.flex_display; if !st.flex_display { FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel); } st.mirror_active };
             render(); if restart { launch(); }
         });
     }
@@ -1174,6 +1178,8 @@ pub fn build_main_window(
     { let s = Rc::clone(&schedule_flex_resize); window.connect_default_width_notify(move |_| s()); }
     { let s = Rc::clone(&schedule_flex_resize); window.connect_default_height_notify(move |_| s()); }
     { let s = Rc::clone(&schedule_flex_resize); window.connect_maximized_notify(move |_| s()); }
+    { let s = Rc::clone(&schedule_flex_resize); split_view.connect_show_sidebar_notify(move |_| s()); }
+    { let s = Rc::clone(&schedule_flex_resize); split_view.connect_collapsed_notify(move |_| s()); }
 
     // Focused Wayland clipboard sync (never reads when unfocused on Wayland!)
     {
@@ -2251,10 +2257,13 @@ pub fn build_main_window(
 }
 
 fn stop_active_session(state: &Rc<RefCell<AppUiState>>) {
+    FLEX_RESIZE_GEN.fetch_add(1, Ordering::AcqRel);
     let taken = {
         let mut st = state.borrow_mut();
         st.mirror_active = false;
         st.session_connected = false;
+        st.camera_mode = false;
+        st.camera_torch = false;
         st.session_generation = st.session_generation.wrapping_add(1);
         st.active_session_serial = None;
         st.active_session_clip_mode = "off".to_string();

@@ -326,10 +326,14 @@ impl VideoStage {
         let zoom = gtk::GestureZoom::new();
         let last_scale = Rc::new(Cell::new(1.0_f64));
         {
-            let (in_b, fs_b, ls_b, pic_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone());
+            let (in_b, fs_b, ls_b, pic_b, pd_b, lp_b) = (Rc::clone(&on_input), Rc::clone(&frame_size), Rc::clone(&last_scale), picture.clone(), Rc::clone(&pointer_down), Rc::clone(&last_pointer));
             zoom.connect_begin(move |g, _| {
                 ls_b.set(1.0);
                 let (fw, fh) = fs_b.get(); if fw == 0 || fh == 0 { return; }
+                if pd_b.replace(false) {
+                    let (ux, uy) = lp_b.get().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
+                    in_b(StageInputEvent::Touch { action: 1, frame_w: fw, frame_h: fh, nx: ux, ny: uy });
+                }
                 let (cx, cy) = g.bounding_box_center().and_then(|(x, y)| map_pointer_to_normalized(x, y, f64::from(pic_b.width()), f64::from(pic_b.height()), fw, fh)).unwrap_or((0.5, 0.5));
                 in_b(StageInputEvent::Pinch { phase: 0, cx, cy, factor: 1.0, frame_w: fw, frame_h: fh });
             });

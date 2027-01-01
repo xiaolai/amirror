@@ -60,7 +60,9 @@ for opus_copying in \
     "${pkg_opus_prefix:+$pkg_opus_prefix/COPYING}" \
     "${pkg_opus_prefix:+$pkg_opus_prefix/share/doc/opus/COPYING}" \
     "${static_lib_prefix:+$static_lib_prefix/COPYING}" \
-    "${static_lib_prefix:+$static_lib_prefix/share/doc/opus/COPYING}"; do
+    "${static_lib_prefix:+$static_lib_prefix/share/doc/opus/COPYING}" \
+    "${HOME:+$HOME/.local/opus-x86_64/COPYING}" \
+    "${HOME:+$HOME/.local/opus-x86_64/share/doc/opus/COPYING}"; do
     if [[ -n "$opus_copying" && -f "$opus_copying" ]]; then
         cp "$opus_copying" "$notices/opus-COPYING.txt"
         opus_copying_found=1

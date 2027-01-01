@@ -71,9 +71,11 @@ public sealed class Track1CParityTests
         Assert.Equal(2UL, down[1].PointerId);
         Assert.True(down[1].X > down[0].X);
 
-        var move = pinch.ScaleBy(1.5, core.ComputePinchPoints);
+        var move = pinch.ScaleBy(1.5, core.ComputePinchPoints, cx: 0.2, cy: 0.8);
         Assert.Equal(2, move.Length);
         Assert.True(move[1].X - move[0].X > down[1].X - down[0].X);
+        Assert.InRange((move[0].X + move[1].X) * 0.5, 0.19, 0.21);
+        Assert.InRange((move[0].Y + move[1].Y) * 0.5, 0.79, 0.81);
 
         var up = pinch.End(core.ComputePinchPoints);
         Assert.Equal(2, up.Length);
@@ -81,6 +83,6 @@ public sealed class Track1CParityTests
         Assert.Equal(1UL, up[1].PointerId);
         Assert.Equal(InputMapping.TouchActionUp, up[0].Action);
         Assert.Equal(InputMapping.TouchActionUp, up[1].Action);
-        Assert.Equal(BitConverter.GetBytes(2UL), InputMapping.EncodePointerIdBytes(2UL));
+        Assert.Equal(new byte[] { 2, 0, 0, 0, 0, 0, 0, 0 }, InputMapping.EncodePointerIdBytes(2UL));
     }
 }

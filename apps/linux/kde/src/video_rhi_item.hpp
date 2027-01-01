@@ -78,6 +78,8 @@ class VideoSwItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QColor backdropColor READ backdropColor WRITE setBackdropColor NOTIFY backdropColorChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
+    Q_PROPERTY(int frameWidth READ frameWidth NOTIFY hasFrameChanged)
+    Q_PROPERTY(int frameHeight READ frameHeight NOTIFY hasFrameChanged)
 
 public:
     explicit VideoSwItem(QQuickItem* parent = nullptr);
@@ -87,6 +89,8 @@ public:
     QColor backdropColor() const { return backdropColor_; }
     void setBackdropColor(const QColor& c);
     bool hasFrame() const { return !frame_.isNull(); }
+    int frameWidth() const { return frame_.width(); }
+    int frameHeight() const { return frame_.height(); }
 
     Q_INVOKABLE void presentFrame(const QImage& bgraFrame);
     Q_INVOKABLE void clearFrame();

@@ -1847,6 +1847,11 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
                 emit pipeWireRunningChanged();
             }
             amirror_session_set_clipboard_privacy(sessionId_, clipboardModeToU32(activeSessionClipboardSyncMode_), 0);
+            if (flexDisplay_ && !cameraMode_ && pendingFlexResize_.width() > 0 && pendingFlexResize_.height() > 0) {
+                amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION;
+                evt.action = kDisplayActionResizeDisplay; evt.arg0 = pendingFlexResize_.width(); evt.arg1 = pendingFlexResize_.height();
+                if (amirror_send_input(&evt) == 0) pendingFlexResize_ = QSize(0, 0);
+            }
             statusText_ = QStringLiteral("Live mirroring active");
             emit statusTextChanged();
             break;
@@ -1882,6 +1887,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
                 const bool wasActive = mirrorActive_;
                 stopMirrorThreads(/*asyncTeardown=*/true);
                 mirrorActive_ = false;
+                cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
                 activeSessionSerial_.clear();
                 emit mirrorActiveChanged();
                 statusText_ = message.isEmpty()
@@ -1900,6 +1906,7 @@ void AmirrorBackend::handleStatusOnMainThread(uint64_t generation, uint32_t even
             const bool wasActive = mirrorActive_;
             stopMirrorThreads(/*asyncTeardown=*/true);
             mirrorActive_ = false;
+            cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
             sessionConnected_ = false;
             activeSessionSerial_.clear();
             emit mirrorActiveChanged();
@@ -1936,6 +1943,8 @@ void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
     std::unique_ptr<CallbackTag> oldTag;
     {
         std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        ++flexResizeGen_;
+        pendingFlexResize_ = QSize(0, 0);
         sessionGeneration_.fetch_add(1, std::memory_order_acq_rel);
         sessionStopRequested_.store(true, std::memory_order_release);
         sessionConnected_ = false;
@@ -1992,17 +2001,25 @@ void AmirrorBackend::stopMirrorThreads(bool asyncTeardown) {
 }
 
 QString AmirrorBackend::startMirrorRequested() {
-    if (mirrorActive_) {
-        stopMirroring();
-        return QStringLiteral("Mirroring stopped");
-    }
+    if (mirrorActive_) { stopMirroring(); return QStringLiteral("Mirroring stopped"); }
+    return startMirrorForSerial(QString());
+}
+QString AmirrorBackend::startMirrorForSerial(const QString& serialOverride) {
     if (!demoH264Path_.isEmpty()) {
         if (loadDemoH264(demoH264Path_)) {
             return statusText_;
         }
     }
-    const auto* e = deviceModel_.entryAt(selectedIndex_);
+    const DeviceEntry* e = nullptr;
+    if (!serialOverride.isEmpty()) {
+        for (int i = 0; i < deviceModel_.rowCount(); ++i) {
+            if (const auto* row = deviceModel_.entryAt(i); row && row->serial == serialOverride) { e = row; break; }
+        }
+    } else {
+        e = deviceModel_.entryAt(selectedIndex_);
+    }
     if (!e || !e->online) {
+        cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
         const QString msg = QStringLiteral("Select an online Android device first.");
         emit notificationRequested(msg);
         return msg;
@@ -2060,8 +2077,10 @@ QString AmirrorBackend::startMirrorRequested() {
         const QString facing = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("front") : QStringLiteral("back");
         cfgReq.insert(QStringLiteral("camera_config"), QJsonObject{{QStringLiteral("facing"), facing}, {QStringLiteral("torch"), facing == QStringLiteral("back") && cameraTorch_}});
     } else if (flexDisplay_) {
-        int fw = 1080, fh = 1920;
-        (void)normalizeFlexDisplayViaCore(lastFrameSize_.width() > 0 ? lastFrameSize_.width() : 540, lastFrameSize_.height() > 0 ? lastFrameSize_.height() : 960, 2.0, &fw, &fh);
+        int fw = 720, fh = 1280;
+        const double sw = lastStageSize_.width() > 0 ? lastStageSize_.width() : 360.0;
+        const double sh = lastStageSize_.height() > 0 ? lastStageSize_.height() : 640.0;
+        (void)normalizeFlexDisplayViaCore(sw, sh, lastStageDpr_ > 0 ? lastStageDpr_ : 2.0, &fw, &fh);
         cfgReq.insert(QStringLiteral("new_display"), QJsonObject{{QStringLiteral("width"), fw}, {QStringLiteral("height"), fh}, {QStringLiteral("dpi"), 240}, {QStringLiteral("flex_display"), true}, {QStringLiteral("no_vd_destroy_content"), false}});
     }
     const QJsonObject buildResp = dispatchJsonObject(kernel_, cfgReq);
@@ -2121,6 +2140,7 @@ QString AmirrorBackend::startMirrorRequested() {
                     if (gen != self->sessionGeneration_.load(std::memory_order_acquire)) return;
                     if (self->kernel_ && self->sessionId_ > 0) (void)dispatchJsonObject(self->kernel_, QJsonObject{{QStringLiteral("op"), QString::fromLatin1(amirror::protocol::ops::kSessionFocus)}, {QStringLiteral("action"), QStringLiteral("close")}, {QStringLiteral("session_id"), static_cast<qint64>(self->sessionId_)}});
                     self->mirrorActive_ = false;
+                    self->cameraMode_ = false; self->cameraTorch_ = false; emit self->cameraStateChanged();
                     self->sessionConnected_ = false;
                     self->activeSessionSerial_.clear();
                     emit self->mirrorActiveChanged();
@@ -2151,6 +2171,7 @@ void AmirrorBackend::stopMirroring() {
         });
     }
     mirrorActive_ = false;
+    cameraMode_ = false; cameraTorch_ = false; emit cameraStateChanged();
     activeSessionSerial_.clear();
     emit mirrorActiveChanged();
     emit pipeWireRunningChanged();
@@ -2161,23 +2182,31 @@ void AmirrorBackend::stopMirroring() {
 }
 
 void AmirrorBackend::toggleCameraMode() {
-    if (cameraMode_ && mirrorActive_) { stopMirroring(); cameraMode_ = false; emit cameraStateChanged(); return; }
+    if (cameraMode_ && mirrorActive_) { stopMirroring(); return; }
+    if (mirrorActive_) stopMirroring();
     flexDisplay_ = false; cameraMode_ = true; cameraFacing_ = QStringLiteral("back"); cameraTorch_ = false; emit cameraStateChanged();
-    if (mirrorActive_) stopMirroring(); (void)startMirrorRequested();
+    (void)startMirrorForSerial(QString());
 }
 void AmirrorBackend::flipCamera() {
     if (!cameraMode_) return;
-    cameraFacing_ = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("back") : QStringLiteral("front"); cameraTorch_ = false; emit cameraStateChanged();
-    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+    const QString target = activeSessionSerial_, nextFacing = cameraFacing_ == QStringLiteral("front") ? QStringLiteral("back") : QStringLiteral("front");
+    const bool live = mirrorActive_;
+    if (live) stopMirroring();
+    cameraMode_ = true; cameraFacing_ = nextFacing; cameraTorch_ = false; emit cameraStateChanged();
+    if (live) (void)startMirrorForSerial(target);
 }
 void AmirrorBackend::toggleCameraTorch() {
     if (!cameraMode_ || cameraFacing_ != QStringLiteral("back")) return;
-    cameraTorch_ = !cameraTorch_; emit cameraStateChanged();
-    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+    const QString target = activeSessionSerial_, facing = cameraFacing_; const bool nextTorch = !cameraTorch_, live = mirrorActive_;
+    if (live) stopMirroring();
+    cameraMode_ = true; cameraFacing_ = facing; cameraTorch_ = nextTorch; emit cameraStateChanged();
+    if (live) (void)startMirrorForSerial(target);
 }
 void AmirrorBackend::toggleFlexDisplay() {
-    cameraMode_ = false; flexDisplay_ = !flexDisplay_; emit cameraStateChanged();
-    if (mirrorActive_) { stopMirroring(); (void)startMirrorRequested(); }
+    const QString target = activeSessionSerial_; const bool nextFlex = !flexDisplay_, live = mirrorActive_;
+    if (live) stopMirroring();
+    cameraMode_ = false; cameraTorch_ = false; flexDisplay_ = nextFlex; emit cameraStateChanged();
+    if (live) (void)startMirrorForSerial(target);
 }
 bool AmirrorBackend::normalizeFlexDisplayViaCore(double w, double h, double s, int* outW, int* outH) const {
     if (!kernel_) return false;
@@ -2196,12 +2225,16 @@ bool AmirrorBackend::computePinchPointsViaCore(double cx, double cy, double hs, 
     return true;
 }
 void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
+    if (w > 0 && h > 0) { lastStageSize_ = QSizeF(w, h); lastStageDpr_ = dpr > 0 ? dpr : 1.0; }
     if (!flexDisplay_ || cameraMode_ || !mirrorActive_ || sessionId_ == 0) return;
     const uint64_t gen = ++flexResizeGen_; auto alive = alive_; QPointer<AmirrorBackend> self(this);
     QTimer::singleShot(200, this, [self, alive, gen, w, h, dpr]() {
         if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != gen || !self->flexDisplay_ || !self->mirrorActive_) return;
         int tw = 0, th = 0; if (!self->normalizeFlexDisplayViaCore(w, h, dpr > 0 ? dpr : 1.0, &tw, &th)) return;
-        amirror_input_event_t evt{}; evt.session_id = self->sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION; evt.action = kDisplayActionResizeDisplay; evt.arg0 = tw; evt.arg1 = th; (void)amirror_send_input(&evt);
+        if (!self->sessionConnected_) { self->pendingFlexResize_ = QSize(tw, th); return; }
+        amirror_input_event_t evt{}; evt.session_id = self->sessionId_; evt.kind = AMIRROR_INPUT_DISPLAY_ACTION; evt.action = kDisplayActionResizeDisplay; evt.arg0 = tw; evt.arg1 = th;
+        if (amirror_send_input(&evt) != 0) { self->pendingFlexResize_ = QSize(tw, th); return; }
+        self->pendingFlexResize_ = QSize(0, 0);
         QTimer::singleShot(3000, self.data(), [self, alive, gen, tw, th]() {
             if (!alive->load(std::memory_order_acquire) || !self || self->flexResizeGen_ != gen || !self->flexDisplay_ || !self->mirrorActive_) return;
             QSize cur; { std::lock_guard<std::mutex> guard(self->latestFrameMutex_); cur = self->lastFrameSize_; }
@@ -2209,10 +2242,12 @@ void AmirrorBackend::notifyStageResized(double w, double h, double dpr) {
         });
     });
 }
-void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh) {
+void AmirrorBackend::sendPinchGesture(int phase, double cx, double cy, double f, int fw, int fh, double sw, double sh) {
     if (sessionId_ == 0 || cameraMode_ || fw <= 0 || fh <= 0) return;
+    double nx = cx, ny = cy;
+    if (sw > 0.0 && sh > 0.0) (void)mapPointerToNormalized(cx, cy, sw, sh, fw, fh, &nx, &ny);
     auto solver = [this](double a, double b, double s, double r, uint32_t w, uint32_t h, double* x1, double* y1, double* x2, double* y2) { return computePinchPointsViaCore(a, b, s, r, w, h, x1, y1, x2, y2); };
-    const auto pts = phase == 0 ? pinchTracker_.begin(cx, cy, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver) : pinchTracker_.end(solver));
+    const auto pts = phase == 0 ? pinchTracker_.begin(nx, ny, fw, fh, solver) : (phase == 1 ? pinchTracker_.scale(f, solver) : pinchTracker_.end(solver));
     for (const auto& pt : pts) {
         uint8_t pid[8]; std::memcpy(pid, &pt.pointerId, 8);
         amirror_input_event_t evt{}; evt.session_id = sessionId_; evt.kind = AMIRROR_INPUT_TOUCH; evt.action = pt.action; evt.arg0 = fw; evt.arg1 = fh; evt.x = pt.nx; evt.y = pt.ny; evt.data = pid; evt.len = 8; (void)amirror_send_input(&evt);

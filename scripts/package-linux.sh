@@ -66,7 +66,21 @@ if [[ -x "$gtk_bin" ]]; then
   staged_shells=$((staged_shells + 1))
 fi
 if [[ -x "$qt_bin" ]]; then
-  install -Dm755 "$qt_bin" "${pkg_root}/bin/amirror-qt"
+  if cmake --install "$PWD/apps/linux/kde/build" --prefix "$pkg_root" >/dev/null 2>&1 && [[ -x "${pkg_root}/bin/amirror-qt" ]]; then
+    :
+  else
+    install -Dm755 "$qt_bin" "${pkg_root}/bin/amirror-qt"
+  fi
+  if command -v patchelf >/dev/null 2>&1; then
+    patchelf --set-rpath '$ORIGIN:$ORIGIN/../lib' "${pkg_root}/bin/amirror-qt"
+  fi
+  if command -v readelf >/dev/null 2>&1; then
+    rpath_line="$(readelf -d "${pkg_root}/bin/amirror-qt" | grep -E 'RPATH|RUNPATH' || true)"
+    if [[ "$rpath_line" != *'$ORIGIN/../lib'* ]]; then
+      echo "FAIL: amirror-qt missing relocatable \$ORIGIN/../lib RUNPATH (got: $rpath_line)" >&2
+      exit 1
+    fi
+  fi
   staged_shells=$((staged_shells + 1))
 fi
 if [[ "$staged_shells" -eq 0 ]]; then

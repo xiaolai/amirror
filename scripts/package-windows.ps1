@@ -63,9 +63,10 @@ $ExpectedExports = @(
 )
 
 if ([string]::IsNullOrWhiteSpace($CoreDllPath)) {
+    $TargetTriple = if ($Platform -eq "ARM64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
     $candidates = @(
-        (Join-Path $WinRoot "native\amirror_core.dll"),
-        (Join-Path $RepoRoot "target\$(if ($Platform -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' })\release\amirror_core.dll")
+        (Join-Path $RepoRoot "target\$TargetTriple\release\amirror_core.dll"),
+        (Join-Path $WinRoot "native\amirror_core.dll")
     )
     if ($env:AMIRROR_CORE_DLL) {
         $candidates = @($env:AMIRROR_CORE_DLL) + $candidates

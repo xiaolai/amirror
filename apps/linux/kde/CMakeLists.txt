@@ -111,7 +111,7 @@ add_executable(amirror-qt
 target_link_libraries(amirror-qt PRIVATE amirror_kde_core)
 
 set_target_properties(amirror-qt PROPERTIES
-    INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib:${AMIRROR_CORE_LIB_DIR}"
+    INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib"
     BUILD_RPATH "${AMIRROR_CORE_LIB_DIR}"
 )
 
