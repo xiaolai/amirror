@@ -129,7 +129,7 @@ static CANCEL_FLAGS: OnceLock<CancelFlagMap> = OnceLock::new();
 static CHILD_AUDIO_SLOTS: OnceLock<Mutex<BTreeMap<u64, usize>>> = OnceLock::new();
 static UHID_CACHE: OnceLock<Mutex<UhidSupportCache>> = OnceLock::new();
 static LIVE_SCIDS: OnceLock<LiveScidSet> = OnceLock::new();
-static NEXT_SCID: AtomicU64 = AtomicU64::new(0x414D_0001);
+static NEXT_SCID: OnceLock<AtomicU64> = OnceLock::new();
 static NEXT_SESSION_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn active_sessions() -> &'static Mutex<BTreeMap<u64, ActiveSession>> {
@@ -227,7 +227,22 @@ pub(crate) fn is_token_live(session_id: u64, token: u64) -> bool {
 }
 
 pub(crate) fn alloc_next_scid() -> u32 {
-    (NEXT_SCID.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let counter = NEXT_SCID.get_or_init(|| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        // Keep a 31-bit non-negative seed so independent aMirror processes do not collide on scid.
+        let seed = (h.finish() as u32) & 0x7FFF_FFFF;
+        AtomicU64::new(if seed == 0 { 1 } else { seed as u64 })
+    });
+    let next = (counter.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32;
+    if next == 0 {
+        (counter.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF) as u32
+    } else {
+        next
+    }
 }
 
 pub(crate) fn record_runtime_uhid_failure(

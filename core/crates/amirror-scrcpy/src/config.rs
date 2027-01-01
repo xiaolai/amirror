@@ -479,7 +479,7 @@ pub fn build_kill_remote_scrcpy_script(
          if sleep 0.1 2>/dev/null; then i=$((i+1)); else sleep 1; break; fi; done; \
          for pid in $pids; do kill -0 $pid 2>/dev/null && kill -KILL $pid 2>/dev/null; done; fi; \
          {rm_direct}\
-         for j in /data/local/tmp/amirror-scrcpy-*.jar; do [ -f \"$j\" ] || continue; \
+         for j in $(find /data/local/tmp -maxdepth 1 -type f -name 'amirror-scrcpy-*.jar' -mmin +5 2>/dev/null); do \
          b=${{j##*/}}; jhex=${{b#amirror-scrcpy-}}; jhex=${{jhex%.jar}}; \
          case $jhex in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) continue ;; esac; \
          case ' {live_list} ' in *' '$jhex' '*) continue ;; esac; \
@@ -1227,5 +1227,117 @@ mod tests {
         assert!(!script.contains("bad;rm"));
         assert!(script.contains("kill -TERM $pids"));
         assert!(script.contains("kill -KILL $pid"));
+        assert!(script.contains("-mmin +5"), "orphan jar sweep must skip recently pushed jars");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_script_terminates_child_on_eof_and_silence() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        // Pick a POSIX shell supporting `read -t` (mksh on Android, bash on macOS/Linux).
+        let shell_bin = if Command::new("bash")
+            .args(["-c", "IFS= read -r -t 1 x </dev/null; [ $? -ne 0 ]"])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            "bash"
+        } else {
+            return;
+        };
+
+        let dir = std::env::temp_dir().join(format!("amirror-wd-exec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("child.pid");
+        let fake_app = dir.join("app_process");
+        std::fs::write(
+            &fake_app,
+            format!("#!/bin/sh\necho $$ > \"{}\"\nexec sleep 30\n", pid_file.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_app).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_app, perms).unwrap();
+
+        let cfg = ServerLaunchConfig::new(0x414D_0079);
+        let args = cfg.to_adb_watchdog_shell_args("SERIAL", 1).expect("wd args");
+        let script = &args[4];
+        let path_env = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let read_pid = |pf: &std::path::Path| -> u32 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(s) = std::fs::read_to_string(pf) {
+                    if let Ok(pid) = s.trim().parse::<u32>() {
+                        return pid;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("fake app_process did not record pid");
+        };
+        let pid_alive = |pid: u32| -> bool {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+
+        // Case A: stdin EOF terminates child immediately.
+        let mut child = Command::new(shell_bin)
+            .args(["-c", script])
+            .env("PATH", &path_env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn watchdog");
+        let mut stdin = child.stdin.take().unwrap();
+        let spid = read_pid(&pid_file);
+        stdin.write_all(b"k\n").unwrap();
+        stdin.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(pid_alive(spid), "heartbeat must keep child alive");
+        drop(stdin);
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pid_alive(spid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pid_alive(spid), "stdin EOF must terminate child");
+
+        // Case B: silence past timeout (no EOF) terminates child.
+        let _ = std::fs::remove_file(&pid_file);
+        let mut child2 = Command::new(shell_bin)
+            .args(["-c", script])
+            .env("PATH", &path_env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn watchdog 2");
+        let _keep_open = child2.stdin.take().unwrap();
+        let spid2 = read_pid(&pid_file);
+        let deadline2 = Instant::now() + Duration::from_secs(4);
+        while pid_alive(spid2) && Instant::now() < deadline2 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let still_alive = pid_alive(spid2);
+        let _ = child2.kill();
+        let _ = child2.wait();
+        if still_alive {
+            let _ = Command::new("kill").args(["-KILL", &spid2.to_string()]).status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!still_alive, "heartbeat timeout must terminate child even with stdin open");
     }
 }

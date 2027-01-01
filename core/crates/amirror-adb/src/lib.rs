@@ -1055,8 +1055,9 @@ impl AdbClient {
     }
 
     /// Spawns a long-lived background `adb` child with piped `stdin` fed `payload` every
-    /// `interval`. On stop/drop, `stdin` shuts down cleanly (delivering EOF to the remote
-    /// watchdog) before killing the host `adb` child.
+    /// `interval`. On `stop_background_blocking`, `shutdown_all`, or off-runtime `Drop`,
+    /// `stdin` shuts down cleanly (delivering EOF to the remote watchdog) before killing the
+    /// host `adb` child; in-runtime `Drop` aborts the heartbeat task and calls `start_kill()`.
     pub fn spawn_background_with_heartbeat_blocking(
         &self,
         req: &AdbRequest,
