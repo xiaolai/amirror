@@ -4,17 +4,24 @@ cd "$(dirname "$0")"
 
 verify_helpers() {
   local required=(
-    notifications/build.sh
-    notifications/AndroidManifest.xml
-    image-clipboard/build.sh
-    image-clipboard/AndroidManifest.xml
+    app/build.sh
+    app/AndroidManifest.xml
+    app/settings.gradle.kts
+    app/build.gradle.kts
+    app/proguard-rules.pro
+    app/src/app/amirror/notifications/BridgeProvider.java
+    app/src/app/amirror/notifications/MirrorListener.java
+    app/src/app/amirror/clipboard/image/CleanupJob.java
+    app/src/app/amirror/clipboard/image/ClipboardStore.java
+    app/src/app/amirror/clipboard/image/ImageProvider.java
+    app/src/app/amirror/clipboard/image/PublishActivity.java
+    app/src/app/amirror/clipboard/image/ReadOnlyProvider.java
+    app/src/app/amirror/clipboard/image/UploadProvider.java
     clipboard-agent/build.sh
     clipboard-agent/src/app/amirror/clipboard/ClipboardAgent.java
     clipboard-agent/src/app/amirror/clipboard/ClipboardBinderPlan.java
     clipboard-agent/src/app/amirror/clipboard/ClipboardPrivacyFilter.java
     clipboard-agent/src/app/amirror/clipboard/ClipboardWireCodec.java
-    cast/build.sh
-    cast/AndroidManifest.xml
     ../tests/android/clipboard/ClipboardAgentSmoke.java
   )
   local missing=0
@@ -25,10 +32,10 @@ verify_helpers() {
     fi
   done
   [[ "$missing" -eq 0 ]] || exit 1
-  for script in notifications/build.sh image-clipboard/build.sh clipboard-agent/build.sh cast/build.sh; do
+  for script in app/build.sh clipboard-agent/build.sh; do
     bash -n "$script"
   done
-  echo "OK android helpers verify (${#required[@]} files present, 4 scripts syntax-checked)"
+  echo "OK android helpers verify (${#required[@]} files present, 2 scripts syntax-checked)"
 }
 
 setup_java_env() {
@@ -63,7 +70,7 @@ case "${1:-}" in
 esac
 
 destination=${1:?Pass the app Resources directory (or --verify / --test)}
-cast_apk=${2:-}
+standalone_apk=${2:-}
 mkdir -p "$destination"
 setup_java_env
 identity_dir=${ADB_MIRROR_ANDROID_SIGNING_DIR:-"$HOME/Library/Application Support/ADB Mirror Build/optional-helpers"}
@@ -89,13 +96,10 @@ if [[ ! -e "$keystore" ]]; then
   trap 'rm -rf "$work"' EXIT
 fi
 [[ -s "$keystore" && -s "$password" ]] || { echo "Android signing identity is incomplete." >&2; exit 1; }
-NOTIFICATION_KEYSTORE="$keystore" NOTIFICATION_KEY_ALIAS="$alias_name" NOTIFICATION_KEY_PASS_FILE="$password" \
-  bash notifications/build.sh "$work/notification-companion.apk"
-bash image-clipboard/build.sh "$work/ImageClipboardHelper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
+bash app/build.sh "$work/amirror.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
 bash clipboard-agent/build.sh "$work/amirror-clipboard-agent.jar"
-if [[ -n "$cast_apk" ]]; then
-  bash cast/build.sh "$work/amirror-helper.apk" --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$password"
-  install -m 644 "$work/amirror-helper.apk" "$cast_apk"
-  install -m 644 "$work/amirror-helper.apk" "$destination/amirror-helper.apk"
+install -m 644 "$work/amirror.apk" "$work/amirror-clipboard-agent.jar" "$destination/"
+if [[ -n "$standalone_apk" ]]; then
+  mkdir -p "$(dirname "$standalone_apk")"
+  install -m 644 "$work/amirror.apk" "$standalone_apk"
 fi
-install -m 644 "$work/notification-companion.apk" "$work/ImageClipboardHelper.apk" "$work/amirror-clipboard-agent.jar" "$destination/"

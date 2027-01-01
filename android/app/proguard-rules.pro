@@ -1,0 +1,12 @@
+# Keep Android components declared in AndroidManifest.xml and ZXing QR decoder.
+-keep class app.amirror.helper.MainActivity { *; }
+-keep class app.amirror.helper.ScannerActivity { *; }
+-keep class app.amirror.helper.CastService { *; }
+-keep class app.amirror.helper.ControlService { *; }
+-keep class app.amirror.notifications.MirrorListener { *; }
+-keep class app.amirror.notifications.BridgeProvider { *; }
+-keep class app.amirror.clipboard.image.UploadProvider { *; }
+-keep class app.amirror.clipboard.image.ImageProvider { *; }
+-keep class app.amirror.clipboard.image.PublishActivity { *; }
+-keep class app.amirror.clipboard.image.CleanupJob { *; }
+-dontwarn com.google.zxing.**

@@ -1,4 +1,4 @@
-package local.adbmirror.notifications;
+package app.amirror.notifications;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -9,6 +9,7 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -58,6 +59,7 @@ public final class BridgeProvider extends ContentProvider {
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (Build.VERSION.SDK_INT < 31) throw unavailable();
         if (Binder.getCallingUid() != SHELL_UID) throw new SecurityException("ADB shell required");
         List<String> path = uri.getPathSegments();
         if (path.isEmpty() || !path.get(0).equals("v2")) throw unavailable();
@@ -110,7 +112,7 @@ public final class BridgeProvider extends ContentProvider {
             if (path.size() == 5 && path.get(1).equals("poll")
                     && (path.get(3).equals("0") || path.get(3).equals("1"))) {
                 String allowed = path.get(4);
-                Set<String> packages = allowed.equals("-") ? Set.of()
+                Set<String> packages = allowed.equals("-") ? java.util.Collections.emptySet()
                         : new HashSet<>(Arrays.asList(allowed.split(",", -1)));
                 if (allowed.length() > 24000 || packages.size() > 128
                         || packages.stream().anyMatch(name -> !name.matches(PACKAGE_PATTERN))) throw unavailable();

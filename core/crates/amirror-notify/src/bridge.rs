@@ -1,12 +1,12 @@
 //! Exact `BridgeProvider.java` v2 URI builders, parsers, and ADB execution helpers.
 //!
-//! Matches `android/notifications/src/local/adbmirror/notifications/BridgeProvider.java`:
-//! - `content read  --uri content://local.adbmirror.notifications/v2/catalog --user <user>`
-//! - `content read  --uri content://local.adbmirror.notifications/v2/<instance>/poll/<session>/<0|1>/<apps_or_dash> --user <user>`
-//! - `content read  --uri content://local.adbmirror.notifications/v2/<instance>/pause/<session> --user <user>`
-//! - `content read  --uri content://local.adbmirror.notifications/v2/<instance>/recipient/<session>/<token> --user <user>`
-//! - `content read  --uri content://local.adbmirror.notifications/v2/<instance>/result/<session>/<token> --user <user>`
-//! - `content write --uri content://local.adbmirror.notifications/v2/<instance>/reply/<session>/<token> --user <user>`
+//! Matches `android/app/src/app/amirror/notifications/BridgeProvider.java`:
+//! - `content read  --uri content://app.amirror.notifications/v2/catalog --user <user>`
+//! - `content read  --uri content://app.amirror.notifications/v2/<instance>/poll/<session>/<0|1>/<apps_or_dash> --user <user>`
+//! - `content read  --uri content://app.amirror.notifications/v2/<instance>/pause/<session> --user <user>`
+//! - `content read  --uri content://app.amirror.notifications/v2/<instance>/recipient/<session>/<token> --user <user>`
+//! - `content read  --uri content://app.amirror.notifications/v2/<instance>/result/<session>/<token> --user <user>`
+//! - `content write --uri content://app.amirror.notifications/v2/<instance>/reply/<session>/<token> --user <user>`
 
 use crate::{
     BRIDGE_AUTHORITY, BRIDGE_ENDPOINT_V2, BRIDGE_PACKAGE, BRIDGE_PROVIDER, MAX_REPLY_BYTES,
@@ -421,7 +421,7 @@ mod tests {
 
         assert!(build_reply_write_args("0", inst, sess, tok, "hi\u{061C}alm").is_err());
         let cat = build_catalog_read_args("0");
-        assert_eq!(cat[3], "content://local.adbmirror.notifications/v2/catalog");
+        assert_eq!(cat[3], "content://app.amirror.notifications/v2/catalog");
 
         let mut apps = BTreeSet::new();
         apps.insert("org.signal".into());
@@ -430,20 +430,20 @@ mod tests {
         assert_eq!(poll[0..2], ["content", "read"]);
         assert_eq!(
             poll[3],
-            format!("content://local.adbmirror.notifications/v2/{inst}/poll/{sess}/1/com.Slack,org.signal")
+            format!("content://app.amirror.notifications/v2/{inst}/poll/{sess}/1/com.Slack,org.signal")
         );
 
         let poll_empty = build_poll_read_args("0", inst, sess, &BTreeSet::new(), false).unwrap();
         assert_eq!(
             poll_empty[3],
-            format!("content://local.adbmirror.notifications/v2/{inst}/poll/{sess}/0/-")
+            format!("content://app.amirror.notifications/v2/{inst}/poll/{sess}/0/-")
         );
 
         let reply = build_reply_write_args("0", inst, sess, tok, "On my way").unwrap();
         assert_eq!(reply[0..2], ["content", "write"]);
         assert_eq!(
             reply[3],
-            format!("content://local.adbmirror.notifications/v2/{inst}/reply/{sess}/{tok}")
+            format!("content://app.amirror.notifications/v2/{inst}/reply/{sess}/{tok}")
         );
 
         assert!(build_reply_write_args("0", inst, sess, tok, "   ").is_err());

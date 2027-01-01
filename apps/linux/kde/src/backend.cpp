@@ -415,16 +415,16 @@ QString AmirrorBackend::findImageClipboardHelperApk() {
         const QFileInfo fi(p);
         return fi.isAbsolute() && fi.exists() && fi.isFile();
     };
-    const QString envPath = qEnvironmentVariable("AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH");
-    if (isSafeFile(envPath)) {
-        return QFileInfo(envPath).absoluteFilePath();
+    for (const char* var : {"AMIRROR_APK_PATH", "AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH"}) {
+        const QString envPath = qEnvironmentVariable(var);
+        if (isSafeFile(envPath)) return QFileInfo(envPath).absoluteFilePath();
     }
     const QString exeDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
-        QDir(exeDir).filePath(QStringLiteral("ImageClipboardHelper.apk")),
-        QDir(exeDir).filePath(QStringLiteral("../share/amirror/ImageClipboardHelper.apk")),
-        QStringLiteral("/usr/share/amirror/ImageClipboardHelper.apk"),
-        QStringLiteral("/usr/local/share/amirror/ImageClipboardHelper.apk"),
+        QDir(exeDir).filePath(QStringLiteral("amirror.apk")),
+        QDir(exeDir).filePath(QStringLiteral("../share/amirror/amirror.apk")),
+        QStringLiteral("/usr/share/amirror/amirror.apk"),
+        QStringLiteral("/usr/local/share/amirror/amirror.apk"),
     };
     for (const auto& path : candidates) {
         if (isSafeFile(path)) {
@@ -2399,7 +2399,7 @@ void AmirrorBackend::sendClipboardImage() {
     }
     const QString helperApk = findImageClipboardHelperApk();
     if (helperApk.isEmpty()) {
-        const QString msg = QStringLiteral("ImageClipboardHelper.apk is not installed (set AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH).");
+        const QString msg = QStringLiteral("amirror.apk is not installed (set AMIRROR_APK_PATH).");
         statusText_ = msg;
         emit statusTextChanged();
         emit notificationRequested(msg);

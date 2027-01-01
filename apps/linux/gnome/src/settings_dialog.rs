@@ -173,7 +173,7 @@ pub fn present_preferences_dialog(
 
     let send_image_row = adw::ActionRow::builder()
         .title("Image clipboard")
-        .subtitle("Uses UploadProvider when adb and ImageClipboardHelper.apk are installed.")
+        .subtitle("Uses UploadProvider when adb and amirror.apk are installed.")
         .build();
     send_image_row.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
     let send_image_btn = gtk::Button::builder()

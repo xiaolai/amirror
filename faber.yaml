@@ -23,7 +23,7 @@ targets:
     posture: desktop
   android:
     platform: android
-    app: "app.amirror.helper"
+    app: "app.amirror"
     sourcePaths: ["android"]
     posture: phone
   windows:

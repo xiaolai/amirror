@@ -1,5 +1,7 @@
 <resources>
-    <string name="app_name">aMirror Helper</string>
+    <string name="app_name">aMirror</string>
+    <string name="listener_name">aMirror Notifications</string>
+    <string name="clip_label">aMirror image</string>
     <string name="intro">Open Connect Phone in aMirror on your Mac and scan the live QR code. No developer options required.</string>
     <string name="scan">Scan pairing code</string>
     <string name="scan_title">Pair with your Mac</string>

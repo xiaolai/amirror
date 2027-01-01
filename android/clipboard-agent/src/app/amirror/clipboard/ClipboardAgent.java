@@ -263,7 +263,10 @@ public final class ClipboardAgent {
 
             Uri uri = item.getUri();
             if (allowImages && uri != null && "content".equals(uri.getScheme())) {
-                if ("mirror.clipboard.image.provider".equals(uri.getAuthority())) {
+                String authority = uri.getAuthority();
+                if ("app.amirror.clipboard.content".equals(authority)
+                        || "mirror.clipboard.image.content".equals(authority)
+                        || "mirror.clipboard.image.provider".equals(authority)) {
                     return;
                 }
                 String mime = firstImageMime(desc);

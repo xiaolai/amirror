@@ -46,7 +46,7 @@ find_gradle() {
 gradle_bin="$(find_gradle)"
 "$gradle_bin" --no-daemon assembleRelease
 
-unsigned_apk="$PWD/build/outputs/apk/release/amirror-helper-release-unsigned.apk"
+unsigned_apk="$PWD/build/outputs/apk/release/amirror-release-unsigned.apk"
 [[ -s "$unsigned_apk" ]] || { echo "Expected unsigned release APK at $unsigned_apk" >&2; exit 1; }
 
 stage=$(mktemp -d)

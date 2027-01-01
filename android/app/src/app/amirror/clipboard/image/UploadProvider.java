@@ -1,4 +1,4 @@
-package mirror.clipboard.image;
+package app.amirror.clipboard.image;
 
 import android.graphics.BitmapFactory;
 import android.net.Uri;

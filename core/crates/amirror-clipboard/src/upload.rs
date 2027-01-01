@@ -1,10 +1,10 @@
 //! Exact `UploadProvider.java` image clipboard upload protocol & ADB execution.
 //!
-//! Matches `android/image-clipboard/src/mirror/clipboard/image/UploadProvider.java`:
-//! - `content call --user <user> --uri content://mirror.clipboard.image.upload --method protocol`
-//! - `content write --user <user> --uri content://mirror.clipboard.image.upload/<32hex>/<64hex>`
-//! - `content call --user <user> --uri content://mirror.clipboard.image.upload --method status --arg <32hex>`
-//! - `am start --user <user> -n mirror.clipboard.image/.PublishActivity --es token <32hex>`
+//! Matches `android/app/src/app/amirror/clipboard/image/UploadProvider.java`:
+//! - `content call --user <user> --uri content://app.amirror.clipboard.upload --method protocol`
+//! - `content write --user <user> --uri content://app.amirror.clipboard.upload/<32hex>/<64hex>`
+//! - `content call --user <user> --uri content://app.amirror.clipboard.upload --method status --arg <32hex>`
+//! - `am start --user <user> -n app.amirror/.clipboard.image.PublishActivity --es token <32hex>`
 
 use crate::{sha256_hex, validate_png_bytes, AndroidProviderTrust, MISMATCH_EXIT};
 use amirror_adb::{AdbClient, AdbRequest};
@@ -13,10 +13,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-pub const UPLOAD_PACKAGE: &str = "mirror.clipboard.image";
-pub const UPLOAD_AUTHORITY: &str = "mirror.clipboard.image.upload";
-pub const UPLOAD_PROVIDER: &str = ".UploadProvider";
-pub const UPLOAD_URI: &str = "content://mirror.clipboard.image.upload";
+pub const UPLOAD_PACKAGE: &str = "app.amirror";
+pub const UPLOAD_AUTHORITY: &str = "app.amirror.clipboard.upload";
+pub const UPLOAD_PROVIDER: &str = ".clipboard.image.UploadProvider";
+pub const UPLOAD_URI: &str = "content://app.amirror.clipboard.upload";
 pub const UPLOAD_PROTOCOL_VERSION: &str = "adbmirror-image-v1";
 
 pub fn image_provider_trust() -> AndroidProviderTrust {
@@ -108,7 +108,7 @@ pub fn build_publish_activity_args(user: &str, token: &str) -> Result<Vec<String
         "--user".to_string(),
         user.to_string(),
         "-n".to_string(),
-        format!("{UPLOAD_PACKAGE}/.PublishActivity"),
+        format!("{UPLOAD_PACKAGE}/.clipboard.image.PublishActivity"),
         "--es".to_string(),
         "token".to_string(),
         token.to_string(),
@@ -318,7 +318,7 @@ mod tests {
         let uri = build_upload_write_uri(token, &digest).expect("uri");
         assert_eq!(
             uri,
-            format!("content://mirror.clipboard.image.upload/{token}/{digest}")
+            format!("content://app.amirror.clipboard.upload/{token}/{digest}")
         );
         let call = build_protocol_call_args("0");
         assert_eq!(call[0..2], ["content", "call"]);
@@ -331,6 +331,8 @@ mod tests {
             parse_mirror_status("Result: Bundle[{mirrorStatus=adbmirror-image-v1}]\n"),
             Some(UPLOAD_PROTOCOL_VERSION.to_string())
         );
+        let pub_args = build_publish_activity_args("0", token).expect("publish");
+        assert!(pub_args.contains(&"app.amirror/.clipboard.image.PublishActivity".to_string()));
         assert!(build_upload_write_uri("bad", &digest).is_err());
         assert!(build_upload_write_uri(token, "bad").is_err());
     }
@@ -352,11 +354,11 @@ mod tests {
         };
         write_stub("getprop", "echo SER123");
         write_stub("am", "echo 0");
-        write_stub("pm", "echo package:/data/app/~~abc/mirror.clipboard.image/base.apk");
+        write_stub("pm", "echo package:/data/app/~~abc/app.amirror/base.apk");
         write_stub("sha256sum", &format!("echo {good_sha}  \"$1\""));
         write_stub(
             "dumpsys",
-            "printf 'ContentProvider Authorities:\\n  [mirror.clipboard.image.upload]:\\n    Provider{1234abcd mirror.clipboard.image/.UploadProvider}\\n'",
+            "printf 'ContentProvider Authorities:\\n  [app.amirror.clipboard.upload]:\\n    Provider{1234abcd app.amirror/.clipboard.image.UploadProvider}\\n'",
         );
         write_stub("content", "echo 'Result: Bundle[{mirrorStatus=adbmirror-image-v1}]'");
 
@@ -391,7 +393,7 @@ mod tests {
         assert_eq!(bad_out.status.code(), Some(MISMATCH_EXIT));
 
         // Split APK must also exit 77.
-        write_stub("pm", "printf 'package:/data/app/~~abc/mirror.clipboard.image/base.apk\\npackage:/data/app/~~abc/mirror.clipboard.image/split_x.apk\\n'");
+        write_stub("pm", "printf 'package:/data/app/~~abc/app.amirror/base.apk\\npackage:/data/app/~~abc/app.amirror/split_x.apk\\n'");
         let split_out = Command::new(shell_bin)
             .args(["-c", &ok_cmd])
             .env("PATH", &path_env)
@@ -400,10 +402,10 @@ mod tests {
         assert_eq!(split_out.status.code(), Some(MISMATCH_EXIT));
 
         // Authority hijack must also exit 77.
-        write_stub("pm", "echo package:/data/app/~~abc/mirror.clipboard.image/base.apk");
+        write_stub("pm", "echo package:/data/app/~~abc/app.amirror/base.apk");
         write_stub(
             "dumpsys",
-            "printf 'ContentProvider Authorities:\\n  [mirror.clipboard.image.upload]:\\n    Provider{1234abcd evil.pkg/.EvilProvider}\\n'",
+            "printf 'ContentProvider Authorities:\\n  [app.amirror.clipboard.upload]:\\n    Provider{1234abcd evil.pkg/.EvilProvider}\\n'",
         );
         let auth_out = Command::new(shell_bin)
             .args(["-c", &ok_cmd])

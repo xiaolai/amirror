@@ -23,7 +23,7 @@ public final class Fixture extends BroadcastReceiver {
             switch (operation) {
                 case "denied":
                     try (var ignored = context.getContentResolver().openInputStream(
-                            Uri.parse("content://local.adbmirror.notifications/v2/catalog"))) {
+                            Uri.parse("content://app.amirror.notifications/v2/catalog"))) {
                         passed = false;
                     } catch (SecurityException expected) {
                         passed = true;

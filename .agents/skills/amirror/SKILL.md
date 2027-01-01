@@ -17,7 +17,7 @@ Native macOS 14+ SwiftPM/Swift 6 & Rust `amirror-core` + Android Helper Wi-Fi/AD
 - **Key directories in `main/`:**
   - `apps/apple/` — Universal (`arm64` + `x86_64`) SwiftPM Swift 6 macOS app (`Sources/AmirrorMac`, `Sources/AmirrorCoreFFI`, `Sources/CAmirrorCore`, `Resources/AppIcon.icon`, `Resources/Info.plist`, `Tests/AmirrorTests`).
   - `core/` — Rust workspace crates (`amirror-adb`, `amirror-cast`, `amirror-clipboard`, `amirror-core`, `amirror-files`, `amirror-notify`, `amirror-proto`, `amirror-scrcpy`).
-  - `android/` — Android Helper app + `build-helpers.sh` (embedded as `amirror-helper.apk` inside `Contents/Resources/`).
+  - `android/` — Unified Android companion app + `build-helpers.sh` (embedded as `amirror.apk` inside `Contents/Resources/`).
   - `packaging/` — Sparkle framework distribution + bundled `adb` / `scrcpy-server` packaging.
   - `scripts/` — `verify-apple.sh`, `package-macos.sh`, `gen-kde-tokens.mjs`.
   - `tests/` — Android emulator/helper fixtures and legacy reference fixtures in `tests/macos/` (legacy `phase0`–`phase3` / `clipboard-verify` scripts retired with `macos/` in Phase 3C).
@@ -39,7 +39,7 @@ bash scripts/package-macos.sh
 # ADB_MIRROR_SIGN_IDENTITY="Developer ID Application: ..." ADB_MIRROR_NOTARY_PROFILE="..." bash scripts/package-macos.sh
 ```
 
-- `scripts/package-macos.sh` builds universal `libamirror_core.dylib` (static `libopus.a` per arch or `audio_codec=raw` fallback unless `AMIRROR_REQUIRE_OPUS=1`), builds universal SwiftPM `AmirrorMac`, bundles verified `adb` and `scrcpy-server`, optionally embeds/signs `Sparkle.framework` inside-out (`Installer.xpc`, `Downloader.xpc`, `Autoupdate`, `Updater.app`), builds `amirror-helper.apk` when available, and compiles `apps/apple/Resources/AppIcon.icon` via `actool`.
+- `scripts/package-macos.sh` builds universal `libamirror_core.dylib` (static `libopus.a` per arch or `audio_codec=raw` fallback unless `AMIRROR_REQUIRE_OPUS=1`), builds universal SwiftPM `AmirrorMac`, bundles verified `adb` and `scrcpy-server`, optionally embeds/signs `Sparkle.framework` inside-out (`Installer.xpc`, `Downloader.xpc`, `Autoupdate`, `Updater.app`), builds `amirror.apk` when available, and compiles `apps/apple/Resources/AppIcon.icon` via `actool`.
 
 ## 3. Hard-Won Scars & Domain Invariants
 

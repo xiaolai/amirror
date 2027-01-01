@@ -9,13 +9,13 @@ serial="${3:?}"
 device() { "$adb" -P "$port" -s "$serial" "$@"; }
 [[ "$(device shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
 [[ "$(device shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-[[ "$(device shell pm path mirror.clipboard.image | tr -d '\r')" == "" ]]
+[[ "$(device shell pm path app.amirror | tr -d '\r')" == "" ]]
 [[ "$(device shell pm path mirror.clipboard.recipient | tr -d '\r')" == "" ]]
 
 stage="$(mktemp -d)"
 cleanup() {
     device uninstall mirror.clipboard.recipient >/dev/null 2>&1 || true
-    device uninstall mirror.clipboard.image >/dev/null 2>&1 || true
+    device uninstall app.amirror >/dev/null 2>&1 || true
     rm -rf "$stage"
 }
 trap cleanup EXIT
@@ -26,7 +26,7 @@ password=isolated-fixture-only
 signing=(--ks "$stage/test.jks" --ks-pass "pass:$password")
 keytool -genkeypair -keystore "$stage/test.jks" -storepass "$password" -keypass "$password" \
     -alias synthetic -keyalg RSA -dname CN=SyntheticClipboard -validity 3
-android/image-clipboard/build.sh "$stage/Helper.apk" "${signing[@]}"
+android/app/build.sh "$stage/Helper.apk" "${signing[@]}"
 mkdir -p "$stage/classes" "$stage/dex"
 javac --release 11 -classpath "$platform" -d "$stage/classes" "$fixture/Probe.java"
 jar cf "$stage/classes.jar" -C "$stage/classes" .
@@ -68,10 +68,10 @@ probe --es token "$first" --es sha "$firstSha"
 read -r second secondSha <<< "$(smoke copy "$stage/Helper.apk" png)"
 [[ -n "$second" && -n "$secondSha" && "$second" != "$first" ]]
 device shell input keyevent KEYCODE_HOME
-helper_pid() { device shell pidof mirror.clipboard.image 2>/dev/null || true; }
+helper_pid() { device shell pidof app.amirror 2>/dev/null || true; }
 for ((attempt=0; attempt<30; attempt++)); do
     if [[ -z "$(helper_pid)" ]]; then break; fi
-    device shell am kill mirror.clipboard.image
+    device shell am kill app.amirror
     sleep .2
 done
 if [[ -n "$(helper_pid)" ]]; then

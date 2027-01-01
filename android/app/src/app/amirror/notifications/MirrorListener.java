@@ -1,4 +1,4 @@
-package local.adbmirror.notifications;
+package app.amirror.notifications;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -7,6 +7,7 @@ import android.app.RemoteInput;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -240,6 +241,7 @@ public final class MirrorListener extends NotificationListenerService {
     }
 
     private static Notification.Action replyAction(StatusBarNotification posted) {
+        if (Build.VERSION.SDK_INT < 31) return null;
         Notification.Action[] actions = posted.getNotification().actions;
         if (actions == null) return null;
         for (Notification.Action action : actions) {

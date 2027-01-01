@@ -19,10 +19,10 @@ use amirror_proto::phase3::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const BRIDGE_AUTHORITY: &str = "local.adbmirror.notifications";
-pub const BRIDGE_PACKAGE: &str = "local.adbmirror.notifications";
-pub const BRIDGE_PROVIDER: &str = ".BridgeProvider";
-pub const BRIDGE_ENDPOINT_V2: &str = "content://local.adbmirror.notifications/v2";
+pub const BRIDGE_AUTHORITY: &str = "app.amirror.notifications";
+pub const BRIDGE_PACKAGE: &str = "app.amirror";
+pub const BRIDGE_PROVIDER: &str = ".notifications.BridgeProvider";
+pub const BRIDGE_ENDPOINT_V2: &str = "content://app.amirror.notifications/v2";
 pub const MINIMUM_ANDROID_API: u32 = 31;
 pub const MAX_SOURCE_APPS: usize = 128;
 pub const MAX_SOURCE_BYTES: usize = 24_000;

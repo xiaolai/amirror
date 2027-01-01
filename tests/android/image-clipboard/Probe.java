@@ -44,7 +44,7 @@ public final class Probe extends Activity {
         if (replaced != null) expectDenied(imageUri(replaced));
         if (getIntent().getBooleanExtra("ungranted", false)) expectDenied(expected);
         try {
-            getContentResolver().call(Uri.parse("content://mirror.clipboard.image.upload"),
+            getContentResolver().call(Uri.parse("content://app.amirror.clipboard.upload"),
                     "protocol", null, null);
             throw new AssertionError("Ordinary app accessed the upload provider");
         } catch (SecurityException denied) {
@@ -94,7 +94,7 @@ public final class Probe extends Activity {
     }
 
     private static Uri imageUri(String token) {
-        return Uri.parse("content://mirror.clipboard.image.content/" + token + ".png");
+        return Uri.parse("content://app.amirror.clipboard.content/" + token + ".png");
     }
 
     private static void require(boolean condition, String message) {

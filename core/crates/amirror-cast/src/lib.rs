@@ -56,7 +56,7 @@ pub fn is_lower_hex_n(s: &str, expected_len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Strictly matches `android/cast/src/app/amirror/helper/Pairing.java:63-67`.
+/// Strictly matches `android/app/src/app/amirror/helper/Pairing.java:63-67`.
 /// Rejects `127.0.0.1`, `0.0.0.0`, multicast, and public IPv4 addresses.
 pub fn is_private_pairing_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();

@@ -151,7 +151,7 @@ Kirigami.ScrollablePage {
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 20
                 wrapMode: Text.WordWrap
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                text: "Uses UploadProvider when adb and ImageClipboardHelper.apk are installed."
+                text: "Uses UploadProvider when adb and amirror.apk are installed."
             }
         }
 

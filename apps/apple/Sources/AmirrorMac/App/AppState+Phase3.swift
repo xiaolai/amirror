@@ -244,7 +244,7 @@ extension AppState {
     }
 
     public static func bundledImageClipboardHelperURL() -> URL? {
-        Bundle.main.url(forResource: "ImageClipboardHelper", withExtension: "apk")
+        Bundle.main.url(forResource: "amirror", withExtension: "apk")
     }
 
     public func checkClipboardPrivacyForSync(isImage: Bool, isSensitive: Bool = false) -> Bool {
@@ -320,7 +320,7 @@ extension AppState {
         guard checkClipboardPrivacyForSync(isImage: true) else { clipboardStatusMessage = "Blocked by clipboard privacy policy."; return }
         guard NSPasteboard.general.changeCount == initialChangeCount else { clipboardStatusMessage = "Mac clipboard changed during privacy check. Copy again and retry."; return }
         guard let client = coreClient, let adbPath = Self.locateAdbPath(), let apkURL = Self.bundledImageClipboardHelperURL() else {
-            clipboardStatusMessage = "Core library, adb, or ImageClipboardHelper.apk unavailable."
+            clipboardStatusMessage = "Core library, adb, or amirror.apk unavailable."
             return
         }
         let pngData: Data

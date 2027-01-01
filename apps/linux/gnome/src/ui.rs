@@ -1410,7 +1410,7 @@ pub fn build_main_window(
             };
             let Some(helper_apk) = find_image_clipboard_helper_apk() else {
                 show_toast(
-                    "ImageClipboardHelper.apk is not installed (set AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH).",
+                    "amirror.apk is not installed (set AMIRROR_APK_PATH).",
                 );
                 return;
             };

@@ -10,7 +10,7 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "app.amirror.helper"
+        applicationId = "app.amirror"
         minSdk = 29
         targetSdk = 35
         versionCode = 34

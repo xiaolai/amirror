@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "amirror-helper"
+rootProject.name = "amirror"

@@ -188,7 +188,7 @@ fi
 
 # Optional Android helper APK bundle
 if [[ -f android/build-helpers.sh ]]; then
-  android/build-helpers.sh "$bundle/Contents/Resources" "$stage/amirror-helper.apk"
+  android/build-helpers.sh "$bundle/Contents/Resources" "$stage/amirror.apk"
 fi
 
 # Compile Icon Composer .icon bundle
@@ -239,5 +239,5 @@ if [[ -e "$out/aMirror.app" ]]; then
 fi
 mv "$bundle" "$out/aMirror.app"
 mv -f "$stage/amirror.zip" "$out/amirror.zip"
-[[ -f "$stage/amirror-helper.apk" ]] && mv -f "$stage/amirror-helper.apk" "$out/amirror-helper.apk"
+[[ -f "$stage/amirror.apk" ]] && mv -f "$stage/amirror.apk" "$out/amirror.apk"
 echo "Packaged $out/aMirror.app"

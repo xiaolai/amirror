@@ -20,7 +20,7 @@ assert subprocess.check_output(adb + ["shell", "id", "-u"], text=True).strip() =
 user = subprocess.check_output(adb + ["shell", "am", "get-current-user"], text=True).strip()
 assert user.isdecimal()
 
-endpoint = "content://local.adbmirror.notifications/v2"
+endpoint = "content://app.amirror.notifications/v2"
 fixture_app = "local.adbmirror.notificationfixture"
 
 

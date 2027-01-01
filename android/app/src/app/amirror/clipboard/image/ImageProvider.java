@@ -1,4 +1,4 @@
-package mirror.clipboard.image;
+package app.amirror.clipboard.image;
 
 import android.database.Cursor;
 import android.database.MatrixCursor;

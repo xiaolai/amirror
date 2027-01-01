@@ -1,4 +1,4 @@
-package mirror.clipboard.image;
+package app.amirror.clipboard.image;
 
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
@@ -25,7 +25,7 @@ final class ClipboardStore {
     }
 
     static Uri uri(String token) {
-        return Uri.parse("content://mirror.clipboard.image.content/" + token + ".png");
+        return Uri.parse("content://app.amirror.clipboard.content/" + token + ".png");
     }
 
     private static File directory(Context context) {

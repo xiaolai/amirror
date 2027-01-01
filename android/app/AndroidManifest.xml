@@ -1,0 +1,57 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-feature android:name="android.hardware.camera" android:required="true" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+    <application android:label="@string/app_name" android:icon="@mipmap/helper_launcher"
+        android:roundIcon="@mipmap/helper_launcher"
+        android:theme="@style/AppTheme" android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true" android:usesCleartextTraffic="false">
+        <activity android:name="app.amirror.helper.MainActivity" android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="app.amirror.helper.ScannerActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <service android:name="app.amirror.helper.CastService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service android:name="app.amirror.helper.ControlService" android:exported="true"
+            android:label="@string/control_title" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/controls" />
+        </service>
+        <service android:name="app.amirror.notifications.MirrorListener" android:label="@string/listener_name"
+            android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <provider android:name="app.amirror.notifications.BridgeProvider"
+            android:authorities="app.amirror.notifications" android:exported="true"
+            android:grantUriPermissions="false" android:permission="android.permission.DUMP" />
+        <provider android:name="app.amirror.clipboard.image.UploadProvider"
+            android:authorities="app.amirror.clipboard.upload" android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <provider android:name="app.amirror.clipboard.image.ImageProvider"
+            android:authorities="app.amirror.clipboard.content" android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity android:name="app.amirror.clipboard.image.PublishActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:noHistory="true" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.TranslucentDecor" />
+        <service android:name="app.amirror.clipboard.image.CleanupJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+    </application>
+</manifest>

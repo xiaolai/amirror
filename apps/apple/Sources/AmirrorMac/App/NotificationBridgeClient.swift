@@ -24,7 +24,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
     }
 
     public static func bundledCompanionAPKURL() -> URL? {
-        Bundle.main.url(forResource: "notification-companion", withExtension: "apk")
+        Bundle.main.url(forResource: "amirror", withExtension: "apk")
     }
 
     public static func sha256Hex(of fileURL: URL) -> String? {
@@ -65,9 +65,9 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
         case "notify.status.off": return "Off"
         case "notify.status.active": return "Active"
         case "notify.status.paused_mirror_open": return "Paused while mirror window is open"
-        case "notify.status.no_companion": return "Notification companion APK not ready on device"
+        case "notify.status.no_companion": return "aMirror APK (amirror.apk) not ready on device"
         case "notify.status.allowlist_empty": return "Add allowed app package IDs in Settings before alerts flow."
-        case "notify.status.listener_denied": return "Enable Android Notification Access for aMirror Helper."
+        case "notify.status.listener_denied": return "Enable Android Notification Access for aMirror."
         case "notify.status.not_ready": return "Waiting for Android notification listener to become ready."
         case "notify.status.poll_failed": return "Notification poll failed — retrying."
         case "notify.status.error": return "Notification bridge error"
@@ -90,7 +90,7 @@ public final class NotificationBridgeClient: NSObject, @MainActor UNUserNotifica
               let dev = state.selectedDevice, dev.online else {
             stopPolling(sendPause: false)
             state.notificationStatusSummary = Self.bundledCompanionAPKURL() == nil
-                ? "Notification companion APK not bundled in this build"
+                ? "amirror.apk not bundled in this build"
                 : "Waiting for online Android device"
             return
         }

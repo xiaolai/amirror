@@ -1032,15 +1032,17 @@ pub fn locate_adb_path() -> Option<PathBuf> {
 }
 
 pub fn find_image_clipboard_helper_apk() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH") {
-        let p = PathBuf::from(explicit);
-        if p.is_absolute() && p.is_file() {
-            return Some(p);
+    for var in ["AMIRROR_APK_PATH", "AMIRROR_IMAGE_CLIPBOARD_HELPER_PATH"] {
+        if let Ok(explicit) = std::env::var(var) {
+            let p = PathBuf::from(explicit);
+            if p.is_absolute() && p.is_file() {
+                return Some(p);
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in ["ImageClipboardHelper.apk", "../share/amirror/ImageClipboardHelper.apk"] {
+            for rel in ["amirror.apk", "../share/amirror/amirror.apk"] {
                 let p = dir.join(rel);
                 if p.is_absolute() && p.is_file() {
                     return Some(p);
@@ -1048,7 +1050,7 @@ pub fn find_image_clipboard_helper_apk() -> Option<PathBuf> {
             }
         }
     }
-    for fixed in ["/usr/share/amirror/ImageClipboardHelper.apk", "/usr/local/share/amirror/ImageClipboardHelper.apk"] {
+    for fixed in ["/usr/share/amirror/amirror.apk", "/usr/local/share/amirror/amirror.apk"] {
         let p = PathBuf::from(fixed);
         if p.is_file() {
             return Some(p);

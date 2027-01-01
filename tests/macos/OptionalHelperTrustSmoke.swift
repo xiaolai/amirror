@@ -13,10 +13,11 @@ struct OptionalHelperTrustSmoke {
         let fixture = Data("synthetic provider input".utf8)
         try fixture.write(to: input)
 
-        let image = AndroidProviderTrust(package: "mirror.clipboard.image", authority: "mirror.clipboard.image.upload",
-                                         provider: ".UploadProvider")
-        let notifications = AndroidProviderTrust(package: "local.adbmirror.notifications",
-                                                 authority: "local.adbmirror.notifications", provider: ".BridgeProvider")
+        let image = AndroidProviderTrust(package: "app.amirror", authority: "app.amirror.clipboard.upload",
+                                         provider: ".clipboard.image.UploadProvider")
+        let notifications = AndroidProviderTrust(package: "app.amirror",
+                                                 authority: "app.amirror.notifications",
+                                                 provider: ".notifications.BridgeProvider")
         let selected = "device-one device product:fixture transport_id:18"
         let other = "device-two device product:fixture transport_id:19"
         precondition(AndroidProviderTrust.transportID(in: selected + "\n" + other, serial: "device-one") == "18")

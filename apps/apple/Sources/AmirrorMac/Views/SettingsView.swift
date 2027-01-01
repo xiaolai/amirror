@@ -110,7 +110,7 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Mac → Android image upload uses UploadProvider when helper is bundled.")
+                        Text("Mac → Android image upload uses amirror.apk (UploadProvider) when bundled.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

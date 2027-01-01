@@ -1,4 +1,6 @@
-package mirror.clipboard.image;
+package app.amirror.clipboard.image;
+
+import app.amirror.helper.R;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
