@@ -84,7 +84,6 @@ pub const AMIRROR_STATUS_RECORDING_CORRUPT: u32 = 10;
 pub const AMIRROR_STATUS_RECONNECTING: u32 = 11;
 
 pub(crate) const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const PENDING_FINALIZE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct ActiveSession {
     pub(crate) token: u64,
@@ -139,6 +138,12 @@ pub(crate) struct PendingFinalizeGuard {
 
 impl PendingFinalizeGuard {
     #[cfg(test)]
+    pub(crate) fn waiter_count(&self) -> usize {
+        // Subtract the guard itself and the map entry; remaining refs belong to active waiters.
+        Arc::strong_count(&self.done).saturating_sub(2)
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish(mut self) {
         self.complete();
     }
@@ -148,7 +153,10 @@ impl PendingFinalizeGuard {
             return;
         }
         self.finished = true;
-        if let Ok(mut map) = pending_finalizations().lock() {
+        {
+            let mut map = pending_finalizations()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(list) = map.get_mut(&self.session_id) {
                 list.retain(|e| e.id != self.id);
                 if list.is_empty() {
@@ -157,10 +165,9 @@ impl PendingFinalizeGuard {
             }
         }
         // `done.0` is a leaf lock; never hold registry locks when notifying waiters.
-        if let Ok(mut flag) = self.done.0.lock() {
-            *flag = true;
-            self.done.1.notify_all();
-        }
+        let mut flag = self.done.0.lock().unwrap_or_else(|e| e.into_inner());
+        *flag = true;
+        self.done.1.notify_all();
     }
 }
 
@@ -237,46 +244,36 @@ pub(crate) fn take_session_for_teardown(
 
 fn take_active_session_and_pending(
     session_id: u64,
-) -> (Option<ActiveSession>, Vec<Arc<(Mutex<bool>, Condvar)>>) {
+) -> Result<(Option<ActiveSession>, Vec<Arc<(Mutex<bool>, Condvar)>>), i32> {
+    let in_cb = crate::media_callbacks::in_any_callback();
     match active_sessions().lock() {
         Ok(mut m) => {
-            let sess = m.remove(&session_id);
             let pending = snapshot_pending_finalizations_locked(session_id);
-            (sess, pending)
+            if !pending.is_empty() && in_cb {
+                return Err(ERR_INVALID_ARG);
+            }
+            let sess = m.remove(&session_id);
+            Ok((sess, pending))
         }
-        Err(_) => (None, snapshot_pending_finalizations_locked(session_id)),
+        Err(_) => {
+            let pending = snapshot_pending_finalizations_locked(session_id);
+            if !pending.is_empty() && in_cb {
+                return Err(ERR_INVALID_ARG);
+            }
+            Ok((None, pending))
+        }
     }
 }
 
-pub(crate) fn wait_pending_finalizations(
-    waiters: &[Arc<(Mutex<bool>, Condvar)>],
-    timeout: Duration,
-) -> bool {
-    if waiters.is_empty() {
-        return true;
-    }
-    let deadline = Instant::now() + timeout;
-    let mut all_done = true;
+pub(crate) fn wait_pending_finalizations(waiters: &[Arc<(Mutex<bool>, Condvar)>]) {
+    // Join EOF-triggered local recording finalization to completion (matching synchronous
+    // `teardown_session_owned`), strictly outside all registry locks.
     for done in waiters {
-        let Ok(mut flag) = done.0.lock() else {
-            continue;
-        };
+        let mut flag = done.0.lock().unwrap_or_else(|e| e.into_inner());
         while !*flag {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                all_done = false;
-                break;
-            }
-            match done.1.wait_timeout(flag, remaining) {
-                Ok((next_flag, _)) => flag = next_flag,
-                Err(_) => {
-                    all_done = false;
-                    break;
-                }
-            }
+            flag = done.1.wait(flag).unwrap_or_else(|e| e.into_inner());
         }
     }
-    all_done
 }
 
 pub(crate) fn publish_session_tasks(
@@ -597,9 +594,12 @@ fn stop_session_internal(session_id: u64) -> i32 {
     // Cancel pending connect AND any sleeping reconnect loop BEFORE inspecting ACTIVE_SESSIONS.
     cancel_session_token(session_id);
     clear_rt_audio_ring(session_id);
-    let (taken, pending) = take_active_session_and_pending(session_id);
+    let (taken, pending) = match take_active_session_and_pending(session_id) {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
     // Join any detached recording finalization outside all registry locks.
-    let _ = wait_pending_finalizations(&pending, PENDING_FINALIZE_WAIT_TIMEOUT);
+    wait_pending_finalizations(&pending);
     if let Some(sess) = taken {
         teardown_session_owned(sess, session_id, true);
     }
@@ -694,9 +694,12 @@ pub extern "C" fn amirror_session_release(session_id: u64) -> i32 {
         }
         // Tombstone session BEFORE tearing down so a concurrent start cannot publish an orphan.
         mark_session_released(session_id);
-        let (taken, pending) = take_active_session_and_pending(session_id);
+        let (taken, pending) = match take_active_session_and_pending(session_id) {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
         // Join any detached recording finalization outside registry locks before clearing callbacks.
-        let _ = wait_pending_finalizations(&pending, PENDING_FINALIZE_WAIT_TIMEOUT);
+        wait_pending_finalizations(&pending);
         if let Some(sess) = taken {
             teardown_session_owned(sess, session_id, true);
         }
@@ -1366,6 +1369,8 @@ fn start_session_attempt(
         reconnect_attempts,
         reconnect_started_at,
         publish_rx,
+        #[cfg(test)]
+        gate_entered: None,
     });
 
     if !publish_session_tasks(session_id, token, tasks, publish_tx) {

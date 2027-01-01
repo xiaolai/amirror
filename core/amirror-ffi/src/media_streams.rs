@@ -73,6 +73,8 @@ pub(crate) struct StreamSpawnContext {
     pub(crate) reconnect_attempts: u64,
     pub(crate) reconnect_started_at: Instant,
     pub(crate) publish_rx: tokio::sync::oneshot::Receiver<()>,
+    #[cfg(test)]
+    pub(crate) gate_entered: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<()>> {
@@ -98,6 +100,8 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         reconnect_attempts,
         reconnect_started_at,
         publish_rx,
+        #[cfg(test)]
+        gate_entered,
     } = ctx;
     let uhid_fallback_pending = Arc::new(AtomicBool::new(false));
     let uhid_probe_in_flight = Arc::new(AtomicBool::new(false));
@@ -130,6 +134,10 @@ pub(crate) fn spawn_session_streams(ctx: StreamSpawnContext) -> Vec<JoinHandle<(
         let _guard = scid_guard;
         // Gate startup until `publish_session_tasks` stores task handles in `ACTIVE_SESSIONS`
         // so an early disconnect/EOF can never cause orphan cleanup to abort mid-teardown.
+        #[cfg(test)]
+        if let Some(ref flag) = gate_entered {
+            flag.store(true, Ordering::Release);
+        }
         if publish_rx.await.is_err() {
             return;
         }
@@ -597,6 +605,7 @@ mod tests {
         writer: Option<ControlWriterHandle>,
         cancelled: Arc<AtomicBool>,
         publish_rx: tokio::sync::oneshot::Receiver<()>,
+        gate_entered: Arc<AtomicBool>,
     ) -> StreamSpawnContext {
         let cfg: SessionStartConfig = serde_json::from_str(
             r#"{"adb_path":"/usr/bin/true","serial":"TEST","server_jar_path":"/nope"}"#,
@@ -632,14 +641,16 @@ mod tests {
             reconnect_attempts: 0,
             reconnect_started_at: Instant::now(),
             publish_rx,
+            gate_entered: Some(gate_entered),
         }
     }
 
     #[test]
     fn video_task_waits_for_tasks_published_before_early_eof_teardown() {
-        use std::sync::atomic::AtomicBool;
         static SAW_DISCONNECTED: AtomicBool = AtomicBool::new(false);
+        static SAW_NO_DATA: AtomicBool = AtomicBool::new(false);
         SAW_DISCONNECTED.store(false, Ordering::Release);
+        SAW_NO_DATA.store(false, Ordering::Release);
         unsafe extern "C" fn cb(
             _sid: u64,
             ev: u32,
@@ -650,6 +661,8 @@ mod tests {
         ) {
             if ev == AMIRROR_STATUS_DISCONNECTED {
                 SAW_DISCONNECTED.store(true, Ordering::Release);
+            } else if ev == AMIRROR_STATUS_NO_DATA {
+                SAW_NO_DATA.store(true, Ordering::Release);
             }
         }
 
@@ -666,6 +679,7 @@ mod tests {
             let s = m.get(&sid).expect("session inserted");
             (s.token, Arc::clone(&s.adb))
         };
+        let _adb_keepalive = Arc::clone(&adb);
         let (video_sock, ctrl_reader, writer) = adb.runtime().block_on(async {
             let v_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let v_addr = v_listener.local_addr().unwrap();
@@ -682,6 +696,7 @@ mod tests {
             (v_client, r, w)
         });
         let cancelled = Arc::new(AtomicBool::new(false));
+        let gate_entered = Arc::new(AtomicBool::new(false));
         let (publish_tx, publish_rx) = tokio::sync::oneshot::channel();
         let tasks = spawn_session_streams(test_spawn_context(
             sid,
@@ -692,14 +707,24 @@ mod tests {
             Some(writer),
             cancelled,
             publish_rx,
+            Arc::clone(&gate_entered),
         ));
 
-        // Before `publish_session_tasks`, video_task must stay gated so ActiveSession remains intact.
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        // Wait deterministically until video_task has actually been polled and reached the gate.
+        let gate_deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while !gate_entered.load(Ordering::Acquire) && Instant::now() < gate_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            gate_entered.load(Ordering::Acquire),
+            "video_task must be polled and reach the publication gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(40));
         assert!(
             crate::media::active_sessions().lock().unwrap().contains_key(&sid),
             "video_task must not remove session before task handles are published"
         );
+        assert!(!SAW_NO_DATA.load(Ordering::Acquire));
         assert!(!SAW_DISCONNECTED.load(Ordering::Acquire));
 
         assert!(crate::media::publish_session_tasks(sid, token, tasks, publish_tx));
@@ -720,7 +745,27 @@ mod tests {
 
     #[test]
     fn orphan_session_before_publish_never_runs_video_teardown() {
+        static SAW_NO_DATA: AtomicBool = AtomicBool::new(false);
+        static SAW_DISCONNECTED: AtomicBool = AtomicBool::new(false);
+        SAW_NO_DATA.store(false, Ordering::Release);
+        SAW_DISCONNECTED.store(false, Ordering::Release);
+        unsafe extern "C" fn cb(
+            _sid: u64,
+            ev: u32,
+            _code: i32,
+            _msg: *const u8,
+            _len: usize,
+            _ud: *mut core::ffi::c_void,
+        ) {
+            if ev == AMIRROR_STATUS_NO_DATA {
+                SAW_NO_DATA.store(true, Ordering::Release);
+            } else if ev == AMIRROR_STATUS_DISCONNECTED {
+                SAW_DISCONNECTED.store(true, Ordering::Release);
+            }
+        }
+
         let sid = 881_002u64;
+        crate::media_callbacks::amirror_set_status_callback(sid, Some(cb), std::ptr::null_mut());
         let rec = crate::media_recording::new_recording_slot();
         let cache = Arc::new(Mutex::new(StreamCache::new(
             amirror_scrcpy::StreamCodec::H264,
@@ -732,6 +777,8 @@ mod tests {
             let s = m.remove(&sid).expect("remove stale session");
             (s.token, Arc::clone(&s.adb))
         };
+        // Keep the Tokio runtime alive throughout the entire test so video_task genuinely runs.
+        let _adb_keepalive = Arc::clone(&adb);
         let video_sock = adb.runtime().block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -740,6 +787,7 @@ mod tests {
             drop(srv);
             sock
         });
+        let gate_entered = Arc::new(AtomicBool::new(false));
         let (publish_tx, publish_rx) = tokio::sync::oneshot::channel();
         let tasks = spawn_session_streams(test_spawn_context(
             sid,
@@ -750,7 +798,13 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(false)),
             publish_rx,
+            Arc::clone(&gate_entered),
         ));
+        let gate_deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while !gate_entered.load(Ordering::Acquire) && Instant::now() < gate_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(gate_entered.load(Ordering::Acquire), "video_task must reach gate");
         assert!(!crate::media::publish_session_tasks(
             sid,
             stale_token,
@@ -758,10 +812,14 @@ mod tests {
             publish_tx
         ));
 
-        // Insert a replacement session and confirm the dropped orphan gate never touches it.
+        // Insert a replacement session and confirm the dropped orphan gate never runs video reader
+        // (NO_DATA fires before the token check, so absence of NO_DATA proves the gate blocked it).
         crate::media::tests::insert_dummy_session_for_test(sid, rec, cache);
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!SAW_NO_DATA.load(Ordering::Acquire));
+        assert!(!SAW_DISCONNECTED.load(Ordering::Acquire));
         assert!(crate::media::active_sessions().lock().unwrap().contains_key(&sid));
+        let _ = crate::media_callbacks::amirror_set_status_callback(sid, None, std::ptr::null_mut());
         crate::media::tests::remove_dummy_session_for_test(sid);
     }
 }

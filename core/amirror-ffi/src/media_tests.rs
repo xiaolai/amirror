@@ -280,6 +280,22 @@ fn stop_session_kills_remote_scrcpy_before_removing_reverse() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn wait_all_registry_locks_free(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let free = active_sessions().try_lock().is_ok()
+            && pending_finalizations().try_lock().is_ok()
+            && cancel_flags().try_lock().is_ok();
+        if free {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn stop_and_release_wait_for_pending_finalization_outside_registry_locks() {
     // 1. `stop_session_internal` after video EOF removed ActiveSession.
@@ -289,27 +305,32 @@ fn stop_and_release_wait_for_pending_finalization_outside_registry_locks() {
     insert_dummy_session_for_test(sid_stop, rec1, cache1);
     let token1 = active_sessions().lock().unwrap().get(&sid_stop).unwrap().token;
     let (_sess1, guard1) = take_session_for_teardown(sid_stop, token1).expect("taken");
+    let guard1 = guard1.expect("guard1");
     assert!(active_sessions().lock().unwrap().get(&sid_stop).is_none());
     assert!(pending_finalizations().lock().unwrap().contains_key(&sid_stop));
 
-    let finalized1 = Arc::new(AtomicBool::new(false));
-    let finalized1_bg = Arc::clone(&finalized1);
-    let lock_free1 = Arc::new(AtomicBool::new(false));
-    let lock_free1_bg = Arc::clone(&lock_free1);
-    let worker1 = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(120));
-        // Registry locks must NOT be held by `stop_session_internal` while waiting.
-        let free = active_sessions().try_lock().is_ok()
-            && pending_finalizations().try_lock().is_ok()
-            && cancel_flags().try_lock().is_ok();
-        lock_free1_bg.store(free, Ordering::Release);
-        finalized1_bg.store(true, Ordering::Release);
-        guard1.expect("guard1").finish();
+    let stop_done = Arc::new(AtomicBool::new(false));
+    let stop_done_bg = Arc::clone(&stop_done);
+    let stop_thread = std::thread::spawn(move || {
+        let rc = stop_session_internal(sid_stop);
+        stop_done_bg.store(true, Ordering::Release);
+        rc
     });
-    assert_eq!(stop_session_internal(sid_stop), OK);
-    assert!(finalized1.load(Ordering::Acquire), "stop must wait for pending finalization");
-    assert!(lock_free1.load(Ordering::Acquire), "stop must not hold registry locks while waiting");
-    worker1.join().unwrap();
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while guard1.waiter_count() == 0 && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(guard1.waiter_count() >= 1, "stop must attach as a waiter on pending finalization");
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(!stop_done.load(Ordering::Acquire), "stop must remain blocked until finalization completes");
+    assert!(
+        wait_all_registry_locks_free(Duration::from_millis(500)),
+        "stop must not hold registry locks while waiting"
+    );
+    assert!(!stop_done.load(Ordering::Acquire), "stop must still wait before guard finishes");
+    guard1.finish();
+    assert_eq!(stop_thread.join().unwrap(), OK);
+    assert!(stop_done.load(Ordering::Acquire));
     assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_stop));
 
     // 2. `amirror_session_release` after video EOF removed ActiveSession.
@@ -319,32 +340,39 @@ fn stop_and_release_wait_for_pending_finalization_outside_registry_locks() {
     insert_dummy_session_for_test(sid_rel, rec2, cache2);
     let token2 = active_sessions().lock().unwrap().get(&sid_rel).unwrap().token;
     let (_sess2, guard2) = take_session_for_teardown(sid_rel, token2).expect("taken");
-    let finalized2 = Arc::new(AtomicBool::new(false));
-    let finalized2_bg = Arc::clone(&finalized2);
-    let lock_free2 = Arc::new(AtomicBool::new(false));
-    let lock_free2_bg = Arc::clone(&lock_free2);
-    let worker2 = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(120));
-        let free = active_sessions().try_lock().is_ok()
-            && pending_finalizations().try_lock().is_ok()
-            && cancel_flags().try_lock().is_ok();
-        lock_free2_bg.store(free, Ordering::Release);
-        finalized2_bg.store(true, Ordering::Release);
-        guard2.expect("guard2").finish();
+    let guard2 = guard2.expect("guard2");
+    let rel_done = Arc::new(AtomicBool::new(false));
+    let rel_done_bg = Arc::clone(&rel_done);
+    let rel_thread = std::thread::spawn(move || {
+        let rc = amirror_session_release(sid_rel);
+        rel_done_bg.store(true, Ordering::Release);
+        rc
     });
-    assert_eq!(amirror_session_release(sid_rel), OK);
-    assert!(finalized2.load(Ordering::Acquire), "release must wait for pending finalization");
-    assert!(lock_free2.load(Ordering::Acquire), "release must not hold registry locks while waiting");
-    worker2.join().unwrap();
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while guard2.waiter_count() == 0 && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(guard2.waiter_count() >= 1, "release must attach as a waiter on pending finalization");
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(!rel_done.load(Ordering::Acquire), "release must remain blocked until finalization completes");
+    assert!(
+        wait_all_registry_locks_free(Duration::from_millis(500)),
+        "release must not hold registry locks while waiting"
+    );
+    assert!(!rel_done.load(Ordering::Acquire), "release must still wait before guard finishes");
+    guard2.finish();
+    assert_eq!(rel_thread.join().unwrap(), OK);
+    assert!(rel_done.load(Ordering::Acquire));
     assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_rel));
 
-    // 3. Guard drop on panic unwind still notifies waiters and cleans up the map entry.
+    // 3. Guard drop on panic unwind notifies waiters immediately and cleans up the map entry.
     let sid_panic = 881_103u64;
     let rec3 = new_recording_slot();
     let cache3 = Arc::new(Mutex::new(StreamCache::new(StreamCodec::H264, 60)));
     insert_dummy_session_for_test(sid_panic, rec3, cache3);
     let token3 = active_sessions().lock().unwrap().get(&sid_panic).unwrap().token;
     let (_sess3, guard3) = take_session_for_teardown(sid_panic, token3).expect("taken");
+    let start = Instant::now();
     let worker3 = std::thread::spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _g = guard3.expect("guard3");
@@ -353,6 +381,10 @@ fn stop_and_release_wait_for_pending_finalization_outside_registry_locks() {
         }));
     });
     assert_eq!(stop_session_internal(sid_panic), OK);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "guard drop on panic unwind must notify waiters immediately without timeout"
+    );
     worker3.join().unwrap();
     assert!(!pending_finalizations().lock().unwrap().contains_key(&sid_panic));
 }
