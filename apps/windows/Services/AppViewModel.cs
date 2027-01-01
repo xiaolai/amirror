@@ -34,6 +34,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _activeSessionAutoReconnect;
     private bool _startingMirror;
     private readonly PinchSession _pinchSession = new();
+    private readonly object _flexLock = new();
     private long _flexResizeGen;
     private long _flexSentGen;
     private ulong _lastReportedRecordingId;
@@ -952,7 +953,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _lastReportedRecordingId = 0;
             _sessionLoopActive = true;
             IsMirrorSessionActive = true;
-            if (IsFlexDisplay) Volatile.Write(ref _pendingFlexTargetPacked, PackFlexTarget(flexW, flexH));
+            if (IsFlexDisplay) lock (_flexLock) { _pendingFlexTargetPacked = PackFlexTarget(flexW, flexH); }
             MirrorStageTitle = $"Connecting to {dev.DisplayName}...";
             MirrorStageDetail = "Launching scrcpy-server and waiting for H.264/HEVC stream...";
             if (_sessionStartedWithAudio && _activeSessionAudioEnabled && !_sessionAudioUnsupported)
@@ -979,8 +980,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public async Task StopMirrorAsync()
     {
         Interlocked.Increment(ref _flexResizeGen);
-        Interlocked.Increment(ref _flexSentGen);
-        Volatile.Write(ref _pendingFlexTargetPacked, 0);
+        lock (_flexLock) { _flexSentGen++; _pendingFlexTargetPacked = 0; }
         _sessionStartedWithAudio = false;
         _sessionAudioUnsupported = false;
         _activeSessionKey = null;
@@ -1131,8 +1131,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                         return;
                     }
                     Interlocked.Increment(ref _flexResizeGen);
-                    Interlocked.Increment(ref _flexSentGen);
-                    Volatile.Write(ref _pendingFlexTargetPacked, 0);
+                    lock (_flexLock) { _flexSentGen++; _pendingFlexTargetPacked = 0; }
                     _sessionStartedWithAudio = false;
                     _sessionAudioUnsupported = false;
                     _activeSessionKey = null;
@@ -1390,23 +1389,29 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         if (widthDip > 0 && heightDip > 0) { _lastStageWidthDip = widthDip; _lastStageHeightDip = heightDip; _lastStageRasterScale = rasterScale > 0 ? rasterScale : 1.0; }
         if (!IsFlexDisplay || IsCameraMode || !IsMirrorSessionActive || _core is not { } core) return;
         if (core.NormalizeFlexDisplaySize(widthDip, heightDip, rasterScale) is not { } dims) return;
-        var queuedPending = UnpackFlexTarget(Volatile.Read(ref _pendingFlexTargetPacked));
+        (int Width, int Height)? queuedPending;
+        lock (_flexLock) { queuedPending = UnpackFlexTarget(_pendingFlexTargetPacked); }
         var probeGen = Interlocked.Increment(ref _flexResizeGen);
         _ = Task.Run(async () => {
             if (!force) await Task.Delay(200);
-            if (probeGen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
-            var lastDims = LatestDecodedFrame is { } f ? ((int)f.Width, (int)f.Height) : ((int, int)?)null;
-            var currentPending = UnpackFlexTarget(Volatile.Read(ref _pendingFlexTargetPacked));
-            var effectivePending = InputMapping.ResolveEffectiveFlexPending(currentPending, queuedPending);
-            if (InputMapping.ShouldSkipFlexResize(lastDims, effectivePending, dims.Width, dims.Height, force)) return;
-            var sentGen = Interlocked.Increment(ref _flexSentGen);
-            Volatile.Write(ref _pendingFlexTargetPacked, PackFlexTarget(dims.Width, dims.Height));
+            long sentGen;
+            lock (_flexLock) {
+                if (probeGen != Volatile.Read(ref _flexResizeGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
+                var lastDims = LatestDecodedFrame is { } f ? ((int)f.Width, (int)f.Height) : ((int, int)?)null;
+                var effectivePending = InputMapping.ResolveEffectiveFlexPending(UnpackFlexTarget(_pendingFlexTargetPacked), queuedPending);
+                if (InputMapping.ShouldSkipFlexResize(lastDims, effectivePending, dims.Width, dims.Height, force)) return;
+                sentGen = ++_flexSentGen;
+                _pendingFlexTargetPacked = PackFlexTarget(dims.Width, dims.Height);
+            }
             core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResizeDisplay, dims.Width, dims.Height));
             await Task.Delay(3000);
-            if (sentGen != Volatile.Read(ref _flexSentGen) || !IsFlexDisplay || !IsMirrorSessionActive) return;
-            if (LatestDecodedFrame is { } cur && (Math.Abs((int)cur.Width - dims.Width) > 2 || Math.Abs((int)cur.Height - dims.Height) > 2))
-                core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResetVideo));
-            Volatile.Write(ref _pendingFlexTargetPacked, 0);
+            bool needReset;
+            lock (_flexLock) {
+                if (sentGen != _flexSentGen || !IsFlexDisplay || !IsMirrorSessionActive) return;
+                needReset = LatestDecodedFrame is { } cur && (Math.Abs((int)cur.Width - dims.Width) > 2 || Math.Abs((int)cur.Height - dims.Height) > 2);
+                _pendingFlexTargetPacked = 0;
+            }
+            if (needReset) core.SendInput(InputMapping.CreateDisplayActionEvent(core.SessionId, InputMapping.DisplayActionResetVideo));
         });
     }
     public void SendPinchGesture(int phase, double cx, double cy, double scaleFactor, uint videoW, uint videoH) {
