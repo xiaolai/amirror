@@ -207,6 +207,8 @@ try {
     if (Test-Path $LicenseSrc) { Copy-Item -Force $LicenseSrc (Join-Path $StagePkg "LICENSE") }
     $NoticeSrc = Join-Path $RepoRoot "packaging\third-party\NOTICE.txt"
     if (Test-Path $NoticeSrc) { Copy-Item -Force $NoticeSrc (Join-Path $StagePkg "NOTICE.txt") }
+    $UnicodeSrc = Join-Path $RepoRoot "packaging\third-party\UNICODE-LICENSE-V3.txt"
+    if (Test-Path $UnicodeSrc) { Copy-Item -Force $UnicodeSrc (Join-Path $StagePkg "UNICODE-LICENSE-V3.txt") }
 
     $MissingRuntime = New-Object 'System.Collections.Generic.List[string]'
     function Stage-OptionalPayload([string]$Label, [string]$DestName, [string[]]$Candidates) {
@@ -239,20 +241,32 @@ try {
     $AdbEnv = $env:AMIRROR_ADB_PATH
     $PlatformToolsDst = Join-Path $StagePkg "platform-tools"
     $BundledAdb = $false
+    $RequiredAdbDlls = @("AdbWinApi.dll", "AdbWinUsbApi.dll")
     if (-not [string]::IsNullOrWhiteSpace($AdbEnv)) {
+        $AdbSourceDir = $null
         if ((Test-Path $AdbEnv -PathType Container) -and (Test-Path (Join-Path $AdbEnv "adb.exe") -PathType Leaf)) {
-            Copy-Item -Path $AdbEnv -Destination $PlatformToolsDst -Recurse -Force
-            $BundledAdb = $true
-            Write-Host "[package-windows] Bundled platform-tools from $AdbEnv"
+            $AdbSourceDir = $AdbEnv
         } elseif ((Test-Path $AdbEnv -PathType Container) -and (Test-Path (Join-Path $AdbEnv "platform-tools\adb.exe") -PathType Leaf)) {
-            Copy-Item -Path (Join-Path $AdbEnv "platform-tools") -Destination $PlatformToolsDst -Recurse -Force
-            $BundledAdb = $true
-            Write-Host "[package-windows] Bundled platform-tools from $AdbEnv\platform-tools"
+            $AdbSourceDir = Join-Path $AdbEnv "platform-tools"
         } elseif (Test-Path $AdbEnv -PathType Leaf) {
-            New-Item -ItemType Directory -Force -Path $PlatformToolsDst | Out-Null
-            Copy-Item -Force $AdbEnv (Join-Path $PlatformToolsDst "adb.exe")
+            $AdbSourceDir = Split-Path -Parent (Resolve-Path $AdbEnv).Path
+        }
+        if ($AdbSourceDir) {
+            $MissingAdbDlls = @($RequiredAdbDlls | Where-Object { -not (Test-Path (Join-Path $AdbSourceDir $_) -PathType Leaf) })
+            if ($MissingAdbDlls.Count -gt 0) {
+                throw "Windows adb staging incomplete in '$AdbSourceDir': missing required sibling DLL(s): $($MissingAdbDlls -join ', ')"
+            }
+            if (Test-Path $AdbEnv -PathType Container) {
+                Copy-Item -Path $AdbSourceDir -Destination $PlatformToolsDst -Recurse -Force
+            } else {
+                New-Item -ItemType Directory -Force -Path $PlatformToolsDst | Out-Null
+                Copy-Item -Force $AdbEnv (Join-Path $PlatformToolsDst "adb.exe")
+                foreach ($dllName in $RequiredAdbDlls) {
+                    Copy-Item -Force (Join-Path $AdbSourceDir $dllName) (Join-Path $PlatformToolsDst $dllName)
+                }
+            }
             $BundledAdb = $true
-            Write-Host "[package-windows] Bundled platform-tools\adb.exe from $AdbEnv"
+            Write-Host "[package-windows] Bundled platform-tools (adb.exe + $($RequiredAdbDlls -join ', ')) from $AdbSourceDir"
         }
     }
     if (-not $BundledAdb) {

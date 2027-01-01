@@ -19,9 +19,10 @@ updates. Leave the private key in Keychain.
 2. Run `scripts/package-macos.sh` with `Developer ID Application: XIAOLAI LI (G5AR6VCNMA)`
    in `ADB_MIRROR_SIGN_IDENTITY` and your Apple `notarytool` Keychain profile
    (`<your-notarytool-profile>`) in `ADB_MIRROR_NOTARY_PROFILE`.
-   `scripts/package-macos.sh` enforces the publisher's `XIAOLAI LI (G5AR6VCNMA)`
-   identity guardrail and rejects non-publisher identities unless
-   `AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1` is explicitly set. `scripts/package-macos.sh`
+   `scripts/package-macos.sh` rejects specific disallowed legacy signing
+   identities unless `AMIRROR_ALLOW_NON_XIAOLAI_SIGNING=1` is explicitly set;
+   `packaging/generate-appcast.py` enforces the publisher team separately.
+   `scripts/package-macos.sh`
    embeds `Sparkle.framework` conditionally (from `SPARKLE_FRAMEWORK_PATH` or
    `packaging/sparkle-distribution.sh`): ad-hoc local builds warn and continue
    without Sparkle if unavailable, while `AMIRROR_REQUIRE_SPARKLE=1` fails
@@ -129,9 +130,9 @@ repeat its public verification before advancing Latest or Homebrew.
 For releases that include the unified Android APK on the Mac, attach
 `amirror-VERSION.apk` to the same GitHub Release as `amirror-VERSION.zip` and
 `SHA256SUMS.txt`.
-Build both artifacts from the tagged source in the same `scripts/package-macos.sh` run. Before
-tagging, run `node scripts/sync-version.mjs` (or update `VERSION` / `BUILD_NUMBER` and verify
-with `node scripts/sync-version.mjs --check`) so `versionName` and `versionCode` in
+Build both artifacts from the tagged source in the same `scripts/package-macos.sh` run. Before tagging, update `VERSION` and `BUILD_NUMBER`, run
+`node scripts/sync-version.mjs --write`, and confirm with
+`node scripts/sync-version.mjs --check` so `versionName` and `versionCode` in
 `android/app/build.gradle.kts` match the macOS release version and build number.
 
 On the signing Mac, set `ADB_MIRROR_ANDROID_SIGNING_DIR` to the persistent
@@ -143,9 +144,17 @@ Keep an encrypted backup of the identity for future Android updates. Run
 against the production certificate fingerprint. For the first release, record
 the fingerprint after verifying it against the production keystore.
 
-Stage `dist/amirror.apk` under the versioned asset name and include it
-in the same `gh release create` invocation as the Mac ZIP. Download both
-assets anonymously and compare their SHA-256 hashes with the staged files.
+Stage `dist/amirror.apk` under the versioned asset name `amirror-VERSION.apk`,
+regenerate `$stage/SHA256SUMS.txt` using the versioned filenames (note that
+`scripts/package-macos.sh` emits `dist/SHA256SUMS.txt` with unversioned
+`amirror.zip` / `amirror.apk` names), and include all three files in the same
+`gh release create` invocation:
+
+```sh
+(cd "$stage" && shasum -a 256 "amirror-$version.zip" "amirror-$version.apk" > SHA256SUMS.txt)
+```
+
+Download all assets anonymously and verify `shasum -a 256 -c SHA256SUMS.txt`.
 Check that the published APK installs and pairs with the same-tag Mac app. For
 an APK update, also verify installation over the previous public APK. Sparkle
 and Homebrew continue to reference the macOS ZIP.

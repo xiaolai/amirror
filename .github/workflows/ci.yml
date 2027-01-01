@@ -30,7 +30,10 @@ jobs:
       - name: Verify Android helper layout and scripts
         run: bash android/build-helpers.sh --verify
       - name: Check packaging script syntax
-        run: bash -n scripts/package-macos.sh scripts/package-linux.sh
+        run: |
+          bash -n scripts/package-macos.sh
+          bash -n scripts/package-linux.sh
+          bash -n packaging/appimage/build-appimage.sh
 
   rust-core:
     name: Rust Core Workspace
@@ -55,6 +58,17 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 26+ toolchain (SDK >= 26)
+        run: |
+          xcode_app="$(ls -1d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$xcode_app" ]]; then
+            echo "FAIL: Xcode 26+ is required on macOS runner (found: $(ls -1d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' '))" >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode_app/Contents/Developer"
+          sdk_ver="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "Selected $xcode_app (macOS SDK $sdk_ver)"
+          [[ "${sdk_ver%%.*}" -ge 26 ]] || { echo "FAIL: macOS SDK $sdk_ver < 26" >&2; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build amirror-ffi (release)
@@ -106,6 +120,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 26+ toolchain (SDK >= 26)
+        run: |
+          xcode_app="$(ls -1d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$xcode_app" ]]; then
+            echo "FAIL: Xcode 26+ is required on macOS runner (found: $(ls -1d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' '))" >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode_app/Contents/Developer"
+          sdk_ver="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "Selected $xcode_app (macOS SDK $sdk_ver)"
+          [[ "${sdk_ver%%.*}" -ge 26 ]] || { echo "FAIL: macOS SDK $sdk_ver < 26" >&2; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4

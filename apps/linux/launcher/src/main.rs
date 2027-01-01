@@ -226,6 +226,41 @@ fn print_usage() {
     println!("  --print-choice  Print resolved shell binary path and exit without launching");
 }
 
+pub fn build_child_path_env(
+    binary_path: &Path,
+    existing_path: Option<&OsString>,
+    is_dir_with_adb: impl Fn(&Path) -> bool,
+) -> Option<OsString> {
+    let mut prepend: Vec<PathBuf> = Vec::new();
+    if let Some(bin_dir) = binary_path.parent() {
+        if let Some(prefix_dir) = bin_dir.parent() {
+            let platform_tools = prefix_dir.join("share/amirror/platform-tools");
+            if is_dir_with_adb(&platform_tools) {
+                prepend.push(platform_tools);
+            }
+        }
+        if is_dir_with_adb(bin_dir) {
+            prepend.push(bin_dir.to_path_buf());
+        }
+    }
+    if prepend.is_empty() {
+        return None;
+    }
+    let mut entries = prepend;
+    if let Some(existing) = existing_path {
+        for dir in env::split_paths(existing) {
+            if !entries.iter().any(|p| p == &dir) {
+                entries.push(dir);
+            }
+        }
+    }
+    env::join_paths(entries).ok()
+}
+
+fn dir_contains_exec_adb(dir: &Path) -> bool {
+    is_executable_file(&dir.join("adb"))
+}
+
 fn main() -> ExitCode {
     let parsed = match parse_args(env::args_os().skip(1)) {
         Ok(p) => p,
@@ -269,6 +304,11 @@ fn main() -> ExitCode {
     }
 
     let mut cmd = std::process::Command::new(&binary_path);
+    if let Some(updated_path) =
+        build_child_path_env(&binary_path, path_env.as_ref(), dir_contains_exec_adb)
+    {
+        cmd.env("PATH", updated_path);
+    }
     cmd.args(&parsed.passthrough);
 
     #[cfg(unix)]
@@ -401,6 +441,27 @@ mod tests {
                 TargetShell::Gtk,
                 PathBuf::from("/tmp/.mount_amirror/usr/bin/amirror-gtk"),
             ))
+        );
+    }
+
+    #[test]
+    fn child_path_prepends_bundled_platform_tools_adb() {
+        let bin = Path::new("/opt/amirror/bin/amirror-gtk");
+        let existing = OsString::from("/usr/local/bin:/usr/bin");
+        let has_adb = |d: &Path| d == Path::new("/opt/amirror/share/amirror/platform-tools");
+        let updated = build_child_path_env(bin, Some(&existing), has_adb).expect("updated PATH");
+        let parts: Vec<PathBuf> = env::split_paths(&updated).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/opt/amirror/share/amirror/platform-tools"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+            ]
+        );
+        assert_eq!(
+            build_child_path_env(bin, Some(&existing), |_| false),
+            None
         );
     }
 }

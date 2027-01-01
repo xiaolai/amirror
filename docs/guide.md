@@ -79,7 +79,7 @@ When **Trackpad Gestures** is enabled in Settings, the mirror supports:
 
 ### Keyboard shortcuts
 
-Direct menu shortcuts work from the menu bar: **Pair Helper…** (`⌘K`), **Connect Wi-Fi…** (`⇧⌘W`), **Apps…** (`⇧⌘A`), **Files…** (`⇧⌘F`), **Back** (`⌘[`), **Home** (`⇧⌘H`), **Recents** (`⇧⌘O`), **Show Notifications** (`⇧⌘N`), **Collapse Panels** (`⇧⌘L`), **Volume Up/Down** (`⌥⌘↑` / `⌥⌘↓`), **Mute Volume** (`⌃⌘M`), **Mute Mirror Audio** (`⌥⌘M`), **Power / Lock** (`⌃⌘P`), **Rotate Device** (`⇧⌘R`), **Reconnect Device** (`⌘R`), **Screenshot** (`⇧⌘S`), **Copy Screenshot** (`⇧⌘C`), **Record Screen** (`⇧⌘E`), **Open Phone Camera** (`⇧⌘V`), **Open URL on Phone…** (`⇧⌘U`), **Zoom In/Out** (`⌘=` / `⌘-`), **Actual Size** (`⌘0`), and **Fit Window to Screen** (`⌘9`).
+Direct menu shortcuts work from the menu bar: **Pair Helper…** (`⌘K`), **Connect Wi-Fi…** (`⇧⌘W`), **Apps…** (`⇧⌘A`), **Files…** (`⇧⌘F`), **Back** (`⌘[`), **Home** (`⇧⌘H`), **Recents** (`⇧⌘O`), **Show Notifications** (`⇧⌘N`), **Collapse Panels** (`⇧⌘L`), **Volume Up/Down** (`⌥⌘↑` / `⌥⌘↓`), **Mute Volume** (`⌃⌘M`), **Mute Mirror Audio** (`⌥⌘M`), **Power / Lock** (`⌃⌘P`), **Rotate Device** (`⇧⌘R`), **Reconnect Device** (`⌘R`), **Take Screenshot** (`⇧⌘S`), **Copy Screenshot** (`⇧⌘C`), **Record Screen** (`⇧⌘E`), **Open Phone Camera** (`⇧⌘V`), **Open URL on Phone…** (`⇧⌘U`), **Zoom In/Out** (`⌘=` / `⌘-`), **Actual Size** (`⌘0`), and **Fit Window to Screen** (`⌘9`).
 
 ### Video codecs, Screen Off, and capture
 
@@ -97,9 +97,9 @@ Open compatible Android apps in separate resizable **Flex Virtual Display** wind
 
 ## Audio and walk-away watchdog
 
-On Android 13–17, aMirror defaults to **Playback (App Audio)**, capturing app audio directly and avoiding Android's separate `remote_submix` volume quirks. Choose from:
+On Android 13–17, aMirror defaults to **Playback (App Audio, Default)**, capturing app audio directly and avoiding Android's separate `remote_submix` volume quirks. Choose from:
 
-- **Playback (App Audio)** — captures app audio cleanly on Android 13+.
+- **Playback (App Audio, Default)** — captures app audio cleanly on Android 13+.
 - **Playback + Phone Speaker (Dup)** — forwards app audio to your desktop while keeping sound playing on the phone speaker.
 - **Device Output (Legacy)** — automatic fallback on Android `<13`, and selectable manually when desired.
 - **Microphone** — forwards the Android microphone stream.
@@ -148,7 +148,7 @@ Every desktop shell includes built-in troubleshooting, redacted diagnostics expo
 aMirror shares one Rust core (`amirror-core` / `amirror-ffi`) across all desktop shells:
 
 - **Windows 11 (`x64` & `ARM64`, WinUI 3 / .NET 9):** Package with `scripts/package-windows.ps1` (`-Platform x64` or `-Platform ARM64`, verifying PE architecture for both `Amirror.Windows.exe` and `amirror_core.dll`, static CRT `+crt-static`, all 31 C-ABI exports, notices, optional runtime payloads, and non-clobbering `SHA256SUMS.txt`). Includes Media Foundation H.264/HEVC decode, D3D11/DXGI `SwapChainPanel`, static `opus 1.6.1` + WASAPI 48 kHz stereo audio, Win32 IME, privacy-filtered clipboard listener, file transfers, Help/Diagnostics/Reset, and tray icon. Live handset streaming remains hardware-pending. See [Windows Capability Matrix](../apps/windows/CAPABILITY_MATRIX.md).
-- **Linux (`x86_64`, GNOME GTK4 / Libadwaita & KDE Qt6 / Kirigami):** Package with `scripts/package-linux.sh` to build `libamirror_core.so`, the zero-toolkit `amirror` desktop launcher, `amirror-gtk`, `amirror-qt`, tarball, optional AppImage, notices, optional runtime payloads (`share/amirror/`), and `SHA256SUMS.txt`. Uses FFmpeg 9 (`libavcodec >= 63`, VA-API + CPU BGRA fallback), PipeWire audio hook, shared `VideoRhiPipeline`, Wayland clipboard privacy policy, `Send Text`, `Send Image` wiring, Help/Diagnostics/Reset, and file transfer. Live hardware H.264/HEVC FFmpeg 9 decode and Opus `playback` PCM are verified on Android 17; live PipeWire speaker output, file transfer, `Send Image`, and notifications await separate handset verification. See [Linux Capability Matrix](../apps/linux/CAPABILITY_MATRIX.md).
+- **Linux (`x86_64`, GNOME GTK4 / Libadwaita & KDE Qt6 / Kirigami):** Package with `scripts/package-linux.sh` to build `libamirror_core.so`, the zero-toolkit `amirror` desktop launcher, `amirror-gtk`, `amirror-qt`, tarball, optional AppImage, notices, optional runtime payloads (`share/amirror/`), and `SHA256SUMS.txt`. Uses FFmpeg 9 (`libavcodec >= 63`, VA-API + CPU BGRA fallback), PipeWire audio hook, shared `VideoRhiPipeline`, Wayland clipboard privacy policy, `Send Text`, `Send Image` wiring, Help/Diagnostics/Reset, and file transfer. Live hardware H.264/HEVC FFmpeg 9 decode and Opus `playback` PCM are verified on Android 17 (out-of-repo Track 1A manual handset run); live PipeWire speaker output, file transfer, and `Send Image` await separate handset verification, while **Notifications** remain `PHASE-2` (disabled in both Linux shells). See [Linux Capability Matrix](../apps/linux/CAPABILITY_MATRIX.md).
 
 ## Update aMirror
 
@@ -185,6 +185,6 @@ AMIRROR_REQUIRE_OPUS=1 scripts/package-macos.sh
 
 `scripts/package-macos.sh` builds universal `libamirror_core.dylib` and `AmirrorMac`, bundles verified `adb`, `scrcpy-server`, `Sparkle.framework` (required for signed/notarized builds or `AMIRROR_REQUIRE_SPARKLE=1`), `amirror.apk`, `amirror-clipboard-agent.jar`, third-party notices, and the compiled `AppIcon.icon`, emitting `dist/aMirror.app`, `dist/amirror.zip`, optional `dist/amirror.apk`, and `dist/SHA256SUMS.txt`.
 
-For public macOS releases, set `ADB_MIRROR_SIGN_IDENTITY` to the publisher's Developer ID identity (`scripts/package-macos.sh` enforces `Developer ID Application: XIAOLAI LI (G5AR6VCNMA)` unless explicitly overridden) and pass your Apple `notarytool` Keychain profile in `ADB_MIRROR_NOTARY_PROFILE` (for example `<your-notarytool-profile>`). Keep your Android keystore directory (`ADB_MIRROR_ANDROID_SIGNING_DIR`, containing `signing.p12` and `password`) intact across releases so updates install cleanly over prior APKs.
+For public macOS releases, set `ADB_MIRROR_SIGN_IDENTITY="Developer ID Application: XIAOLAI LI (G5AR6VCNMA)"` (`scripts/package-macos.sh` rejects specific disallowed legacy identities unless explicitly overridden; `packaging/generate-appcast.py` enforces the publisher team when building the appcast) and pass your Apple `notarytool` Keychain profile in `ADB_MIRROR_NOTARY_PROFILE` (for example `<your-notarytool-profile>`). Keep your Android keystore directory (`ADB_MIRROR_ANDROID_SIGNING_DIR`, containing `signing.p12` and `password`) intact across releases so updates install cleanly over prior APKs.
 
 [Android wireless debugging](https://developer.android.com/tools/adb#wireless) · [scrcpy project](https://github.com/Genymobile/scrcpy) · [Sparkle release process](sparkle-releases.md)

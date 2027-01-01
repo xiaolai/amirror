@@ -38,7 +38,7 @@ You can also download `amirror-VERSION.zip`, `SHA256SUMS.txt`, and the optional 
 ## Platform Status
 
 - **macOS 14+ (universal `arm64` + `x86_64`) — Supported:** Signed and notarized with Developer ID (`XIAOLAI LI (G5AR6VCNMA)`), Sparkle 2.10.1 auto-updates, dual-arch static `libopus.a`, bundled `adb`, `scrcpy-server`, `amirror-clipboard-agent.jar`, and unified self-signed `amirror.apk`. Verified on real hardware (Pixel 10a, Android 17).
-- **Linux (`x86_64`, GNOME GTK4 / Libadwaita & KDE Qt6 / Kirigami) — Preview:** FFmpeg 9 video decoding (`libavcodec >= 63`, VA-API + CPU BGRA fallback), PipeWire audio hook, shared `VideoRhiPipeline` GPU readback (`OpenGL 4.6`), Wayland clipboard privacy policy, file push, `Send Image` wiring, Help/Diagnostics/Reset, and per-device `ro.serialno` persistence. Live hardware H.264/HEVC FFmpeg 9 decode and Opus `playback` PCM are verified on Android 17; live PipeWire speaker output, file transfer, `Send Image` upload, and notifications remain pending separate handset verification. Package with `scripts/package-linux.sh`. See [Linux Capability Matrix](apps/linux/CAPABILITY_MATRIX.md).
+- **Linux (`x86_64`, GNOME GTK4 / Libadwaita & KDE Qt6 / Kirigami) — Preview:** FFmpeg 9 video decoding (`libavcodec >= 63`, VA-API + CPU BGRA fallback), PipeWire audio hook, shared `VideoRhiPipeline` GPU readback (`OpenGL 4.6`), Wayland clipboard privacy policy, file push, `Send Image` wiring, Help/Diagnostics/Reset, and per-device `ro.serialno` persistence. Live hardware H.264/HEVC FFmpeg 9 decode and Opus `playback` PCM were verified on Android 17 (out-of-repo Track 1A manual handset run); live PipeWire speaker output, file transfer, and `Send Image` await separate handset verification, while **Notifications** remain `PHASE-2` (disabled in both Linux shells). Package with `scripts/package-linux.sh`. See [Linux Capability Matrix](apps/linux/CAPABILITY_MATRIX.md).
 - **Windows 11 (`x64` & `ARM64`, WinUI 3 / .NET 9) — Preview:** Media Foundation H.264/HEVC decode, D3D11/DXGI `SwapChainPanel`, WASAPI audio, cross-compiled `+crt-static` `amirror_core.dll` with static `opus 1.6.1`, Win32 IME, privacy-filtered clipboard listener, Help/Diagnostics/Reset, file transfers, and tray icon. Live handset streaming remains hardware-pending. Package with `scripts/package-windows.ps1`. See [Windows Capability Matrix](apps/windows/CAPABILITY_MATRIX.md).
 
 ### Packaging Preview Builds
@@ -49,7 +49,8 @@ scripts/package-linux.sh
 ```
 
 ```powershell
-# Windows 11 (verifies PE arch for both exe and DLL, static CRT, 31 exports, notices & SHA256SUMS.txt)
+# Windows 11 (requires prebuilt amirror_core.dll; see apps/windows/README.md)
+# Verifies PE arch for both exe and DLL, static CRT, 31 exports, notices & SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Platform x64
 # or -Platform ARM64
 ```

@@ -31,7 +31,7 @@ unzip -p "$cache/platform-tools_r37.0.1-darwin.zip" platform-tools/NOTICE.txt > 
 
 cp "$cache/scrcpy-server-v5.0.1" "$resources/scrcpy/scrcpy-server"
 chmod 0644 "$resources/scrcpy/scrcpy-server"
-cp NOTICE.txt "$manifest" "$notices/"
+cp NOTICE.txt UNICODE-LICENSE-V3.txt "$manifest" "$notices/"
 
 # Include BSD-3 libopus COPYING notice whenever static libopus is available/linked on this host.
 opus_copying_found=0

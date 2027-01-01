@@ -20,7 +20,9 @@ node scripts/sync-version.mjs --check
 node scripts/gen-protocol.mjs --check
 node scripts/check-shell-budgets.mjs
 bash android/build-helpers.sh --verify
-bash -n scripts/package-macos.sh scripts/package-linux.sh
+bash -n scripts/package-macos.sh
+bash -n scripts/package-linux.sh
+bash -n packaging/appimage/build-appimage.sh
 ```
 
 Run platform verification for every surface you touch:
@@ -29,6 +31,8 @@ Run platform verification for every surface you touch:
   ```sh
   cargo test --workspace --locked
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  # On Windows (or any host without static libopus/opus.lib), pass --no-default-features:
+  # cargo test --workspace --locked --no-default-features
   ```
 - **macOS:**
   ```sh

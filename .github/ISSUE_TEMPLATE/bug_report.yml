@@ -55,5 +55,5 @@ body:
     id: diagnostics
     attributes:
       label: Redacted Diagnostics Output
-      description: Use Help → Export Diagnostics… in aMirror (redacts IPs, serials, pairing URLs, and home paths) and paste the file contents below. Double-check before posting publicly.
+      description: "Use **Export Diagnostics** in aMirror (macOS: Help → Export Diagnostics…; Windows: Help → Export Diagnostics; GNOME: primary menu → Export Diagnostics…; KDE: Settings → Export Diagnostics…) to produce a redacted report (scrubs IPs, serials, pairing URLs, and home paths) and paste it below. Double-check before posting publicly."
       render: text

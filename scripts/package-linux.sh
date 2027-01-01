@@ -93,7 +93,10 @@ install -Dm644 "$PWD/apps/linux/gnome/data/app.amirror.svg" "${pkg_root}/share/i
 
 mkdir -p "${pkg_root}/share/doc/amirror" "${pkg_root}/share/amirror"
 [[ -f "$PWD/LICENSE" ]] && install -Dm644 "$PWD/LICENSE" "${pkg_root}/share/doc/amirror/LICENSE"
-[[ -f "$PWD/packaging/third-party/NOTICE.txt" ]] && install -Dm644 "$PWD/packaging/third-party/NOTICE.txt" "${pkg_root}/share/doc/amirror/NOTICE.txt"
+for notice in NOTICE.txt UNICODE-LICENSE-V3.txt; do
+  [[ -f "$PWD/packaging/third-party/${notice}" ]] && \
+    install -Dm644 "$PWD/packaging/third-party/${notice}" "${pkg_root}/share/doc/amirror/${notice}"
+done
 
 require_runtime="${AMIRROR_REQUIRE_BUNDLED_RUNTIME:-0}"
 cache_dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/amirror"
@@ -171,7 +174,9 @@ if command -v appimagetool >/dev/null 2>&1 && [[ -f "$PWD/packaging/appimage/bui
   appimage_name="aMirror-linux-${arch}.AppImage"
   appimage_path="${out}/${appimage_name}"
   echo "==> [package-linux] appimagetool detected; building ${appimage_name}"
-  bash "$PWD/packaging/appimage/build-appimage.sh" "${stage}/AppDir" "$appimage_path"
+  AMIRROR_STAGED_RUNTIME_DIR="${pkg_root}/share/amirror" \
+    AMIRROR_REQUIRE_BUNDLED_RUNTIME="${require_runtime}" \
+    bash "$PWD/packaging/appimage/build-appimage.sh" "${stage}/AppDir" "$appimage_path"
   [[ -f "$appimage_path" ]] && artifacts+=("$appimage_name")
 else
   echo "==> [package-linux] appimagetool not installed; skipping AppImage build"

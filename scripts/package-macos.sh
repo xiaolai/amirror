@@ -179,6 +179,13 @@ fi
 if [[ -n "$sparkle_fw" && -f "$sparkle_fw/Sparkle" ]]; then
   echo "==> Embedding Sparkle.framework from $sparkle_fw"
   ditto "$sparkle_fw" "$bundle/Contents/Frameworks/Sparkle.framework"
+  mkdir -p "$bundle/Contents/Resources/ThirdPartyNotices"
+  sparkle_license="$(dirname "$sparkle_fw")/LICENSE"
+  if [[ -f "$sparkle_license" ]]; then
+    cp "$sparkle_license" "$bundle/Contents/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
+  elif [[ -f "packaging/third-party/Sparkle-LICENSE.txt" ]]; then
+    cp "packaging/third-party/Sparkle-LICENSE.txt" "$bundle/Contents/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
+  fi
 elif [[ "$require_sparkle" == "1" ]]; then
   echo "FAIL: Sparkle.framework required for signed/notarized release (or AMIRROR_REQUIRE_SPARKLE=1)" >&2
   exit 1

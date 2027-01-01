@@ -52,7 +52,7 @@ Open **Files…** (**⇧⌘F**), navigate to a folder such as `/sdcard/Download`
 
 ## Adjust settings
 
-Open **Settings** (**⌘,**) to adjust **Video Quality**, **Video Codec** (`H.264` / `H.265`), **Frame Rate** (`30` / `60` / `120 fps`), **Audio Source**, **Keyboard Input**, **Sync Mode**, **Notifications**, and per-device overrides. Changes apply cleanly to the active device profile keyed by `ro.serialno`. Use **Reset All Settings…** in Settings if you want to restore defaults (saved Wi-Fi endpoints and trusted Helpers are kept).
+Open **Settings** (**⌘,**) to adjust video, audio, keyboard, clipboard, notification, and general preferences. Per-device profile settings (keyed by `ro.serialno`) include **Video Quality**, **Video Codec**, **Frame Rate**, **Audio Source**, **Turn Phone Screen Off While Mirroring**, **Turn Phone Screen Off on Disconnect**, **Keyboard Input**, and **Auto-Receive Clipboard on This Device** (plus per-device **Allowed Packages** for notifications). Global preferences shared across devices include **Auto-Reconnect**, **Keep Phone Screen Awake**, **Trackpad Gestures**, clipboard **Sync Mode**, and **Notifications** enablement. Use **Reset All Settings…** in Settings to restore defaults (saved Wi-Fi endpoints and trusted Helpers are kept).
 
 <img src="mirror-settings.png" width="500" alt="Earlier v1.7.1 Mirror Settings capture">
 
@@ -65,7 +65,7 @@ Press **⇧⌘S** (or **Device → Screenshot**) to save a PNG, **⇧⌘C** (**C
 | Feature | How to try it |
 | --- | --- |
 | Foldable and external displays | New profiles automatically follow the active screen when Android reports an unambiguous active display. |
-| Multiple devices | Open a mirror for each device and switch between them from the aMirror menu bar icon. Enable **Auto-Reconnect** per device. |
+| Multiple devices | Open a mirror for each device and switch between them from the aMirror menu bar icon. Enable global **Auto-Reconnect** in Settings. |
 | Notifications and replies | Enable **Show Alerts While Mirror Is Closed** in **Settings → Notifications** and follow the [companion setup](../notifications.md). |
 | Image clipboard | Select **Text & Images** in **Settings → Clipboard** and click **Send Image** (or **Send Image Clipboard**) with unified `amirror.apk` installed and ADB connected, then paste in an Android app that accepts images. |
 | Troubleshooting & diagnostics | Open **Help → Troubleshooting & Shortcuts…** or **Help → Export Diagnostics…** for redacted logs and quick fixes. |

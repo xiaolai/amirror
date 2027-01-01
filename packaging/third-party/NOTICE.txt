@@ -21,7 +21,10 @@ Desktop & Android Dependencies
 
 3. Sparkle 2.10.1 (macOS software updater)
    Source: https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1
-   License: MIT License.
+   License: MIT License plus bundled external notices (bsdiff/bspatch BSD-2-Clause,
+   sais-lite MIT, orlp/ed25519 zlib-style, SUSignatureVerifier BSD-2-Clause).
+   Full text: packaging/third-party/Sparkle-LICENSE.txt (bundled on macOS as
+   ThirdPartyNotices/Sparkle-LICENSE.txt whenever Sparkle.framework is embedded).
 
 4. libopus 1.6.1 (Opus audio codec)
    Source: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
@@ -58,8 +61,10 @@ Desktop & Android Dependencies
 
 12. Rust Crates (core workspace, launcher, and GTK4 shell)
     Licenses: Apache-2.0 / MIT / ISC / BSD-3-Clause (plus BoringSSL/OpenSSL-style
-    notices included in `ring`). Exact crate versions are locked in Cargo.lock
-    and apps/linux/*/Cargo.lock.
+    notices included in `ring`, and Unicode-3.0 for `unicode-normalization` 0.1.26).
+    Full Unicode License v3 text: packaging/third-party/UNICODE-LICENSE-V3.txt
+    (bundled alongside NOTICE.txt across macOS, Linux, and Windows packages).
+    Exact crate versions are locked in Cargo.lock and apps/linux/*/Cargo.lock.
 
 Note: Legacy v1.8.2 macOS static dependencies (SDL3, dav1d, FFmpeg, libusb,
 upstream scrcpy CLI, and scrcpy-hosted) were removed in v2 Phase 2.

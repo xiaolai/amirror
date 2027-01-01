@@ -32,7 +32,7 @@ Before invoking `UploadProvider` (image paste) or `BridgeProvider` (notification
 Official macOS releases are signed and notarized with:
 
 - **Developer ID:** `Developer ID Application: XIAOLAI LI (G5AR6VCNMA)`
-- **Sparkle updates:** EdDSA-signed appcast (`updates/appcast.xml`) verified against `SUPublicEDKey` in `apps/apple/Resources/Info.plist`.
+- **Sparkle updates:** Update archives (`amirror-VERSION.zip`) are EdDSA-signed; the signature is verified against `SUPublicEDKey` in `apps/apple/Resources/Info.plist` and published in the `updates/appcast.xml` enclosure metadata.
 - **Checksums:** Compare downloaded archives against `SHA256SUMS.txt` attached to the matching GitHub Release.
 
 ### Android (`amirror.apk`, self-signed)
