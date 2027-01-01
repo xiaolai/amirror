@@ -349,9 +349,8 @@ pub(crate) fn remove_remote_jar(
     let _ = adb.exec_blocking(&req);
 }
 
-/// Terminates ONLY the remote `com.genymobile.scrcpy.Server` process matching `scid`,
-/// removes `remote_jar_path`, and sweeps any stale orphaned `amirror-scrcpy-*.jar`
-/// files not owned by `live_scid_hexes` or any running `scrcpy.Server` process.
+/// Terminates ONLY the remote `com.genymobile.scrcpy.Server` process matching `scid`
+/// and removes its own `remote_jar_path`.
 pub(crate) fn kill_and_remove_remote_scrcpy(
     adb: &AdbClient,
     adb_path: &Path,
@@ -509,7 +508,8 @@ esac
         assert!(logged.contains("-T"));
         assert!(logged.contains("scid=414d0007' '"));
         assert!(logged.contains("rm -f '/data/local/tmp/amirror-scrcpy-414d0007.jar'"));
-        assert!(logged.contains("case ' 414d0008 ' in"));
+        assert!(!logged.contains("find /data/local/tmp"));
+        assert!(!logged.contains("amirror-scrcpy-*.jar"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -437,54 +437,36 @@ fn is_valid_remote_jar_path(path: &str) -> bool {
 /// 1. Terminates ONLY `com.genymobile.scrcpy.Server` processes matching `scid={scid:08x}`
 ///    (`SIGTERM`, poll up to 1s for graceful `CleanUp`, then `SIGKILL` if still alive).
 /// 2. Removes `remote_jar_path` (if non-empty and valid under `/data/local/tmp/`).
-/// 3. Sweeps stale `/data/local/tmp/amirror-scrcpy-<hex>.jar` files not belonging to any
-///    live `scid` in `live_scid_hexes` or any running `com.genymobile.scrcpy.Server` process.
 pub fn build_kill_remote_scrcpy_script(
     scid: u32,
     remote_jar_path: &str,
-    live_scid_hexes: &[String],
+    _live_scid_hexes: &[String],
 ) -> Result<String, &'static str> {
     if !is_valid_remote_jar_path(remote_jar_path) {
         return Err("invalid remote_jar_path");
     }
     let scid_hex = format!("{:08x}", scid & 0x7FFF_FFFF);
-    let safe_live: Vec<&str> = live_scid_hexes
-        .iter()
-        .map(String::as_str)
-        .filter(|h| is_valid_scid_hex(h))
-        .collect();
-    let live_list = safe_live.join(" ");
     let rm_direct = if remote_jar_path.is_empty() {
         String::new()
     } else {
-        format!("rm -f {}; ", shell_single_quote(remote_jar_path))
+        format!("; rm -f {}", shell_single_quote(remote_jar_path))
     };
     // Single `grep -al` pass avoids forking `tr` ~800x over `/proc/[0-9]*` (stays <50ms on Android).
     Ok(format!(
         "files=$(grep -al 'com\\.genymobile\\.scrcpy\\.Server' /proc/[0-9]*/cmdline 2>/dev/null); \
-         pids=; live_scids=' '; \
+         pids=; \
          for f in $files; do \
          pid=${{f#/proc/}}; pid=${{pid%/cmdline}}; [ $pid = $$ ] && continue; \
          cmd=$(tr '\\000' ' ' < $f 2>/dev/null) || continue; \
          case $cmd in sh\\ *|/system/bin/sh\\ *|/bin/sh\\ *|mksh\\ *|/system/bin/mksh\\ *) continue ;; esac; \
          case \" $cmd \" in \
          *com.genymobile.scrcpy.Server*' 'scid={scid_hex}' '*) pids=\"$pids $pid\" ;; \
-         *com.genymobile.scrcpy.Server*' 'scid=*) \
-         rest=${{cmd#*scid=}}; jid=${{rest%% *}}; \
-         case $jid in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) live_scids=\"$live_scids$jid \" ;; esac ;; \
          esac; done; \
          if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; i=0; \
          while [ $i -lt 10 ]; do alive=; for pid in $pids; do kill -0 $pid 2>/dev/null && alive=1; done; \
          [ -z \"$alive\" ] && break; \
          if sleep 0.1 2>/dev/null; then i=$((i+1)); else sleep 1; break; fi; done; \
-         for pid in $pids; do kill -0 $pid 2>/dev/null && kill -KILL $pid 2>/dev/null; done; fi; \
-         {rm_direct}\
-         for j in $(find /data/local/tmp -maxdepth 1 -type f -name 'amirror-scrcpy-*.jar' -mmin +5 2>/dev/null); do \
-         b=${{j##*/}}; jhex=${{b#amirror-scrcpy-}}; jhex=${{jhex%.jar}}; \
-         case $jhex in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) continue ;; esac; \
-         case ' {live_list} ' in *' '$jhex' '*) continue ;; esac; \
-         case \"$live_scids\" in *' '$jhex' '*) continue ;; esac; \
-         rm -f \"$j\"; done"
+         for pid in $pids; do kill -0 $pid 2>/dev/null && kill -KILL $pid 2>/dev/null; done; fi{rm_direct}"
     ))
 }
 
@@ -1223,11 +1205,12 @@ mod tests {
         .expect("kill script");
         assert!(script.contains("scid=414d0007' '"));
         assert!(script.contains("rm -f '/data/local/tmp/amirror-scrcpy-414d0007.jar'"));
-        assert!(script.contains("case ' 414d0099 ' in"));
+        assert!(!script.contains("find /data/local/tmp"));
+        assert!(!script.contains("-mmin"));
+        assert!(!script.contains("amirror-scrcpy-*.jar"));
         assert!(!script.contains("bad;rm"));
         assert!(script.contains("kill -TERM $pids"));
         assert!(script.contains("kill -KILL $pid"));
-        assert!(script.contains("-mmin +5"), "orphan jar sweep must skip recently pushed jars");
     }
 
     #[cfg(unix)]
