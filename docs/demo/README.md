@@ -7,7 +7,7 @@ See how amirror puts Android on your Mac, from connecting a device to typing wit
 | Time | In the walkthrough |
 | --- | --- |
 | 0:00 | Android on your Mac |
-| 0:04 | Connect with amirror Helper over Wi-Fi or with ADB over USB or Wi-Fi |
+| 0:04 | Connect with the aMirror Android app (`amirror.apk`) over Wi-Fi or with ADB over USB or Wi-Fi |
 | 0:11 | Navigate Android and open Mac Controls |
 | 0:16 | Type in Android using macOS Pinyin |
 | 0:22 | Open an Android app in a separate window |
@@ -22,7 +22,7 @@ The opening and device selection show the signed amirror 1.7.1 build 26 connecte
 
 ## Choose how to connect
 
-For **amirror Helper**, install the APK that matches your Mac app and put both devices on the same local network. In amirror, choose **Connect with Android Helper… → Show Pairing Code**. Scan the code in the Android Helper app and approve sharing. For clicks and navigation, follow the [Helper control setup](../guide.md#connect-with-amirror-helper).
+For the **aMirror Android app** (`amirror.apk`), install the APK that matches your desktop app and put both devices on the same local network. In aMirror on your Mac, open the helper pairing dialog (**⌘K**) to show a live pairing QR code. Scan the code in the Android app and approve sharing. For clicks and navigation, follow the [aMirror Android app setup](../guide.md#connect-with-the-amirror-android-app).
 
 For **ADB over USB**, enable USB debugging, plug in the phone with a data cable, and approve the Mac on Android. For **ADB over Wi-Fi**, use **Connect Device** (⌘K) → **ADB QR** and scan the code in Android’s **Wireless debugging** settings. [See USB and wireless setup.](../guide.md#install-and-connect)
 
@@ -67,7 +67,7 @@ Choose **Save Screenshot…** from the device’s **…** menu to export a PNG. 
 | Foldable and external displays | Use **Mirror Settings** to follow the active screen or select a specific display. |
 | Multiple devices | Open a mirror for each device and switch between them from the amirror menu bar icon. Enable **Reconnect after a connection loss** per device. |
 | Notifications and replies | Choose **Android Notifications…** for the device and follow the [companion setup](../notifications.md). |
-| Image clipboard | Choose **Copy Mac Image…**, approve the Android 10+ helper, then paste in an Android app that accepts images. |
+| Image clipboard | Select **Text & Images** in Settings and click **Send Image** with the unified `amirror.apk` installed, then paste in an Android app that accepts images. |
 
 ## Rebuild the video
 

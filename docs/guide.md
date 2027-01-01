@@ -1,83 +1,159 @@
-# aMirror for macOS
+# aMirror User Guide
 
-Open and control multiple Android phones, tablets or emulators from a Mac. Each device has its own mirror window and saved settings. The menu bar device list lets you switch while working in another application.
+Mirror and control multiple Android phones, tablets, or emulators locally over USB or Wi-Fi—with zero cloud relay. Each device gets its own window and persistent settings keyed by hardware serial (`ro.serialno`).
 
 ## Install and connect
 
-1. Unzip **amirror.zip**, drag **aMirror** into Applications, then open it. The app includes adb and scrcpy. It supports macOS 14 and later on Apple silicon and Intel.
-2. For USB, enable Developer options and USB debugging on Android, connect a data-capable cable, unlock the device and approve the Mac’s key. Click **Mirror** next to the device name.
-3. For Wi-Fi with ADB, open **Connect Device** (⌘K) and choose **ADB QR** under **Android debugging (ADB)**. On Android 11 or later, choose **Developer options → Wireless debugging → Pair device with QR code** and scan the Mac’s ADB code. **Nearby** shows advertised devices. **Pair with code** and manual **Connect** are also available. Give a reachable, authorized address a name to retry later, including endpoints over Tailscale. Wireless debugging must be enabled on the phone.
-4. Choose **Show** to bring an existing mirror forward, or **Stop** to end it. If Android supplies a matching serial, USB and Wi-Fi appear as one phone. Open **Help → aMirror Help** for shortcuts and troubleshooting.
+### macOS installation
 
-## Connect with aMirror Helper
+aMirror runs on macOS 14 or later as a universal binary (`arm64` and `x86_64`). Install via Homebrew (`brew install --cask xiaolai/tap/amirror`) or download `amirror-VERSION.zip` from [GitHub Releases](https://github.com/xiaolai/amirror/releases/latest), unzip it, and drag **aMirror** into **Applications**. `adb`, `scrcpy-server`, and `amirror-clipboard-agent.jar` are bundled inside the app.
 
-1. Install `amirror-VERSION.apk` from the [same release as your Mac app](https://github.com/xiaolai/amirror/releases) on an Android 10 or later phone. Connect the Mac and phone to the same local network. If Android asks to allow APK installation from your file manager or browser, you can turn that permission off after installation.
-2. On the Mac, choose **Connect with Android Helper…** and click **Show Pairing Code**. On Android, open **aMirror** and tap **Scan pairing code**. If macOS asks for local network access, allow it for aMirror. A guest Wi-Fi network can block connections between devices even when both are on the same network.
-3. Approve the Android screen-sharing prompt. Choose the entire screen if Android offers a choice and you want to use controls. A new session requires a fresh QR code and screen-sharing approval. If the code expires, generate a new one on the Mac.
-4. For clicks, drags and Android navigation, enable **aMirror remote controls** in Android Accessibility settings and select **Allow controls for this session** on the phone. Android may require allowing restricted settings from the Helper’s app info page before it lets you enable the service for a sideloaded APK. Use the phone itself for permission prompts, protected screens and text entry.
+### USB ADB
 
-To switch a device’s existing mirror to Helper, choose **Use Android Helper…** in that device’s actions menu, then scan the code on the same phone. You can also select the device under **Mirror window** in the general Helper pairing dialog. Once screen sharing starts, the same Mac window displays the Helper stream. To return to ADB, connect and authorize the device, then choose **Switch to ADB** in the mirror’s **Mac Controls** menu. Finish any recording before switching to Helper.
+1. Enable **Developer options → USB debugging** on Android.
+2. Connect a data-capable USB cable, unlock the phone, and approve the Mac's debugging key.
+3. Click **Mirror** next to the device in **Devices** (or switch mirrors from the menu bar icon).
 
-The mirror uses the same toolbar as an ADB mirror. Use **Back**, **Home** and **Recent Apps** to navigate, **Phone Frame** to show the outline, or **Keep on Top** to float the window. Press **⇧⌘K** to open Mac Controls.
+Core ADB mirroring, audio, input, Phone Camera, virtual displays, capture, and file transfers require **no Android APK**.
 
-Tap **Stop sharing** in the Helper or close the Mac mirror window. If locking the phone ends sharing, unlock it locally and pair again. If a display rotation or fold pauses remote controls, pair again to resume them. The connection uses TLS on the local network. The QR code identifies the Mac and authorizes one session. The Helper streams frames in memory and discards them after use.
+### Wireless ADB
+
+Open **Connect Wi-Fi…** (**⇧⌘W**, or the toolbar button in **Devices** / menu bar):
+
+- **ADB QR pairing (Android 11+):** Open **Developer options → Wireless debugging → Pair device with QR code** on the phone and scan the Mac's QR code. **Nearby** lists advertised devices, and **Pair with code** or manual `host:port` **Connect** are also available.
+- **USB → Wi-Fi (`adb tcpip 5555`):** Switch a USB-connected phone onto Wi-Fi in one click for quick untethered debugging.
+- **Saved endpoints (including Tailscale):** Save a reachable, authorized `host:port` endpoint under a friendly name to reconnect later—works over LAN or Tailscale.
+- **Per-device `ro.serialno` profiles:** When Android reports a matching hardware serial, USB and Wi-Fi sessions merge under one profile so your video, audio, keyboard, and clipboard preferences follow the device instead of a transient IP address.
+
+## Connect with the aMirror Android app
+
+The optional unified **`amirror.apk`** (package ID `app.amirror`, self-signed, Android 10+; notifications require Android 12+) combines three capabilities in a single APK:
+
+1. **ADB-less Wi-Fi Cast** — screen sharing and optional remote controls without Developer Options or debugging.
+2. **Notification Mirroring & Inline Replies** — privacy-safe alerts on macOS while the mirror window is closed.
+3. **Desktop → Android Image Paste** — explicit image clipboard uploads through `UploadProvider`.
+
+### Wi-Fi Cast setup (no Developer Options)
+
+1. Install `amirror-VERSION.apk` from the [same GitHub Release as your desktop app](https://github.com/xiaolai/amirror/releases/latest) on Android 10 or later. Turn off sideloading permission for your browser or file manager afterwards if you like.
+2. Connect the Mac and phone to the same local network (guest Wi-Fi networks often isolate clients).
+3. On macOS, click the helper pairing icon (**⌘K**) to show a live pairing QR code. Allow Local Network access if macOS prompts.
+4. On Android, open **aMirror**, tap **Scan pairing code**, scan the QR code, and approve Android's screen-sharing prompt (choose the entire screen if offered and you want remote controls).
+5. To allow clicks, drags, and navigation, enable **aMirror remote controls** in Android Accessibility settings and turn on **Allow controls for this session**. On Android 13+, sideloaded APKs require one extra step first: open **App Info → ⋮ (top right) → Allow restricted settings**, then return to Accessibility settings.
+
+To switch an open mirror to Wi-Fi Cast, choose the target window in the pairing dialog; once sharing starts, the same window renders the stream. To return to ADB, connect and authorize the device over ADB and choose **Switch to ADB** in **Mac Controls** (**⇧⌘K**). Finish any active recording before switching modes.
+
+Cast sessions run over TLS on the local network; each QR code authorizes one session, and frames are streamed in memory and discarded after use. Locking the phone or tapping **Stop sharing** ends the session; use the phone directly for permission prompts, protected screens, and password entry.
+
+## Mirror window, gestures, and Phone Camera
+
+### Toolbar and navigation
+
+The mirror toolbar offers **Back**, **Home**, **Recent Apps**, **All Apps** (when supported by the launcher), **Phone Frame**, **Keep on Top**, **Screen Off**, and the **Keyboard** menu. Right-click inside the canvas for **Back** and middle-click for **Home**.
+
+### Trackpad gestures
+
+When **Trackpad Gestures** is enabled in Settings, the mirror supports:
+
+- Two-finger pinch and rotate gestures.
+- Two-finger double-tap to zoom.
+- Three-finger swipe or `⌥`+two-finger scroll for navigation (Back, Home, Recents, and notification shade).
+
+### Mac Controls (**⇧⌘K**)
+
+Press **⇧⌘K** in a full-device mirror to open **Mac Controls** (navigate with arrow keys, Return, and Escape). Volume (`⌥⌘↑` / `⌥⌘↓`), mute (`⌃⌘M`), window mute (`⌥⌘M`), power-lock (`⌃⌘P`), notification shade (`⇧⌘N`), panel collapse (`⇧⌘L`), rotate (`⇧⌘R`), and **Open URL on Phone…** (`⇧⌘U`) are all accessible without showing a phone frame.
+
+### Video codecs, Screen Off, and capture
+
+- **H.264 / H.265 (HEVC):** Choose H.264 for broad compatibility or H.265/HEVC for efficiency in Settings, alongside quality presets (**Low Latency**, **Balanced**, **High Detail**) and frame rates (**30**, **60**, or **120 fps**).
+- **Screen Off (`-S`) and close behavior:** Toggle **Turn Phone Screen Off While Mirroring** to keep the phone display dark while working on your Mac, and **Turn Phone Screen Off on Disconnect** (`power_off_on_close`) to lock/sleep the display when closing the mirror. **Keep Phone Screen Awake** extends the idle timeout while mirroring (restored on exit).
+- **Screenshots and MP4 recording:** Save a PNG with **⇧⌘S**, copy a screenshot directly to your Mac clipboard with **⇧⌘C**, or start/stop MP4 recording with **⇧⌘E**. Mid-session recordings use GOP-cached fMP4 and finalize cleanly when stopped.
+
+### Phone Camera (**⇧⌘V**)
+
+Choose **Device → Open Phone Camera** (**⇧⌘V**, or the camera button on a device card) to stream the phone's rear or front camera in a dedicated window with flip, rear torch, snapshot, record, and keep-on-top controls.
+
+### Flex Virtual Display and Foldables
+
+Open compatible Android apps in separate resizable **Flex Virtual Display** windows that resize cleanly with the Mac window. On supported foldables, new profiles default to **Follow active screen**, switching between cover and inner panels automatically when Android reports an unambiguous active display (pinned displays and active recordings stay locked to their chosen panel).
+
+## Audio
+
+On Android 13–17, aMirror defaults to **Playback (App Audio, Default)**, capturing app audio directly and avoiding Android's separate `remote_submix` volume quirks. Choose from:
+
+- **Playback (App Audio, Default)** — captures app audio cleanly on Android 13+.
+- **Playback + Phone Speaker (Dup)** — forwards app audio to your desktop while keeping sound playing on the phone speaker.
+- **Device Output (Legacy)** — automatic fallback on Android `<13`, and selectable manually when desired.
+- **Microphone** — forwards the Android microphone stream.
+
+Each mirror window supports independent mute (`⌥⌘M`) and volume control with automatic audio route-change recovery.
+
+## Keyboard, IME, and privacy-first clipboard
+
+### Direct Hardware Keyboard vs. macOS IME
+
+Mirror windows default to **Direct Hardware Keyboard (Recommended)**, forwarding physical keystrokes directly over UHID (with SDK keycode fallback) for zero-latency typing, games, and passwords.
+
+When you want to compose CJK text with macOS input sources (such as Simplified Pinyin or Shuangpin), switch the **Keyboard** picker to **macOS IME (Text & Paste)**. Committed text uses the Android clipboard to paste into the focused field. Use **Open Typing Panel…** from the **Keyboard** menu if inline composition is unavailable in a particular app.
+
+### Privacy-first text clipboard (`IS_SENSITIVE`)
+
+During ADB mirroring, aMirror starts the bundled transient **`amirror-clipboard-agent.jar`** on the device to enforce Android's `IS_SENSITIVE` flag so passwords and concealed clips are excluded from automatic sync.
+
+- Select **Off**, **Text Only**, or **Text & Images** under **Settings → Clipboard**, and toggle **Auto-Receive Clipboard on This Device** per device.
+- Paste Mac text into Android with **⌘V**, or use **Send Text…** from a device's menu without opening a mirror.
+- Press **⌃⌥⌘V** (when enabled for a target device) to send current Mac clipboard text explicitly on demand.
+
+### Desktop → Android Image Paste
+
+With **Text & Images** selected and **`amirror.apk`** installed, click **Send Image** (in Settings or the device menu) to publish the image currently on your Mac clipboard through `UploadProvider`, then paste in an Android app that accepts images. Source images may be up to 24 MiB, 4096 px per side, and 12 MP total (converted PNG up to 8 MiB). Published images automatically expire after one hour and replace older entries.
+
+## Files, apps, notifications, and Apple Passwords import
+
+- **Files and drag-and-drop:** Open **Transfer Files** to browse shared storage, Photos, Screenshots, and Downloads, send or save files and folders with progress/retry controls, and drag-and-drop files or media onto a mirror window (pushes to `/sdcard/Download/`). Dropping an `.apk` onto a mirror window installs it on the device.
+- **Apps:** Open **Apps on [device] → Browse Apps…** to search by name or package ID, star favorites, launch on the phone display, or open in a separate Flex Virtual Display window (virtual app windows run without audio).
+- **Android Notifications (Android 12+):** Configure alerts in **Settings → Notifications** using the unified `amirror.apk` (`MirrorListener` + `BridgeProvider` v2). Alerts display a privacy-safe notice on macOS while the mirror window is closed; notification titles and bodies stay off the poll path, and inline replies require explicit opt-in. See [Android notifications](notifications.md).
+- **Apple Passwords import:** Export logins from Apple Passwords to CSV and follow **Import Passwords…** to open Google Password Manager in your browser, confirm the matching Google Account, import the CSV, and delete the plaintext export afterwards. Works without ADB or `amirror.apk`.
+
+## Windows 11 and Linux
+
+aMirror shares one Rust core (`amirror-core` / `amirror-ffi`) across all desktop shells:
+
+- **Windows 11 (`x64` & `ARM64`, WinUI 3 / .NET 9):** Package with `scripts/package-windows.ps1` (supports `-Platform x64` or `-Platform ARM64`, verifying PE architecture, static CRT `+crt-static` `amirror_core.dll`, all 31 C-ABI exports, and `SHA256SUMS.txt`). Includes Media Foundation H.264/HEVC decode, D3D11/DXGI `SwapChainPanel`, static `opus 1.6.1` + WASAPI 48 kHz stereo audio, Win32 IME, privacy-filtered clipboard listener, file transfers, and tray icon. See [Windows Capability Matrix](../apps/windows/CAPABILITY_MATRIX.md).
+- **Linux (`x86_64`, GNOME GTK4 / Libadwaita & KDE Qt6 / Kirigami):** Package with `scripts/package-linux.sh` to build `libamirror_core.so`, the zero-toolkit `amirror` desktop launcher, `amirror-gtk`, `amirror-qt`, tarball, optional AppImage, and `SHA256SUMS.txt`. Uses FFmpeg 9 (`libavcodec >= 63`, VA-API + CPU BGRA fallback), PipeWire audio, shared `VideoRhiPipeline`, Wayland clipboard privacy, `Send Text`, `Send Image`, and `Transfer Files`. Place the unified APK alongside the binary (for example, `~/.local/share/amirror/amirror.apk`), in `/usr/share/amirror/amirror.apk`, or point `AMIRROR_APK_PATH` to it so **Send Image** can find it. See [Linux Capability Matrix](../apps/linux/CAPABILITY_MATRIX.md).
 
 ## Update aMirror
 
-Open the aMirror menu in the macOS menu bar and choose **Check for Updates…**. When a newer version is available, the menu shows its version and lets you open the release notes. Turn on **Check for Updates Daily** to check in the background while aMirror is running. This setting starts off and stays as you set it across launches.
+Open the aMirror menu bar icon and choose **Check for Updates…** (powered by Sparkle 2.10.1 with EdDSA signature verification). **Check for Updates Daily** is optional and off by default. Finish active recordings or file transfers before installing an update; choose **Resume Update…** once ready.
 
-For a direct download, choose **Open Updater…** to review and install the signed update in Sparkle. If you’re recording or have file transfers queued or running, finish those first, then choose **Resume Update…** in the aMirror menu to install and relaunch. If you choose **Quit aMirror** while the updater is active, the app asks you to confirm and tells you if an update you already accepted may install and reopen aMirror. Quitting finalizes active recordings and interrupts queued or active transfers.
+For Homebrew installs, `aMirror` can upgrade in place from the update window or via:
 
-For a Homebrew installation running aMirror 1.7 or later, choose **Install Update** in the update window. Finish active mirror sessions, recordings, transfers, or Helper pairing if prompted. After installation is verified, choose **Relaunch** to open the new version. To upgrade an earlier Homebrew installation to 1.7, run `brew upgrade --cask xiaolai/tap/amirror`.
+```sh
+brew upgrade --cask xiaolai/tap/amirror
+```
 
-## Mirror window
+Linux updates are managed by your system package manager or archive install; Windows WinGet/App Installer manifests live under `packaging/winget/`.
 
-ADB mirroring uses the bundled tools and requires no Android app installation. Control-click the aMirror Dock icon to bring an open phone mirror forward.
+## Build from source
 
-Press ⌘Q to close the focused window. The Dock icon disappears when the last window closes. Use **Quit aMirror** in the menu bar icon menu to exit. If a file transfer is queued or running, aMirror asks before interrupting it. Mirror feedback appears on the device’s card in **Devices**.
+### macOS prerequisites
 
-The native toolbar provides Back, Home, Recent Apps, All Apps and a frame toggle. All Apps depends on the Android launcher exposing an app drawer. New windows open with the frame hidden unless you have saved a frame style for that device. Click the phone icon to show the frame and its volume and power keys. The display area supports scrcpy shortcuts, gestures and drag and drop. Frame styles are original illustrations of device families. Choose a style, including no frame, in the device’s Mirror Settings.
+- Xcode with Swift 6, macOS SDK `>= 26.0` (deployment target `14.0`), and Icon Composer support (`actool`).
+- Rust with `aarch64-apple-darwin` and `x86_64-apple-darwin` targets.
+- Static `libopus.a` for **both** `arm64` and `x86_64` (set `AMIRROR_REQUIRE_OPUS=1` to fail closed if either architecture is missing; without it, audio falls back to raw PCM).
+- JDK 21, Android SDK platforms 34/35, and build-tools 35/36 for building the bundled `amirror.apk` and `amirror-clipboard-agent.jar`.
 
-New profiles use Follow active screen. For a Razr that identifies its outer panel, the app uses the reported hinge posture and panel metadata to select the cover when closed, including when the public Android display list omits it. When Android reports physical sizes for both Razr panels, their mirror windows use the same scale. The cover stays close to the inner screen’s width and becomes shorter when folded. On a foldable, the mirror can switch to a cover or inner display when Android reports one unambiguous active panel; a device may also reconfigure its existing logical display. The title area shows the reported posture when available. A pinned display or active recording stays on its chosen display. Android determines which cover-screen apps are available.
+### Verify and package
 
-The main mirror toolbar also has **Keep on Top**, **Phone Screen Off / On**, and a **Keyboard** menu. The menu shows a checkmark beside the current input mode and is available from the toolbar overflow when space is tight. If inline composition is unavailable, focus the Android field and choose **Open Typing Panel…** from the **Keyboard** menu to compose in a separate window.
+```sh
+cargo test --workspace
+bash android/build-helpers.sh --verify
+scripts/verify-apple.sh
+AMIRROR_REQUIRE_OPUS=1 scripts/package-macos.sh
+```
 
-Full-device mirrors and separate app windows default to **Mac Input**. Click an Android text field and type with your usual macOS input source, including Pinyin or Shuangpin. Select candidates near the clicked field. Committing text replaces the phone’s shared clipboard and requests a paste on the mirrored display, even when automatic clipboard sharing is off. Other apps on that phone can see the clipboard contents where Android permits it, and clipboard sharing can sync them back to the Mac.
+`scripts/package-macos.sh` builds universal `libamirror_core.dylib` and `AmirrorMac`, bundles verified `adb`, `scrcpy-server`, `Sparkle.framework` (required for signed/notarized builds or `AMIRROR_REQUIRE_SPARKLE=1`), `amirror.apk`, `amirror-clipboard-agent.jar`, third-party notices/source archives, and the compiled `AppIcon.icon`, emitting `dist/aMirror.app`, `dist/amirror.zip`, and standalone `dist/amirror.apk`.
 
-Press **Shift–Command–K** from a device mirror or a separate app window to open **Mac Controls**. Use the arrow keys and Return to choose a command, or Escape to close the menu. Choose **Keyboard → Focus Android Display** in a full-device mirror to return to the phone. In a separate app window, the shortcut opens the Keyboard menu directly. Mac Controls also makes volume and power available when the phone frame is hidden.
+For public macOS releases, sign with `ADB_MIRROR_SIGN_IDENTITY="Developer ID Application: XIAOLAI LI (G5AR6VCNMA)"` (enforced by guardrail in `scripts/package-macos.sh`) and pass your Apple `notarytool` Keychain profile in `ADB_MIRROR_NOTARY_PROFILE`. Keep the Android keystore directory (`ADB_MIRROR_ANDROID_SIGNING_DIR`, default `~/Library/Application Support/ADB Mirror Build/optional-helpers`, containing `signing.p12` and `password`) intact across releases so updates install cleanly over prior APKs.
 
-For password fields, games, and other fields that reject paste or need physical keys, switch to **Android Keys** from the **Keyboard** menu or the title-bar picker in a separate app window. Use the standard scrcpy keyboard or the Android on-screen keyboard, if available. Full-device mirrors and separate app windows remember their last mode independently.
-
-## Text clipboard
-
-While a mirror is open, copying text on that phone updates the Mac clipboard. To paste Mac text into Android, focus the receiving field in the mirror and press **Left ⌘V**. With multiple mirrors open, a copy on any mirrored phone can update the same Mac clipboard.
-
-To send text without opening a mirror, use **Send Text…** from the target device’s actions menu. You can put the text on that phone’s clipboard or also request a paste into its focused field. The phone must be connected and authorized. To send from another Mac app, enable **Use ⌃⌥⌘V to Copy Mac Text to This Device** for one target phone. The shortcut reads and sends text only when pressed. Disable automatic text sharing for individual phones in **Mirror Settings**. Close separate app windows and finish recordings before changing that setting.
-
-**Copy Mac Image…** is a separate, explicit action. It can install an optional Android 10+ helper on the device you select. Copy a screenshot or image on the Mac, send it, then paste in an Android app that accepts images. The source image must be at most 24 MiB, 4096 pixels per side, and 12 megapixels total. The converted PNG must also fit within 8 MiB. If it exceeds that limit, resize the image on the Mac and copy it again. The helper limits a published image’s availability to one hour and removes older images upon replacement.
-
-## Device actions
-
-The menu beside each phone includes:
-
-- **Mirror Settings** to select an Android display, quality preset, frame rate limit, audio forwarding and automatic reconnection. Protected content and permissions depend on the phone. Audio forwarding requires a compatible Android version and app. External and cover displays must be available to Android's display service.
-- **Keep phone screen awake while mirroring** in Mirror Settings is off by default. Enable it to extend the phone’s idle timeout, even on battery, the next time the full-device mirror opens. You can still turn the screen off manually. Android policy can limit the timeout, and scrcpy restores the previous timeout when the session ends.
-- **Save Screenshot** to write a PNG, or **Record Screen** to choose an MP4 destination. Use **Stop Recording** to finalize the file. A recording ends if the connection drops.
-- **Transfer Files** opens shared storage, Camera Photos, Screenshots and Downloads. Select files or folders and send, save or drag them between Android and Finder. The transfer queue shows individual outcomes and supports stopping and retrying failures. Existing destination entries are protected. Dropping an APK on the mirror itself requests app installation.
-- **Apps on [device] → Browse Apps…** searches app names or package IDs. Star an app to keep it in that device’s menu. **Open on Phone** opens and focuses the mirror. **Separate Window** requests a virtual display; if Android rejects the request, Mirror tries the phone display. Virtual app windows run without audio.
-- **Android Notifications…** configures alerts for the chosen phone while ADB is connected and the main mirror is closed. Installation of the optional Android 12+ helper, Android notification access, macOS alert permission and selection of source apps are explicit steps. Replies have their own switch and require an eligible Android notification.
-- Automatic recovery can reopen an interrupted mirror when the same device returns. Deliberately closing a mirror ends the session.
-
-## Import Apple passwords on Android
-
-For a phone using Google Password Manager, use **Import Passwords…** in the aMirror toolbar on the Mac. Export the desired logins in Apple Passwords using the File menu, then use the Google Password Manager button. In the browser, confirm the Google Account used on your phone, select **Import** and choose the CSV. Delete the plaintext export after import. Google syncs the imported passwords to that account’s devices. Later edits in Apple Passwords require another import. This path works without ADB or an Android companion.
-
-## Build and distribution
-
-Verify the Rust core and SwiftPM macOS app with `cargo test --workspace` (or `cargo test --workspace --no-default-features` on machines without static `libopus.a`) and `scripts/verify-apple.sh` (if invoking SwiftPM directly instead of `scripts/verify-apple.sh`, run `cargo build --release -p amirror-ffi` first — adding `--no-default-features` without static `libopus.a` — before setting `AMIRROR_CORE_LIB="$PWD/target/release/libamirror_core.dylib"` so live core integration tests are not silently skipped). Run `scripts/package-macos.sh` on macOS to package a universal bundle. Prerequisites are Xcode (with Swift 6 and Icon Composer support), Rust with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets, JDK 21, Android SDK platforms 34/35, and build-tools 35/36 (because `scripts/package-macos.sh` invokes the tracked `android/build-helpers.sh` unconditionally in a standard checkout), and optionally static `libopus.a` per architecture (set `AMIRROR_REQUIRE_OPUS=1` to fail closed if missing; otherwise `audio_codec=raw` fallback is used). Android signing identities live outside the project; keep the contents of `ADB_MIRROR_ANDROID_SIGNING_DIR` (default `~/Library/Application Support/ADB Mirror Build/optional-helpers`) for updates.
-
-The output directory defaults to `dist`. `scripts/package-macos.sh` builds universal `libamirror_core.dylib` and SwiftPM `AmirrorMac`, bundles verified `adb` and `scrcpy-server`, embeds `Sparkle.framework` when present (required via `AMIRROR_REQUIRE_SPARKLE=1`, automatically enabled for signed/notarized builds), compiles `apps/apple/Resources/AppIcon.icon`, and emits **aMirror.app**, **amirror.zip**, and the signed standalone **amirror.apk**. Third-party notices and corresponding source archives ship in the application resources. The Helper's ZXing license and notices ship inside the APK.
-
-The default build is ad-hoc signed for local use. A downloaded copy can trigger Gatekeeper. For public distribution, build with the publisher's Developer ID Application identity in `ADB_MIRROR_SIGN_IDENTITY`, and set `ADB_MIRROR_NOTARY_PROFILE` to the selected Apple notarytool Keychain profile. The build waits for acceptance, staples the ticket, checks Gatekeeper and repackages the app.
-
-[Android wireless debugging](https://developer.android.com/tools/adb#wireless) · [scrcpy project and device requirements](https://github.com/Genymobile/scrcpy)
+[Android wireless debugging](https://developer.android.com/tools/adb#wireless) · [scrcpy project](https://github.com/Genymobile/scrcpy) · [Sparkle release process](sparkle-releases.md)
