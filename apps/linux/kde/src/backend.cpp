@@ -1315,6 +1315,11 @@ void AmirrorBackend::resetAllSettings() {
             emit notificationRequested(statusText_);
             return;
         }
+    } else {
+        statusText_ = QStringLiteral("Could not reset all settings (core unavailable).");
+        emit statusTextChanged();
+        emit notificationRequested(statusText_);
+        return;
     }
     const auto* selDev = deviceModel_.entryAt(selectedIndex_);
     const bool selVerified = selDev && !selDev->hardwareSerial.isEmpty();

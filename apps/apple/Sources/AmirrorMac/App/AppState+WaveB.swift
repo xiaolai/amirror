@@ -299,7 +299,8 @@ extension AppState {
                 global.notifyAllowedApps = [:]
             }
         } else {
-            cachedDeviceProfiles.removeAll()
+            statusMessage = "Could not reset all settings (profile store unavailable)."
+            return
         }
         if !failedKeys.isEmpty || !globalOk {
             loadEffectiveSettingsForSelectedDevice()

@@ -2091,6 +2091,10 @@ pub fn build_main_window(
                             }
                         }
                     }
+                } else {
+                    state_cb.borrow_mut().status_line = "Could not reset all settings (core unavailable).".to_string();
+                    r_cb();
+                    return;
                 }
                 let (live_clip, live_audio, push_live, started_audio, connected) = {
                     let mut st = state_cb.borrow_mut();

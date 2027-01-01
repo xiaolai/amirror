@@ -1872,7 +1872,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         else
         {
-            _cachedProfiles.Clear();
+            failed = true;
         }
         if (failed)
         {
@@ -1897,22 +1897,18 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         if (IsMirrorSessionActive)
         {
-            var selectedKey = SelectedDevice is null ? null : SessionKeyFor(SelectedDevice);
-            if (string.IsNullOrEmpty(_activeSessionKey) || string.Equals(_activeSessionKey, selectedKey, StringComparison.Ordinal))
+            try { _core?.SessionSetAudio(muted: !AudioEnabled); } catch { }
+            if (AudioEnabled && _sessionStartedWithAudio && !_sessionAudioUnsupported)
             {
-                try { _core?.SessionSetAudio(muted: !AudioEnabled); } catch { }
-                if (AudioEnabled && _sessionStartedWithAudio && !_sessionAudioUnsupported)
-                {
-                    _activeSessionAudioEnabled = true;
-                    AudioBridge.Start(_core);
-                    AudioStatus = AudioBridge.StatusSummary;
-                }
-                else if (!AudioEnabled)
-                {
-                    _activeSessionAudioEnabled = false;
-                    AudioBridge.Stop();
-                    AudioStatus = AudioBridge.StatusSummary;
-                }
+                _activeSessionAudioEnabled = true;
+                AudioBridge.Start(_core);
+                AudioStatus = AudioBridge.StatusSummary;
+            }
+            else if (!AudioEnabled)
+            {
+                _activeSessionAudioEnabled = false;
+                AudioBridge.Stop();
+                AudioStatus = AudioBridge.StatusSummary;
             }
         }
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
