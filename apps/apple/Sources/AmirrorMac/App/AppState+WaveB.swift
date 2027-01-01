@@ -279,6 +279,55 @@ extension AppState {
         statusMessage = "Reset overrides for \(selectedDevice?.displayName ?? serial)"
     }
 
+    public func resetAllSettings() {
+        let keysToClear = [
+            Keys.videoQuality, Keys.videoCodec, Keys.targetFps, Keys.audioEnabled, Keys.audioSource,
+            Keys.autoReconnect, Keys.keepScreenAwake, Keys.autoTurnScreenOff, Keys.powerOffOnClose,
+            Keys.clipboardSyncMode, Keys.directHidKeyMode, Keys.trackpadGesturesEnabled,
+            Keys.notificationsEnabled, Keys.notificationRepliesEnabled, Keys.automaticUpdateChecks,
+            Keys.dynamicDockIconEnabled, Keys.keepRunningInTray,
+        ]
+        for key in keysToClear { defaults.removeObject(forKey: key) }
+        if coreClient?.profilePath != nil { defaults.set(true, forKey: Keys.profileStoreMigratedKey) }
+        transientProfileOverrides.removeAll()
+        let storedKeys = Array(cachedDeviceProfiles.keys)
+        if let client = coreClient {
+            for key in storedKeys {
+                if let res = try? client.setPrefs(serial: key, deleteProfile: true), res.ok {
+                    cachedDeviceProfiles.removeValue(forKey: key)
+                }
+            }
+            persistGlobalPrefsPatch { global in
+                global.keepRunningInTray = nil
+                global.notificationsEnabled = nil
+                global.notificationRepliesEnabled = nil
+                global.trackpadGesturesEnabled = nil
+                global.notifyAllowedApps = [:]
+            }
+        } else {
+            cachedDeviceProfiles.removeAll()
+        }
+        isLoadingDeviceProfile = true
+        autoReconnect = SpinaDefaults.mirrorAutoReconnect
+        keepScreenAwake = SpinaDefaults.mirrorKeepPhoneScreenAwake
+        clipboardSyncMode = Self.resolveInitialClipboardSyncMode(defaults: defaults)
+        notificationsEnabled = false
+        notificationRepliesEnabled = false
+        notificationAllowedAppsText = ""
+        trackpadGesturesEnabled = true
+        keepRunningInTray = SpinaDefaults.appKeepRunningInTray
+        AppDelegateState.shared.keepRunningInTray = keepRunningInTray
+        automaticUpdateChecks = false
+        dynamicDockIconEnabled = false
+        isLoadingDeviceProfile = false
+        loadEffectiveSettingsForSelectedDevice()
+        for (sid, win) in mirrorWindows where !win.isCastMode {
+            win.directHidKeyMode = directHidKeyMode
+            applyClipboardPrivacy(to: sid)
+        }
+        statusMessage = "All settings reset to defaults."
+    }
+
     // MARK: - Wireless ADB (QR Pairing, Manual Pair, USB -> Wi-Fi, Saved Endpoints)
 
     public var onlineUsbDevices: [AndroidDeviceRow] {

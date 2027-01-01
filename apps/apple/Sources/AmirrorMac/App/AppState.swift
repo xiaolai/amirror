@@ -1435,7 +1435,7 @@ public final class AppState {
             return
         }
         guard let client = coreClient else {
-            statusMessage = "Cannot mirror: libamirror_core.dylib unavailable."
+            statusMessage = "Cannot mirror: core engine unavailable."
             return
         }
         guard let adbPath = Self.locateAdbPath() else {
@@ -1492,7 +1492,7 @@ public final class AppState {
             return
         }
         guard let client = coreClient else {
-            statusMessage = "Cannot open camera: libamirror_core.dylib unavailable."
+            statusMessage = "Cannot open camera: core engine unavailable."
             return
         }
         guard let adbPath = Self.locateAdbPath() else {

@@ -60,8 +60,8 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="Confinement &amp; Drag Policy"
-            Message="Remote access is symlink-confined to /sdcard via Rust amirror-files. Zero-upfront IStream virtual drag-to-Explorer is PHASE-2 (uses staged temp/folder picker)." />
+            Title="Shared Storage"
+            Message="Browse and transfer files inside Android shared storage (/sdcard) using the Push File and Pull File buttons." />
 
         <BreadcrumbBar
             Grid.Row="2"

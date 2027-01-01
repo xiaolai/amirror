@@ -10,7 +10,7 @@ public sealed class NavigationState
 {
     private readonly Stack<NavSection> _backStack = new();
     public NavSection CurrentSection { get; private set; } = NavSection.Devices;
-    public bool IsInspectorOpen { get; set; } = true;
+    public bool IsInspectorOpen { get; set; }
     public string SearchQuery { get; set; } = string.Empty;
     public bool CanGoBack => _backStack.Count > 0;
 
@@ -30,7 +30,7 @@ public sealed class NavigationState
         {
             using (session) { try { return session.ParseLaunchOptions(args); } catch { } }
         }
-        NavSection sec = NavSection.Devices; bool insp = true, demo = false;
+        NavSection sec = NavSection.Devices; bool insp = false, demo = false;
         string? theme = null, shot = null, devFile = null, h264File = null;
         double? w = null, h = null; int delay = 900;
         for (int i = 0; i < args.Count; i++)

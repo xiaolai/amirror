@@ -83,9 +83,6 @@
                             Style="{StaticResource CaptionTextBlockStyle}"
                             AutomationProperties.AutomationId="MirrorStageOpusBadge" />
                     </Border>
-                    <Border Style="{StaticResource BadgePillStyle}">
-                        <TextBlock Text="AV1: PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </Border>
                 </StackPanel>
             </StackPanel>
         </Grid>

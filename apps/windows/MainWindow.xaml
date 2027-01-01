@@ -71,6 +71,7 @@
                     x:Name="NavAppsItem"
                     Tag="apps"
                     Content="Apps"
+                    Visibility="Collapsed"
                     AccessKey="A"
                     AutomationProperties.AutomationId="NavAppsItem"
                     AutomationProperties.Name="Apps">
@@ -108,10 +109,10 @@
                 <NavigationViewItem
                     x:Name="NavHelpItem"
                     Tag="help"
-                    Content="Help &amp; Matrix"
+                    Content="Help &amp; Troubleshooting"
                     AccessKey="H"
                     AutomationProperties.AutomationId="NavHelpItem"
-                    AutomationProperties.Name="Help and Capability Matrix">
+                    AutomationProperties.Name="Help and Troubleshooting">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE897;" />
                     </NavigationViewItem.Icon>
@@ -136,7 +137,7 @@
                     x:Name="InspectorPanel"
                     Grid.Column="1"
                     Width="{StaticResource DSInspectorWidth}"
-                    Visibility="Visible"
+                    Visibility="Collapsed"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1,0,0,0">
@@ -161,13 +162,12 @@
                                     <TextBlock Text="{x:Bind ViewModel.CoreStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
                                     <TextBlock Text="{x:Bind ViewModel.CodecStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                     <TextBlock Text="{x:Bind ViewModel.AudioStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                    <TextBlock Text="{x:Bind ViewModel.NotificationStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
 
                             <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
                                 <StackPanel Spacing="{StaticResource DSSpaceSmTight}">
-                                    <TextBlock Text="Defaults (Spina)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="Active Preferences" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="Quality" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.VideoQuality, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />

@@ -11,7 +11,7 @@ struct CastPairingSheet: View {
                 Text("Helper Wi-Fi Cast")
                     .font(.title3)
                 Spacer()
-                Label(state.castVideoMode == "Idle" ? "TLS P-256 Listener" : state.castVideoMode, systemImage: "lock.shield")
+                Label(state.castVideoMode == "Idle" ? "Secure Local Pairing" : state.castVideoMode, systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -25,7 +25,7 @@ struct CastPairingSheet: View {
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
                     Text("Scan from aMirror Helper")
                         .font(.headline)
-                    Text("Pins a real P-256 rustls certificate over your private LAN IPv4 address. Remote controls stay locked off until JPEG-25fps unlocked mode.")
+                    Text("Connects directly over your local Wi-Fi with a session-pinned certificate. Remote controls stay off until you allow them on your Android device.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

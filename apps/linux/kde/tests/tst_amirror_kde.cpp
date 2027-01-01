@@ -794,6 +794,18 @@ private slots:
         QCOMPARE(b.cameraFacing(), QStringLiteral("front"));
         QVERIFY(!b.canToggleTorch());
     }
+
+    void diagnosticsRedactionAndVersion() {
+        amirror::kde::AmirrorBackend b(/*demoMode=*/true);
+        QCOMPARE(b.appVersion(), QStringLiteral("1.8.8"));
+        const QString raw = QStringLiteral("amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=secret123 /home/alice/x R3CR0001XYZ 198.51.100.5:5555");
+        const QString scrubbed = amirror::kde::AmirrorBackend::redactDiagnostics(raw, {QStringLiteral("R3CR0001XYZ")});
+        QVERIFY(!scrubbed.contains(QStringLiteral("203.0.113.42")));
+        QVERIFY(!scrubbed.contains(QStringLiteral("198.51.100.5")));
+        QVERIFY(!scrubbed.contains(QStringLiteral("secret123")));
+        QVERIFY(!scrubbed.contains(QStringLiteral("/home/alice")));
+        QVERIFY(!scrubbed.contains(QStringLiteral("R3CR0001XYZ")));
+    }
 };
 
 QTEST_MAIN(TestAmirrorKde)

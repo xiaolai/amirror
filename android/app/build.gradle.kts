@@ -13,8 +13,8 @@ android {
         applicationId = "app.amirror"
         minSdk = 29
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.8.7"
+        versionCode = 36
+        versionName = "1.8.8"
     }
 
     buildTypes {
@@ -40,7 +40,7 @@ android {
     sourceSets {
         getByName("main") {
             manifest.srcFile("AndroidManifest.xml")
-            res.setSrcDirs(listOf("res"))
+            res.setSrcDirs(listOf("res", "../generated/res"))
             java.setSrcDirs(listOf("src", "kotlin"))
             kotlin.setSrcDirs(listOf("kotlin", "../generated"))
         }
@@ -51,8 +51,8 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
     }
 }
 

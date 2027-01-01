@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "amirror-gnome"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "gtk4",
  "libadwaita",

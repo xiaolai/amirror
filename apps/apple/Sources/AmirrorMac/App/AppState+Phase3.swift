@@ -353,7 +353,7 @@ extension AppState {
             let obj = (try? client.dispatchJSON(req)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = (obj?["ok"] as? Bool ?? false) && (obj?["allowed"] as? Bool ?? false)
             let reason = (obj?["error"] as? String) ?? (obj?["reason_i18n_key"] as? String).map { Self.displayToastText(forKey: $0) }
-            let msg = ok ? "Sent clipboard image to \(displayName)" : (reason ?? "UploadProvider error")
+            let msg = ok ? "Sent clipboard image to \(displayName)" : (reason ?? "Image upload failed")
             await MainActor.run {
                 guard let self else { return }
                 self.clipboardStatusMessage = msg

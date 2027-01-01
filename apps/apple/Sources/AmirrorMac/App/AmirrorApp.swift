@@ -7,11 +7,13 @@ final class AppDelegateState {
     var keepRunningInTray: Bool = true
     var state: AppState?
     var onTerminate: (() -> Void)?
+    var onOpenHelpWindow: (() -> Void)?
 }
 
 @MainActor
 final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
     private var hubWindowController: HubWindowController?
+    private var helpWindowController: HelpWindowController?
     private var observingWindows = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,6 +33,13 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
         hubWindowController = hub
         state.onOpenHubWindow = { [weak self] in
             self?.hubWindowController?.showAndActivate()
+        }
+        AppDelegateState.shared.onOpenHelpWindow = { [weak self] in
+            guard let self else { return }
+            if self.helpWindowController == nil {
+                self.helpWindowController = HelpWindowController(state: state)
+            }
+            self.helpWindowController?.showAndActivate()
         }
         state.onWindowVisibilityChanged = { [weak self] in
             self?.updateDockVisibility()
@@ -160,6 +169,18 @@ struct AmirrorApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .textFormatting) {}
+            CommandGroup(replacing: .help) {
+                Button("aMirror User Guide") {
+                    NSWorkspace.shared.open(AmirrorHelpLinks.userGuideURL)
+                }
+                Button("Troubleshooting & Shortcuts…") {
+                    AppDelegateState.shared.onOpenHelpWindow?()
+                }
+                Divider()
+                Button("Export Diagnostics…") {
+                    DiagnosticsExporter.exportWithSavePanel(state: state)
+                }
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     state.checkForUpdates()

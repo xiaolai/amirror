@@ -343,6 +343,8 @@ pub fn build_main_window(
     menu.append(Some("Send Image Clipboard"), Some("win.send-image"));
     menu.append(Some("Transfer File..."), Some("win.transfer-file"));
     menu.append(Some("Preferences"), Some("win.preferences"));
+    menu.append(Some("Export Diagnostics…"), Some("win.export-diagnostics"));
+    menu.append(Some("Reset Settings…"), Some("win.reset-settings"));
     menu.append(Some("About aMirror"), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -527,7 +529,7 @@ pub fn build_main_window(
 
     let send_img_btn = gtk::Button::builder().label("Send Image").build();
     send_img_btn.add_css_class("pill");
-    send_img_btn.set_tooltip_text(Some("Push clipboard image to Android via UploadProvider"));
+    send_img_btn.set_tooltip_text(Some("Send clipboard image to your Android device"));
 
     actions_box.insert(&start_btn, -1);
     actions_box.insert(&cam_btn, -1);
@@ -1960,15 +1962,109 @@ pub fn build_main_window(
                 let about = adw::AboutDialog::builder()
                     .application_name("aMirror")
                     .application_icon("app.amirror")
-                    .version("2.0.0-alpha.0")
+                    .version(env!("CARGO_PKG_VERSION"))
                     .license_type(gtk::License::Custom)
-                    .comments("Low-latency Android screen mirroring on Linux GNOME (GTK 4 / Libadwaita + FFmpeg 9).")
+                    .comments("Low-latency Android screen mirroring on Linux GNOME.")
                     .build();
                 about.present(Some(&win));
             }
         });
     }
     window.add_action(&about_action);
+
+    let diag_action = gtk::gio::SimpleAction::new("export-diagnostics", None);
+    {
+        let win_weak = window.downgrade();
+        let state = Rc::clone(&state);
+        let render_detail = Rc::clone(&render_detail);
+        diag_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else { return; };
+            let (total, online, unauth, usb, wifi, serials, prefs_line, session_active, status) = {
+                let st = state.borrow();
+                let p = st.prefs.borrow();
+                (
+                    st.devices.len(),
+                    st.devices.iter().filter(|d| d.online).count(),
+                    st.devices.iter().filter(|d| d.is_unauthorized()).count(),
+                    st.devices.iter().filter(|d| d.transport_label == "USB").count(),
+                    st.devices.iter().filter(|d| d.transport_label == "Wi-Fi").count(),
+                    st.devices.iter().flat_map(|d| [d.serial.clone()].into_iter().chain(d.hardware_serial.clone())).collect::<Vec<_>>(),
+                    format!("quality={} fps={} audio={} clipboard={} direct_hid={}", p.video_quality, p.target_fps, p.audio_enabled, p.clipboard_sync_mode, p.direct_hid_mode),
+                    st.session.is_some(),
+                    st.status_line.clone(),
+                )
+            };
+            let raw = format!(
+                "aMirror Diagnostics (Redacted)\nApp Version: {}\nOS: Linux ({})\nDevices: total={total} online={online} unauthorized={unauth} usb={usb} wifi={wifi}\nSession: {}\nSettings: {prefs_line}\nStatus: {status}\n",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::ARCH,
+                if session_active { "active" } else { "idle" }
+            );
+            let report = crate::portal::redact_diagnostics(&raw, &serials);
+            let fd = gtk::FileDialog::builder()
+                .title("Export Redacted Diagnostics")
+                .initial_name("amirror-diagnostics.txt")
+                .modal(true)
+                .build();
+            let state_cb = Rc::clone(&state);
+            let render_cb = Rc::clone(&render_detail);
+            fd.save(Some(&win), gtk::gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let msg = match std::fs::write(&path, report.as_bytes()) {
+                            Ok(()) => format!("Exported diagnostics to {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")),
+                            Err(e) => format!("Diagnostics export failed: {e}"),
+                        };
+                        state_cb.borrow_mut().status_line = msg;
+                        render_cb();
+                    }
+                }
+            });
+        });
+    }
+    window.add_action(&diag_action);
+
+    let reset_action = gtk::gio::SimpleAction::new("reset-settings", None);
+    {
+        let win_weak = window.downgrade();
+        let state = Rc::clone(&state);
+        let k_rst = kernel.clone();
+        let render_cb = Rc::clone(&render_detail);
+        let suppress = Rc::clone(&suppress_persist);
+        reset_action.connect_activate(move |_, _| {
+            let Some(win) = win_weak.upgrade() else { return; };
+            let dlg = adw::AlertDialog::builder()
+                .heading("Reset all settings?")
+                .body("Resets video, audio, keyboard, and clipboard preferences plus per-device overrides to defaults.")
+                .build();
+            dlg.add_response("cancel", "Cancel");
+            dlg.add_response("reset", "Reset Settings");
+            dlg.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+            dlg.set_default_response(Some("cancel"));
+            dlg.set_close_response("cancel");
+            let state_cb = Rc::clone(&state);
+            let k_cb = k_rst.clone();
+            let r_cb = Rc::clone(&render_cb);
+            let s_cb = Rc::clone(&suppress);
+            dlg.connect_response(None, move |_, resp| {
+                if resp != "reset" { return; }
+                if let Some(ref k) = k_cb {
+                    if let Ok(all) = k.prefs_get() {
+                        if let Some(obj) = all.get("profiles").and_then(|v| v.as_object()) {
+                            for serial in obj.keys() { let _ = k.prefs_delete_device_profile(serial); }
+                        }
+                    }
+                }
+                s_cb.set(true);
+                *state_cb.borrow().prefs.borrow_mut() = AppPreferences::default();
+                s_cb.set(false);
+                state_cb.borrow_mut().status_line = "All settings reset to defaults.".to_string();
+                r_cb();
+            });
+            dlg.present(Some(&win));
+        });
+    }
+    window.add_action(&reset_action);
 
     // Register main-thread DevicesSlice doorbell handler driven by DeviceCoordinator
     {
@@ -2010,7 +2106,7 @@ pub fn build_main_window(
                         st.selected_index.filter(|&i| i < count).or(Some(0))
                     };
                     st.selected_index = next_idx;
-                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else { format!("{count} device(s) detected via libamirror_core") };
+                    st.status_line = if online_count == 0 && has_unauthorized { spina_i18n::gettext("status_unauthorized_hint").to_string() } else { format!("{count} device(s) connected") };
                     let next_active_hw = active_ser.as_deref().and_then(|s| st.devices.iter().find(|d| d.serial == s)).and_then(|d| d.hardware_serial.clone());
                     let resolved = if st.session.is_some() && next_active_hw.is_some() && next_active_hw != prev_active_hw { next_active_hw } else { None };
                     let act_sel = active_ser.is_some() && next_idx.and_then(|i| st.devices.get(i)).map(|d| d.serial.as_str()) == active_ser.as_deref();

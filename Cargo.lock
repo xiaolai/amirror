@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "amirror-adb"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-proto",
  "libc",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-cast"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-proto",
  "hmac",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-clipboard"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-adb",
  "amirror-proto",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-core"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-adb",
  "amirror-cast",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-ffi"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-adb",
  "amirror-cast",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-files"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-adb",
  "amirror-proto",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "amirror-notify"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-adb",
  "amirror-clipboard",
@@ -100,11 +100,11 @@ dependencies = [
 
 [[package]]
 name = "amirror-proto"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 
 [[package]]
 name = "amirror-scrcpy"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 dependencies = [
  "amirror-proto",
  "core-rt",
@@ -210,7 +210,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "core-rt"
-version = "2.0.0-alpha.0"
+version = "1.8.8"
 
 [[package]]
 name = "cpufeatures"

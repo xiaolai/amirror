@@ -813,3 +813,16 @@ fn track1c_camera_flex_and_pinch_use_rust_core() {
     assert_eq!(up[0].pointer_id, PINCH_PTR_SECOND);
     assert_eq!(up[1].pointer_id, PINCH_PTR_FIRST);
 }
+
+#[test]
+fn diagnostics_redactor_scrubs_secrets_ips_and_serials() {
+    let raw = "pair=amirror://pair?v=1&host=203.0.113.42&pin=abcdef0123456789abcdef0123456789 token=deadbeef1234 path=/home/alice/file serial=R3CR0001XYZ ip=198.51.100.5:5555";
+    let clean = crate::portal::redact_diagnostics(raw, &["R3CR0001XYZ".to_string()]);
+    assert!(!clean.contains("203.0.113.42"));
+    assert!(!clean.contains("198.51.100.5"));
+    assert!(!clean.contains("deadbeef1234"));
+    assert!(!clean.contains("/home/alice"));
+    assert!(!clean.contains("R3CR0001XYZ"));
+    assert!(clean.contains("amirror://pair?<redacted>"));
+    assert!(clean.contains("<serial>"));
+}

@@ -239,7 +239,7 @@ extension AppState {
                 guard let win = openCastMirrorWindowIfNeeded(castSessionId: sessionId) else { continue }
                 win.updateCastStatus(controlsActive: controls, screenLocked: locked, blockedReason: reason)
                 win.window?.title = devName
-                castPairingStatus = controls ? "Connected (JPEG-25fps control active)" : "Connected (view-only)"
+                castPairingStatus = controls ? "Connected (remote control active)" : "Connected (view-only)"
             case "clipboard":
                 deliverCastClipboardEvent(ev)
             case "stopped":

@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-# Template manifest for aMirror v2.0.0. Populate InstallerSha256 and signed MSIX URL at release time.
+# Template manifest for aMirror. Populate InstallerSha256 and signed MSIX URL at release time.
 PackageIdentifier: xiaolai.aMirror
-PackageVersion: 2.0.0
+PackageVersion: 1.8.8
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.19041.0
@@ -12,11 +12,11 @@ Commands:
   - amirror
 Installers:
   - Architecture: arm64
-    InstallerUrl: https://github.com/xiaolai/amirror/releases/download/v2.0.0/aMirror-2.0.0-arm64.msix
+    InstallerUrl: https://github.com/xiaolai/amirror/releases/download/v1.8.8/aMirror-1.8.8-arm64.msix
     InstallerSha256: REPLACE_WITH_RELEASE_SHA256_ARM64
     SignatureSha256: REPLACE_WITH_SIGNATURE_SHA256_ARM64
   - Architecture: x64
-    InstallerUrl: https://github.com/xiaolai/amirror/releases/download/v2.0.0/aMirror-2.0.0-x64.msix
+    InstallerUrl: https://github.com/xiaolai/amirror/releases/download/v1.8.8/aMirror-1.8.8-x64.msix
     InstallerSha256: REPLACE_WITH_RELEASE_SHA256_X64
     SignatureSha256: REPLACE_WITH_SIGNATURE_SHA256_X64
 ManifestType: installer

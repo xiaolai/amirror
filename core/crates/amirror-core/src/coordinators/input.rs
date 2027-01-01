@@ -669,7 +669,7 @@ pub struct LaunchOptions {
 
 pub fn parse_launch_args(args: &[String]) -> LaunchOptions {
     let mut section = NavSection::Devices;
-    let mut inspector = true;
+    let mut inspector = false;
     let mut theme = None;
     let mut enable_toggles = false;
     let mut width = None;

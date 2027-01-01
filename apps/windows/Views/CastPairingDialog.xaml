@@ -10,7 +10,7 @@
     PrimaryButtonClick="OnValidateClick">
     <StackPanel Spacing="{StaticResource DSSpaceMd}" MinWidth="{StaticResource DSDialogMinWidth}">
         <TextBlock
-            Text="Validate a host-generated amirror://pair?v=1&amp;host=&lt;private_ipv4&gt;&amp;port=...&amp;pin=&lt;64hex&gt;&amp;token=&lt;64hex&gt; QR payload (consumed by the Android Helper app). Validation runs in Rust amirror-cast; live host TLS listener UI is PHASE-2."
+            Text="Paste a pairing URL (amirror://pair?...) from the host to verify its format before connecting from the aMirror Android app."
             Style="{StaticResource BodyTextBlockStyle}"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap" />

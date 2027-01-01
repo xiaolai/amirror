@@ -20,9 +20,9 @@
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
                     IsEnabled="False"
-                    ToolTipService.ToolTip="App query is PHASE-2 on Windows"
+                    ToolTipService.ToolTip="App launching is not available yet on Windows"
                     AutomationProperties.AutomationId="QueryAppsButton"
-                    AutomationProperties.Name="Query Android apps (PHASE-2)">
+                    AutomationProperties.Name="Query Android apps">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
                         <TextBlock Text="Refresh Apps" />
@@ -36,8 +36,8 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="PHASE-2"
-            Message="App querying and per-app virtual display launching are PHASE-2 on Windows; controls stay disabled until live session hookup." />
+            Title="Not available yet"
+            Message="App launching on Windows is not available yet. Mirror your device from Devices to launch apps on screen." />
 
         <TextBox
             Grid.Row="2"

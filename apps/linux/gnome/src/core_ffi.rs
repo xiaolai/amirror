@@ -640,6 +640,11 @@ impl CoreKernel {
         self.prefs_set(None, Some((serial, &merged))).map(|_| ())
     }
 
+    pub fn prefs_delete_device_profile(&self, serial: &str) -> Result<(), String> {
+        let cmd = serde_json::json!({ "op": "prefs_set", "serial": serial, "delete_profile": true });
+        self.dispatch_ok(&cmd, "prefs_set delete_profile failed").map(|_| ())
+    }
+
     pub fn adb_push_file(&self, serial: &str, local_path: &Path) -> Result<String, String> {
         let adb_path = locate_adb_path()
             .ok_or_else(|| "adb was not found on PATH or standard SDK locations.".to_string())?;
@@ -741,7 +746,7 @@ impl CoreKernel {
             .get("error")
             .and_then(|v| v.as_str())
             .or_else(|| resp.get("reason_i18n_key").and_then(|v| v.as_str()))
-            .unwrap_or("UploadProvider error")
+            .unwrap_or("Image upload failed")
             .to_string())
     }
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var state: AppState
+    @State private var showResetConfirm = false
 
     var body: some View {
         Form {
@@ -110,7 +111,7 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Mac → Android image upload uses amirror.apk (UploadProvider) when bundled.")
+                        Text("Mac → Android image upload uses the aMirror Android app when installed.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -178,7 +179,21 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("Engine", value: state.coreStatus)
+                HStack {
+                    Spacer()
+                    Button("Reset All Settings…", role: .destructive) {
+                        showResetConfirm = true
+                    }
+                }
             }
+        }
+        .alert("Reset All Settings?", isPresented: $showResetConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset Settings", role: .destructive) {
+                state.resetAllSettings()
+            }
+        } message: {
+            Text("Resets video, audio, keyboard, clipboard, notification, and general preferences plus per-device overrides to defaults. Saved Wi-Fi endpoints and trusted Helpers are kept.")
         }
         .formStyle(.grouped)
         .frame(

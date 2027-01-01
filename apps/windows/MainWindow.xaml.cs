@@ -359,7 +359,7 @@ public sealed partial class MainWindow : Window
 
     private void OnNavAppsAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        NavigateTo(NavSection.Apps);
+        if (NavAppsItem.Visibility == Visibility.Visible) NavigateTo(NavSection.Apps);
         args.Handled = true;
     }
 

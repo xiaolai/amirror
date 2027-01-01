@@ -8,12 +8,12 @@
         <StackPanel Padding="{StaticResource DSPagePadding}" Spacing="{StaticResource DSSpaceMd}" MaxWidth="{StaticResource DSSettingsMaxWidth}" HorizontalAlignment="Left">
             <StackPanel Spacing="{StaticResource DSSpace2Xs}" Margin="{StaticResource DSMarginBottomSm}">
                 <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock Text="Defaults seeded from Spina contract schema_v1.json." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="Settings are saved per Android device." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
             <TextBlock Text="Mirroring" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopSm}" />
 
-            <controls:SettingsCard Header="Video quality" Description="Negotiates H.264/HEVC bitrate and max dimension (AV1 is PHASE-2).">
+            <controls:SettingsCard Header="Video quality" Description="Controls H.264 and HEVC bitrate and resolution.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7F4;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -125,63 +125,12 @@
                     AutomationProperties.Name="Clipboard sync mode">
                     <ComboBoxItem Content="Off" Tag="off" />
                     <ComboBoxItem Content="Text Only" Tag="textOnly" />
-                    <ComboBoxItem Content="Text &amp; Images" Tag="textAndImages" />
                 </ComboBox>
             </controls:SettingsCard>
 
-            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
+            <TextBlock Text="General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
-            <controls:SettingsCard Header="Show alerts while mirror is closed" Description="PHASE-2: BridgeProvider v2 polling is not wired on Windows yet.">
-                <controls:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xEA8F;" />
-                </controls:SettingsCard.HeaderIcon>
-                <ToggleSwitch
-                    IsOn="{x:Bind ViewModel.NotificationsEnabled, Mode=TwoWay}"
-                    IsEnabled="False"
-                    OnContent="On"
-                    OffContent="Off"
-                    AutomationProperties.AutomationId="NotificationsToggle"
-                    AutomationProperties.Name="Show alerts while mirror is closed (PHASE-2)" />
-            </controls:SettingsCard>
-
-            <controls:SettingsCard Header="Allow inline replies" Description="PHASE-2: Requires BridgeProvider v2 notification polling.">
-                <controls:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xE8BD;" />
-                </controls:SettingsCard.HeaderIcon>
-                <ToggleSwitch
-                    IsOn="{x:Bind ViewModel.NotificationRepliesEnabled, Mode=TwoWay}"
-                    IsEnabled="False"
-                    OnContent="On"
-                    OffContent="Off"
-                    AutomationProperties.AutomationId="RepliesToggle"
-                    AutomationProperties.Name="Allow inline replies (PHASE-2)" />
-            </controls:SettingsCard>
-
-            <controls:SettingsCard Header="Allowed packages" Description="PHASE-2: Package allowlist applies once BridgeProvider v2 polling is wired.">
-                <controls:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xE71C;" />
-                </controls:SettingsCard.HeaderIcon>
-                <TextBox
-                    Width="{StaticResource DSInputWidthWide}"
-                    PlaceholderText="e.g. com.slack, org.mozilla.firefox"
-                    Text="{x:Bind ViewModel.NotificationAllowedApps, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                    IsEnabled="False"
-                    AutomationProperties.AutomationId="AllowedPackagesBox"
-                    AutomationProperties.Name="Allowed Android packages (PHASE-2)" />
-            </controls:SettingsCard>
-
-            <TextBlock Text="Updates &amp; General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
-
-            <controls:SettingsCard Header="WinGet / App Installer" Description="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}">
-                <controls:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xE896;" />
-                </controls:SettingsCard.HeaderIcon>
-                <Border Style="{StaticResource BadgePillStyle}">
-                    <TextBlock Text="PHASE-2" Style="{StaticResource CaptionTextBlockStyle}" />
-                </Border>
-            </controls:SettingsCard>
-
-            <controls:SettingsCard Header="Keep running in background" Description="Hide to the Win32 Shell_NotifyIconW system tray icon when closing the window.">
+            <controls:SettingsCard Header="Keep running in background" Description="Hide to the system tray when closing the window.">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7E8;" />
                 </controls:SettingsCard.HeaderIcon>

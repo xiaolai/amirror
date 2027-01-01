@@ -89,6 +89,7 @@ class AmirrorBackend final : public QObject {
     Q_PROPERTY(QString waylandShortcutsNotice READ waylandShortcutsNotice CONSTANT)
     Q_PROPERTY(QString clipboardPrivacyNote READ clipboardPrivacyNote CONSTANT)
     Q_PROPERTY(QString updatesManagedNotice READ updatesManagedNotice CONSTANT)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(int i18nKeyCount READ i18nKeyCount CONSTANT)
     Q_PROPERTY(QString lastWifiAdbEndpoint READ lastWifiAdbEndpoint NOTIFY wifiAdbStateChanged)
     Q_PROPERTY(QString wifiAdbStatus READ wifiAdbStatus NOTIFY wifiAdbStateChanged)
@@ -156,6 +157,11 @@ public:
     QString waylandShortcutsNotice() const;
     QString clipboardPrivacyNote() const;
     QString updatesManagedNotice() const;
+    QString appVersion() const;
+    Q_INVOKABLE QString buildDiagnosticsReport() const;
+    Q_INVOKABLE bool exportDiagnosticsToFile(const QString& pathOrUrl);
+    Q_INVOKABLE void resetAllSettings();
+    static QString redactDiagnostics(const QString& input, const QStringList& knownSerials = {});
     Q_INVOKABLE QString trKey(const QString& key) const;
     int i18nKeyCount() const;
     QString lastWifiAdbEndpoint() const { return lastWifiAdbEndpoint_; }

@@ -33,6 +33,8 @@ data class HelperUiState(
     val pairingRemainingSeconds: Int = 0,
     val askingProjection: Boolean = false,
     val requiresRestrictedSettingsGuide: Boolean = false,
+    val showNotificationAccessCard: Boolean = false,
+    val notificationAccessGranted: Boolean = false,
 ) {
     val sessionMode: HelperSessionMode
         get() = when {

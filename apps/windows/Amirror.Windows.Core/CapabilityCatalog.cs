@@ -31,10 +31,10 @@ public static class CapabilityCatalog
     [
         new(
             "core.cabi_bytes",
-            "Spina Core ABI (ARM64)",
+            $"Core Engine ({DiagnosticsFormatter.ArchLabel})",
             CapabilitySupportStatus.Supported,
             "SUPPORTED",
-            "amirror_core.dll exports cabi-bytes v1 and amirror_media v1 (+crt-static, zero VCRUNTIME imports)."),
+            "Native core engine with static CRT linkage."),
         new(
             "adb.discovery",
             "ADB Device Discovery",
@@ -77,8 +77,8 @@ public static class CapabilityCatalog
             "video.av1",
             "AV1 Hardware Decode",
             CapabilitySupportStatus.Phase2,
-            "PHASE-2",
-            "H.264/HEVC Media Foundation decode is fixture-verified; AV1 is not bundled (no silent software dav1d fallback)."),
+            "PLANNED",
+            "H.264 and HEVC are supported; AV1 hardware decode is not included yet."),
         new(
             "input.pointer_hid",
             "Pointer, Scroll, Keys & Latin Text",
@@ -99,10 +99,10 @@ public static class CapabilityCatalog
             "Rust amirror-files async list, push, pull, status, and cancel queue wired in FilesPage with honest fail-closed notice when adb.exe is absent."),
         new(
             "files.file_promise",
-            "Virtual Drag-to-Explorer (IStream)",
+            "Drag-to-Explorer",
             CapabilitySupportStatus.Phase2,
-            "PHASE-2",
-            "Zero-upfront IStream virtual drag-to-Explorer remains PHASE-2; use FilesPage push/pull pickers."),
+            "PLANNED",
+            "Direct drag-to-Explorer is not available yet; use Files push/pull buttons."),
         new(
             "tray.shell_notify_icon",
             "System Tray (Shell_NotifyIconW)",
@@ -113,19 +113,19 @@ public static class CapabilityCatalog
             "notify.toast",
             "Windows App Notifications",
             CapabilitySupportStatus.Phase2,
-            "PHASE-2",
-            "AppNotificationManager adapter registers cleanly with privacy-safe body helper; BridgeProvider v2 polling and inline replies remain disabled in Settings."),
+            "PLANNED",
+            "Android notification forwarding is not available on Windows yet."),
         new(
             "updates.winget",
             "Updates (WinGet / MSIX)",
             CapabilitySupportStatus.Phase2,
-            "PHASE-2",
-            "WinGet manifest templates shipped; signed MSIX feed requires EV/OV code-signing certificate."),
+            "PLANNED",
+            "WinGet manifest templates shipped; signed MSIX feed requires code-signing certificate."),
         new(
             "packaging.msix_signing",
             "Code-Signed MSIX Installer",
             CapabilitySupportStatus.UnsupportedFailClosed,
             "UNSUPPORTED",
-            "Unsigned unpackaged local ARM64 build for development; EV/OV code signing requires external certificate gate."),
+            $"Unsigned unpackaged local {DiagnosticsFormatter.ArchLabel} build; code signing requires an external certificate."),
     ];
 }

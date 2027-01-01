@@ -34,7 +34,7 @@ pub fn present_preferences_dialog(
 
     let stream_group = adw::PreferencesGroup::builder()
         .title("Video and Audio")
-        .description("Defaults sourced from Spina shared contract (spina_defaults.rs) and persisted per device serial.")
+        .description("Settings are saved per Android device.")
         .build();
 
     let quality_list = gtk::StringList::new(&[
@@ -173,7 +173,7 @@ pub fn present_preferences_dialog(
 
     let send_image_row = adw::ActionRow::builder()
         .title("Image clipboard")
-        .subtitle("Uses UploadProvider when adb and amirror.apk are installed.")
+        .subtitle("Requires adb and the aMirror Android app.")
         .build();
     send_image_row.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
     let send_image_btn = gtk::Button::builder()
@@ -208,27 +208,7 @@ pub fn present_preferences_dialog(
     mirror_page.add(&clip_group);
 
     let notify_group = adw::PreferencesGroup::builder()
-        .title("Notifications and Updates")
-        .build();
-
-    let notify_row = adw::SwitchRow::builder()
-        .title("Show alerts while mirror is closed")
-        .subtitle("PHASE-2: BridgeProvider v2 notification bridge not yet wired on Linux")
-        .active(false)
-        .sensitive(false)
-        .build();
-    let reply_row = adw::SwitchRow::builder()
-        .title("Allow inline replies")
-        .subtitle("PHASE-2: Requires notification bridge")
-        .active(false)
-        .sensitive(false)
-        .build();
-
-    let tray_row = adw::SwitchRow::builder()
-        .title("Keep running in background")
-        .subtitle("PHASE-2: Background tray persistence not yet wired on Linux")
-        .active(false)
-        .sensitive(false)
+        .title("Updates & Support")
         .build();
 
     let updates_row = adw::ActionRow::builder()
@@ -237,10 +217,44 @@ pub fn present_preferences_dialog(
         .build();
     updates_row.add_prefix(&gtk::Image::from_icon_name("software-update-available-symbolic"));
 
-    notify_group.add(&notify_row);
-    notify_group.add(&reply_row);
-    notify_group.add(&tray_row);
+    let diag_row = adw::ActionRow::builder()
+        .title("Diagnostics")
+        .subtitle("Save a redacted report (no serials, IPs, or tokens).")
+        .build();
+    let diag_btn = gtk::Button::builder().label("Export…").valign(gtk::Align::Center).build();
+    diag_btn.add_css_class("pill");
+    {
+        let parent_win = parent.downgrade();
+        diag_btn.connect_clicked(move |_| {
+            if let Some(w) = parent_win.upgrade() {
+                let _ = WidgetExt::activate_action(&w, "win.export-diagnostics", None);
+            }
+        });
+    }
+    diag_row.add_suffix(&diag_btn);
+
+    let reset_row = adw::ActionRow::builder()
+        .title("Reset settings")
+        .subtitle("Restore video, audio, keyboard, and clipboard defaults.")
+        .build();
+    let reset_btn = gtk::Button::builder().label("Reset…").valign(gtk::Align::Center).build();
+    reset_btn.add_css_class("destructive-action");
+    reset_btn.add_css_class("pill");
+    {
+        let parent_win = parent.downgrade();
+        let dlg_weak = dialog.downgrade();
+        reset_btn.connect_clicked(move |_| {
+            if let Some(d) = dlg_weak.upgrade() { d.close(); }
+            if let Some(w) = parent_win.upgrade() {
+                let _ = WidgetExt::activate_action(&w, "win.reset-settings", None);
+            }
+        });
+    }
+    reset_row.add_suffix(&reset_btn);
+
     notify_group.add(&updates_row);
+    notify_group.add(&diag_row);
+    notify_group.add(&reset_row);
     mirror_page.add(&notify_group);
 
     dialog.add(&mirror_page);

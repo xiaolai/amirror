@@ -24,7 +24,9 @@
 #include <QMetaObject>
 #include <QMimeData>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QSystemTrayIcon>
 #include <QThread>
 #include <QTimer>
@@ -964,7 +966,7 @@ void AmirrorBackend::applyDevicesSlice(const QJsonObject& slice, bool ok) {
 
     statusText_ = (onlineCount == 0 && hasUnauthorized)
         ? trKey(QStringLiteral("status_unauthorized_hint"))
-        : QStringLiteral("%1 device(s) detected via libamirror_core").arg(count);
+        : QStringLiteral("%1 device(s) connected").arg(count);
     emit selectedIndexChanged();
     emit selectedDeviceChanged();
     emit statusTextChanged();
@@ -1217,6 +1219,100 @@ QString AmirrorBackend::clipboardPrivacyNote() const {
 
 QString AmirrorBackend::updatesManagedNotice() const {
     return QStringLiteral("Updates managed by Flatpak or your system package manager.");
+}
+
+QString AmirrorBackend::appVersion() const {
+    return QStringLiteral(AMIRROR_APP_VERSION);
+}
+
+QString AmirrorBackend::redactDiagnostics(const QString& input, const QStringList& knownSerials) {
+    QString text = input;
+    for (const QString& s : knownSerials) {
+        if (s.size() >= 4) text.replace(s, QStringLiteral("<serial>"));
+    }
+    text.replace(QRegularExpression(QStringLiteral("amirror://pair\\?[^\\s\"']+")), QStringLiteral("amirror://pair?<redacted>"));
+    text.replace(QRegularExpression(QStringLiteral("(token|pin|secret|password|key)=[^\\s&\"']+"), QRegularExpression::CaseInsensitiveOption), QStringLiteral("\\1=<redacted>"));
+    text.replace(QRegularExpression(QStringLiteral("/home/[^/\\s\"']+")), QStringLiteral("~"));
+    text.replace(QRegularExpression(QStringLiteral("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?\\b")), QStringLiteral("<ip>"));
+    text.replace(QRegularExpression(QStringLiteral("\\b[0-9a-fA-F]{24,}\\b")), QStringLiteral("<hex>"));
+    return text;
+}
+
+QString AmirrorBackend::buildDiagnosticsReport() const {
+    QStringList serials;
+    int online = 0, unauth = 0, usb = 0, wifi = 0;
+    for (int i = 0; i < deviceModel_.rowCount(); ++i) {
+        const auto* e = deviceModel_.entryAt(i);
+        if (!e) continue;
+        serials << e->serial;
+        if (!e->hardwareSerial.isEmpty()) serials << e->hardwareSerial;
+        if (e->online) ++online;
+        if (e->transportLabel.compare(QStringLiteral("Unauthorized"), Qt::CaseInsensitive) == 0) ++unauth;
+        if (e->transportLabel == QStringLiteral("USB")) ++usb;
+        if (e->transportLabel == QStringLiteral("Wi-Fi")) ++wifi;
+    }
+    const QString raw = QStringLiteral(
+        "aMirror Diagnostics (Redacted)\nApp Version: %1\nOS: %2 (%3)\n"
+        "Devices: total=%4 online=%5 unauthorized=%6 usb=%7 wifi=%8\n"
+        "Session: %9\nSettings: quality=%10 fps=%11 audio=%12 clipboard=%13 direct_hid=%14 tray=%15\n"
+        "Status: %16\n")
+        .arg(appVersion(), QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture())
+        .arg(deviceModel_.rowCount()).arg(online).arg(unauth).arg(usb).arg(wifi)
+        .arg(mirrorActive_ ? QStringLiteral("active") : QStringLiteral("idle"),
+             videoQuality_, QString::number(targetFps_), audioEnabled_ ? QStringLiteral("true") : QStringLiteral("false"),
+             clipboardSyncMode_, directHidMode_ ? QStringLiteral("true") : QStringLiteral("false"),
+             keepRunningInTray_ ? QStringLiteral("true") : QStringLiteral("false"),
+             statusText_);
+    return redactDiagnostics(raw, serials);
+}
+
+bool AmirrorBackend::exportDiagnosticsToFile(const QString& pathOrUrl) {
+    const QUrl url(pathOrUrl);
+    const QString localPath = url.isLocalFile() ? url.toLocalFile() : pathOrUrl;
+    if (localPath.isEmpty()) return false;
+    QFile out(localPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        statusText_ = QStringLiteral("Diagnostics export failed.");
+        emit statusTextChanged();
+        emit notificationRequested(statusText_);
+        return false;
+    }
+    const QByteArray bytes = buildDiagnosticsReport().toUtf8();
+    const bool ok = (out.write(bytes) == bytes.size());
+    out.close();
+    statusText_ = ok ? QStringLiteral("Exported diagnostics to %1").arg(QFileInfo(localPath).fileName())
+                     : QStringLiteral("Diagnostics export failed.");
+    emit statusTextChanged();
+    emit notificationRequested(statusText_);
+    return ok;
+}
+
+void AmirrorBackend::resetAllSettings() {
+    if (kernel_) {
+        QJsonObject globalObj, profilesObj;
+        if (prefsGetViaCore(&globalObj, &profilesObj, nullptr)) {
+            for (auto it = profilesObj.constBegin(); it != profilesObj.constEnd(); ++it) {
+                QJsonObject del{{QStringLiteral("op"), QStringLiteral("prefs_set")}, {QStringLiteral("serial"), it.key()}, {QStringLiteral("delete_profile"), true}};
+                (void)dispatchJsonObject(kernel_, del);
+            }
+            globalObj.insert(QStringLiteral("keep_running_in_tray"), false);
+            (void)prefsSetViaCore(&globalObj, QString(), nullptr, nullptr);
+        }
+    }
+    suppressPersist_ = true;
+    videoQuality_ = defaultVideoQuality_;
+    targetFps_ = defaultTargetFps_;
+    audioEnabled_ = defaultAudioEnabled_;
+    autoReconnect_ = defaultAutoReconnect_;
+    keepPhoneScreenAwake_ = defaultKeepPhoneScreenAwake_;
+    directHidMode_ = false;
+    clipboardSyncMode_ = defaultClipboardSyncMode_;
+    keepRunningInTray_ = false;
+    suppressPersist_ = false;
+    statusText_ = QStringLiteral("All settings reset to defaults.");
+    emit prefsChanged();
+    emit statusTextChanged();
+    emit notificationRequested(statusText_);
 }
 
 int AmirrorBackend::i18nKeyCount() const {
@@ -2451,7 +2547,7 @@ void AmirrorBackend::sendClipboardImage() {
         const bool ok = pResp.value(QStringLiteral("ok")).toBool(false) &&
                         pResp.value(QStringLiteral("allowed")).toBool(false);
         const QString failMsg = pResp.value(QStringLiteral("error")).toString(
-            pResp.value(QStringLiteral("reason_i18n_key")).toString(QStringLiteral("UploadProvider error"))
+            pResp.value(QStringLiteral("reason_i18n_key")).toString(QStringLiteral("Image upload failed"))
         );
 
         if (!alive->load(std::memory_order_acquire) || !self) return;

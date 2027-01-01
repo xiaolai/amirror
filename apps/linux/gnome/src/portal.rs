@@ -91,3 +91,56 @@ pub fn open_external_uri(window: &impl gtk::prelude::IsA<gtk::Window>, uri: &str
     let launcher = gtk::UriLauncher::new(uri);
     launcher.launch(Some(window), gtk::gio::Cancellable::NONE, |_| {});
 }
+
+fn is_hex_run(bytes: &[u8]) -> bool {
+    bytes.len() >= 24 && bytes.iter().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn redact_diagnostics(input: &str, known_serials: &[String]) -> String {
+    let mut text = input.to_string();
+    for serial in known_serials {
+        if serial.len() >= 4 {
+            text = text.replace(serial.as_str(), "<serial>");
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        let (tok, sep) = match word.chars().next_back() {
+            Some(c) if c.is_whitespace() || c == '"' || c == '\'' => (&word[..word.len() - c.len_utf8()], &word[word.len() - c.len_utf8()..]),
+            _ => (word, ""),
+        };
+        let clean = if tok.contains("amirror://pair?") {
+            "amirror://pair?<redacted>".to_string()
+        } else if let Some((k, v)) = tok.split_once('=') {
+            let kl = k.to_ascii_lowercase();
+            if ["token", "pin", "secret", "password", "key"].iter().any(|s| kl.ends_with(s)) {
+                format!("{k}=<redacted>")
+            } else {
+                format!("{k}={}", scrub_token(v))
+            }
+        } else {
+            scrub_token(tok)
+        };
+        out.push_str(&clean);
+        out.push_str(sep);
+    }
+    out
+}
+
+fn scrub_token(tok: &str) -> String {
+    if let Some(rest) = tok.strip_prefix("/home/") {
+        if let Some((_, tail)) = rest.split_once('/') {
+            return format!("~/{tail}");
+        }
+        return "~".to_string();
+    }
+    let core = tok.split(':').next().unwrap_or(tok);
+    let octets: Vec<&str> = core.split('.').collect();
+    if octets.len() == 4 && octets.iter().all(|o| !o.is_empty() && o.len() <= 3 && o.bytes().all(|b| b.is_ascii_digit())) {
+        return "<ip>".to_string();
+    }
+    if is_hex_run(tok.as_bytes()) {
+        return "<hex>".to_string();
+    }
+    tok.to_string()
+}

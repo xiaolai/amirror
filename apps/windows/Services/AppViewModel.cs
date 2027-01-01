@@ -64,7 +64,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public ObservableCollection<FileTransferRow> TransferQueue { get; } = [];
     public ObservableCollection<CapabilityEntry> Capabilities { get; } = [];
     public ObservableCollection<ShortcutRow> Shortcuts { get; } = [];
+    public ObservableCollection<TroubleshootingTip> TroubleshootingTips { get; } = [];
     public ObservableCollection<string> RemoteFolderSegments { get; } = ["sdcard", "Download"];
+    public string AppVersionSummary => $"aMirror {DiagnosticsFormatter.AppVersionLabel()} ({DiagnosticsFormatter.ArchLabel})";
 
     [ObservableProperty] private string _coreStatus = "Initializing...";
     [ObservableProperty] private bool _coreAvailable;
@@ -77,7 +79,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private Microsoft.UI.Xaml.Controls.InfoBarSeverity _bannerSeverity =
         Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
     [ObservableProperty] private AndroidDeviceRow? _selectedDevice;
-    [ObservableProperty] private bool _isInspectorOpen = true;
+    [ObservableProperty] private bool _isInspectorOpen;
     [ObservableProperty] private bool _canGoBack;
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private string _appsFilter = string.Empty;
@@ -91,9 +93,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _audioCardDescription = "Streams raw 48 kHz stereo float32 PCM via WASAPI (audio_codec=raw). Probing amirror_core.dll Opus support...";
     [ObservableProperty] private string _opusBadgeText = "Opus: UNSUPPORTED";
     [ObservableProperty] private string _audioToggleA11yName = "Forward device audio via WASAPI";
-    [ObservableProperty] private string _notificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
+    [ObservableProperty] private string _notificationStatus = "Notifications are not available on Windows yet.";
     [ObservableProperty] private string _mirrorStageTitle = "No Device Attached";
-    [ObservableProperty] private string _mirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
+    [ObservableProperty] private string _mirrorStageDetail = "Connect an Android device over USB or Wi-Fi ADB to begin mirroring.";
     [ObservableProperty] private bool _mirrorConnected;
     [ObservableProperty] private bool _isMirrorSessionActive;
     [ObservableProperty] private bool _isCameraMode;
@@ -112,7 +114,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _autoReconnect = true;
     [ObservableProperty] private bool _keepScreenAwake;
     [ObservableProperty] private bool _directHidKeyMode;
-    [ObservableProperty] private string _clipboardSyncMode = "textAndImages";
+    [ObservableProperty] private string _clipboardSyncMode = "textOnly";
     [ObservableProperty] private bool _notificationsEnabled;
     [ObservableProperty] private bool _notificationRepliesEnabled;
     [ObservableProperty] private string _notificationAllowedApps = string.Empty;
@@ -194,7 +196,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
         AudioBridge.StatusChanged += summary => EnqueueUi(() => AudioStatus = summary);
         ApplyAudioCodecStatus(CoreAvailable && _core?.OpusSupported == true);
-        NotificationStatus = "PHASE-2: BridgeProvider v2 polling not wired on Windows yet.";
+        NotificationStatus = "Notifications are not available on Windows yet.";
         ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
 
         var codecProbe = MediaFoundationDecoder.ProbeCodecs();
@@ -284,10 +286,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("Ctrl+F", "Focus titlebar search", "Global"));
         Shortcuts.Add(new("Alt+Left", "Navigate back", "Global"));
         Shortcuts.Add(new("Ctrl+I", "Toggle Inspector panel", "Global"));
-        Shortcuts.Add(new("Ctrl+1..4", "Devices / Apps / Files / Settings", "Navigation"));
+        Shortcuts.Add(new("Ctrl+1..4", "Devices / Files / Settings", "Navigation"));
         Shortcuts.Add(new("Right-click", "Android Back", "Mirror Surface"));
         Shortcuts.Add(new("Middle-click", "Android Home", "Mirror Surface"));
         Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
+
+        TroubleshootingTips.Clear();
+        TroubleshootingTips.Add(new("USB cable not detected", "Use a data-capable USB cable (many cables are charge-only). Unlock the phone and verify Developer options → USB debugging is enabled."));
+        TroubleshootingTips.Add(new("Device shows Unauthorized", "Unlock your Android phone, tap Allow USB debugging (optionally Always allow from this computer), and click Refresh."));
+        TroubleshootingTips.Add(new("Wireless ADB & Tailscale", "Connect both devices to the same private Wi-Fi (guest networks isolate clients) or Tailscale, and allow adb through Windows Firewall on private networks."));
+        TroubleshootingTips.Add(new("Android 13+ restricted settings", "For optional Helper remote controls: open App Info → ⋮ → Allow restricted settings, then enable aMirror remote controls in Accessibility."));
     }
 
     private void ApplySettingsFromModel()
@@ -353,7 +361,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AutoReconnect = profile.MirrorAutoReconnect;
             KeepScreenAwake = profile.MirrorKeepPhoneScreenAwake;
             DirectHidKeyMode = profile.MirrorDirectHidMode ?? false;
-            ClipboardSyncMode = ClipboardModes.Normalize(profile.MirrorClipboardSyncMode);
+            var normalizedClip = ClipboardModes.Normalize(profile.MirrorClipboardSyncMode);
+            ClipboardSyncMode = normalizedClip == "textAndImages" ? "textOnly" : normalizedClip;
         }
         finally
         {
@@ -541,7 +550,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     partial void OnClipboardSyncModeChanged(string value)
     {
-        var normalized = ClipboardModes.Normalize(value);
+        var raw = ClipboardModes.Normalize(value);
+        var normalized = raw == "textAndImages" ? "textOnly" : raw;
+        if (normalized != value)
+        {
+            ClipboardSyncMode = normalized;
+            return;
+        }
         Settings.ClipboardSyncMode = normalized;
         PersistDeviceProfileIfReady();
         OnPropertyChanged(nameof(ClipboardDisplayLabel));
@@ -601,7 +616,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             if (value is null)
             {
                 MirrorStageTitle = "No Device Attached";
-                MirrorStageDetail = "Media Foundation + D3D11 SwapChainPanel ready. Connect a device over USB or Wi-Fi ADB (zero fake frames).";
+                MirrorStageDetail = "Connect an Android device over USB or Wi-Fi ADB to begin mirroring.";
             }
             else if (!value.Online)
             {
@@ -1819,6 +1834,50 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             _dispatcher.TryEnqueue(() => action());
         }
+    }
+
+    public string BuildDiagnosticsReport() => DiagnosticsFormatter.BuildReport(
+        DiagnosticsFormatter.AppVersionLabel(), CoreStatus, CodecStatus, AudioStatus,
+        Devices.ToList(), IsMirrorSessionActive, VideoQuality, TargetFps, AudioEnabled,
+        ClipboardSyncMode, DirectHidKeyMode);
+
+    public void ResetAllSettings()
+    {
+        var core = _core;
+        var storedKeys = _cachedProfiles.Keys.ToList();
+        _cachedProfiles.Clear();
+        if (core is not null && !_disposed)
+        {
+            foreach (var key in storedKeys)
+            {
+                try { _ = core.DispatchJson(new { op = "prefs_set", serial = key, delete_profile = true }); } catch { }
+            }
+            var resetGlobal = _cachedGlobalPrefs with { KeepRunningInTray = false, SavedWifiEndpoints = _cachedGlobalPrefs.SavedWifiEndpoints ?? [] };
+            try
+            {
+                var res = core.SetPrefs(global: resetGlobal);
+                if (res.Ok && res.Global is not null) _cachedGlobalPrefs = res.Global;
+            }
+            catch { }
+        }
+        _loadingPrefs = true;
+        try
+        {
+            VideoQuality = SpinaDefaults.MirrorVideoQuality;
+            TargetFps = (int)SpinaDefaults.MirrorFps;
+            AudioEnabled = SpinaDefaults.MirrorAudioEnabled;
+            AutoReconnect = SpinaDefaults.MirrorAutoReconnect;
+            KeepScreenAwake = SpinaDefaults.MirrorKeepPhoneScreenAwake;
+            DirectHidKeyMode = false;
+            ClipboardSyncMode = "textOnly";
+            KeepRunningInTray = false;
+        }
+        finally
+        {
+            _loadingPrefs = false;
+        }
+        ClipboardBridge.PushPrivacyToCore(_core, ClipboardSyncMode);
+        StatusMessage = "All settings reset to defaults.";
     }
 
     public void Dispose()

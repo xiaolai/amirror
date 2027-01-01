@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
@@ -151,7 +152,7 @@ Kirigami.ScrollablePage {
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 20
                 wrapMode: Text.WordWrap
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                text: "Uses UploadProvider when adb and amirror.apk are installed."
+                text: "Requires adb and the aMirror Android app."
             }
         }
 
@@ -187,21 +188,7 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: "Notifications and Updates"
-        }
-
-        Controls.Switch {
-            Kirigami.FormData.label: "Show alerts while closed:"
-            text: "PHASE-2: BridgeProvider v2 bridge not yet wired on Linux"
-            enabled: false
-            checked: false
-        }
-
-        Controls.Switch {
-            Kirigami.FormData.label: "Allow inline replies:"
-            text: "PHASE-2: Requires notification bridge"
-            enabled: false
-            checked: false
+            Kirigami.FormData.label: "General & Support"
         }
 
         Controls.Switch {
@@ -224,9 +211,46 @@ Kirigami.ScrollablePage {
         }
 
         Controls.Label {
-            Kirigami.FormData.label: "Spina contract keys:"
+            Kirigami.FormData.label: "Version:"
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
-            text: amirrorBackend.i18nKeyCount + " i18n keys • Core ABI v" + amirrorBackend.kernelAbiVersion
+            text: amirrorBackend.appVersion
+        }
+
+        RowLayout {
+            Kirigami.FormData.label: "Support:"
+            spacing: Kirigami.Units.mediumSpacing
+
+            Controls.Button {
+                text: "Export Diagnostics…"
+                onClicked: diagDialog.open()
+            }
+
+            Controls.Button {
+                text: "Reset Settings…"
+                onClicked: resetDialog.open()
+            }
+        }
+    }
+
+    FileDialog {
+        id: diagDialog
+        title: "Export Redacted Diagnostics"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "txt"
+        onAccepted: amirrorBackend.exportDiagnosticsToFile(selectedFile)
+    }
+
+    Controls.Dialog {
+        id: resetDialog
+        title: "Reset all settings?"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
+        onAccepted: amirrorBackend.resetAllSettings()
+
+        Controls.Label {
+            text: "Resets video, audio, keyboard, and clipboard preferences plus per-device overrides to defaults."
+            wrapMode: Text.WordWrap
         }
     }
 }

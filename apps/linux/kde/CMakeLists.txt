@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(amirror_kde VERSION 2.0.0 LANGUAGES C CXX)
+project(amirror_kde VERSION 1.8.8 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -107,6 +107,8 @@ endif()
 add_executable(amirror-qt
     src/main.cpp
 )
+
+target_compile_definitions(amirror_kde_core PUBLIC AMIRROR_APP_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(amirror-qt PRIVATE amirror_kde_core)
 

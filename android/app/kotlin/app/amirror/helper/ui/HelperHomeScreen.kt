@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.SettingsAccessibility
 import androidx.compose.material.icons.rounded.StopCircle
@@ -87,6 +88,7 @@ fun HelperHomeScreen(
     onTogglePreferH264: (Boolean) -> Unit,
     onOpenAppInfo: () -> Unit,
     onOpenAccessibility: () -> Unit,
+    onOpenNotificationAccess: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -174,6 +176,7 @@ fun HelperHomeScreen(
                             onTogglePreferH264 = onTogglePreferH264,
                             onOpenAppInfo = onOpenAppInfo,
                             onOpenAccessibility = onOpenAccessibility,
+                            onOpenNotificationAccess = onOpenNotificationAccess,
                         )
                     }
                 }
@@ -204,6 +207,7 @@ fun HelperHomeScreen(
                         onTogglePreferH264 = onTogglePreferH264,
                         onOpenAppInfo = onOpenAppInfo,
                         onOpenAccessibility = onOpenAccessibility,
+                        onOpenNotificationAccess = onOpenNotificationAccess,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -521,6 +525,7 @@ private fun SecondaryDetailsColumn(
     onTogglePreferH264: (Boolean) -> Unit,
     onOpenAppInfo: () -> Unit,
     onOpenAccessibility: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
 ) {
     if (!state.controlsServiceEnabled) {
         RestrictedSettingsWizardCard(
@@ -613,6 +618,35 @@ private fun SecondaryDetailsColumn(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             )
+            if (state.showNotificationAccessCard) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ListItem(
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (state.notificationAccessGranted) Icons.Rounded.CheckCircle else Icons.Rounded.Notifications,
+                            contentDescription = null,
+                            tint = if (state.notificationAccessGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    headlineContent = {
+                        Text(stringResource(if (state.notificationAccessGranted) R.string.notif_access_ready else R.string.notif_access_off))
+                    },
+                    supportingContent = { Text(stringResource(R.string.notif_access_desc)) },
+                    colors = ListItemDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                )
+                OutlinedButton(
+                    onClick = onOpenNotificationAccess,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Text(text = stringResource(R.string.open_notif_access))
+                }
+            }
         }
     }
 }

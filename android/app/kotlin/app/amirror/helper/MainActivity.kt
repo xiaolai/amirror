@@ -2,7 +2,9 @@ package app.amirror.helper
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
@@ -25,11 +27,22 @@ import app.amirror.helper.ui.HelperHomeScreen
 import app.amirror.helper.ui.HelperUiState
 import app.amirror.helper.ui.VideoTransportMode
 import app.amirror.helper.ui.theme.AmirrorTheme
+import app.amirror.notifications.MirrorListener
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var uiState by mutableStateOf(HelperUiState())
     private var scannedAtMs by mutableLongStateOf(0L)
+    private var pendingCastIntent: Intent? = null
+    private var askedNotificationPermission = false
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            val pending = pendingCastIntent
+            pendingCastIntent = null
+            if (pending != null) launchCastService(pending)
+            refreshLiveState()
+        }
 
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -74,12 +87,15 @@ class MainActivity : ComponentActivity() {
                     askingProjection = false,
                     feedbackResId = 0,
                 )
-                try {
-                    startForegroundService(startIntent)
-                } catch (_: IllegalStateException) {
-                    uiState = uiState.copy(feedbackResId = R.string.screen_error)
-                } catch (_: SecurityException) {
-                    uiState = uiState.copy(feedbackResId = R.string.screen_error)
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                    !askedNotificationPermission
+                ) {
+                    askedNotificationPermission = true
+                    pendingCastIntent = startIntent
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    launchCastService(startIntent)
                 }
             } else {
                 uiState = uiState.copy(
@@ -98,6 +114,7 @@ class MainActivity : ComponentActivity() {
             controlsOptIn = DeviceIdentity.controlsOptIn(this),
             preferH264 = DeviceIdentity.preferH264(this),
             requiresRestrictedSettingsGuide = Build.VERSION.SDK_INT >= 33,
+            showNotificationAccessCard = Build.VERSION.SDK_INT >= 31,
         )
         refreshLiveState()
 
@@ -115,12 +132,13 @@ class MainActivity : ComponentActivity() {
                     onScanQr = ::scanQr,
                     onShareScreen = ::requestProjection,
                     onCancelPairing = ::cancelPairing,
-                    onSendClipboard = ::sendClipboardToMac,
+                    onSendClipboard = ::sendClipboard,
                     onStopSharing = ::stopSharing,
                     onToggleControlsOptIn = ::toggleControlsOptIn,
                     onTogglePreferH264 = ::togglePreferH264,
                     onOpenAppInfo = ::openAppInfo,
                     onOpenAccessibility = ::openAccessibility,
+                    onOpenNotificationAccess = ::openNotificationAccess,
                 )
             }
         }
@@ -147,6 +165,12 @@ class MainActivity : ComponentActivity() {
         val running = CastService.isRunning()
         val controlsAvailable = ControlService.isAvailable()
         val activeCodec = VideoTransportMode.fromWireName(CastService.activeVideoCodec())
+        val notifGranted = if (Build.VERSION.SDK_INT >= 31) {
+            getSystemService(NotificationManager::class.java)
+                ?.isNotificationListenerAccessGranted(ComponentName(this, MirrorListener::class.java)) == true
+        } else {
+            false
+        }
         uiState = uiState.copy(
             isRunning = running,
             statusResId = CastService.status(),
@@ -155,6 +179,7 @@ class MainActivity : ComponentActivity() {
             activeVideoMode = activeCodec,
             pendingQr = pendingQr,
             pairingRemainingSeconds = remaining,
+            notificationAccessGranted = notifGranted,
         )
     }
 
@@ -211,7 +236,17 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun sendClipboardToMac() {
+    private fun launchCastService(startIntent: Intent) {
+        try {
+            startForegroundService(startIntent)
+        } catch (_: IllegalStateException) {
+            uiState = uiState.copy(feedbackResId = R.string.screen_error)
+        } catch (_: SecurityException) {
+            uiState = uiState.copy(feedbackResId = R.string.screen_error)
+        }
+    }
+
+    private fun sendClipboard() {
         startService(Intent(this, CastService::class.java).setAction(CastService.SEND_CLIPBOARD))
     }
 
@@ -246,6 +281,14 @@ class MainActivity : ComponentActivity() {
     private fun openAccessibility() {
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            uiState = uiState.copy(feedbackResId = R.string.control_denied)
+        }
+    }
+
+    private fun openNotificationAccess() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         } catch (_: ActivityNotFoundException) {
             uiState = uiState.copy(feedbackResId = R.string.control_denied)
         }
