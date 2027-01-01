@@ -337,10 +337,10 @@ pub fn build_main_window(
 
     let sidebar_toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
-        .tooltip_text("Toggle device sidebar")
+        .tooltip_text(spina_i18n::gettext("menu_toggle_sidebar"))
         .active(true)
         .build();
-    sidebar_toggle.update_property(&[gtk::accessible::Property::Label("Toggle device sidebar")]);
+    sidebar_toggle.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("menu_toggle_sidebar"))]);
     sidebar_toggle
         .bind_property("active", &split_view, "show-sidebar")
         .bidirectional()
@@ -348,7 +348,7 @@ pub fn build_main_window(
         .build();
     content_header.pack_start(&sidebar_toggle);
 
-    let window_title = adw::WindowTitle::new("aMirror", "Android Screen Mirror");
+    let window_title = adw::WindowTitle::new(spina_i18n::gettext("app_name"), spina_i18n::gettext("hub_app_subtitle"));
     content_header.set_title_widget(Some(&window_title));
 
     let refresh_btn = gtk::Button::builder()
@@ -369,38 +369,38 @@ pub fn build_main_window(
     wifi_adb_btn_content.append(&gtk::Label::new(Some(spina_i18n::gettext("action_wifi_adb"))));
     let wifi_adb_btn = gtk::Button::builder()
         .child(&wifi_adb_btn_content)
-        .tooltip_text(&format!("Connect via {}", spina_i18n::gettext("action_wifi_adb")))
+        .tooltip_text(spina_i18n::gettext("wifi_title"))
         .build();
     wifi_adb_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_wifi_adb"))]);
 
     let send_file_btn = gtk::Button::builder()
         .icon_name("document-send-symbolic")
-        .tooltip_text("Transfer a file to Android /sdcard/Download")
+        .tooltip_text(spina_i18n::gettext("action_transfer_files"))
         .sensitive(false)
         .build();
-    send_file_btn.update_property(&[gtk::accessible::Property::Label("Transfer file")]);
+    send_file_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_transfer_files"))]);
 
     let prefs_btn = gtk::Button::builder()
         .icon_name("preferences-system-symbolic")
-        .tooltip_text("Preferences (Ctrl+,)")
+        .tooltip_text(&format!("{} (Ctrl+,)", spina_i18n::gettext("menu_preferences")))
         .build();
-    prefs_btn.update_property(&[gtk::accessible::Property::Label("Preferences")]);
+    prefs_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("menu_preferences"))]);
 
     let menu = gtk::gio::Menu::new();
-    menu.append(Some("Send Text (Focused Window)"), Some("win.send-text"));
-    menu.append(Some("Send Image Clipboard"), Some("win.send-image"));
-    menu.append(Some("Transfer File..."), Some("win.transfer-file"));
-    menu.append(Some("Preferences"), Some("win.preferences"));
-    menu.append(Some("Help & Troubleshooting"), Some("win.help"));
-    menu.append(Some("Export Diagnostics…"), Some("win.export-diagnostics"));
-    menu.append(Some("Reset Settings…"), Some("win.reset-settings"));
-    menu.append(Some("About aMirror"), Some("win.about"));
+    menu.append(Some(spina_i18n::gettext("mirror_send_text_focused_menu")), Some("win.send-text"));
+    menu.append(Some(spina_i18n::gettext("mirror_send_image_clipboard")), Some("win.send-image"));
+    menu.append(Some(spina_i18n::gettext("action_transfer_files")), Some("win.transfer-file"));
+    menu.append(Some(spina_i18n::gettext("menu_preferences")), Some("win.preferences"));
+    menu.append(Some(spina_i18n::gettext("nav_help_troubleshooting")), Some("win.help"));
+    menu.append(Some(spina_i18n::gettext("menu_export_diagnostics")), Some("win.export-diagnostics"));
+    menu.append(Some(spina_i18n::gettext("menu_reset_all_settings")), Some("win.reset-settings"));
+    menu.append(Some(spina_i18n::gettext("menu_about")), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("Primary menu")
+        .tooltip_text(spina_i18n::gettext("menu_primary_menu"))
         .menu_model(&menu)
         .build();
-    menu_btn.update_property(&[gtk::accessible::Property::Label("Primary menu")]);
+    menu_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("menu_primary_menu"))]);
 
     content_header.pack_end(&menu_btn);
     content_header.pack_end(&prefs_btn);
@@ -415,12 +415,12 @@ pub fn build_main_window(
 
     let empty_status = adw::StatusPage::builder()
         .icon_name("phone-symbolic")
-        .title("No Android Devices")
+        .title(spina_i18n::gettext("hub_empty_devices"))
         .description(&state.borrow().status_line)
         .vexpand(true)
         .build();
     let open_prefs_empty = gtk::Button::builder()
-        .label("Open Preferences")
+        .label(spina_i18n::gettext("menu_open_preferences"))
         .halign(gtk::Align::Center)
         .build();
     open_prefs_empty.add_css_class("pill");
@@ -565,20 +565,20 @@ pub fn build_main_window(
     start_btn.add_css_class("pill");
     start_btn.add_css_class("suggested-action");
 
-    let cam_btn = gtk::Button::builder().label("Phone Camera").build(); cam_btn.add_css_class("pill");
-    let flip_btn = gtk::Button::builder().label("Flip").build(); flip_btn.add_css_class("pill");
-    let torch_btn = gtk::Button::builder().label("Torch").build(); torch_btn.add_css_class("pill");
-    let flex_btn = gtk::Button::builder().label("Flex VD").build(); flex_btn.add_css_class("pill");
-    let record_btn = gtk::Button::builder().label("Record").build();
+    let cam_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_phone_camera")).build(); cam_btn.add_css_class("pill");
+    let flip_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_flip")).build(); flip_btn.add_css_class("pill");
+    let torch_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_torch")).build(); torch_btn.add_css_class("pill");
+    let flex_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_flex_vd")).build(); flex_btn.add_css_class("pill");
+    let record_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_record")).build();
     record_btn.add_css_class("pill");
-    record_btn.set_tooltip_text(Some("Record mirrored session to MP4"));
-    let shot_btn = gtk::Button::builder().label("Screenshot").build();
+    record_btn.set_tooltip_text(Some(spina_i18n::gettext("mirror_record_screen")));
+    let shot_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_screenshot")).build();
     shot_btn.add_css_class("pill");
-    shot_btn.set_tooltip_text(Some("Save current video frame as PNG"));
-    let copy_shot_btn = gtk::Button::builder().label("Copy Shot").build();
+    shot_btn.set_tooltip_text(Some(spina_i18n::gettext("action_screenshot")));
+    let copy_shot_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_copy_shot")).build();
     copy_shot_btn.add_css_class("pill");
-    copy_shot_btn.update_property(&[gtk::accessible::Property::Label("Copy Screenshot")]);
-    copy_shot_btn.set_tooltip_text(Some("Copy current video frame to clipboard"));
+    copy_shot_btn.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("mirror_copy_screenshot"))]);
+    copy_shot_btn.set_tooltip_text(Some(spina_i18n::gettext("mirror_copy_screenshot")));
 
     let files_btn = gtk::Button::builder().label(spina_i18n::gettext("action_transfer_files")).build();
     files_btn.add_css_class("pill");
@@ -586,9 +586,9 @@ pub fn build_main_window(
     let clip_btn = gtk::Button::builder().label(spina_i18n::gettext("action_send_text")).build();
     clip_btn.add_css_class("pill");
 
-    let send_img_btn = gtk::Button::builder().label("Send Image").build();
+    let send_img_btn = gtk::Button::builder().label(spina_i18n::gettext("mirror_send_image")).build();
     send_img_btn.add_css_class("pill");
-    send_img_btn.set_tooltip_text(Some("Send clipboard image to your Android device"));
+    send_img_btn.set_tooltip_text(Some(spina_i18n::gettext("mirror_send_image_clipboard")));
 
     actions_box.insert(&start_btn, -1);
     actions_box.insert(&cam_btn, -1);
@@ -868,16 +868,16 @@ pub fn build_main_window(
                 send_img_btn.set_sensitive(allow_clip);
                 send_image_action.set_enabled(allow_clip);
                 cam_btn.set_sensitive(device.online || st.camera_mode);
-                cam_btn.set_label(if st.camera_mode && st.mirror_active { "Exit Camera" } else { "Phone Camera" });
+                cam_btn.set_label(spina_i18n::gettext(if st.camera_mode && st.mirror_active { "mirror_exit_camera" } else { "mirror_phone_camera" }));
                 let cam_matches_sel = st.camera_mode && (!st.mirror_active || st.active_session_serial.as_deref() == Some(device.serial.as_str()));
                 flip_btn.set_sensitive(cam_matches_sel);
-                flip_btn.set_label(if st.camera_facing == "front" { "Front" } else { "Back" });
+                flip_btn.set_label(spina_i18n::gettext(if st.camera_facing == "front" { "mirror_camera_front" } else { "mirror_camera_back" }));
                 torch_btn.set_sensitive(cam_matches_sel && st.camera_facing == "back");
-                torch_btn.set_label(if st.camera_torch { "Torch On" } else { "Torch Off" });
+                torch_btn.set_label(spina_i18n::gettext(if st.camera_torch { "mirror_torch_on" } else { "mirror_torch_off" }));
                 flex_btn.set_sensitive(device.online);
-                flex_btn.set_label(if st.flex_display { "Flex: On" } else { "Flex VD" });
+                flex_btn.set_label(spina_i18n::gettext(if st.flex_display { "mirror_flex_on" } else { "mirror_flex_vd" }));
                 record_btn.set_sensitive((st.mirror_active && st.session_connected) || st.is_recording);
-                record_btn.set_label(if st.is_recording { "Stop Rec" } else { "Record" });
+                record_btn.set_label(spina_i18n::gettext(if st.is_recording { "mirror_stop_rec" } else { "mirror_record" }));
                 if st.is_recording {
                     record_btn.add_css_class("destructive-action");
                 } else {
@@ -1508,17 +1508,17 @@ pub fn build_main_window(
             };
 
             let dialog = adw::AlertDialog::builder()
-                .heading("Send Text to Android")
-                .body(&format!("Text will be sent to {} (Unicode and CJK safe).", device.display_name))
+                .heading(spina_i18n::gettext("mirror_send_text_title"))
+                .body(&format!("{} ({})", spina_i18n::gettext("mirror_send_text_subtitle"), device.display_name))
                 .build();
             let entry = gtk::Entry::builder()
-                .placeholder_text("Type or paste text to send")
+                .placeholder_text(spina_i18n::gettext("mirror_send_text_placeholder"))
                 .hexpand(true)
                 .build();
-            entry.update_property(&[gtk::accessible::Property::Label("Text to send")]);
+            entry.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("action_send_text"))]);
             dialog.set_extra_child(Some(&entry));
-            dialog.add_response("cancel", "Cancel");
-            dialog.add_response("send", "Send");
+            dialog.add_response("cancel", spina_i18n::gettext("common_cancel"));
+            dialog.add_response("send", spina_i18n::gettext("common_send"));
             dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
             dialog.set_default_response(Some("send"));
             dialog.set_close_response("cancel");
@@ -1751,7 +1751,7 @@ pub fn build_main_window(
                 return;
             };
             let dialog = adw::Dialog::builder()
-                .title("Connect via Wi-Fi ADB")
+                .title(spina_i18n::gettext("wifi_title"))
                 .content_width(440)
                 .build();
 
@@ -1769,11 +1769,11 @@ pub fn build_main_window(
                 .build();
 
             let connect_group = adw::PreferencesGroup::builder()
-                .title("Device Endpoint")
-                .description("Enter a LAN or Tailscale IP:port (port defaults to 5555 when omitted).")
+                .title(spina_i18n::gettext("wifi_device_endpoint"))
+                .description(spina_i18n::gettext("wifi_subtitle"))
                 .build();
             let host_row = adw::EntryRow::builder()
-                .title("Host / IP:Port")
+                .title(spina_i18n::gettext("wifi_host_port"))
                 .build();
             let last_ep = state.borrow().last_wifi_adb_endpoint.clone();
             if !last_ep.is_empty() {
@@ -1804,27 +1804,27 @@ pub fn build_main_window(
 
             let pair_group = adw::PreferencesGroup::new();
             let pair_expander = adw::ExpanderRow::builder()
-                .title("Android 11+ Wireless Debugging Pairing")
-                .subtitle("Pair once with a 6-digit code before connecting")
+                .title(spina_i18n::gettext("wifi_pair_title"))
+                .subtitle(spina_i18n::gettext("wifi_pair_subtitle"))
                 .expanded(false)
                 .build();
             let pair_endpoint_row = adw::EntryRow::builder()
-                .title("Pairing IP:Port")
+                .title(spina_i18n::gettext("wifi_pairing_host_port"))
                 .build();
-            pair_endpoint_row.update_property(&[gtk::accessible::Property::Label("Wi-Fi ADB pairing IP and port")]);
+            pair_endpoint_row.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("wifi_pairing_host_port"))]);
             let pair_code_row = adw::EntryRow::builder()
-                .title("6-digit pairing code")
+                .title(spina_i18n::gettext("wifi_six_digit_code"))
                 .build();
-            pair_code_row.update_property(&[gtk::accessible::Property::Label("6-digit Wi-Fi ADB pairing code")]);
+            pair_code_row.update_property(&[gtk::accessible::Property::Label(spina_i18n::gettext("wifi_six_digit_code"))]);
             let pair_action_row = adw::ActionRow::builder()
-                .title("Run adb pair")
+                .title(spina_i18n::gettext("wifi_run_adb_pair"))
                 .build();
             let pair_spinner = gtk::Spinner::builder()
                 .spinning(false)
                 .visible(false)
                 .build();
             let pair_btn = gtk::Button::builder()
-                .label("Pair Device")
+                .label(spina_i18n::gettext("wifi_pair_device"))
                 .valign(gtk::Align::Center)
                 .build();
             pair_btn.add_css_class("pill");
@@ -1846,9 +1846,9 @@ pub fn build_main_window(
                 .spinning(false)
                 .visible(false)
                 .build();
-            let cancel_btn = gtk::Button::builder().label("Close").build();
+            let cancel_btn = gtk::Button::builder().label(spina_i18n::gettext("common_close")).build();
             cancel_btn.add_css_class("pill");
-            let connect_btn = gtk::Button::builder().label("Connect").build();
+            let connect_btn = gtk::Button::builder().label(spina_i18n::gettext("common_connect")).build();
             connect_btn.add_css_class("pill");
             connect_btn.add_css_class("suggested-action");
             footer.append(&connect_spinner);
@@ -2219,7 +2219,7 @@ pub fn build_main_window(
             );
             let report = crate::portal::redact_diagnostics(&raw, &serials);
             let fd = gtk::FileDialog::builder()
-                .title("Export Redacted Diagnostics")
+                .title(spina_i18n::gettext("help_export_dialog_title"))
                 .initial_name("amirror-diagnostics.txt")
                 .modal(true)
                 .build();
@@ -2247,11 +2247,11 @@ pub fn build_main_window(
         help_action.connect_activate(move |_, _| {
             let Some(win) = win_weak.upgrade() else { return; };
             let dlg = adw::AlertDialog::builder()
-                .heading("Help & Troubleshooting")
-                .body("• USB not detected: Use a data-capable USB cable and enable Developer options → USB debugging.\n• Unauthorized: Unlock the phone, tap Allow USB debugging, then refresh.\n• Wi-Fi / Tailscale: Keep both devices on the same private network or Tailscale.\n• Android 13+: For Helper remote controls, open App Info → ⋮ → Allow restricted settings, then enable Accessibility.")
+                .heading(spina_i18n::gettext("nav_help_troubleshooting"))
+                .body(spina_i18n::gettext("help_body_summary"))
                 .build();
-            dlg.add_response("guide", "Open User Guide");
-            dlg.add_response("close", "Close");
+            dlg.add_response("guide", spina_i18n::gettext("menu_open_user_guide"));
+            dlg.add_response("close", spina_i18n::gettext("common_close"));
             dlg.set_default_response(Some("close"));
             dlg.set_close_response("close");
             let w_guide = win.clone();
@@ -2275,11 +2275,11 @@ pub fn build_main_window(
         reset_action.connect_activate(move |_, _| {
             let Some(win) = win_weak.upgrade() else { return; };
             let dlg = adw::AlertDialog::builder()
-                .heading("Reset all settings?")
-                .body("Resets video, audio, keyboard, and clipboard preferences plus per-device overrides to defaults.")
+                .heading(spina_i18n::gettext("settings_reset_title"))
+                .body(spina_i18n::gettext("settings_reset_body"))
                 .build();
-            dlg.add_response("cancel", "Cancel");
-            dlg.add_response("reset", "Reset Settings");
+            dlg.add_response("cancel", spina_i18n::gettext("common_cancel"));
+            dlg.add_response("reset", spina_i18n::gettext("settings_reset_confirm_btn"));
             dlg.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
             dlg.set_default_response(Some("cancel"));
             dlg.set_close_response("cancel");

@@ -3,15 +3,6 @@
 use gtk4 as gtk;
 use gtk::gio::prelude::FileExt;
 
-pub const WAYLAND_CLIPBOARD_NOTICE: &str =
-    "Wayland only allows clipboard sync while aMirror is focused.";
-pub const WAYLAND_SHORTCUTS_NOTICE: &str =
-    "Global shortcuts require desktop portal support on Wayland.";
-pub const UPDATES_MANAGED_NOTICE: &str =
-    "Updates managed by Flatpak or your system package manager.";
-pub const CLIPBOARD_PRIVACY_NOTE: &str =
-    "Concealed password-manager clips, transient items, sensitive Android clips, and locked-screen changes are never synced.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayServer {
     Wayland,

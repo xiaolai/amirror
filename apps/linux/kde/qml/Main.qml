@@ -83,8 +83,8 @@ Kirigami.ApplicationWindow {
             Controls.ItemDelegate {
                 readonly property bool isActive: pageStack.currentItem && pageStack.currentItem.objectName === "devicesPage"
                 Layout.fillWidth: true
-                text: "Devices"
-                Accessible.name: "Devices"
+                text: amirrorBackend.trKey("nav_devices")
+                Accessible.name: amirrorBackend.trKey("nav_devices")
                 onClicked: pageStack.replace(devicesComponent)
                 background: Rectangle {
                     radius: Kirigami.Units.cornerRadius
@@ -103,7 +103,7 @@ Kirigami.ApplicationWindow {
                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
                     }
                     Controls.Label {
-                        text: "Devices"
+                        text: amirrorBackend.trKey("nav_devices")
                         Layout.fillWidth: true
                         color: parent.parent.isActive
                             ? (amirrorBackend.darkScheme ? SpinaTokens.darkOnAccent : SpinaTokens.lightOnAccent)
@@ -114,8 +114,8 @@ Kirigami.ApplicationWindow {
             Controls.ItemDelegate {
                 readonly property bool isActive: pageStack.currentItem && pageStack.currentItem.objectName === "settingsPage"
                 Layout.fillWidth: true
-                text: "Settings"
-                Accessible.name: "Settings"
+                text: amirrorBackend.trKey("nav_settings")
+                Accessible.name: amirrorBackend.trKey("nav_settings")
                 onClicked: pageStack.replace(settingsComponent)
                 background: Rectangle {
                     radius: Kirigami.Units.cornerRadius
@@ -134,7 +134,7 @@ Kirigami.ApplicationWindow {
                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
                     }
                     Controls.Label {
-                        text: "Settings"
+                        text: amirrorBackend.trKey("nav_settings")
                         Layout.fillWidth: true
                         color: parent.parent.isActive
                             ? (amirrorBackend.darkScheme ? SpinaTokens.darkOnAccent : SpinaTokens.lightOnAccent)
@@ -144,8 +144,8 @@ Kirigami.ApplicationWindow {
             },
             Controls.ItemDelegate {
                 Layout.fillWidth: true
-                text: "Refresh"
-                Accessible.name: "Refresh devices"
+                text: amirrorBackend.trKey("action_refresh")
+                Accessible.name: amirrorBackend.trKey("action_refresh")
                 onClicked: {
                     amirrorBackend.refreshDevices()
                 }
@@ -161,7 +161,7 @@ Kirigami.ApplicationWindow {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                     Controls.Label {
-                        text: "Refresh"
+                        text: amirrorBackend.trKey("action_refresh")
                         Layout.fillWidth: true
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }

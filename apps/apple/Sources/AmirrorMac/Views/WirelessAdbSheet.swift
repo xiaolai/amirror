@@ -11,7 +11,7 @@ import SwiftUI
 @MainActor
 final class WirelessPairingCoordinator {
     var credentials = WirelessAdbHelper.generatePairingCredentials()
-    var pairingStatus = "Waiting for phone to scan QR code…"
+    var pairingStatus = SpinaStrings.tr("wifi_waiting_qr_scan")
     var isWorking = false
     var lastError: String?
     var pairedHostIP: String?
@@ -37,7 +37,7 @@ final class WirelessPairingCoordinator {
         autoConnectPending = false
         pairedHostIP = nil
         lastError = nil
-        pairingStatus = "Waiting for phone to scan QR code…"
+        pairingStatus = SpinaStrings.tr("wifi_waiting_qr_scan")
 
         let pParams = NWParameters.tcp
         pParams.includePeerToPeer = true
@@ -267,7 +267,7 @@ struct WirelessAdbSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack {
-                Text("Connect via Wi-Fi")
+                Text(SpinaStrings.tr("wifi_title"))
                     .font(.title3)
                 Spacer()
                 if isBusy || coordinator.isWorking {
@@ -299,7 +299,7 @@ struct WirelessAdbSheet: View {
 
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }
+                Button(SpinaStrings.tr("common_done")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -330,13 +330,13 @@ struct WirelessAdbSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium))
 
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Android 11+ QR Pairing")
+                    Text(SpinaStrings.tr("wifi_qr_pairing_title"))
                         .font(.headline)
-                    Text("On your phone, open Settings → Developer options → Wireless debugging → Pair device with QR code.")
+                    Text(SpinaStrings.tr("wifi_qr_instructions"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    LabeledContent("Service") {
+                    LabeledContent(SpinaStrings.tr("wifi_service")) {
                         Text(coordinator.credentials.serviceName)
                             .font(.caption)
                             .fontDesign(.monospaced)
@@ -350,12 +350,12 @@ struct WirelessAdbSheet: View {
                             .foregroundStyle(.orange)
                     }
                     HStack(spacing: AppleDesignTokens.space8) {
-                        Button("New QR Code") {
+                        Button(SpinaStrings.tr("wifi_new_qr")) {
                             coordinator.regenerate(state: state)
                         }
                         .adaptiveGlassButton(prominent: true)
 
-                        Button(showManualPairing ? "Hide Manual Code" : "Manual Code…") {
+                        Button(SpinaStrings.tr(showManualPairing ? "wifi_hide_manual_code" : "wifi_manual_code")) {
                             showManualPairing.toggle()
                         }
                         .adaptiveGlassButton()
@@ -365,13 +365,13 @@ struct WirelessAdbSheet: View {
 
             if showManualPairing {
                 HStack(spacing: AppleDesignTokens.space8) {
-                    TextField("Pairing host:port", text: $manualHostPort)
+                    TextField(SpinaStrings.tr("wifi_pairing_host_port"), text: $manualHostPort)
                         .textFieldStyle(.roundedBorder)
                         .frame(minWidth: AppleDesignTokens.wirelessHostFieldWidth)
-                    TextField("6-digit code", text: $manualPairCode)
+                    TextField(SpinaStrings.tr("wifi_six_digit_code"), text: $manualPairCode)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: AppleDesignTokens.wirelessCodeFieldWidth)
-                    Button("Pair") {
+                    Button(SpinaStrings.tr("common_pair")) {
                         Task { await runManualPair() }
                     }
                     .disabled(isBusy)
@@ -382,11 +382,11 @@ struct WirelessAdbSheet: View {
 
     private var usbToWifiSection: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-            Text("One-Click USB → Wi-Fi")
+            Text(SpinaStrings.tr("wifi_usb_to_wifi"))
                 .font(.headline)
             let usbDevices = state.onlineUsbDevices
             if usbDevices.isEmpty {
-                Text("Plug in a USB Android device with USB debugging enabled to switch it to wireless TCP/IP (port 5555).")
+                Text(SpinaStrings.tr("wifi_usb_to_wifi_hint"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -404,10 +404,10 @@ struct WirelessAdbSheet: View {
                                 .fontDesign(.monospaced)
                         }
                         Spacer()
-                        TextField("Save name (optional)", text: $usbAlias)
+                        TextField(SpinaStrings.tr("wifi_save_name_opt"), text: $usbAlias)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: AppleDesignTokens.wirelessAliasFieldWidth)
-                        Button("Switch to Wi-Fi") {
+                        Button(SpinaStrings.tr("wifi_switch_to_wifi")) {
                             Task { await runUsbToWifi(device: dev) }
                         }
                         .adaptiveGlassButton()
@@ -420,28 +420,28 @@ struct WirelessAdbSheet: View {
 
     private var savedEndpointsSection: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-            Text("Saved Wireless & Tailscale Endpoints")
+            Text(SpinaStrings.tr("wifi_saved_endpoints"))
                 .font(.headline)
             HStack(spacing: AppleDesignTokens.space8) {
-                TextField("Alias (optional)", text: $endpointAlias)
+                TextField(SpinaStrings.tr("wifi_alias_opt"), text: $endpointAlias)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: AppleDesignTokens.wirelessAliasFieldWidth)
                 TextField("192.0.2.42:5555", text: $manualConnectHostPort)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: AppleDesignTokens.wirelessHostFieldWidth)
-                Button("Connect") {
+                Button(SpinaStrings.tr("common_connect")) {
                     Task { await runConnectEndpoint(hostPort: manualConnectHostPort, saveAlias: endpointAlias) }
                 }
                 .adaptiveGlassButton(prominent: true)
                 .disabled(isBusy)
-                Button("Save") {
+                Button(SpinaStrings.tr("common_save")) {
                     saveEnteredEndpoint()
                 }
                 .adaptiveGlassButton()
             }
 
             if state.wirelessEndpoints.isEmpty {
-                Text("No saved wireless endpoints yet.")
+                Text(SpinaStrings.tr("wifi_no_saved_endpoints"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -466,12 +466,12 @@ struct WirelessAdbSheet: View {
                             }
                         }
                         Spacer()
-                        Button("Connect") {
+                        Button(SpinaStrings.tr("common_connect")) {
                             Task { await runConnectEndpoint(hostPort: entry.hostPort, saveAlias: nil) }
                         }
                         .adaptiveGlassButton()
                         .disabled(isBusy)
-                        Button("Delete", role: .destructive) {
+                        Button(SpinaStrings.tr("common_delete"), role: .destructive) {
                             state.deleteWirelessEndpoint(id: entry.id)
                         }
                         .buttonStyle(.borderless)

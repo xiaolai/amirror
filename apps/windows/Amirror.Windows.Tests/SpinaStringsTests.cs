@@ -25,6 +25,19 @@ public sealed class SpinaStringsTests
         Assert.Equal("开始镜像", SpinaStrings.Get("action_start_mirror", "zh-Hans"));
         Assert.Equal("等待设备连接", SpinaStrings.Get("banner_waiting_for_device", "zh-Hans"));
         Assert.Equal("设备已就绪", SpinaStrings.Get("banner_device_ready", "zh-Hans"));
+        Assert.Equal("应用", SpinaStrings.Get("nav_apps", "zh-Hans"));
+        Assert.Equal("文件", SpinaStrings.Get("nav_files", "zh-Hans"));
+        Assert.Equal("检查器", SpinaStrings.Get("nav_inspector", "zh-Hans"));
+        Assert.Equal("生成新配对码", SpinaStrings.Get("cast_new_code", "zh-Hans"));
+        Assert.Equal("停止监听", SpinaStrings.Get("cast_stop_listener", "zh-Hans"));
+        Assert.Equal("受信任的设备", SpinaStrings.Get("cast_trusted_devices", "zh-Hans"));
+        Assert.Equal("低延迟", SpinaStrings.Get("settings_quality_low", "zh-Hans"));
+        Assert.Equal("高画质", SpinaStrings.Get("settings_quality_high", "zh-Hans"));
+        Assert.Equal("上传", SpinaStrings.Get("files_upload", "zh-Hans"));
+        Assert.Equal("下载", SpinaStrings.Get("files_download", "zh-Hans"));
+        Assert.Equal("搜索应用…", SpinaStrings.Get("apps_search_placeholder", "zh-Hans"));
+        Assert.Equal("导出诊断报告…", SpinaStrings.Get("menu_export_diagnostics", "zh-Hans"));
+        Assert.Equal("确定重置所有设置？", SpinaStrings.Get("settings_reset_title", "zh-Hans"));
 
         Assert.Equal("nonexistent_key_fallback", SpinaStrings.Get("nonexistent_key_fallback", "en-US"));
     }

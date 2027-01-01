@@ -3,7 +3,8 @@
     x:Class="Amirror.Windows.Views.HelpPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:core="using:Amirror.Windows.Core">
+    xmlns:core="using:Amirror.Windows.Core"
+    xmlns:services="using:Amirror.Windows.Services">
     <Grid Padding="{StaticResource DSPagePadding}" RowSpacing="{StaticResource DSSpaceMd}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -14,21 +15,21 @@
 
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource DSSpaceMd}">
             <StackPanel Spacing="{StaticResource DSSpace2Xs}">
-                <TextBlock Text="Help &amp; Troubleshooting" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock Text="{x:Bind services:SpinaStrings.Get('nav_help_troubleshooting')}" Style="{StaticResource TitleTextBlockStyle}" />
                 <TextBlock Text="{x:Bind ViewModel.AppVersionSummary, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
                     Click="OnExportDiagnosticsClick"
                     AutomationProperties.AutomationId="ExportDiagnosticsButton"
-                    AutomationProperties.Name="Export redacted diagnostics">
-                    <TextBlock Text="Export Diagnostics" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('menu_export_diagnostics')}">
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('menu_export_diagnostics')}" />
                 </Button>
                 <Button
                     Click="OnResetSettingsClick"
                     AutomationProperties.AutomationId="ResetSettingsButton"
-                    AutomationProperties.Name="Reset all settings">
-                    <TextBlock Text="Reset Settings" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_reset_confirm_btn')}">
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('settings_reset_confirm_btn')}" />
                 </Button>
             </StackPanel>
         </Grid>
@@ -48,7 +49,7 @@
                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1">
-                    <TextBlock Text="QUICK TROUBLESHOOTING" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('help_quick_fixes')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <ListView
@@ -56,7 +57,7 @@
                     ItemsSource="{x:Bind ViewModel.TroubleshootingTips, Mode=OneWay}"
                     SelectionMode="None"
                     AutomationProperties.AutomationId="TroubleshootingListView"
-                    AutomationProperties.Name="Troubleshooting tips">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('help_quick_fixes')}">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="core:TroubleshootingTip">
                             <StackPanel Padding="{StaticResource DSTableRowPadding}" Spacing="{StaticResource DSSpace2Xs}">
@@ -77,9 +78,9 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
                     ColumnDefinitions="1*,2.4*,1*">
-                    <TextBlock Text="SHORTCUT" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="SCOPE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('help_col_shortcut')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.Get('apps_col_action')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind services:SpinaStrings.Get('help_col_scope')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <ListView
@@ -87,7 +88,7 @@
                     ItemsSource="{x:Bind ViewModel.Shortcuts, Mode=OneWay}"
                     SelectionMode="None"
                     AutomationProperties.AutomationId="ShortcutsListView"
-                    AutomationProperties.Name="Keyboard shortcuts">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('help_shortcuts')}">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="core:ShortcutRow">
                             <Grid Padding="{StaticResource DSTableRowPaddingCompact}" ColumnDefinitions="1*,2.4*,1*">

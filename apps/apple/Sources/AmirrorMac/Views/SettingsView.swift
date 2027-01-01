@@ -17,89 +17,89 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     if state.selectedDeviceHasProfileOverrides {
-                        Button("Reset Device Overrides") {
+                        Button(SpinaStrings.tr("settings_reset_overrides")) {
                             state.resetSelectedDeviceProfile()
                         }
                         .controlSize(.small)
                     }
                 }
             }
-            Section("Mirroring") {
-                Picker("Video Quality", selection: $state.videoQuality) {
-                    Text("Low Latency").tag("LowLatency")
-                    Text("Balanced").tag("Balanced")
-                    Text("High Detail").tag("HighDetail")
+            Section(SpinaStrings.tr("settings_section_mirroring")) {
+                Picker(SpinaStrings.tr("settings_video_quality"), selection: $state.videoQuality) {
+                    Text(SpinaStrings.tr("settings_quality_low")).tag("LowLatency")
+                    Text(SpinaStrings.tr("settings_quality_balanced")).tag("Balanced")
+                    Text(SpinaStrings.tr("settings_quality_high")).tag("HighDetail")
                 }
-                Picker("Video Codec", selection: $state.videoCodec) {
-                    Text("H.264 (Compatible)").tag("h264")
-                    Text("H.265 (HEVC)").tag("h265")
+                Picker(SpinaStrings.tr("settings_video_codec"), selection: $state.videoCodec) {
+                    Text(SpinaStrings.tr("settings_codec_h264")).tag("h264")
+                    Text(SpinaStrings.tr("settings_codec_h265")).tag("h265")
                 }
-                Picker("Frame Rate", selection: $state.targetFps) {
+                Picker(SpinaStrings.tr("settings_fps"), selection: $state.targetFps) {
                     Text("30 fps").tag(30)
                     Text("60 fps").tag(60)
                     Text("120 fps").tag(120)
                 }
-                Toggle("Stream Android Audio", isOn: $state.audioEnabled)
+                Toggle(SpinaStrings.tr("settings_stream_audio"), isOn: $state.audioEnabled)
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
-                    Picker("Audio Source", selection: $state.audioSourcePreset) {
+                    Picker(SpinaStrings.tr("settings_audio_source"), selection: $state.audioSourcePreset) {
                         ForEach(AudioSourcePreset.allCases) { preset in
                             Text(preset.title).tag(preset.rawValue)
                         }
                     }
                     .disabled(!state.audioEnabled)
-                    Text("Playback avoids Android's separate remote_submix volume on Android 13+. Dup also keeps audio on the phone speaker.")
+                    Text(SpinaStrings.tr("settings_audio_source_hint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Toggle("Auto-Reconnect", isOn: $state.autoReconnect)
-                Toggle("Keep Phone Screen Awake", isOn: $state.keepScreenAwake)
-                Toggle("Turn Phone Screen Off While Mirroring", isOn: $state.autoTurnScreenOff)
-                Toggle("Turn Phone Screen Off on Disconnect", isOn: $state.powerOffOnClose)
+                Toggle(SpinaStrings.tr("settings_auto_reconnect_short"), isOn: $state.autoReconnect)
+                Toggle(SpinaStrings.tr("settings_keep_awake"), isOn: $state.keepScreenAwake)
+                Toggle(SpinaStrings.tr("settings_screen_off_mirror"), isOn: $state.autoTurnScreenOff)
+                Toggle(SpinaStrings.tr("settings_screen_off_disconnect"), isOn: $state.powerOffOnClose)
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
-                    Picker("Keyboard Input", selection: $state.directHidKeyMode) {
-                        Text("Direct Hardware Keyboard (Recommended)").tag(true)
-                        Text("macOS IME (Text & Paste)").tag(false)
+                    Picker(SpinaStrings.tr("settings_keyboard_input"), selection: $state.directHidKeyMode) {
+                        Text(SpinaStrings.tr("settings_keyboard_direct")).tag(true)
+                        Text(SpinaStrings.tr("settings_keyboard_ime")).tag(false)
                     }
-                    Text("Direct mode sends keystrokes straight to Android's keyboard/IME with zero delay; switch to macOS IME to compose Chinese on Mac.")
+                    Text(SpinaStrings.tr("settings_keyboard_hint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Toggle(isOn: $state.trackpadGesturesEnabled) {
-                    Text("Trackpad Gestures")
-                    Text("Pinch & rotate, 2-finger double-tap, 3-finger or ⌥+2-finger swipe (Back, Home, Recents, Shade).")
+                    Text(SpinaStrings.tr("settings_trackpad_gestures"))
+                    Text(SpinaStrings.tr("settings_trackpad_hint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            Section("Clipboard") {
-                Picker("Sync Mode", selection: $state.clipboardSyncMode) {
-                    Text("Off").tag("off")
-                    Text("Text Only").tag("textOnly")
-                    Text("Text & Images").tag("textAndImages")
+            Section(SpinaStrings.tr("settings_section_clipboard")) {
+                Picker(SpinaStrings.tr("settings_clipboard_sync_mode"), selection: $state.clipboardSyncMode) {
+                    Text(SpinaStrings.tr("settings_clipboard_off")).tag("off")
+                    Text(SpinaStrings.tr("settings_clipboard_text_only")).tag("textOnly")
+                    Text(SpinaStrings.tr("settings_clipboard_text_images")).tag("textAndImages")
                 }
                 if state.selectedDevice != nil {
-                    Toggle("Auto-Receive Clipboard on This Device", isOn: $state.deviceClipboardAutoSyncEnabled)
+                    Toggle(SpinaStrings.tr("settings_clipboard_auto_receive"), isOn: $state.deviceClipboardAutoSyncEnabled)
                         .disabled(state.clipboardSyncMode == "off")
                 }
                 switch state.clipboardAgentStatus {
                 case .active:
                     Label(
-                        "Clipboard privacy protection active.",
+                        SpinaStrings.tr("settings_clipboard_privacy_active"),
                         systemImage: "checkmark.circle"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 case .starting:
-                    Text("Starting clipboard privacy protection…")
+                    Text(SpinaStrings.tr("settings_clipboard_privacy_starting"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 case .bundledIdle:
-                    Text("Clipboard privacy protection starts automatically while mirroring.")
+                    Text(SpinaStrings.tr("settings_clipboard_privacy_idle"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 case let .unavailable(reason):
                     Label(
-                        "Clipboard privacy protection unavailable — \(reason)",
+                        "\(SpinaStrings.tr("settings_clipboard_privacy_unavail")) — \(reason)",
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.caption)
@@ -111,32 +111,32 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Mac → Android image upload uses the aMirror Android app when installed.")
+                        Text(SpinaStrings.tr("settings_clipboard_image_hint"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Send Image") {
+                    Button(SpinaStrings.tr("mirror_send_image")) {
                         state.pushClipboardImageToSelectedDevice()
                     }
                     .disabled(state.clipboardSyncMode != "textAndImages" || state.selectedDevice?.online != true)
                 }
             }
-            Section("Notifications") {
-                Toggle("Show Alerts While Mirror Is Closed", isOn: $state.notificationsEnabled)
-                Toggle("Allow Inline Replies", isOn: $state.notificationRepliesEnabled)
+            Section(SpinaStrings.tr("settings_section_notifications")) {
+                Toggle(SpinaStrings.tr("settings_notif_alerts"), isOn: $state.notificationsEnabled)
+                Toggle(SpinaStrings.tr("settings_notif_replies"), isOn: $state.notificationRepliesEnabled)
                     .disabled(!state.notificationsEnabled)
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
-                    Text("Allowed Packages (comma-separated)")
+                    Text(SpinaStrings.tr("settings_notif_allowed_pkgs"))
                         .foregroundStyle(
                             (!state.notificationsEnabled || state.selectedDevice == nil)
                                 ? .secondary
                                 : .primary
                         )
                     TextField(
-                        "Allowed Packages (comma-separated)",
+                        SpinaStrings.tr("settings_notif_allowed_pkgs"),
                         text: $state.notificationAllowedAppsText,
-                        prompt: Text("e.g. com.slack, org.mozilla.firefox")
+                        prompt: Text(SpinaStrings.tr("settings_notif_pkg_placeholder"))
                     )
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -151,11 +151,11 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Updates & General") {
+            Section(SpinaStrings.tr("settings_section_updates_general")) {
                 Toggle(isOn: $state.automaticUpdateChecks) {
-                    Text("Check for Updates Daily")
+                    Text(SpinaStrings.tr("settings_check_updates_daily"))
                     if !state.updateManager.supportsAutomaticChecks {
-                        Text("Automatic daily checks require embedded Sparkle updater.")
+                        Text(SpinaStrings.tr("settings_sparkle_required"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -167,33 +167,33 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                     Spacer()
-                    Button("Check Now") {
+                    Button(SpinaStrings.tr("menu_check_now")) {
                         state.checkForUpdates()
                     }
                 }
-                Toggle("Keep Running in Menu Bar", isOn: $state.keepRunningInTray)
+                Toggle(SpinaStrings.tr("settings_keep_in_menubar"), isOn: $state.keepRunningInTray)
                 Toggle(isOn: $state.dynamicDockIconEnabled) {
-                    Text("Mirror Desktop Wallpaper in Dock Icon")
-                    Text("Updates while running with a Dock icon; falls back on protected Aerial wallpapers.")
+                    Text(SpinaStrings.tr("settings_dynamic_dock_icon"))
+                    Text(SpinaStrings.tr("settings_dynamic_dock_hint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Engine", value: state.coreStatus)
+                LabeledContent(SpinaStrings.tr("settings_engine"), value: state.coreStatus)
                 HStack {
                     Spacer()
-                    Button("Reset All Settings…", role: .destructive) {
+                    Button(SpinaStrings.tr("menu_reset_all_settings"), role: .destructive) {
                         showResetConfirm = true
                     }
                 }
             }
         }
-        .alert("Reset All Settings?", isPresented: $showResetConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset Settings", role: .destructive) {
+        .alert(SpinaStrings.tr("settings_reset_title"), isPresented: $showResetConfirm) {
+            Button(SpinaStrings.tr("common_cancel"), role: .cancel) {}
+            Button(SpinaStrings.tr("settings_reset_confirm_btn"), role: .destructive) {
                 state.resetAllSettings()
             }
         } message: {
-            Text("Resets video, audio, keyboard, clipboard, notification, and general preferences plus per-device overrides to defaults. Saved Wi-Fi endpoints and trusted Helpers are kept.")
+            Text(SpinaStrings.tr("settings_reset_body"))
         }
         .formStyle(.grouped)
         .frame(

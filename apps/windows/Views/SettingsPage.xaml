@@ -3,17 +3,18 @@
     x:Class="Amirror.Windows.Views.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:services="using:Amirror.Windows.Services">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Padding="{StaticResource DSPagePadding}" Spacing="{StaticResource DSSpaceMd}" MaxWidth="{StaticResource DSSettingsMaxWidth}" HorizontalAlignment="Left">
             <StackPanel Spacing="{StaticResource DSSpace2Xs}" Margin="{StaticResource DSMarginBottomSm}">
-                <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock Text="Settings are saved per Android device." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="{x:Bind services:SpinaStrings.Get('nav_settings')}" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock Text="{x:Bind services:SpinaStrings.Get('settings_saved_per_device')}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
-            <TextBlock Text="Mirroring" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopSm}" />
+            <TextBlock Text="{x:Bind services:SpinaStrings.Get('settings_section_mirroring')}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopSm}" />
 
-            <controls:SettingsCard Header="Video quality" Description="Controls H.264 and HEVC bitrate and resolution.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_video_quality')}" Description="{x:Bind services:SpinaStrings.Get('settings_quality_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7F4;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -23,14 +24,14 @@
                     SelectedValuePath="Tag"
                     SelectedValue="{x:Bind ViewModel.VideoQuality, Mode=TwoWay}"
                     AutomationProperties.AutomationId="VideoQualityCombo"
-                    AutomationProperties.Name="Video quality">
-                    <ComboBoxItem Content="Low Latency" Tag="LowLatency" />
-                    <ComboBoxItem Content="Balanced" Tag="Balanced" />
-                    <ComboBoxItem Content="High Detail" Tag="HighDetail" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_video_quality')}">
+                    <ComboBoxItem Content="{x:Bind services:SpinaStrings.Get('settings_quality_low')}" Tag="LowLatency" />
+                    <ComboBoxItem Content="{x:Bind services:SpinaStrings.Get('settings_quality_balanced')}" Tag="Balanced" />
+                    <ComboBoxItem Content="{x:Bind services:SpinaStrings.Get('settings_quality_high')}" Tag="HighDetail" />
                 </ComboBox>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Frame rate limit" Description="Maximum frames per second requested from scrcpy-server.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_fps')}" Description="{x:Bind services:SpinaStrings.Get('settings_fps_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE916;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -40,7 +41,7 @@
                     SelectedValue="{x:Bind SelectedFpsTag, Mode=TwoWay}"
                     SelectedValuePath="Tag"
                     AutomationProperties.AutomationId="FpsCombo"
-                    AutomationProperties.Name="Frame rate limit">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_fps')}">
                     <ComboBoxItem Content="30 fps" Tag="30" />
                     <ComboBoxItem Content="60 fps" Tag="60" />
                     <ComboBoxItem Content="120 fps" Tag="120" />
@@ -61,59 +62,59 @@
                     </Border>
                     <ToggleSwitch
                         IsOn="{x:Bind ViewModel.AudioEnabled, Mode=TwoWay}"
-                        OnContent="On"
-                        OffContent="Off"
+                        OnContent="{x:Bind services:SpinaStrings.Get('common_on')}"
+                        OffContent="{x:Bind services:SpinaStrings.Get('common_off')}"
                         AutomationProperties.AutomationId="AudioToggle"
                         AutomationProperties.Name="{x:Bind ViewModel.AudioToggleA11yName, Mode=OneWay}" />
                 </StackPanel>
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Reconnect automatically" Description="Retry dropped ADB or Wi-Fi Cast connections with backoff.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_auto_reconnect_win')}" Description="{x:Bind services:SpinaStrings.Get('settings_auto_reconnect_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE72C;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.AutoReconnect, Mode=TwoWay}"
-                    OnContent="On"
-                    OffContent="Off"
+                    OnContent="{x:Bind services:SpinaStrings.Get('common_on')}"
+                    OffContent="{x:Bind services:SpinaStrings.Get('common_off')}"
                     AutomationProperties.AutomationId="AutoReconnectToggle"
-                    AutomationProperties.Name="Reconnect automatically" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_auto_reconnect_win')}" />
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Keep phone screen awake" Description="Prevent Android display sleep during active mirror sessions.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_keep_awake')}" Description="{x:Bind services:SpinaStrings.Get('settings_keep_awake_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE706;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.KeepScreenAwake, Mode=TwoWay}"
-                    OnContent="On"
-                    OffContent="Off"
+                    OnContent="{x:Bind services:SpinaStrings.Get('common_on')}"
+                    OffContent="{x:Bind services:SpinaStrings.Get('common_off')}"
                     AutomationProperties.AutomationId="KeepAwakeToggle"
-                    AutomationProperties.Name="Keep phone screen awake" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_keep_awake')}" />
             </controls:SettingsCard>
 
-            <controls:SettingsCard Header="Direct HID key mode (Games / WASD)" Description="Use UHID 6KRO keyboard injection with SDK fallback.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_direct_hid_win_label')}" Description="{x:Bind services:SpinaStrings.Get('settings_direct_hid_win_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE765;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.DirectHidKeyMode, Mode=TwoWay}"
-                    OnContent="On"
-                    OffContent="Off"
+                    OnContent="{x:Bind services:SpinaStrings.Get('common_on')}"
+                    OffContent="{x:Bind services:SpinaStrings.Get('common_off')}"
                     AutomationProperties.AutomationId="DirectHidToggle"
-                    AutomationProperties.Name="Direct HID key mode" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_direct_hid_label')}" />
             </controls:SettingsCard>
 
-            <TextBlock Text="Clipboard Privacy" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
+            <TextBlock Text="{x:Bind services:SpinaStrings.Get('settings_section_clipboard_privacy_short')}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
             <InfoBar
                 IsOpen="{x:Bind ViewModel.ShowClipboardAgentWarning, Mode=OneWay}"
                 IsClosable="False"
                 Severity="Warning"
-                Title="ClipboardAgent Not Active"
+                Title="{x:Bind services:SpinaStrings.Get('settings_clipboard_agent_missing')}"
                 Message="{x:Bind ViewModel.ClipboardStatus, Mode=OneWay}" />
 
-            <controls:SettingsCard Header="Default sync mode" Description="{x:Bind ViewModel.ClipboardListenerDescription, Mode=OneWay}">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_clipboard_mode')}" Description="{x:Bind ViewModel.ClipboardListenerDescription, Mode=OneWay}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE77F;" />
                 </controls:SettingsCard.HeaderIcon>
@@ -122,24 +123,24 @@
                     SelectedValuePath="Tag"
                     SelectedValue="{x:Bind ViewModel.ClipboardSyncMode, Mode=TwoWay}"
                     AutomationProperties.AutomationId="ClipboardModeCombo"
-                    AutomationProperties.Name="Clipboard sync mode">
-                    <ComboBoxItem Content="Off" Tag="off" />
-                    <ComboBoxItem Content="Text Only" Tag="textOnly" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_clipboard_sync_mode')}">
+                    <ComboBoxItem Content="{x:Bind services:SpinaStrings.Get('settings_clipboard_off')}" Tag="off" />
+                    <ComboBoxItem Content="{x:Bind services:SpinaStrings.Get('settings_clipboard_text_only')}" Tag="textOnly" />
                 </ComboBox>
             </controls:SettingsCard>
 
-            <TextBlock Text="General" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
+            <TextBlock Text="{x:Bind services:SpinaStrings.Get('settings_section_general')}" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="{StaticResource DSMarginTopMd}" />
 
-            <controls:SettingsCard Header="Keep running in background" Description="Hide to the system tray when closing the window.">
+            <controls:SettingsCard Header="{x:Bind services:SpinaStrings.Get('settings_keep_in_tray')}" Description="{x:Bind services:SpinaStrings.Get('settings_keep_in_tray_desc')}">
                 <controls:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE7E8;" />
                 </controls:SettingsCard.HeaderIcon>
                 <ToggleSwitch
                     IsOn="{x:Bind ViewModel.KeepRunningInTray, Mode=TwoWay}"
-                    OnContent="On"
-                    OffContent="Off"
+                    OnContent="{x:Bind services:SpinaStrings.Get('common_on')}"
+                    OffContent="{x:Bind services:SpinaStrings.Get('common_off')}"
                     AutomationProperties.AutomationId="TrayToggle"
-                    AutomationProperties.Name="Keep running in background" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('settings_keep_in_tray')}" />
             </controls:SettingsCard>
         </StackPanel>
     </ScrollViewer>

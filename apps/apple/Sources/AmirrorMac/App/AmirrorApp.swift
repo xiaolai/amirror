@@ -94,9 +94,9 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "File Transfer in Progress"
-        alert.informativeText = "Wait for active Android file transfers or Finder drag downloads to finish before quitting aMirror."
-        alert.addButton(withTitle: "Keep Open")
+        alert.messageText = SpinaStrings.tr("files_transfer_in_progress")
+        alert.informativeText = SpinaStrings.tr("files_transfer_quit_hint")
+        alert.addButton(withTitle: SpinaStrings.tr("common_keep_open"))
         alert.runModal()
         return .terminateCancel
     }
@@ -133,7 +133,7 @@ final class AmirrorAppDelegate: NSObject, NSApplicationDelegate {
         }
         guard window.level == .normal, window.styleMask.contains(.titled) else { return false }
         let identifier = window.identifier?.rawValue ?? ""
-        if window.title == "aMirror Settings"
+        if window.title == SpinaStrings.tr("settings_window_title")
             || identifier.localizedCaseInsensitiveContains("settings") {
             return true
         }
@@ -160,7 +160,7 @@ struct AmirrorApp: App {
     var body: some Scene {
         Settings {
             SettingsView(state: state)
-                .navigationTitle("aMirror Settings")
+                .navigationTitle(SpinaStrings.tr("settings_window_title"))
         }
         .defaultSize(
             width: AppleDesignTokens.settingsWidth,
@@ -170,24 +170,24 @@ struct AmirrorApp: App {
         .commands {
             CommandGroup(replacing: .textFormatting) {}
             CommandGroup(replacing: .help) {
-                Button("aMirror User Guide") {
+                Button(SpinaStrings.tr("menu_user_guide")) {
                     NSWorkspace.shared.open(AmirrorHelpLinks.userGuideURL)
                 }
-                Button("Troubleshooting & Shortcuts…") {
+                Button("\(SpinaStrings.tr("help_title"))…") {
                     AppDelegateState.shared.onOpenHelpWindow?()
                 }
                 Divider()
-                Button("Export Diagnostics…") {
+                Button(SpinaStrings.tr("menu_export_diagnostics")) {
                     DiagnosticsExporter.exportWithSavePanel(state: state)
                 }
             }
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") {
+                Button(SpinaStrings.tr("menu_check_updates")) {
                     state.checkForUpdates()
                 }
             }
             CommandGroup(after: .newItem) {
-                Button("Pair Helper…") {
+                Button("\(SpinaStrings.tr("action_pair_helper"))…") {
                     state.showCastSheet = true
                     state.openHubWindow()
                 }
@@ -196,12 +196,12 @@ struct AmirrorApp: App {
                     state.handleMenuCommand(.connectWireless)
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
-                Button("Apps…") {
+                Button("\(SpinaStrings.tr("nav_apps"))…") {
                     state.showAppsSheet = true
                     state.openHubWindow()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("Files…") {
+                Button("\(SpinaStrings.tr("nav_files"))…") {
                     state.showFilesSheet = true
                     state.openHubWindow()
                 }
@@ -270,7 +270,7 @@ struct AmirrorApp: App {
                 Button(MenuCommandCatalog.title(.openUrlOnPhone)) { state.handleMenuCommand(.openUrlOnPhone) }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button(MenuCommandCatalog.title(.getClipboard)) { state.handleMenuCommand(.getClipboard) }
-                Button("Send Image Clipboard") {
+                Button(SpinaStrings.tr("mirror_send_image_clipboard")) {
                     state.pushClipboardImageToFocusedOrSelectedDevice()
                 }
             }

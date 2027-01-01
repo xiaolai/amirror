@@ -8,10 +8,10 @@ struct CastPairingSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack {
-                Text("Helper Wi-Fi Cast")
+                Text(SpinaStrings.tr("cast_title"))
                     .font(.title3)
                 Spacer()
-                Label(state.castVideoMode == "Idle" ? "Secure Local Pairing" : state.castVideoMode, systemImage: "lock.shield")
+                Label(state.castVideoMode == "Idle" ? SpinaStrings.tr("cast_secure_pairing") : state.castVideoMode, systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -23,14 +23,14 @@ struct CastPairingSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: AppleDesignTokens.radiusMedium))
 
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Scan from aMirror Helper")
+                    Text(SpinaStrings.tr("cast_scan_heading"))
                         .font(.headline)
-                    Text("Connects directly over your local Wi-Fi with a session-pinned certificate. Remote controls stay off until you allow them on your Android device.")
+                    Text(SpinaStrings.tr("cast_tls_explain"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if !state.castAdvertiseIP.isEmpty {
-                        LabeledContent("LAN Address", value: state.castListenerPort > 0 ? "\(state.castAdvertiseIP):\(state.castListenerPort)" : state.castAdvertiseIP)
+                        LabeledContent(SpinaStrings.tr("cast_lan_address"), value: state.castListenerPort > 0 ? "\(state.castAdvertiseIP):\(state.castListenerPort)" : state.castAdvertiseIP)
                             .font(.caption)
                             .monospacedDigit()
                     }
@@ -44,12 +44,12 @@ struct CastPairingSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack(spacing: AppleDesignTokens.space8) {
-                        Button("New Pairing Code") {
+                        Button(SpinaStrings.tr("cast_new_code")) {
                             state.startCastListener()
                         }
                         .adaptiveGlassButton(prominent: true)
                         if state.castListenerSessionId != nil {
-                            Button("Stop Listener") {
+                            Button(SpinaStrings.tr("cast_stop_listener")) {
                                 state.stopCastListener()
                             }
                             .adaptiveGlassButton()
@@ -58,23 +58,23 @@ struct CastPairingSheet: View {
                 }
             }
             VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                Text("Trusted Helpers")
+                Text(SpinaStrings.tr("cast_trusted_devices"))
                     .font(.headline)
                 List {
                     if state.trustedCastDevices.isEmpty {
-                        Text("No paired Helper devices yet.")
+                        Text(SpinaStrings.tr("cast_no_trusted"))
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(state.trustedCastDevices) { entry in
                             HStack {
                                 VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
                                     Text(entry.name)
-                                    Text(entry.boundAdbDeviceId.map { "Bound to \($0)" } ?? "Unbound")
+                                    Text(entry.boundAdbDeviceId ?? SpinaStrings.tr("cast_unbound"))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("Forget", role: .destructive) {
+                                Button(SpinaStrings.tr("common_forget"), role: .destructive) {
                                     state.forgetHelperDevice(deviceId: entry.deviceId)
                                 }
                                 .buttonStyle(.borderless)
@@ -85,7 +85,7 @@ struct CastPairingSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }
+                Button(SpinaStrings.tr("common_done")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }

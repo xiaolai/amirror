@@ -3,7 +3,8 @@
     x:Class="Amirror.Windows.Views.AppsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:core="using:Amirror.Windows.Core">
+    xmlns:core="using:Amirror.Windows.Core"
+    xmlns:services="using:Amirror.Windows.Services">
     <Grid Padding="{StaticResource DSPagePadding}" RowSpacing="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -14,19 +15,19 @@
 
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="{StaticResource DSSpace2Xs}">
-                <TextBlock Text="Apps Launcher" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock Text="{x:Bind services:SpinaStrings.Get('apps_title')}" Style="{StaticResource TitleTextBlockStyle}" />
                 <TextBlock Text="{x:Bind ViewModel.AppsStatus, Mode=OneWay}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
                 <Button
                     Click="OnRefreshAppsClick"
                     IsEnabled="{x:Bind ViewModel.CanRefreshApps, Mode=OneWay}"
-                    ToolTipService.ToolTip="Refresh launchable Android apps"
+                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('apps_refresh_apps')}"
                     AutomationProperties.AutomationId="QueryAppsButton"
-                    AutomationProperties.Name="Query Android apps">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('apps_refresh_apps')}">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Refresh Apps" />
+                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('apps_refresh_apps')}" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -37,15 +38,15 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="Virtual Display Launch"
-            Message="Launch any Android app in its own virtual display window. Star favorites to pin them to the top." />
+            Title="{x:Bind services:SpinaStrings.Get('apps_vd_launch_title')}"
+            Message="{x:Bind services:SpinaStrings.Get('apps_vd_launch_desc')}" />
 
         <TextBox
             Grid.Row="2"
-            PlaceholderText="Filter installed packages (e.g. org.mozilla.firefox)"
+            PlaceholderText="{x:Bind services:SpinaStrings.Get('apps_search_placeholder')}"
             Text="{x:Bind ViewModel.AppsFilter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
             AutomationProperties.AutomationId="AppsFilterBox"
-            AutomationProperties.Name="Filter installed Android apps" />
+            AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('apps_search_placeholder')}" />
 
         <Border Grid.Row="3" Style="{StaticResource SectionCardStyle}" Padding="0">
             <Grid RowDefinitions="Auto,*">
@@ -55,10 +56,10 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
                     ColumnDefinitions="Auto,2*,2*,Auto">
-                    <TextBlock Text="FAV" Width="36" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="APP" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="PACKAGE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="3" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('apps_fav_short')}" Width="36" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.Get('apps_col_app')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind services:SpinaStrings.Get('apps_col_package')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="3" Text="{x:Bind services:SpinaStrings.Get('apps_col_action')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <ListView
@@ -80,7 +81,7 @@
                                 </Button>
                                 <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Grid.Column="2" Text="{x:Bind Id, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                <Button Grid.Column="3" Content="Launch" Tag="{x:Bind}" Click="OnLaunchAppClick" AutomationProperties.AutomationId="LaunchAppRowButton" AutomationProperties.Name="Launch app in virtual display" />
+                                <Button Grid.Column="3" Content="{x:Bind services:SpinaStrings.Get('apps_launch')}" Tag="{x:Bind}" Click="OnLaunchAppClick" AutomationProperties.AutomationId="LaunchAppRowButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('apps_launch')}" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>

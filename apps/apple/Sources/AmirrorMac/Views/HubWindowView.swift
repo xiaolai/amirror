@@ -40,7 +40,7 @@ struct HubWindowView: View {
                     Text(notice)
                         .font(.callout)
                         .lineLimit(2)
-                    Button("Dismiss") {
+                    Button(SpinaStrings.tr("hub_dismiss")) {
                         state.dismissNoticeBanner()
                     }
                     .buttonStyle(.borderless)
@@ -56,63 +56,63 @@ struct HubWindowView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("Connect Wi-Fi", systemImage: "wifi") {
+                Button(SpinaStrings.tr("wifi_title"), systemImage: "wifi") {
                     state.activeSheet = .wireless
                 }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut("w", modifiers: [.command, .shift])
-                .help("Connect via Wi-Fi (⇧⌘W)")
-                .accessibilityLabel("Connect Wi-Fi")
+                .help("\(SpinaStrings.tr("wifi_title")) (⇧⌘W)")
+                .accessibilityLabel(SpinaStrings.tr("wifi_title"))
 
                 Button("\(SpinaStrings.tr("action_pair_helper"))…", systemImage: "plus") {
                     state.activeSheet = .cast
                 }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut("k", modifiers: .command)
-                .help("Pair Android Helper (⌘K)")
+                .help("\(SpinaStrings.tr("action_pair_helper")) (⌘K)")
                 .accessibilityLabel(SpinaStrings.tr("action_pair_helper"))
 
                 Button(SpinaStrings.tr("action_refresh"), systemImage: "arrow.clockwise") {
                     state.refreshDevices()
                 }
                 .labelStyle(.iconOnly)
-                .help("Refresh devices")
+                .help(SpinaStrings.tr("action_refresh"))
                 .accessibilityLabel(SpinaStrings.tr("action_refresh"))
 
-                Menu("Commands", systemImage: "ellipsis") {
-                    Button("Connect Wi-Fi…", systemImage: "wifi") {
+                Menu(SpinaStrings.tr("menu_commands"), systemImage: "ellipsis") {
+                    Button("\(SpinaStrings.tr("wifi_title"))…", systemImage: "wifi") {
                         state.activeSheet = .wireless
                     }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
 
-                    Button("Open URL on Phone…", systemImage: "safari") {
+                    Button(SpinaStrings.tr("mirror_open_url"), systemImage: "safari") {
                         state.promptOpenUrlOnPhone()
                     }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
 
-                    Button("Files…", systemImage: "folder") {
+                    Button("\(SpinaStrings.tr("nav_files"))…", systemImage: "folder") {
                         state.activeSheet = .files
                     }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
 
-                    Button("Apps…", systemImage: "square.grid.2x2") {
+                    Button("\(SpinaStrings.tr("nav_apps"))…", systemImage: "square.grid.2x2") {
                         state.activeSheet = .apps
                     }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
 
                     Section {
-                        Button("Check for Updates…", systemImage: "arrow.down.circle") {
+                        Button(SpinaStrings.tr("menu_check_updates"), systemImage: "arrow.down.circle") {
                             state.checkForUpdates()
                         }
-                        Button("Settings…", systemImage: "gearshape") {
+                        Button("\(SpinaStrings.tr("nav_settings"))…", systemImage: "gearshape") {
                             state.openSettingsWindow()
                         }
                     }
                 }
                 .labelStyle(.iconOnly)
                 .menuIndicator(.hidden)
-                .help("Device & App Commands")
-                .accessibilityLabel("Commands")
+                .help(SpinaStrings.tr("menu_commands"))
+                .accessibilityLabel(SpinaStrings.tr("menu_commands"))
             }
         }
         .sheet(item: $state.activeSheet) { sheet in
@@ -164,7 +164,7 @@ struct HubWindowView: View {
     private var emptyLibrary: some View {
         ContentUnavailableView {
             Label(
-                state.scanErrorMessage == nil ? "No Devices Connected" : "ADB Unavailable",
+                state.scanErrorMessage == nil ? SpinaStrings.tr("hub_empty_devices") : SpinaStrings.tr("hub_empty_adb_unavailable"),
                 systemImage: "cable.connector"
             )
         } description: {
@@ -178,7 +178,7 @@ struct HubWindowView: View {
                     }
                     .adaptiveGlassButton(prominent: true)
 
-                    Button("Connect Wi-Fi…") {
+                    Button("\(SpinaStrings.tr("wifi_title"))…") {
                         state.activeSheet = .wireless
                     }
                     .adaptiveGlassButton()
@@ -215,7 +215,7 @@ struct HubWindowView: View {
                         }
                     } else {
                         if !phones.isEmpty {
-                            sectionHeader("Phones and Tablets")
+                            sectionHeader(SpinaStrings.tr("hub_phones_and_tablets"))
                             LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
                                 ForEach(phones) { device in
                                     deviceCard(device)
@@ -223,7 +223,7 @@ struct HubWindowView: View {
                                 }
                             }
                         }
-                        sectionHeader("Emulators")
+                        sectionHeader(SpinaStrings.tr("hub_emulators"))
                         LazyVGrid(columns: deviceGridColumns, spacing: AppleDesignTokens.space12) {
                             ForEach(emulators) { device in
                                 deviceCard(device)
@@ -286,9 +286,9 @@ struct HubWindowView: View {
             .secondary
         }
         let statusText: String = if isRecording {
-            "Recording"
+            SpinaStrings.tr("status_recording")
         } else if isActive {
-            "Mirroring"
+            SpinaStrings.tr("status_mirroring")
         } else {
             device.transportLabel
         }
@@ -343,7 +343,7 @@ struct HubWindowView: View {
                 Menu {
                     deviceActionMenuItems(for: device, isActive: isActive)
                 } label: {
-                    Label("Device actions", systemImage: "ellipsis.circle")
+                    Label(SpinaStrings.tr("hub_device_actions"), systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
                         .frame(
                             width: AppleDesignTokens.iconButtonTarget,
@@ -354,8 +354,8 @@ struct HubWindowView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Device actions")
-                .accessibilityLabel("Device actions")
+                .help(SpinaStrings.tr("hub_device_actions"))
+                .accessibilityLabel(SpinaStrings.tr("hub_device_actions"))
             }
 
             HStack(spacing: AppleDesignTokens.space8) {
@@ -374,16 +374,16 @@ struct HubWindowView: View {
                                 state.selectedDeviceId = device.id
                                 state.showOrStartCameraMirroring(device)
                             } label: {
-                                Label("Camera", systemImage: "video")
+                                Label(SpinaStrings.tr("mirror_camera_short"), systemImage: "video")
                                     .labelStyle(.iconOnly)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Open Phone Camera (⇧⌘V)")
-                            .accessibilityLabel("Open Phone Camera for \(device.displayName)")
+                            .help("\(SpinaStrings.tr("action_open_camera")) (⇧⌘V)")
+                            .accessibilityLabel("\(SpinaStrings.tr("action_open_camera")) for \(device.displayName)")
                         }
 
-                        Button(isActive ? "Show" : "Mirror") {
+                        Button(SpinaStrings.tr(isActive ? "hub_show" : "hub_mirror")) {
                             state.selectedDeviceId = device.id
                             state.showOrStartMirroring(device)
                         }
@@ -422,13 +422,13 @@ struct HubWindowView: View {
 
     @ViewBuilder
     private func deviceActionMenuItems(for device: AndroidDeviceRow, isActive: Bool) -> some View {
-        Button("Files…", systemImage: "folder") {
+        Button("\(SpinaStrings.tr("nav_files"))…", systemImage: "folder") {
             state.selectedDeviceId = device.id
             state.activeSheet = .files
         }
         .disabled(!device.online)
 
-        Button("Apps…", systemImage: "square.grid.2x2") {
+        Button("\(SpinaStrings.tr("nav_apps"))…", systemImage: "square.grid.2x2") {
             state.selectedDeviceId = device.id
             state.activeSheet = .apps
         }
@@ -447,19 +447,19 @@ struct HubWindowView: View {
             }
             .disabled(!device.online)
 
-            Button("Get Clipboard Content", systemImage: "doc.on.clipboard") {
+            Button(SpinaStrings.tr("mirror_get_clipboard"), systemImage: "doc.on.clipboard") {
                 state.selectedDeviceId = device.id
                 state.requestClipboardGet(for: device)
             }
             .disabled(!isActive)
 
-            Button("Send Image Clipboard", systemImage: "photo.on.rectangle") {
+            Button(SpinaStrings.tr("mirror_send_image_clipboard"), systemImage: "photo.on.rectangle") {
                 state.selectedDeviceId = device.id
                 state.pushClipboardImageToSelectedDevice()
             }
             .disabled(!device.online || state.clipboardSyncMode != "textAndImages")
 
-            Button("Screenshot", systemImage: "camera") {
+            Button(SpinaStrings.tr("mirror_screenshot"), systemImage: "camera") {
                 state.selectedDeviceId = device.id
                 state.captureScreenshot()
             }

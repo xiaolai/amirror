@@ -3,7 +3,8 @@
     x:Class="Amirror.Windows.Views.FilesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:core="using:Amirror.Windows.Core">
+    xmlns:core="using:Amirror.Windows.Core"
+    xmlns:services="using:Amirror.Windows.Services">
     <Grid Padding="{StaticResource DSPagePadding}" RowSpacing="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -15,7 +16,7 @@
 
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="{StaticResource DSSpace2Xs}">
-                <TextBlock Text="Files Transfer" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock Text="{x:Bind services:SpinaStrings.Get('files_title')}" Style="{StaticResource TitleTextBlockStyle}" />
                 <TextBlock Text="{x:Bind ViewModel.FilesStatus, Mode=OneWay}" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" VerticalAlignment="Center">
@@ -23,33 +24,33 @@
                     Click="OnRefreshFilesClick"
                     IsEnabled="{x:Bind ViewModel.HasSelectedOnlineDevice, Mode=OneWay}"
                     AutomationProperties.AutomationId="RefreshFilesButton"
-                    AutomationProperties.Name="Refresh remote folder">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('action_refresh')}">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Refresh" />
+                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('action_refresh')}" />
                     </StackPanel>
                 </Button>
                 <Button
                     Click="OnPullFileClick"
                     IsEnabled="{x:Bind ViewModel.CanPushFiles, Mode=OneWay}"
-                    ToolTipService.ToolTip="Pull selected file from /sdcard to local folder"
+                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('files_download')}"
                     AutomationProperties.AutomationId="PullFileButton"
-                    AutomationProperties.Name="Pull selected file from Android">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('files_download')}">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE896;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Pull File" />
+                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('files_download')}" />
                     </StackPanel>
                 </Button>
                 <Button
                     Click="OnPushFileClick"
                     IsEnabled="{x:Bind ViewModel.CanPushFiles, Mode=OneWay}"
                     Style="{StaticResource AccentButtonStyle}"
-                    ToolTipService.ToolTip="Queue a local file push to the current /sdcard folder"
+                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('files_upload')}"
                     AutomationProperties.AutomationId="UploadFileButton"
-                    AutomationProperties.Name="Push file to Android">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('files_upload')}">
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                         <FontIcon Glyph="&#xE898;" FontSize="{StaticResource DSFontSizeIconSm}" />
-                        <TextBlock Text="Push File" />
+                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('files_upload')}" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -60,8 +61,8 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="Shared Storage"
-            Message="Browse and transfer files inside Android shared storage (/sdcard) using the Push File and Pull File buttons." />
+            Title="{x:Bind services:SpinaStrings.Get('files_shared_storage')}"
+            Message="{x:Bind services:SpinaStrings.Get('files_shared_storage_desc')}" />
 
         <BreadcrumbBar
             Grid.Row="2"
@@ -77,9 +78,9 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
                     ColumnDefinitions="3*,1*,1*">
-                    <TextBlock Text="NAME" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="TYPE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="SIZE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('files_col_name')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.Get('files_col_type')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind services:SpinaStrings.Get('files_col_size')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <Grid Grid.Row="1">
@@ -125,11 +126,11 @@
                     BorderThickness="0,0,0,1"
                     ColumnDefinitions="2*,1*,2*,1*,Auto"
                     ColumnSpacing="8">
-                    <TextBlock Text="TRANSFER QUEUE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="DIRECTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="REMOTE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="3" Text="STATUS" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="4" Text="ACTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('files_transfers')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.Get('files_col_direction')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind services:SpinaStrings.Get('files_col_remote')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="3" Text="{x:Bind services:SpinaStrings.Get('hub_col_status')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="4" Text="{x:Bind services:SpinaStrings.Get('apps_col_action')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <Grid Grid.Row="1">
@@ -147,18 +148,18 @@
                                     <TextBlock Grid.Column="3" Text="{x:Bind StateLabel, Mode=OneTime}" Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center" />
                                     <Button
                                         Grid.Column="4"
-                                        Content="Cancel"
+                                        Content="{x:Bind services:SpinaStrings.Get('common_cancel')}"
                                         Tag="{x:Bind Id, Mode=OneTime}"
                                         IsEnabled="{x:Bind IsActive, Mode=OneTime}"
                                         Click="OnCancelTransferClick"
                                         AutomationProperties.AutomationId="CancelTransferButton"
-                                        AutomationProperties.Name="Cancel transfer" />
+                                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('common_cancel')}" />
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
                     <TextBlock
-                        Text="No active transfers"
+                        Text="{x:Bind services:SpinaStrings.Get('files_no_active_transfers')}"
                         Style="{StaticResource CaptionTextBlockStyle}"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         HorizontalAlignment="Center"

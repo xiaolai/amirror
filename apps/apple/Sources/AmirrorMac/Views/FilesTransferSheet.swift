@@ -28,13 +28,13 @@ struct FilesTransferSheet: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("Go to parent folder")
-                    .accessibilityLabel("Parent Folder")
+                    .help(SpinaStrings.tr("files_parent_folder"))
+                    .accessibilityLabel(SpinaStrings.tr("files_parent_folder"))
                 }
                 Button {
                     state.promptPushLocalFile()
                 } label: {
-                    Label("Push…", systemImage: "arrow.up.doc")
+                    Label(SpinaStrings.tr("files_push"), systemImage: "arrow.up.doc")
                 }
                 .adaptiveGlassButton(prominent: true)
                 .disabled(state.selectedDevice?.online != true)
@@ -46,8 +46,8 @@ struct FilesTransferSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help("Refresh folder")
-                .accessibilityLabel("Refresh Files")
+                .help(SpinaStrings.tr("action_refresh"))
+                .accessibilityLabel(SpinaStrings.tr("action_refresh"))
             }
             List(state.remoteFiles) { item in
                 HStack(spacing: AppleDesignTokens.space10) {
@@ -58,7 +58,7 @@ struct FilesTransferSheet: View {
                         .truncationMode(.middle)
                     Spacer()
                     if item.directory {
-                        Button("Open") {
+                        Button(SpinaStrings.tr("common_open")) {
                             state.refreshRemoteFiles(folder: state.currentRemoteFolder + [item.name])
                         }
                         .buttonStyle(.borderless)
@@ -75,7 +75,7 @@ struct FilesTransferSheet: View {
                             client: state.coreClient
                         )
                         .frame(width: AppleDesignTokens.iconButtonTarget, height: AppleDesignTokens.iconButtonTarget)
-                        Button("Pull") {
+                        Button(SpinaStrings.tr("files_pull")) {
                             state.promptPullRemoteFile(item)
                         }
                         .buttonStyle(.borderless)
@@ -86,12 +86,12 @@ struct FilesTransferSheet: View {
             }
             .overlay {
                 if state.remoteFiles.isEmpty {
-                    ContentUnavailableView("Empty Folder", systemImage: "folder", description: Text(state.fileStatusMessage))
+                    ContentUnavailableView(SpinaStrings.tr("files_empty_folder"), systemImage: "folder", description: Text(state.fileStatusMessage))
                 }
             }
             if !state.fileTransferQueue.isEmpty {
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Transfers")
+                    Text(SpinaStrings.tr("files_transfers"))
                         .font(.headline)
                     VStack(spacing: AppleDesignTokens.space6) {
                         ForEach(state.fileTransferQueue) { row in
@@ -112,7 +112,7 @@ struct FilesTransferSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 if row.isActive {
-                                    Button("Cancel") {
+                                    Button(SpinaStrings.tr("common_cancel")) {
                                         state.cancelTransfer(id: row.id)
                                     }
                                     .buttonStyle(.borderless)
@@ -127,7 +127,7 @@ struct FilesTransferSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Done") { dismiss() }
+                Button(SpinaStrings.tr("common_done")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -181,9 +181,10 @@ private struct FilePromiseDragBadge: NSViewRepresentable {
             self.deviceSerial = deviceSerial
             self.client = client
             super.init(frame: .zero)
-            image = NSImage(systemSymbolName: "hand.draw", accessibilityDescription: "Drag to Finder")
-            toolTip = "Drag to Finder"
-            setAccessibilityLabel("Drag \(fileName) to Finder")
+            let tip = SpinaStrings.tr("files_drag_to_finder")
+            image = NSImage(systemSymbolName: "hand.draw", accessibilityDescription: tip)
+            toolTip = tip
+            setAccessibilityLabel("\(tip): \(fileName)")
         }
 
         required init?(coder: NSCoder) { nil }

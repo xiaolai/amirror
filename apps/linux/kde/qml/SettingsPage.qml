@@ -8,7 +8,7 @@ import app.amirror.tokens
 Kirigami.ScrollablePage {
     id: settingsPage
     objectName: "settingsPage"
-    title: "Settings"
+    title: amirrorBackend.trKey("nav_settings")
 
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
@@ -35,14 +35,14 @@ Kirigami.ScrollablePage {
 
             Kirigami.Heading {
                 level: 2
-                text: "Settings"
+                text: amirrorBackend.trKey("nav_settings")
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                 Layout.fillWidth: true
             }
 
             Controls.ToolButton {
                 icon.name: "smartphone"
-                Accessible.name: "Back to Devices"
+                Accessible.name: amirrorBackend.trKey("menu_back_to_devices")
                 onClicked: applicationWindow().pageStack.replace(Qt.resolvedUrl("DevicesPage.qml"))
                 background: Rectangle { color: "transparent" }
                 contentItem: RowLayout {
@@ -54,7 +54,7 @@ Kirigami.ScrollablePage {
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                     Controls.Label {
-                        text: "Devices"
+                        text: amirrorBackend.trKey("nav_devices")
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                     }
                 }
@@ -75,75 +75,84 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: "Mirroring"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_section_mirroring")
         }
 
         Controls.ComboBox {
             readonly property var values: ["Low bandwidth", "Balanced", "High quality", "Native resolution"]
-            Kirigami.FormData.label: "Video quality:"
-            model: values
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_video_quality")
+            model: [
+                amirrorBackend.trKey("settings_quality_low_bw"),
+                amirrorBackend.trKey("settings_quality_balanced"),
+                amirrorBackend.trKey("settings_quality_high_q"),
+                amirrorBackend.trKey("settings_quality_native")
+            ]
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.videoQuality))
             onActivated: amirrorBackend.videoQuality = values[currentIndex]
         }
 
         Controls.ComboBox {
             readonly property var values: [30, 60, 120]
-            Kirigami.FormData.label: "Frame rate limit:"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_fps")
             model: ["30 fps", "60 fps", "120 fps"]
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.targetFps))
             onActivated: amirrorBackend.targetFps = values[currentIndex]
         }
 
         Controls.Switch {
-            Kirigami.FormData.label: "Forward device audio:"
-            text: "Stereo 48 kHz device audio"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_audio")
+            text: amirrorBackend.trKey("settings_audio_subtitle")
             checked: amirrorBackend.audioEnabled
             onToggled: amirrorBackend.audioEnabled = checked
         }
 
         Controls.Switch {
-            Kirigami.FormData.label: "Auto-reconnect:"
-            text: "Reconnect automatically after connection loss"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_auto_reconnect_short")
+            text: amirrorBackend.trKey("settings_auto_reconnect")
             checked: amirrorBackend.autoReconnect
             onToggled: amirrorBackend.autoReconnect = checked
         }
 
         Controls.Switch {
-            Kirigami.FormData.label: "Keep phone screen awake:"
-            text: "Prevents handset sleep during active USB sessions"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_keep_awake")
+            text: amirrorBackend.trKey("settings_keep_awake_desc")
             checked: amirrorBackend.keepPhoneScreenAwake
             onToggled: amirrorBackend.keepPhoneScreenAwake = checked
         }
 
         Controls.Switch {
-            Kirigami.FormData.label: "Direct HID key mode:"
-            text: "Low-latency hardware keyboard input for games"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_direct_hid_label")
+            text: amirrorBackend.trKey("settings_direct_hid_desc")
             checked: amirrorBackend.directHidMode
             onToggled: amirrorBackend.directHidMode = checked
         }
 
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: "Clipboard and Wayland Privacy"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_section_clipboard_privacy")
         }
 
         Controls.ComboBox {
             readonly property var values: ["off", "textOnly", "textAndImages"]
-            Kirigami.FormData.label: "Focused sync mode:"
-            model: ["Off", "Text Only", "Text & Images"]
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_clipboard_focused_mode")
+            model: [
+                amirrorBackend.trKey("settings_clipboard_off"),
+                amirrorBackend.trKey("settings_clipboard_text_only"),
+                amirrorBackend.trKey("settings_clipboard_text_images")
+            ]
             currentIndex: Math.max(0, values.indexOf(amirrorBackend.clipboardSyncMode))
             onActivated: amirrorBackend.clipboardSyncMode = values[currentIndex]
         }
 
         RowLayout {
-            Kirigami.FormData.label: "Image clipboard:"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_clipboard_image_title")
             spacing: Kirigami.Units.mediumSpacing
 
             Controls.Button {
-                text: "Send Image"
+                text: amirrorBackend.trKey("mirror_send_image")
                 icon.name: "image-x-generic"
                 enabled: amirrorBackend.selectedOnline
-                Accessible.name: "Send clipboard image to Android"
+                Accessible.name: amirrorBackend.trKey("mirror_send_image_clipboard")
                 onClicked: amirrorBackend.sendClipboardImage()
             }
 
@@ -152,7 +161,7 @@ Kirigami.ScrollablePage {
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 20
                 wrapMode: Text.WordWrap
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                text: "Requires adb and the aMirror Android app."
+                text: amirrorBackend.trKey("settings_clipboard_image_hint")
             }
         }
 
@@ -161,7 +170,7 @@ Kirigami.ScrollablePage {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 28
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-            text: "Syncs while aMirror is focused; automatic background sync uses Android clipboard privacy filtering. Settings persist per device hardware serial."
+            text: amirrorBackend.trKey("settings_clipboard_kde_desc")
         }
 
         Controls.Label {
@@ -188,22 +197,22 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: "General & Support"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_section_general_support")
         }
 
         Controls.Switch {
-            Kirigami.FormData.label: "Keep running in background:"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_keep_in_tray")
             text: amirrorBackend.trayAvailable
-                ? "Hide window to the system tray on close instead of quitting"
-                : "System tray unavailable on this session; closing quits normally"
+                ? amirrorBackend.trKey("settings_keep_in_tray_desc")
+                : amirrorBackend.trKey("settings_tray_unavailable")
             enabled: true
             checked: amirrorBackend.keepRunningInTray
-            Accessible.name: "Keep running in background"
+            Accessible.name: amirrorBackend.trKey("settings_keep_in_tray")
             onToggled: amirrorBackend.keepRunningInTray = checked
         }
 
         Controls.Label {
-            Kirigami.FormData.label: "Updates:"
+            Kirigami.FormData.label: amirrorBackend.trKey("inspector_updates")
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
@@ -211,27 +220,27 @@ Kirigami.ScrollablePage {
         }
 
         Controls.Label {
-            Kirigami.FormData.label: "Version:"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_version")
             color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
             text: amirrorBackend.appVersion
         }
 
         RowLayout {
-            Kirigami.FormData.label: "Support:"
+            Kirigami.FormData.label: amirrorBackend.trKey("settings_support")
             spacing: Kirigami.Units.mediumSpacing
 
             Controls.Button {
-                text: "Help…"
+                text: amirrorBackend.trKey("nav_help")
                 onClicked: helpDialog.open()
             }
 
             Controls.Button {
-                text: "Export Diagnostics…"
+                text: amirrorBackend.trKey("menu_export_diagnostics")
                 onClicked: diagDialog.open()
             }
 
             Controls.Button {
-                text: "Reset Settings…"
+                text: amirrorBackend.trKey("menu_reset_all_settings")
                 onClicked: resetDialog.open()
             }
         }
@@ -239,20 +248,20 @@ Kirigami.ScrollablePage {
 
     Controls.Dialog {
         id: helpDialog
-        title: "Help & Troubleshooting"
+        title: amirrorBackend.trKey("nav_help_troubleshooting")
         modal: true
         anchors.centerIn: Controls.Overlay.overlay
         standardButtons: Controls.Dialog.Close
 
         Controls.Label {
-            text: "• USB not detected: Use a data-capable USB cable and enable USB debugging.\n• Unauthorized: Unlock the phone, tap Allow USB debugging, then refresh.\n• Wi-Fi / Tailscale: Keep both devices on the same private network or Tailscale.\n• Android 13+: For Helper controls, open App Info → ⋮ → Allow restricted settings."
+            text: amirrorBackend.trKey("help_body_summary")
             wrapMode: Text.WordWrap
         }
     }
 
     FileDialog {
         id: diagDialog
-        title: "Export Redacted Diagnostics"
+        title: amirrorBackend.trKey("help_export_dialog_title")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "txt"
         onAccepted: amirrorBackend.exportDiagnosticsToFile(selectedFile)
@@ -260,14 +269,14 @@ Kirigami.ScrollablePage {
 
     Controls.Dialog {
         id: resetDialog
-        title: "Reset all settings?"
+        title: amirrorBackend.trKey("settings_reset_title")
         modal: true
         anchors.centerIn: Controls.Overlay.overlay
         standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
         onAccepted: amirrorBackend.resetAllSettings()
 
         Controls.Label {
-            text: "Resets video, audio, keyboard, and clipboard preferences plus per-device overrides to defaults."
+            text: amirrorBackend.trKey("settings_reset_body")
             wrapMode: Text.WordWrap
         }
     }

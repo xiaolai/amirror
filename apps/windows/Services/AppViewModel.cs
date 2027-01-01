@@ -86,7 +86,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _coreAvailable;
     [ObservableProperty] private string _codecStatus = "Probing Media Foundation...";
     [ObservableProperty] private string _statusMessage = SpinaStrings.Get("status_no_device");
-    [ObservableProperty] private string _deviceBannerMessage = "Connect an Android device via USB or Wi-Fi ADB to begin mirroring.";
+    [ObservableProperty] private string _deviceBannerMessage = SpinaStrings.Get("hub_empty_guidance");
     [ObservableProperty] private bool _isPreviewFixtureMode;
     [ObservableProperty] private bool _hasScanError;
     [ObservableProperty] private string _bannerTitle = SpinaStrings.Get("banner_waiting_for_device");
@@ -108,8 +108,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _opusBadgeText = "Opus: UNSUPPORTED";
     [ObservableProperty] private string _audioToggleA11yName = "Forward device audio via WASAPI";
     [ObservableProperty] private string _notificationStatus = "Notifications are not available on Windows yet.";
-    [ObservableProperty] private string _mirrorStageTitle = "No Device Attached";
-    [ObservableProperty] private string _mirrorStageDetail = "Connect an Android device over USB or Wi-Fi ADB to begin mirroring.";
+    [ObservableProperty] private string _mirrorStageTitle = SpinaStrings.Get("hub_no_device_attached");
+    [ObservableProperty] private string _mirrorStageDetail = SpinaStrings.Get("hub_empty_guidance");
     [ObservableProperty] private bool _mirrorConnected;
     [ObservableProperty] private bool _isMirrorSessionActive;
     [ObservableProperty] private bool _isCameraMode;
@@ -159,16 +159,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public bool CanToggleTorch => IsCameraMode && IsMirrorSessionActive && CameraFacing == "back";
     public bool CanToggleRecording => (IsMirrorSessionActive && CoreAvailable) || IsRecording;
     public bool CanRefreshApps => HasSelectedOnlineDevice && HasAdbExecutable && CoreAvailable && !_appsLoading;
-    public string CameraActionLabel => IsCameraMode && IsMirrorSessionActive ? "Exit Camera" : "Phone Camera";
-    public string CameraFacingLabel => CameraFacing == "front" ? "Front" : "Back";
-    public string TorchActionLabel => CameraTorch ? "Torch On" : "Torch Off";
-    public string FlexActionLabel => IsFlexDisplay ? "Flex: On" : "Flex VD";
-    public string RecordActionLabel => IsRecording ? "Stop Rec" : "Record";
+    public string CameraActionLabel => IsCameraMode && IsMirrorSessionActive ? SpinaStrings.Get("mirror_exit_camera") : SpinaStrings.Get("mirror_phone_camera");
+    public string CameraFacingLabel => CameraFacing == "front" ? SpinaStrings.Get("mirror_camera_front") : SpinaStrings.Get("mirror_camera_back");
+    public string TorchActionLabel => CameraTorch ? SpinaStrings.Get("mirror_torch_on") : SpinaStrings.Get("mirror_torch_off");
+    public string FlexActionLabel => IsFlexDisplay ? SpinaStrings.Get("mirror_flex_on") : SpinaStrings.Get("mirror_flex_vd");
+    public string RecordActionLabel => IsRecording ? SpinaStrings.Get("mirror_stop_rec") : SpinaStrings.Get("mirror_record");
     public Microsoft.UI.Xaml.Visibility EmptyFilesVisibility =>
         RemoteFiles.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility EmptyQueueVisibility =>
         TransferQueue.Count == 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string FilesEmptyTitle => _hasLoadedRemoteFiles ? "Folder is empty" : "No remote directory loaded";
+    public string FilesEmptyTitle => _hasLoadedRemoteFiles ? SpinaStrings.Get("files_empty_folder") : SpinaStrings.Get("files_no_dir_loaded");
     public string FilesEmptyDetail => _hasLoadedRemoteFiles
         ? "No entries were returned for this /sdcard folder."
         : HasAdbExecutable
@@ -281,17 +281,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
         if (opusSupported)
         {
-            AudioCardHeader = "Forward device audio (Opus 48 kHz)";
-            AudioCardDescription = "Streams 48 kHz stereo Opus audio with automatic fallback.";
-            OpusBadgeText = "Opus: Supported";
-            AudioToggleA11yName = "Forward device audio";
+            AudioCardHeader = SpinaStrings.Get("settings_audio_opus_header");
+            AudioCardDescription = SpinaStrings.Get("settings_audio_opus_desc");
+            OpusBadgeText = SpinaStrings.Get("settings_opus_supported");
+            AudioToggleA11yName = SpinaStrings.Get("settings_audio");
         }
         else
         {
-            AudioCardHeader = "Forward device audio (PCM 48 kHz)";
-            AudioCardDescription = "Streams 48 kHz stereo PCM audio.";
-            OpusBadgeText = "PCM Audio";
-            AudioToggleA11yName = "Forward device audio";
+            AudioCardHeader = SpinaStrings.Get("settings_audio_pcm_header");
+            AudioCardDescription = SpinaStrings.Get("settings_audio_pcm_desc");
+            OpusBadgeText = SpinaStrings.Get("settings_pcm_audio");
+            AudioToggleA11yName = SpinaStrings.Get("settings_audio");
         }
         AudioStatus = AudioBridge.StatusSummary;
     }
@@ -315,10 +315,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         Shortcuts.Add(new("Esc / Enter", "Dismiss / confirm dialog", "Dialogs"));
 
         TroubleshootingTips.Clear();
-        TroubleshootingTips.Add(new("USB cable not detected", "Use a data-capable USB cable (many cables are charge-only). Unlock the phone and verify Developer options → USB debugging is enabled."));
-        TroubleshootingTips.Add(new("Device shows Unauthorized", "Unlock your Android phone, tap Allow USB debugging (optionally Always allow from this computer), and click Refresh."));
-        TroubleshootingTips.Add(new("Wireless ADB & Tailscale", "Connect both devices to the same private Wi-Fi (guest networks isolate clients) or Tailscale, and allow adb through Windows Firewall on private networks."));
-        TroubleshootingTips.Add(new("Android 13+ restricted settings", "For optional Helper remote controls: open App Info → ⋮ → Allow restricted settings, then enable aMirror remote controls in Accessibility."));
+        TroubleshootingTips.Add(new(SpinaStrings.Get("help_usb_title"), SpinaStrings.Get("help_usb_body")));
+        TroubleshootingTips.Add(new(SpinaStrings.Get("help_unauth_title"), SpinaStrings.Get("help_unauth_body")));
+        TroubleshootingTips.Add(new(SpinaStrings.Get("help_wifi_title"), SpinaStrings.Get("help_wifi_body")));
+        TroubleshootingTips.Add(new(SpinaStrings.Get("help_android13_title"), SpinaStrings.Get("help_android13_body")));
     }
 
     private void ApplySettingsFromModel()

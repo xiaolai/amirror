@@ -130,10 +130,10 @@ public enum AudioSourcePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .playback: "Playback (App Audio, Default)"
-        case .playbackDup: "Playback + Phone Speaker (Dup)"
-        case .output: "Device Output (Legacy)"
-        case .mic: "Microphone"
+        case .playback: SpinaStrings.tr("settings_audio_playback")
+        case .playbackDup: SpinaStrings.tr("settings_audio_playback_dup")
+        case .output: SpinaStrings.tr("settings_audio_output")
+        case .mic: SpinaStrings.tr("settings_audio_mic")
         }
     }
 

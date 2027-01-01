@@ -62,7 +62,7 @@ public sealed partial class WirelessAdbDialog : ContentDialog
         try
         {
             SetBusy(true);
-            ShowStatus(InfoBarSeverity.Informational, "Connecting\u2026", "Running adb connect\u2026");
+            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("status_connecting"), "adb connect…");
 
             var (status, message) = await _viewModel.ConnectWirelessAdbAsync(EndpointInput);
             switch (status)
@@ -74,12 +74,12 @@ public sealed partial class WirelessAdbDialog : ContentDialog
                     args.Cancel = true;
                     ShowStatus(
                         InfoBarSeverity.Warning,
-                        "Authorization Required",
-                        "Device requires authorization \u2014 tap Allow USB debugging on your phone, then click Connect again (or close and click Refresh).");
+                        SpinaStrings.Get("wifi_auth_required"),
+                        SpinaStrings.Get("status_unauthorized_hint"));
                     return;
                 default:
                     args.Cancel = true;
-                    ShowStatus(InfoBarSeverity.Error, "Connection Failed", message);
+                    ShowStatus(InfoBarSeverity.Error, SpinaStrings.Get("wifi_conn_failed"), message);
                     return;
             }
         }
@@ -100,15 +100,15 @@ public sealed partial class WirelessAdbDialog : ContentDialog
         SetBusy(true, isPair: true);
         try
         {
-            ShowStatus(InfoBarSeverity.Informational, "Pairing\u2026", "Running adb pair\u2026");
+            ShowStatus(InfoBarSeverity.Informational, SpinaStrings.Get("wifi_pairing"), "adb pair…");
             var (ok, message) = await _viewModel.PairWirelessAdbAsync(PairEndpointInput, PairingCodeInput);
             if (ok)
             {
-                ShowStatus(InfoBarSeverity.Success, "Paired", $"{message} Enter the connect IP:port above and click Connect.");
+                ShowStatus(InfoBarSeverity.Success, SpinaStrings.Get("wifi_paired"), message);
             }
             else
             {
-                ShowStatus(InfoBarSeverity.Error, "Pairing Failed", message);
+                ShowStatus(InfoBarSeverity.Error, SpinaStrings.Get("wifi_pairing_failed"), message);
             }
         }
         finally

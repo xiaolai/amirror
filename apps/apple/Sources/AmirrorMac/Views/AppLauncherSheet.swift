@@ -25,14 +25,14 @@ struct AppLauncherSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack {
-                Text("Apps")
+                Text(SpinaStrings.tr("nav_apps"))
                     .font(.title3)
                 Spacer()
-                Text("Virtual Display Ready")
+                Text(SpinaStrings.tr("apps_virtual_display_ready"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            TextField("Search name or package ID", text: $query)
+            TextField(SpinaStrings.tr("apps_search_placeholder"), text: $query)
                 .textFieldStyle(.roundedBorder)
             List(filtered, selection: $selectedPackage) { app in
                 HStack(spacing: AppleDesignTokens.space10) {
@@ -56,15 +56,15 @@ struct AppLauncherSheet: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help(isFav ? "Remove from Favorites" : "Add to Favorites")
-                    .accessibilityLabel(isFav ? "Remove favorite" : "Favorite")
+                    .help(SpinaStrings.tr(isFav ? "apps_remove_favorite" : "apps_add_favorite"))
+                    .accessibilityLabel(SpinaStrings.tr(isFav ? "apps_remove_favorite" : "apps_favorites"))
                 }
                 .padding(.vertical, AppleDesignTokens.space4)
                 .tag(app.id)
             }
             .overlay {
                 if filtered.isEmpty {
-                    ContentUnavailableView("No Matching Apps", systemImage: "square.grid.2x2")
+                    ContentUnavailableView(SpinaStrings.tr("apps_no_matching"), systemImage: "square.grid.2x2")
                 }
             }
             HStack {
@@ -72,16 +72,16 @@ struct AppLauncherSheet: View {
                     state.refreshLaunchableApps()
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(SpinaStrings.tr("common_cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Open on Phone") {
+                Button(SpinaStrings.tr("apps_open_on_phone")) {
                     if let app = selectedApp {
                         state.openAppOnPhone(app)
                     }
                     dismiss()
                 }
                 .disabled(selectedApp == nil || state.selectedDevice?.online != true)
-                Button("Virtual Display") {
+                Button(SpinaStrings.tr("apps_virtual_display")) {
                     if let app = selectedApp {
                         state.launchAppInVirtualDisplay(app)
                     }

@@ -1199,9 +1199,9 @@ void AmirrorBackend::setClipboardSyncMode(const QString& mode) {
 }
 
 QString AmirrorBackend::clipboardModeLabel() const {
-    if (clipboardSyncMode_ == QStringLiteral("off")) return QStringLiteral("Off");
-    if (clipboardSyncMode_ == QStringLiteral("textOnly")) return QStringLiteral("Focused (Text)");
-    return QStringLiteral("Focused");
+    if (clipboardSyncMode_ == QStringLiteral("off")) return trKey(QStringLiteral("settings_clipboard_off"));
+    if (clipboardSyncMode_ == QStringLiteral("textOnly")) return trKey(QStringLiteral("settings_clipboard_text_only"));
+    return trKey(QStringLiteral("settings_clipboard_text_images"));
 }
 
 void AmirrorBackend::setNotificationsEnabled(bool on) {
@@ -1261,7 +1261,7 @@ QString AmirrorBackend::clipboardPrivacyNote() const {
 }
 
 QString AmirrorBackend::updatesManagedNotice() const {
-    return QStringLiteral("Updates managed by Flatpak or your system package manager.");
+    return QString::fromUtf8(amirror::i18n::lookup("settings_updates_managed_notice", isZhLocale()));
 }
 
 QString AmirrorBackend::appVersion() const {
@@ -1397,7 +1397,7 @@ void AmirrorBackend::resetAllSettings() {
             }
         }
     }
-    statusText_ = QStringLiteral("All settings reset to defaults.");
+    statusText_ = trKey(QStringLiteral("settings_reset_done"));
     emit prefsChanged();
     emit statusTextChanged();
     emit notificationRequested(statusText_);

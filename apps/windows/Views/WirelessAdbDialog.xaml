@@ -3,64 +3,65 @@
     x:Class="Amirror.Windows.Views.WirelessAdbDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Connect via Wi-Fi ADB"
-    PrimaryButtonText="Connect"
-    CloseButtonText="Close"
+    xmlns:services="using:Amirror.Windows.Services"
+    Title="{x:Bind services:SpinaStrings.Get('wifi_title')}"
+    PrimaryButtonText="{x:Bind services:SpinaStrings.Get('common_connect')}"
+    CloseButtonText="{x:Bind services:SpinaStrings.Get('common_close')}"
     DefaultButton="Primary"
     PrimaryButtonClick="OnConnectClick">
     <StackPanel Spacing="{StaticResource DSSpaceMd}" MinWidth="{StaticResource DSDialogMinWidth}">
         <TextBlock
-            Text="Connect to an Android device over Wi-Fi or Tailscale using ADB (port defaults to 5555 when omitted)."
+            Text="{x:Bind services:SpinaStrings.Get('wifi_subtitle')}"
             Style="{StaticResource BodyTextBlockStyle}"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap" />
 
         <TextBox
             x:Name="EndpointBox"
-            Header="Host / IP:Port"
-            PlaceholderText="e.g. 192.0.2.50:5555 or Tailscale IP"
+            Header="{x:Bind services:SpinaStrings.Get('wifi_host_port')}"
+            PlaceholderText="{x:Bind services:SpinaStrings.Get('wifi_endpoint_placeholder')}"
             Text="{x:Bind EndpointInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
             TextChanged="OnInputTextChanged"
             AutomationProperties.AutomationId="WifiAdbEndpointBox"
-            AutomationProperties.Name="Wi-Fi ADB host or IP and port" />
+            AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_host_port')}" />
 
         <Expander
             x:Name="PairExpander"
-            Header="Android 11+ Wireless Debugging Pairing"
+            Header="{x:Bind services:SpinaStrings.Get('wifi_pair_title')}"
             HorizontalAlignment="Stretch"
             HorizontalContentAlignment="Stretch"
             IsExpanded="False"
             AutomationProperties.AutomationId="WifiAdbPairExpander"
-            AutomationProperties.Name="Android 11+ Wireless Debugging Pairing">
+            AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_pair_title')}">
             <StackPanel Spacing="{StaticResource DSSpaceSm}">
                 <TextBlock
-                    Text="Open Developer options &gt; Wireless debugging &gt; Pair device with pairing code on your phone."
+                    Text="{x:Bind services:SpinaStrings.Get('wifi_pair_instructions')}"
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     TextWrapping="Wrap" />
                 <TextBox
                     x:Name="PairEndpointBox"
-                    Header="Pairing IP:Port"
-                    PlaceholderText="e.g. 192.0.2.50:37099"
+                    Header="{x:Bind services:SpinaStrings.Get('wifi_pairing_host_port')}"
+                    PlaceholderText="{x:Bind services:SpinaStrings.Get('wifi_pair_port_placeholder')}"
                     Text="{x:Bind PairEndpointInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                     TextChanged="OnInputTextChanged"
                     AutomationProperties.AutomationId="WifiAdbPairEndpointBox"
-                    AutomationProperties.Name="Wi-Fi ADB pairing IP and port" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_pairing_host_port')}" />
                 <TextBox
                     x:Name="PairCodeBox"
-                    Header="6-digit pairing code"
-                    PlaceholderText="e.g. 123 456"
+                    Header="{x:Bind services:SpinaStrings.Get('wifi_six_digit_code')}"
+                    PlaceholderText="{x:Bind services:SpinaStrings.Get('wifi_code_placeholder')}"
                     Text="{x:Bind PairingCodeInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                     TextChanged="OnInputTextChanged"
                     AutomationProperties.AutomationId="WifiAdbPairCodeBox"
-                    AutomationProperties.Name="6-digit Wi-Fi ADB pairing code" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_six_digit_code')}" />
                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}">
                     <Button
                         x:Name="PairDeviceButton"
-                        Content="Pair Device"
+                        Content="{x:Bind services:SpinaStrings.Get('wifi_pair_device')}"
                         Click="OnPairDeviceClick"
                         AutomationProperties.AutomationId="PairWirelessAdbButton"
-                        AutomationProperties.Name="Pair Device" />
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_pair_device')}" />
                     <ProgressRing
                         x:Name="PairBusyRing"
                         IsActive="False"

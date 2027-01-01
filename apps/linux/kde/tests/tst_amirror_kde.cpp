@@ -269,7 +269,7 @@ private slots:
     }
 
     void consumesSpinaTokensAndDefaults() {
-        QCOMPARE(amirror::tokens::kI18nKeyCount, 36);
+        QCOMPARE(amirror::tokens::kI18nKeyCount, 392);
         QCOMPARE(QString::fromLatin1(amirror::tokens::kLightAccent), QStringLiteral("#0066CC"));
         QCOMPARE(QString::fromLatin1(amirror::tokens::kDarkAccent), QStringLiteral("#4DA3FF"));
 
@@ -763,6 +763,14 @@ private slots:
             QString::fromUtf8(amirror::i18n::lookup("status_unauthorized_hint", false)),
             QStringLiteral("Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh.")
         );
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("nav_devices", true)), QStringLiteral("设备"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("nav_settings", true)), QStringLiteral("设置"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("settings_quality_low_bw", true)), QStringLiteral("低带宽"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("mirror_screenshot", true)), QStringLiteral("截屏"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("wifi_pair_device", true)), QStringLiteral("配对设备"));
+        QCOMPARE(QString::fromUtf8(amirror::i18n::lookup("settings_reset_title", true)), QStringLiteral("确定重置所有设置？"));
+        QVERIFY(QString::fromUtf8(amirror::i18n::lookup("help_body_summary", true)).contains(QLatin1Char('\n')));
+        QVERIFY(QString::fromUtf8(amirror::i18n::lookup("help_body_summary", true)).contains(QStringLiteral("受限制的设置")));
     }
 
     void track1cFlexPinchAndCameraGuards() {

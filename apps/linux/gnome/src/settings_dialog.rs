@@ -1,10 +1,7 @@
 //! Native Libadwaita `AdwPreferencesDialog` with honest Wayland & Flatpak fail-closed rows.
 
 use crate::model::AppPreferences;
-use crate::portal::{
-    CLIPBOARD_PRIVACY_NOTE, UPDATES_MANAGED_NOTICE, WAYLAND_CLIPBOARD_NOTICE,
-    WAYLAND_SHORTCUTS_NOTICE,
-};
+use crate::spina_i18n;
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -19,7 +16,7 @@ pub fn present_preferences_dialog(
     on_send_image: impl Fn() + 'static,
 ) -> (adw::PreferencesDialog, gtk::Button) {
     let dialog = adw::PreferencesDialog::builder()
-        .title("Preferences")
+        .title(spina_i18n::gettext("menu_preferences"))
         .content_width(540)
         .content_height(640)
         .build();
@@ -28,23 +25,23 @@ pub fn present_preferences_dialog(
 
     // Page 1: Mirroring
     let mirror_page = adw::PreferencesPage::builder()
-        .title("Mirroring")
+        .title(spina_i18n::gettext("settings_section_mirroring"))
         .icon_name("display-projector-symbolic")
         .build();
 
     let stream_group = adw::PreferencesGroup::builder()
-        .title("Video and Audio")
-        .description("Settings are saved per Android device.")
+        .title(spina_i18n::gettext("settings_section_video_audio"))
+        .description(spina_i18n::gettext("settings_saved_per_device"))
         .build();
 
     let quality_list = gtk::StringList::new(&[
-        "Low bandwidth",
-        "Balanced",
-        "High quality",
-        "Native resolution",
+        spina_i18n::gettext("settings_quality_low_bw"),
+        spina_i18n::gettext("settings_quality_balanced"),
+        spina_i18n::gettext("settings_quality_high_q"),
+        spina_i18n::gettext("settings_quality_native"),
     ]);
     let quality_row = adw::ComboRow::builder()
-        .title("Video quality")
+        .title(spina_i18n::gettext("settings_video_quality"))
         .model(&quality_list)
         .selected(prefs.borrow().video_quality_index())
         .build();
@@ -59,7 +56,7 @@ pub fn present_preferences_dialog(
 
     let fps_list = gtk::StringList::new(&["30 fps", "60 fps", "120 fps"]);
     let fps_row = adw::ComboRow::builder()
-        .title("Frame rate limit")
+        .title(spina_i18n::gettext("settings_fps"))
         .model(&fps_list)
         .selected(prefs.borrow().fps_index())
         .build();
@@ -73,8 +70,8 @@ pub fn present_preferences_dialog(
     }
 
     let audio_row = adw::SwitchRow::builder()
-        .title("Forward device audio")
-        .subtitle("Streams device audio (48 kHz stereo)")
+        .title(spina_i18n::gettext("settings_audio"))
+        .subtitle(spina_i18n::gettext("settings_audio_subtitle"))
         .active(prefs.borrow().audio_enabled)
         .build();
     {
@@ -91,8 +88,8 @@ pub fn present_preferences_dialog(
     }
 
     let reconnect_row = adw::SwitchRow::builder()
-        .title("Auto-reconnect")
-        .subtitle("Reconnect automatically after connection loss")
+        .title(spina_i18n::gettext("settings_auto_reconnect_short"))
+        .subtitle(spina_i18n::gettext("settings_auto_reconnect"))
         .active(prefs.borrow().auto_reconnect)
         .build();
     {
@@ -105,8 +102,8 @@ pub fn present_preferences_dialog(
     }
 
     let awake_row = adw::SwitchRow::builder()
-        .title("Keep phone screen awake")
-        .subtitle("Prevents handset sleep during active USB sessions")
+        .title(spina_i18n::gettext("settings_keep_awake"))
+        .subtitle(spina_i18n::gettext("settings_keep_awake_desc"))
         .active(prefs.borrow().keep_phone_screen_awake)
         .build();
     {
@@ -119,8 +116,8 @@ pub fn present_preferences_dialog(
     }
 
     let hid_row = adw::SwitchRow::builder()
-        .title("Direct HID key mode")
-        .subtitle("Low-latency hardware keyboard input for games")
+        .title(spina_i18n::gettext("settings_direct_hid_label"))
+        .subtitle(spina_i18n::gettext("settings_direct_hid_desc"))
         .active(prefs.borrow().direct_hid_mode)
         .build();
     {
@@ -141,14 +138,18 @@ pub fn present_preferences_dialog(
     mirror_page.add(&stream_group);
 
     let clip_group = adw::PreferencesGroup::builder()
-        .title("Clipboard and Wayland Privacy")
-        .description(CLIPBOARD_PRIVACY_NOTE)
+        .title(spina_i18n::gettext("settings_section_clipboard_privacy"))
+        .description(spina_i18n::gettext("clipboard_privacy_note"))
         .build();
 
-    let clip_modes = gtk::StringList::new(&["Off", "Text Only", "Text & Images"]);
+    let clip_modes = gtk::StringList::new(&[
+        spina_i18n::gettext("settings_clipboard_off"),
+        spina_i18n::gettext("settings_clipboard_text_only"),
+        spina_i18n::gettext("settings_clipboard_text_images"),
+    ]);
     let clip_row = adw::ComboRow::builder()
-        .title("Focused sync mode")
-        .subtitle("Syncs while focused with privacy filtering.")
+        .title(spina_i18n::gettext("settings_clipboard_focused_mode"))
+        .subtitle(spina_i18n::gettext("settings_clipboard_focused_desc"))
         .model(&clip_modes)
         .selected(prefs.borrow().clipboard_mode_index())
         .build();
@@ -162,22 +163,22 @@ pub fn present_preferences_dialog(
     }
 
     let wayland_clip_row = adw::ActionRow::builder()
-        .title("Background clipboard sync")
-        .subtitle(WAYLAND_CLIPBOARD_NOTICE)
+        .title(spina_i18n::gettext("settings_clipboard_bg_sync"))
+        .subtitle(spina_i18n::gettext("wayland_clipboard_notice"))
         .build();
     wayland_clip_row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
-    let fail_closed_badge = gtk::Label::builder().label("Focused only").build();
+    let fail_closed_badge = gtk::Label::builder().label(spina_i18n::gettext("settings_clipboard_focused_only_badge")).build();
     fail_closed_badge.add_css_class("caption");
     fail_closed_badge.add_css_class("dim-label");
     wayland_clip_row.add_suffix(&fail_closed_badge);
 
     let send_image_row = adw::ActionRow::builder()
-        .title("Image clipboard")
-        .subtitle("Requires adb and the aMirror Android app.")
+        .title(spina_i18n::gettext("settings_clipboard_image_title"))
+        .subtitle(spina_i18n::gettext("settings_clipboard_image_hint"))
         .build();
     send_image_row.add_prefix(&gtk::Image::from_icon_name("image-x-generic-symbolic"));
     let send_image_btn = gtk::Button::builder()
-        .label("Send Image")
+        .label(spina_i18n::gettext("mirror_send_image"))
         .valign(gtk::Align::Center)
         .sensitive(can_send_image)
         .build();
@@ -192,11 +193,11 @@ pub fn present_preferences_dialog(
     send_image_row.add_suffix(&send_image_btn);
 
     let wayland_hotkey_row = adw::ActionRow::builder()
-        .title("Global Send Text shortcut")
-        .subtitle(WAYLAND_SHORTCUTS_NOTICE)
+        .title(spina_i18n::gettext("settings_wayland_hotkey_title"))
+        .subtitle(spina_i18n::gettext("wayland_shortcuts_notice"))
         .build();
     wayland_hotkey_row.add_prefix(&gtk::Image::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic"));
-    let hotkey_badge = gtk::Label::builder().label("Portal required").build();
+    let hotkey_badge = gtk::Label::builder().label(spina_i18n::gettext("settings_portal_required_badge")).build();
     hotkey_badge.add_css_class("caption");
     hotkey_badge.add_css_class("dim-label");
     wayland_hotkey_row.add_suffix(&hotkey_badge);
@@ -208,20 +209,20 @@ pub fn present_preferences_dialog(
     mirror_page.add(&clip_group);
 
     let notify_group = adw::PreferencesGroup::builder()
-        .title("Updates & Support")
+        .title(spina_i18n::gettext("settings_section_updates_support"))
         .build();
 
     let updates_row = adw::ActionRow::builder()
-        .title("Application updates")
-        .subtitle(UPDATES_MANAGED_NOTICE)
+        .title(spina_i18n::gettext("settings_updates_row_title"))
+        .subtitle(spina_i18n::gettext("settings_updates_managed_notice"))
         .build();
     updates_row.add_prefix(&gtk::Image::from_icon_name("software-update-available-symbolic"));
 
     let diag_row = adw::ActionRow::builder()
-        .title("Diagnostics")
-        .subtitle("Save a redacted report (no serials, IPs, or tokens).")
+        .title(spina_i18n::gettext("settings_diagnostics"))
+        .subtitle(spina_i18n::gettext("settings_diagnostics_desc"))
         .build();
-    let diag_btn = gtk::Button::builder().label("Export…").valign(gtk::Align::Center).build();
+    let diag_btn = gtk::Button::builder().label(spina_i18n::gettext("common_export_short")).valign(gtk::Align::Center).build();
     diag_btn.add_css_class("pill");
     {
         let parent_win = parent.downgrade();
@@ -234,10 +235,10 @@ pub fn present_preferences_dialog(
     diag_row.add_suffix(&diag_btn);
 
     let reset_row = adw::ActionRow::builder()
-        .title("Reset settings")
-        .subtitle("Restore video, audio, keyboard, and clipboard defaults.")
+        .title(spina_i18n::gettext("settings_reset_title"))
+        .subtitle(spina_i18n::gettext("settings_reset_desc"))
         .build();
-    let reset_btn = gtk::Button::builder().label("Reset…").valign(gtk::Align::Center).build();
+    let reset_btn = gtk::Button::builder().label(spina_i18n::gettext("common_reset_short")).valign(gtk::Align::Center).build();
     reset_btn.add_css_class("destructive-action");
     reset_btn.add_css_class("pill");
     {

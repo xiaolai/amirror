@@ -102,7 +102,7 @@ public sealed partial class CastPairingDialog : ContentDialog
     {
         var (ok, message) = ViewModel.ParseCastPairingUrl(ManualPairingUrl);
         ResultBar.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-        ResultBar.Title = ok ? "Valid Pairing URL" : "Rejected";
+        ResultBar.Title = SpinaStrings.Get(ok ? "cast_valid_url" : "cast_invalid_url");
         ResultBar.Message = message;
         ResultBar.IsOpen = true;
     }

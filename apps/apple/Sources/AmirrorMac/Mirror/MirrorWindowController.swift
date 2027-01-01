@@ -840,9 +840,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
 
     private func updateRecordToolbarItem() {
         guard let item = recordToolbarItem else { return }
-        let startLabel = isCameraMode ? "Record Camera" : "Record Screen"
-        let title = isRecording ? "Stop Recording" : startLabel
-        item.label = isRecording ? "Stop" : "Record"
+        let startLabel = SpinaStrings.tr(isCameraMode ? "mirror_record_camera" : "mirror_record_screen")
+        let title = isRecording ? SpinaStrings.tr("mirror_stop_recording") : startLabel
+        item.label = SpinaStrings.tr(isRecording ? "mirror_stop" : "mirror_record")
         if isRecording {
             let symbol = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: title)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
@@ -855,9 +855,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             item.image = symbol
         }
         if isCastMode {
-            item.toolTip = "Recording is unavailable in Helper Cast mode"
+            item.toolTip = SpinaStrings.tr("mirror_record_cast_unavailable")
         } else if !isSessionConnected && !isRecording {
-            item.toolTip = isCameraMode ? "Connect a camera session to record" : "Connect a mirror session to record"
+            item.toolTip = SpinaStrings.tr(isCameraMode ? "mirror_record_connect_camera" : "mirror_record_connect_mirror")
         } else {
             item.toolTip = title
         }
@@ -868,9 +868,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         let busy = isCameraRestarting || isSessionStartInFlight
         if let flip = flipCameraToolbarItem {
             let nextLabel = cameraConfig.facing.toggled.displayLabel
-            flip.label = "Flip"
-            flip.image = NSImage(systemSymbolName: "camera.rotate", accessibilityDescription: "Flip Camera")
-            flip.toolTip = busy ? "Switching camera…" : "Switch to \(nextLabel) Camera"
+            flip.label = SpinaStrings.tr("mirror_flip")
+            flip.image = NSImage(systemSymbolName: "camera.rotate", accessibilityDescription: SpinaStrings.tr("mirror_flip_camera"))
+            flip.toolTip = busy ? SpinaStrings.tr("mirror_camera_switching") : "\(SpinaStrings.tr("mirror_flip_camera")) (\(nextLabel))"
             flip.isEnabled = isCameraMode && !busy && mirrorSessionId != 0
         }
         if let torch = torchToolbarItem {
@@ -878,17 +878,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             let on = supported && cameraConfig.torch
             let symbolName = on ? "flashlight.on.fill" : "flashlight.off.fill"
             let desc = supported
-                ? (on ? "Turn Torch Off" : "Turn Torch On")
-                : "Torch is only available on the back camera"
-            torch.label = "Torch"
+                ? SpinaStrings.tr(on ? "mirror_turn_torch_off" : "mirror_turn_torch_on")
+                : SpinaStrings.tr("mirror_torch_back_only")
+            torch.label = SpinaStrings.tr("mirror_torch")
             torch.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
-            torch.toolTip = busy ? "Updating torch…" : desc
+            torch.toolTip = busy ? SpinaStrings.tr("mirror_torch_updating") : desc
             torch.isEnabled = isCameraMode && !busy && supported && mirrorSessionId != 0
         }
         if let snap = snapshotToolbarItem {
-            snap.label = "Snapshot"
-            snap.image = NSImage(systemSymbolName: "camera", accessibilityDescription: "Save Camera Snapshot")
-            snap.toolTip = isSessionConnected ? "Save Camera Snapshot (⇧⌘S)" : "Connect a camera session to capture"
+            snap.label = SpinaStrings.tr("mirror_snapshot")
+            snap.image = NSImage(systemSymbolName: "camera", accessibilityDescription: SpinaStrings.tr("mirror_save_snapshot"))
+            snap.toolTip = isSessionConnected ? "\(SpinaStrings.tr("mirror_save_snapshot")) (⇧⌘S)" : SpinaStrings.tr("mirror_snapshot_connect_camera")
             snap.isEnabled = isCameraMode && isSessionConnected && mirrorSessionId != 0
         }
     }
@@ -991,7 +991,7 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
     private func updateScreenOffToolbarItem() {
         guard let item = screenOffToolbarItem else { return }
         let symbolName = screenOff ? "moon.fill" : "moon"
-        let desc = screenOff ? "Turn Phone Screen On" : "Turn Phone Screen Off"
+        let desc = SpinaStrings.tr(screenOff ? "mirror_turn_phone_screen_on" : "mirror_turn_phone_screen_off")
         item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
         item.toolTip = desc
     }
@@ -1000,9 +1000,9 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
         guard let item = muteToolbarItem else { return }
         let muted = audio.isMuted
         let symbolName = muted ? "speaker.slash.fill" : "speaker.wave.2"
-        let desc = muted ? "Unmute Mirror Audio" : "Mute Mirror Audio"
+        let desc = SpinaStrings.tr(muted ? "mirror_unmute_audio" : "mirror_mute_audio")
         item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)
-        item.label = muted ? "Unmute" : "Mute"
+        item.label = SpinaStrings.tr(muted ? "mirror_unmute" : "mirror_mute")
         item.toolTip = desc
         item.isEnabled = !isCastMode
     }
@@ -2138,16 +2138,19 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             updateCameraToolbarItems()
             return item
         case Self.itemBack:
-            item.label = "Back"
-            item.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: "Back")
+            let lbl = SpinaStrings.tr("mirror_back")
+            item.label = lbl
+            item.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: lbl)
             item.action = #selector(toolbarBack)
         case Self.itemHome:
-            item.label = "Home"
-            item.image = NSImage(systemSymbolName: "circle", accessibilityDescription: "Home")
+            let lbl = SpinaStrings.tr("mirror_home")
+            item.label = lbl
+            item.image = NSImage(systemSymbolName: "circle", accessibilityDescription: lbl)
             item.action = #selector(toolbarHome)
         case Self.itemRecents:
-            item.label = "Recents"
-            item.image = NSImage(systemSymbolName: "square", accessibilityDescription: "Recents")
+            let lbl = SpinaStrings.tr("mirror_recents")
+            item.label = lbl
+            item.image = NSImage(systemSymbolName: "square", accessibilityDescription: lbl)
             item.action = #selector(toolbarRecents)
         case Self.itemRecord:
             item.action = #selector(toolbarRecord)
@@ -2164,17 +2167,17 @@ public final class MirrorWindowController: NSWindowController, NSWindowDelegate,
             updateMuteToolbarItem()
             return item
         case Self.itemScreenOff:
-            item.label = "Screen Off"
-            item.image = NSImage(systemSymbolName: "moon", accessibilityDescription: "Toggle Phone Screen")
+            item.label = SpinaStrings.tr("mirror_screen_off")
+            item.image = NSImage(systemSymbolName: "moon", accessibilityDescription: SpinaStrings.tr("mirror_toggle_phone_screen"))
             item.action = #selector(toolbarScreenOff)
             screenOffToolbarItem = item
         case Self.itemZoom:
-            item.label = "Fit"
-            item.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Fit Window")
+            item.label = SpinaStrings.tr("mirror_fit")
+            item.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: SpinaStrings.tr("mirror_fit_window"))
             item.action = #selector(toolbarZoomFit)
         case Self.itemPin:
-            item.label = "Pin"
-            item.image = NSImage(systemSymbolName: "pin", accessibilityDescription: "Always on Top")
+            item.label = SpinaStrings.tr("mirror_pin")
+            item.image = NSImage(systemSymbolName: "pin", accessibilityDescription: SpinaStrings.tr("mirror_always_on_top"))
             item.action = #selector(toolbarPin)
         default:
             return nil

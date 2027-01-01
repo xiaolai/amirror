@@ -48,38 +48,38 @@ public struct MenuShortcut: Equatable, Hashable, Sendable {
 public enum MenuCommandCatalog {
     public static let fileMenu = "File"
     public static let viewMenu = "View"
-    public static let deviceMenu = "Device"
+    public static let deviceMenu = SpinaStrings.tr("menu_device")
 
     public static func title(_ id: MenuCommandID) -> String {
         switch id {
-        case .reconnectDevice: "Reconnect Device"
+        case .reconnectDevice: SpinaStrings.tr("action_reconnect")
         case .disconnectDevice: SpinaStrings.tr("action_disconnect")
-        case .connectWireless: "Connect Wi-Fi…"
-        case .zoomIn: "Zoom In"
-        case .zoomOut: "Zoom Out"
-        case .actualSize: "Actual Size"
-        case .fitWindow: "Fit Window to Screen"
-        case .alwaysOnTop: "Always on Top"
-        case .back: "Back"
-        case .home: "Home"
-        case .appSwitcher: "Recents"
-        case .expandNotifications: "Show Notifications"
-        case .collapsePanels: "Collapse Panels"
-        case .volumeUp: "Volume Up"
-        case .volumeDown: "Volume Down"
-        case .volumeMute: "Mute Volume"
-        case .toggleWindowMute: "Mute Mirror Audio"
-        case .powerLock: "Power / Lock"
-        case .screenOff: "Turn Screen Off"
-        case .screenOn: "Turn Screen On"
-        case .rotate: "Rotate Device"
+        case .connectWireless: "\(SpinaStrings.tr("wifi_title"))…"
+        case .zoomIn: SpinaStrings.tr("mirror_zoom_in")
+        case .zoomOut: SpinaStrings.tr("mirror_zoom_out")
+        case .actualSize: SpinaStrings.tr("mirror_actual_size")
+        case .fitWindow: SpinaStrings.tr("mirror_fit_window")
+        case .alwaysOnTop: SpinaStrings.tr("mirror_always_on_top")
+        case .back: SpinaStrings.tr("mirror_back")
+        case .home: SpinaStrings.tr("mirror_home")
+        case .appSwitcher: SpinaStrings.tr("mirror_recents")
+        case .expandNotifications: SpinaStrings.tr("mirror_show_notifications")
+        case .collapsePanels: SpinaStrings.tr("mirror_collapse_panels")
+        case .volumeUp: SpinaStrings.tr("mirror_volume_up")
+        case .volumeDown: SpinaStrings.tr("mirror_volume_down")
+        case .volumeMute: SpinaStrings.tr("mirror_volume_mute")
+        case .toggleWindowMute: SpinaStrings.tr("mirror_mute_audio")
+        case .powerLock: SpinaStrings.tr("mirror_power_lock")
+        case .screenOff: SpinaStrings.tr("mirror_turn_screen_off")
+        case .screenOn: SpinaStrings.tr("mirror_turn_screen_on")
+        case .rotate: SpinaStrings.tr("mirror_rotate_device")
         case .screenshot: SpinaStrings.tr("action_screenshot")
-        case .copyScreenshot: "Copy Screenshot"
-        case .toggleRecording: "Record Screen"
+        case .copyScreenshot: SpinaStrings.tr("mirror_copy_screenshot")
+        case .toggleRecording: SpinaStrings.tr("mirror_record_screen")
         case .openPhoneCamera: SpinaStrings.tr("action_open_camera")
         case .sendText: "\(SpinaStrings.tr("action_send_text"))…"
-        case .openUrlOnPhone: "Open URL on Phone…"
-        case .getClipboard: "Get Clipboard Content"
+        case .openUrlOnPhone: SpinaStrings.tr("mirror_open_url")
+        case .getClipboard: SpinaStrings.tr("mirror_get_clipboard")
         }
     }
 

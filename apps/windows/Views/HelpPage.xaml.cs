@@ -58,17 +58,17 @@ public sealed partial class HelpPage : Page
     {
         var dialog = new ContentDialog
         {
-            Title = "Reset all settings?",
-            Content = "Resets video, audio, keyboard, clipboard, and general preferences plus per-device overrides to defaults. Saved Wi-Fi endpoints are kept.",
-            PrimaryButtonText = "Reset Settings",
-            CloseButtonText = "Cancel",
+            Title = SpinaStrings.Get("settings_reset_title"),
+            Content = SpinaStrings.Get("settings_reset_body"),
+            PrimaryButtonText = SpinaStrings.Get("settings_reset_confirm_btn"),
+            CloseButtonText = SpinaStrings.Get("common_cancel"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot,
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
             if (ViewModel.ResetAllSettings())
-                ShowStatus(InfoBarSeverity.Success, "All settings reset to defaults.");
+                ShowStatus(InfoBarSeverity.Success, SpinaStrings.Get("settings_reset_done"));
             else
                 ShowStatus(InfoBarSeverity.Error, ViewModel.StatusMessage);
         }

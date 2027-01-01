@@ -21,7 +21,9 @@ public static class SpinaStrings
     private static readonly Lazy<IReadOnlyDictionary<string, string>> ZhHansTable =
         new(() => LoadReswTable(ZhHansLogicalName, ZhHansResourcePath));
 
-    public static string Get(string key, string? cultureName = null)
+    public static string Get(string key) => Get(key, null);
+
+    public static string Get(string key, string? cultureName)
     {
         if (string.IsNullOrEmpty(key))
         {

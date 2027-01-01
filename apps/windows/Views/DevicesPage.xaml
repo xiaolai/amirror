@@ -4,7 +4,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Amirror.Windows.Controls"
-    xmlns:core="using:Amirror.Windows.Core">
+    xmlns:core="using:Amirror.Windows.Core"
+    xmlns:services="using:Amirror.Windows.Services">
     <Grid Padding="{StaticResource DSPagePaddingCompact}" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -21,7 +22,7 @@
                         Click="OnMirrorActionClick"
                         IsEnabled="{x:Bind ViewModel.CanToggleMirror, Mode=OneWay}"
                         AutomationProperties.AutomationId="StartStopMirrorButton"
-                        AutomationProperties.Name="Start or stop mirroring">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('action_start_mirror')}">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE768;" FontSize="{StaticResource DSFontSizeIconSm}" />
                             <TextBlock Text="{x:Bind ViewModel.MirrorActionLabel, Mode=OneWay}" />
@@ -30,23 +31,23 @@
                     <Button
                         Click="OnBackActionClick"
                         IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
-                        ToolTipService.ToolTip="Android Back (Right-click on surface)"
+                        ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_back')}"
                         AutomationProperties.AutomationId="AndroidBackButton"
-                        AutomationProperties.Name="Send Android Back">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_back')}">
                         <FontIcon Glyph="&#xE72B;" FontSize="{StaticResource DSFontSizeIconSm}" />
                     </Button>
                     <Button
                         Click="OnHomeActionClick"
                         IsEnabled="{x:Bind ViewModel.IsMirrorSessionActive, Mode=OneWay}"
-                        ToolTipService.ToolTip="Android Home (Middle-click on surface)"
+                        ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_home')}"
                         AutomationProperties.AutomationId="AndroidHomeButton"
-                        AutomationProperties.Name="Send Android Home">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_home')}">
                         <FontIcon Glyph="&#xE80F;" FontSize="{StaticResource DSFontSizeIconSm}" />
                     </Button>
                     <Button
                         Click="OnRefreshClick"
                         AutomationProperties.AutomationId="RefreshDevicesButton"
-                        AutomationProperties.Name="Refresh Devices">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('action_refresh')}">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE72C;" FontSize="{StaticResource DSFontSizeIconSm}" />
                             <TextBlock Text="{x:Bind ViewModel.RefreshLabel, Mode=OneWay}" />
@@ -55,7 +56,7 @@
                     <Button
                         Click="OnConnectWifiAdbClick"
                         AutomationProperties.AutomationId="ConnectWifiAdbButton"
-                        AutomationProperties.Name="Connect via Wi-Fi ADB">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('wifi_title')}">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE839;" FontSize="{StaticResource DSFontSizeIconSm}" />
                             <TextBlock Text="{x:Bind ViewModel.WifiAdbLabel, Mode=OneWay}" />
@@ -65,7 +66,7 @@
                         Click="OnPairHelperClick"
                         Style="{StaticResource AccentButtonStyle}"
                         AutomationProperties.AutomationId="PairHelperButton"
-                        AutomationProperties.Name="Pair Helper via Wi-Fi Cast">
+                        AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('action_pair_helper')}">
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSmTight}">
                             <FontIcon Glyph="&#xE701;" FontSize="{StaticResource DSFontSizeIconSm}" />
                             <TextBlock Text="{x:Bind ViewModel.PairHelperLabel, Mode=OneWay}" />
@@ -79,13 +80,13 @@
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 TextWrapping="Wrap" />
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource DSSpaceSm}" Margin="{StaticResource DSMarginTopSm}">
-                <Button Click="OnCameraActionClick" IsEnabled="{x:Bind ViewModel.CanStartCamera, Mode=OneWay}" ToolTipService.ToolTip="Stream phone camera" AutomationProperties.AutomationId="PhoneCameraButton" AutomationProperties.Name="Phone Camera" Content="{x:Bind ViewModel.CameraActionLabel, Mode=OneWay}" />
-                <Button Click="OnFlipCameraClick" IsEnabled="{x:Bind ViewModel.IsCameraMode, Mode=OneWay}" ToolTipService.ToolTip="Flip front/back camera" AutomationProperties.AutomationId="FlipCameraButton" AutomationProperties.Name="Flip Camera" Content="{x:Bind ViewModel.CameraFacingLabel, Mode=OneWay}" />
-                <Button Click="OnTorchToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleTorch, Mode=OneWay}" ToolTipService.ToolTip="Toggle back camera torch" AutomationProperties.AutomationId="CameraTorchButton" AutomationProperties.Name="Camera Torch" Content="{x:Bind ViewModel.TorchActionLabel, Mode=OneWay}" />
-                <Button Click="OnFlexDisplayClick" IsEnabled="{x:Bind ViewModel.CanToggleFlex, Mode=OneWay}" ToolTipService.ToolTip="Toggle resizable virtual display" AutomationProperties.AutomationId="FlexDisplayButton" AutomationProperties.Name="Flex Virtual Display" Content="{x:Bind ViewModel.FlexActionLabel, Mode=OneWay}" />
-                <Button Click="OnRecordToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleRecording, Mode=OneWay}" ToolTipService.ToolTip="Record session to MP4" AutomationProperties.AutomationId="RecordSessionButton" AutomationProperties.Name="Record MP4" Content="{x:Bind ViewModel.RecordActionLabel, Mode=OneWay}" />
-                <Button Click="OnSaveScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="Save current frame as PNG" AutomationProperties.AutomationId="SaveScreenshotButton" AutomationProperties.Name="Save Screenshot" Content="Screenshot" />
-                <Button Click="OnCopyScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="Copy current frame to clipboard" AutomationProperties.AutomationId="CopyScreenshotButton" AutomationProperties.Name="Copy Screenshot" Content="Copy Shot" />
+                <Button Click="OnCameraActionClick" IsEnabled="{x:Bind ViewModel.CanStartCamera, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_phone_camera')}" AutomationProperties.AutomationId="PhoneCameraButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_phone_camera')}" Content="{x:Bind ViewModel.CameraActionLabel, Mode=OneWay}" />
+                <Button Click="OnFlipCameraClick" IsEnabled="{x:Bind ViewModel.IsCameraMode, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_flip_camera')}" AutomationProperties.AutomationId="FlipCameraButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_flip_camera')}" Content="{x:Bind ViewModel.CameraFacingLabel, Mode=OneWay}" />
+                <Button Click="OnTorchToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleTorch, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_torch')}" AutomationProperties.AutomationId="CameraTorchButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_torch')}" Content="{x:Bind ViewModel.TorchActionLabel, Mode=OneWay}" />
+                <Button Click="OnFlexDisplayClick" IsEnabled="{x:Bind ViewModel.CanToggleFlex, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_flex_vd')}" AutomationProperties.AutomationId="FlexDisplayButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_flex_vd')}" Content="{x:Bind ViewModel.FlexActionLabel, Mode=OneWay}" />
+                <Button Click="OnRecordToggleClick" IsEnabled="{x:Bind ViewModel.CanToggleRecording, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_record')}" AutomationProperties.AutomationId="RecordSessionButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_record')}" Content="{x:Bind ViewModel.RecordActionLabel, Mode=OneWay}" />
+                <Button Click="OnSaveScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('action_screenshot')}" AutomationProperties.AutomationId="SaveScreenshotButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_screenshot')}" Content="{x:Bind services:SpinaStrings.Get('mirror_screenshot')}" />
+                <Button Click="OnCopyScreenshotClick" IsEnabled="{x:Bind ViewModel.MirrorConnected, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('mirror_copy_screenshot')}" AutomationProperties.AutomationId="CopyScreenshotButton" AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('mirror_copy_screenshot')}" Content="{x:Bind services:SpinaStrings.Get('mirror_copy_shot')}" />
             </StackPanel>
         </StackPanel>
 
@@ -105,11 +106,11 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1"
                     ColumnDefinitions="1.8*,1.3*,1.1*,1.1*,1.0*">
-                    <TextBlock Text="DEVICE" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="1" Text="SERIAL" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="2" Text="TRANSPORT" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="3" Text="STATUS" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Grid.Column="4" Text="RESOLUTION" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('hub_col_device')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind services:SpinaStrings.Get('hub_col_serial')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind services:SpinaStrings.Get('hub_col_transport')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="3" Text="{x:Bind services:SpinaStrings.Get('hub_col_status')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Column="4" Text="{x:Bind services:SpinaStrings.Get('hub_col_resolution')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
                 <ListView

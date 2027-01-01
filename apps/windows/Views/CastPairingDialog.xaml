@@ -3,16 +3,17 @@
     x:Class="Amirror.Windows.Views.CastPairingDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Pair Android Helper (Wi-Fi Cast)"
-    PrimaryButtonText="New Pairing Code"
-    SecondaryButtonText="Stop Listener"
-    CloseButtonText="Close"
+    xmlns:services="using:Amirror.Windows.Services"
+    Title="{x:Bind services:SpinaStrings.Get('cast_title')}"
+    PrimaryButtonText="{x:Bind services:SpinaStrings.Get('cast_new_code')}"
+    SecondaryButtonText="{x:Bind services:SpinaStrings.Get('cast_stop_listener')}"
+    CloseButtonText="{x:Bind services:SpinaStrings.Get('common_close')}"
     DefaultButton="Primary"
     PrimaryButtonClick="OnNewCodeClick"
     SecondaryButtonClick="OnStopListenerClick">
     <StackPanel Spacing="{StaticResource DSSpaceMd}" MinWidth="{StaticResource DSDialogMinWidth}">
         <TextBlock
-            Text="Scan this QR code with the aMirror Android Helper app on the same private network to start encrypted screen casting."
+            Text="{x:Bind services:SpinaStrings.Get('cast_tls_explain')}"
             Style="{StaticResource BodyTextBlockStyle}"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap" />
@@ -33,22 +34,22 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Title="Listener"
+            Title="{x:Bind services:SpinaStrings.Get('cast_listener_label')}"
             Message="{x:Bind ViewModel.CastListenerStatus, Mode=OneWay}" />
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
             <TextBox
                 IsReadOnly="True"
-                Header="Pairing URL"
+                Header="{x:Bind services:SpinaStrings.Get('cast_pairing_url')}"
                 Text="{x:Bind ViewModel.CastPairingUrl, Mode=OneWay}"
                 AutomationProperties.AutomationId="CastPairingUrlBox"
-                AutomationProperties.Name="Helper Cast pairing URL" />
+                AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('cast_pairing_url')}" />
             <Button
                 Grid.Column="1"
                 VerticalAlignment="Bottom"
-                Content="Copy"
+                Content="{x:Bind services:SpinaStrings.Get('common_copy')}"
                 Click="OnCopyUrlClick"
                 AutomationProperties.AutomationId="CopyCastUrlButton"
-                AutomationProperties.Name="Copy pairing URL" />
+                AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('common_copy')}" />
         </Grid>
         <TextBlock
             Text="{x:Bind ViewModel.CastFingerprintHex, Mode=OneWay}"
@@ -56,15 +57,15 @@
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap"
             IsTextSelectionEnabled="True" />
-        <Expander Header="Validate an existing pairing URL" HorizontalAlignment="Stretch">
+        <Expander Header="{x:Bind services:SpinaStrings.Get('cast_validate_expander')}" HorizontalAlignment="Stretch">
             <StackPanel Spacing="{StaticResource DSSpaceSm}">
                 <TextBox
                     x:Name="ManualUrlBox"
                     PlaceholderText="amirror://pair?v=1&amp;host=...&amp;port=...&amp;pin=...&amp;token=..."
                     Text="{x:Bind ManualPairingUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                     TextChanged="OnPairingUrlTextChanged"
-                    AutomationProperties.Name="Manual pairing URL check" />
-                <Button Content="Validate URL" Click="OnValidateClick" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('cast_validate_expander')}" />
+                <Button Content="{x:Bind services:SpinaStrings.Get('cast_validate_url')}" Click="OnValidateClick" />
                 <InfoBar x:Name="ResultBar" IsOpen="False" IsClosable="False" Severity="Informational" Message="" />
             </StackPanel>
         </Expander>

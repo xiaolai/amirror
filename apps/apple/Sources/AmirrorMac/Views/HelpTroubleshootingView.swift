@@ -8,30 +8,34 @@ enum AmirrorHelpLinks {
 struct HelpTroubleshootingView: View {
     @Bindable var state: AppState
 
-    private let tips: [(String, String)] = [
-        ("USB cable not detected", "Use a data-capable USB cable (many cables are charge-only). Unlock the phone and enable Developer options → USB debugging."),
-        ("Device shows Unauthorized", "Unlock your Android device, tap Allow USB debugging (optionally Always allow), then refresh."),
-        ("Wireless ADB or Tailscale", "Keep both devices on the same private Wi-Fi (guest networks isolate clients) or Tailscale, and allow local network access when macOS prompts."),
-        ("Android 13+ restricted settings", "For optional Helper remote controls: open App Info → ⋮ → Allow restricted settings, then turn on aMirror remote controls in Accessibility."),
-    ]
+    private var tips: [(String, String)] {
+        [
+            (SpinaStrings.tr("help_usb_title"), SpinaStrings.tr("help_usb_body")),
+            (SpinaStrings.tr("help_unauth_title"), SpinaStrings.tr("help_unauth_body")),
+            (SpinaStrings.tr("help_wifi_title"), SpinaStrings.tr("help_wifi_body")),
+            (SpinaStrings.tr("help_android13_title"), SpinaStrings.tr("help_android13_body")),
+        ]
+    }
 
-    private let shortcuts: [(String, String)] = [
-        ("⌘K", "Pair Android Helper (Wi-Fi Cast)"),
-        ("⇧⌘W", "Connect Wi-Fi ADB"),
-        ("⇧⌘A / ⇧⌘F", "Apps / Transfer Files"),
-        ("⌘R / ⇧⌘R", "Reconnect / Rotate Device"),
-        ("⌘[ / ⇧⌘H / ⇧⌘O", "Back / Home / Recents"),
-        ("⇧⌘S / ⇧⌘C / ⇧⌘E", "Screenshot / Copy / Record MP4"),
-        ("⇧⌘V", "Open Phone Camera"),
-    ]
+    private var shortcuts: [(String, String)] {
+        [
+            ("⌘K", SpinaStrings.tr("action_pair_helper")),
+            ("⇧⌘W", SpinaStrings.tr("wifi_title")),
+            ("⇧⌘A / ⇧⌘F", "\(SpinaStrings.tr("nav_apps")) / \(SpinaStrings.tr("action_transfer_files"))"),
+            ("⌘R / ⇧⌘R", "\(SpinaStrings.tr("action_reconnect")) / \(SpinaStrings.tr("mirror_rotate_device"))"),
+            ("⌘[ / ⇧⌘H / ⇧⌘O", "\(SpinaStrings.tr("mirror_back")) / \(SpinaStrings.tr("mirror_home")) / \(SpinaStrings.tr("mirror_recents"))"),
+            ("⇧⌘S / ⇧⌘C / ⇧⌘E", "\(SpinaStrings.tr("mirror_screenshot")) / \(SpinaStrings.tr("mirror_copy_shot")) / \(SpinaStrings.tr("mirror_record"))"),
+            ("⇧⌘V", SpinaStrings.tr("action_open_camera")),
+        ]
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: AppleDesignTokens.space16) {
-                Text("Troubleshooting & Shortcuts")
+                Text(SpinaStrings.tr("help_title"))
                     .font(.title2)
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Quick Fixes")
+                    Text(SpinaStrings.tr("help_quick_fixes"))
                         .font(.headline)
                     ForEach(tips, id: \.0) { title, body in
                         VStack(alignment: .leading, spacing: AppleDesignTokens.space4) {
@@ -45,7 +49,7 @@ struct HelpTroubleshootingView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
-                    Text("Keyboard Shortcuts")
+                    Text(SpinaStrings.tr("help_shortcuts"))
                         .font(.headline)
                     ForEach(shortcuts, id: \.0) { keys, action in
                         HStack {
@@ -56,10 +60,10 @@ struct HelpTroubleshootingView: View {
                     }
                 }
                 HStack(spacing: AppleDesignTokens.space8) {
-                    Button("Open User Guide") {
+                    Button(SpinaStrings.tr("menu_open_user_guide")) {
                         NSWorkspace.shared.open(AmirrorHelpLinks.userGuideURL)
                     }
-                    Button("Export Diagnostics…") {
+                    Button(SpinaStrings.tr("menu_export_diagnostics")) {
                         DiagnosticsExporter.exportWithSavePanel(state: state)
                     }
                     Spacer()
@@ -86,7 +90,7 @@ final class HelpWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Troubleshooting & Shortcuts"
+        window.title = SpinaStrings.tr("help_title")
         window.contentView = host
         window.center()
         super.init(window: window)

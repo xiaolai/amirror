@@ -25,6 +25,34 @@ final class SpinaStringsTests: XCTestCase {
             "刷新"
         )
         XCTAssertEqual(
+            SpinaStrings.tr("settings_window_title", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "aMirror 设置"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("cast_new_code", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "生成新配对码"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("wifi_qr_pairing", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "二维码配对"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("mirror_mute", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "静音"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("apps_search_placeholder", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "搜索应用…"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("files_upload", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "上传"
+        )
+        XCTAssertEqual(
+            SpinaStrings.tr("help_title", locale: nil, preferredLanguages: ["zh-Hans"]),
+            "故障排查与快捷键"
+        )
+        XCTAssertEqual(
             SpinaStrings.tr("action_open_camera", locale: nil, preferredLanguages: ["en-US"]),
             "Open Phone Camera"
         )

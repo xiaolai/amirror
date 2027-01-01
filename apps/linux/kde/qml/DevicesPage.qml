@@ -9,7 +9,7 @@ import app.amirror.ui
 Kirigami.ScrollablePage {
     id: devicesPage
     objectName: "devicesPage"
-    title: amirrorBackend.selectedName.length > 0 ? amirrorBackend.selectedName : "Devices"
+    title: amirrorBackend.selectedName.length > 0 ? amirrorBackend.selectedName : amirrorBackend.trKey("nav_devices")
 
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
@@ -26,15 +26,15 @@ Kirigami.ScrollablePage {
 
     FileDialog {
         id: fileTransferDialog
-        title: "Select File to Send to Android"
+        title: amirrorBackend.trKey("files_select_title")
         fileMode: FileDialog.OpenFile
         onAccepted: amirrorBackend.transferFile(selectedFile)
     }
 
     Kirigami.PromptDialog {
         id: sendTextDialog
-        title: "Send Text to Android"
-        subtitle: "Unicode and CJK safe injection to the selected handset."
+        title: amirrorBackend.trKey("mirror_send_text_title")
+        subtitle: amirrorBackend.trKey("mirror_send_text_subtitle")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
 
         onAccepted: {
@@ -46,8 +46,8 @@ Kirigami.ScrollablePage {
         Controls.TextField {
             id: sendTextField
             Layout.fillWidth: true
-            placeholderText: "Type or paste text to send"
-            Accessible.name: "Text to send to Android"
+            placeholderText: amirrorBackend.trKey("mirror_send_text_placeholder")
+            Accessible.name: amirrorBackend.trKey("action_send_text")
         }
     }
 
@@ -64,7 +64,7 @@ Kirigami.ScrollablePage {
     Kirigami.Dialog {
         id: wifiAdbDialog
         property bool pairExpanded: false
-        title: "Connect via Wi-Fi ADB"
+        title: amirrorBackend.trKey("wifi_title")
         preferredWidth: Kirigami.Units.gridUnit * 24
         padding: Kirigami.Units.largeSpacing
         standardButtons: Kirigami.Dialog.Close
@@ -84,11 +84,11 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                text: "Connect to an Android device over Wi-Fi or Tailscale using ADB (port defaults to 5555 when omitted)."
+                text: amirrorBackend.trKey("wifi_subtitle")
             }
 
             Controls.Label {
-                text: "Host / IP:Port"
+                text: amirrorBackend.trKey("wifi_host_port")
                 font.bold: true
                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
             }
@@ -101,15 +101,15 @@ Kirigami.ScrollablePage {
                     id: wifiEndpointField
                     Layout.fillWidth: true
                     enabled: !amirrorBackend.wifiAdbBusy
-                    placeholderText: "e.g. 192.0.2.50:5555 or Tailscale IP"
-                    Accessible.name: "Wi-Fi ADB host or IP and port"
+                    placeholderText: amirrorBackend.trKey("wifi_endpoint_placeholder")
+                    Accessible.name: amirrorBackend.trKey("wifi_host_port")
                     onTextEdited: amirrorBackend.clearWifiAdbStatus()
                 }
 
                 Controls.Button {
-                    text: "Connect"
+                    text: amirrorBackend.trKey("common_connect")
                     enabled: !amirrorBackend.wifiAdbBusy
-                    Accessible.name: "Connect via Wi-Fi ADB"
+                    Accessible.name: amirrorBackend.trKey("wifi_title")
                     onClicked: amirrorBackend.connectWirelessAdb(wifiEndpointField.text)
                 }
 
@@ -124,8 +124,8 @@ Kirigami.ScrollablePage {
             Controls.ToolButton {
                 Layout.fillWidth: true
                 icon.name: wifiAdbDialog.pairExpanded ? "arrow-down" : "arrow-right"
-                text: "Android 11+ Wireless Debugging Pairing"
-                Accessible.name: "Android 11+ Wireless Debugging Pairing"
+                text: amirrorBackend.trKey("wifi_pair_title")
+                Accessible.name: amirrorBackend.trKey("wifi_pair_title")
                 onClicked: wifiAdbDialog.pairExpanded = !wifiAdbDialog.pairExpanded
             }
 
@@ -138,11 +138,11 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                    text: "Open Developer options > Wireless debugging > Pair device with pairing code on your phone."
+                    text: amirrorBackend.trKey("wifi_pair_instructions")
                 }
 
                 Controls.Label {
-                    text: "Pairing IP:Port"
+                    text: amirrorBackend.trKey("wifi_pairing_host_port")
                     color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                 }
 
@@ -150,13 +150,13 @@ Kirigami.ScrollablePage {
                     id: wifiPairEndpointField
                     Layout.fillWidth: true
                     enabled: !amirrorBackend.wifiAdbBusy
-                    placeholderText: "e.g. 192.0.2.50:37099"
-                    Accessible.name: "Wi-Fi ADB pairing IP and port"
+                    placeholderText: amirrorBackend.trKey("wifi_pair_port_placeholder")
+                    Accessible.name: amirrorBackend.trKey("wifi_pairing_host_port")
                     onTextEdited: amirrorBackend.clearWifiAdbStatus()
                 }
 
                 Controls.Label {
-                    text: "6-digit pairing code"
+                    text: amirrorBackend.trKey("wifi_six_digit_code")
                     color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                 }
 
@@ -164,15 +164,15 @@ Kirigami.ScrollablePage {
                     id: wifiPairCodeField
                     Layout.fillWidth: true
                     enabled: !amirrorBackend.wifiAdbBusy
-                    placeholderText: "e.g. 123 456"
-                    Accessible.name: "6-digit Wi-Fi ADB pairing code"
+                    placeholderText: amirrorBackend.trKey("wifi_code_placeholder")
+                    Accessible.name: amirrorBackend.trKey("wifi_six_digit_code")
                     onTextEdited: amirrorBackend.clearWifiAdbStatus()
                 }
 
                 Controls.Button {
-                    text: "Pair Device"
+                    text: amirrorBackend.trKey("wifi_pair_device")
                     enabled: !amirrorBackend.wifiAdbBusy
-                    Accessible.name: "Pair Device"
+                    Accessible.name: amirrorBackend.trKey("wifi_pair_device")
                     onClicked: amirrorBackend.pairWirelessAdb(wifiPairEndpointField.text, wifiPairCodeField.text)
                 }
             }
@@ -224,7 +224,7 @@ Kirigami.ScrollablePage {
                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
                     }
                     Controls.Label {
-                        text: "Send File"
+                        text: amirrorBackend.trKey("hub_send_file")
                         color: amirrorBackend.selectedOnline
                             ? (amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground)
                             : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
@@ -343,7 +343,7 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.smallSpacing
 
                     Controls.Label {
-                        text: "Android Devices"
+                        text: amirrorBackend.trKey("hub_android_devices")
                         font.bold: true
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                         Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -426,7 +426,7 @@ Kirigami.ScrollablePage {
                             width: parent.width - Kirigami.Units.largeSpacing * 2
                             visible: deviceList.count === 0
                             icon.name: "smartphone"
-                            text: "No Android devices"
+                            text: amirrorBackend.trKey("hub_empty_devices")
                             explanation: amirrorBackend.statusText
                         }
                     }
@@ -454,7 +454,7 @@ Kirigami.ScrollablePage {
 
                         Kirigami.Heading {
                             level: 2
-                            text: amirrorBackend.selectedName.length > 0 ? amirrorBackend.selectedName : "No Device Selected"
+                            text: amirrorBackend.selectedName.length > 0 ? amirrorBackend.selectedName : amirrorBackend.trKey("hub_empty_no_selected")
                             color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
                             Layout.fillWidth: true
                         }
@@ -477,14 +477,14 @@ Kirigami.ScrollablePage {
                         spacing: Kirigami.Units.smallSpacing
 
                         Controls.Label {
-                            text: amirrorBackend.mirrorActive ? "Mirroring" : (amirrorBackend.selectedOnline ? "Connected" : "Offline")
+                            text: amirrorBackend.mirrorActive ? amirrorBackend.trKey("status_mirroring") : (amirrorBackend.selectedOnline ? amirrorBackend.trKey("status_connected") : amirrorBackend.trKey("status_offline"))
                             color: amirrorBackend.mirrorActive
                                 ? (amirrorBackend.darkScheme ? SpinaTokens.darkSuccess : SpinaTokens.lightSuccess)
                                 : (amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary)
                         }
 
                         Controls.Label {
-                            text: "• Clipboard: " + amirrorBackend.clipboardModeLabel
+                            text: "• " + amirrorBackend.trKey("inspector_clipboard") + ": " + amirrorBackend.clipboardModeLabel
                             color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
                         }
                     }
@@ -602,19 +602,19 @@ Kirigami.ScrollablePage {
                                         return amirrorBackend.trKey("status_no_device");
                                     }
                                     if (amirrorBackend.mirrorActive) {
-                                        return "Connecting video stream...";
+                                        return amirrorBackend.trKey("status_connecting_video");
                                     }
                                     if (amirrorBackend.selectedOnline) {
-                                        return "Ready to mirror";
+                                        return amirrorBackend.trKey("status_ready_to_mirror");
                                     }
                                     const st = amirrorBackend.selectedResolution.toLowerCase();
                                     if (st === "unauthorized") {
-                                        return "Device Unauthorized";
+                                        return amirrorBackend.trKey("status_device_unauthorized");
                                     }
                                     if (st === "no permissions") {
-                                        return "No Permissions (udev rules)";
+                                        return amirrorBackend.trKey("status_no_permissions");
                                     }
-                                    return "Device Offline";
+                                    return amirrorBackend.trKey("status_device_offline");
                                 }
                                 font.bold: true
                                 color: amirrorBackend.darkScheme ? SpinaTokens.darkForeground : SpinaTokens.lightForeground
@@ -633,20 +633,20 @@ Kirigami.ScrollablePage {
                                     if (amirrorBackend.selectedOnline) {
                                         return amirrorBackend.decoderStatus + "\n" + (
                                             !amirrorBackend.audioEnabled
-                                                ? "Audio: Off"
+                                                ? amirrorBackend.trKey("status_audio_off")
                                                 : (amirrorBackend.pipeWireRunning
-                                                    ? "Audio: PipeWire RT running"
-                                                    : "Audio: Enabled (standby)")
+                                                    ? amirrorBackend.trKey("status_audio_pw_running")
+                                                    : amirrorBackend.trKey("status_audio_standby"))
                                         );
                                     }
                                     const st = amirrorBackend.selectedResolution.toLowerCase();
                                     if (st === "unauthorized") {
-                                        return "Accept the USB debugging prompt on the handset.";
+                                        return amirrorBackend.trKey("status_auth_accept_hint");
                                     }
                                     if (st === "no permissions") {
-                                        return "Install Android udev rules or reconnect with ADB permissions.";
+                                        return amirrorBackend.trKey("status_udev_hint");
                                     }
-                                    return "Reconnect USB or Wi-Fi ADB to resume.";
+                                    return amirrorBackend.trKey("status_reconnect_hint");
                                 }
                             }
                         }
@@ -765,7 +765,7 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             id: sendImageBtn
                             Layout.alignment: Qt.AlignHCenter
-                            text: "Send Image"
+                            text: amirrorBackend.trKey("mirror_send_image")
                             icon.name: "image-x-generic"
                             enabled: amirrorBackend.selectedOnline && !amirrorBackend.cameraMode
                             leftPadding: Kirigami.Units.largeSpacing
@@ -773,7 +773,7 @@ Kirigami.ScrollablePage {
                             topPadding: Kirigami.Units.smallSpacing
                             bottomPadding: Kirigami.Units.smallSpacing
                             onClicked: amirrorBackend.sendClipboardImage()
-                            Accessible.name: "Send Image Clipboard"
+                            Accessible.name: amirrorBackend.trKey("mirror_send_image_clipboard")
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 opacity: sendImageBtn.enabled ? 1.0 : 0.45
@@ -799,13 +799,13 @@ Kirigami.ScrollablePage {
 
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter; spacing: Kirigami.Units.smallSpacing
-                        Controls.Button { text: amirrorBackend.cameraMode && amirrorBackend.mirrorActive ? "Exit Camera" : "Phone Camera"; icon.name: "camera-video"; enabled: amirrorBackend.selectedOnline || amirrorBackend.cameraMode; Accessible.name: "Phone Camera"; onClicked: amirrorBackend.toggleCameraMode() }
-                        Controls.Button { text: amirrorBackend.cameraFacing === "front" ? "Front" : "Back"; icon.name: "camera-rotate"; enabled: amirrorBackend.cameraMode; Accessible.name: "Flip Camera"; onClicked: amirrorBackend.flipCamera() }
-                        Controls.Button { text: amirrorBackend.cameraTorch ? "Torch On" : "Torch Off"; icon.name: "flashlight-on"; enabled: amirrorBackend.canToggleTorch; Accessible.name: "Camera Torch"; onClicked: amirrorBackend.toggleCameraTorch() }
-                        Controls.Button { text: amirrorBackend.flexDisplay ? "Flex: On" : "Flex VD"; icon.name: "video-display"; enabled: amirrorBackend.selectedOnline; Accessible.name: "Flex Virtual Display"; onClicked: amirrorBackend.toggleFlexDisplay() }
-                        Controls.Button { text: amirrorBackend.isRecording ? "Stop Rec" : "Record"; icon.name: amirrorBackend.isRecording ? "media-playback-stop" : "media-record"; enabled: amirrorBackend.mirrorActive || amirrorBackend.isRecording; Accessible.name: "Record MP4"; onClicked: amirrorBackend.toggleRecording() }
-                        Controls.Button { text: "Screenshot"; icon.name: "camera-photo"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: "Save Screenshot"; onClicked: amirrorBackend.saveScreenshot() }
-                        Controls.Button { text: "Copy Shot"; icon.name: "edit-copy"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: "Copy Screenshot"; onClicked: amirrorBackend.copyScreenshot() }
+                        Controls.Button { text: amirrorBackend.cameraMode && amirrorBackend.mirrorActive ? amirrorBackend.trKey("mirror_exit_camera") : amirrorBackend.trKey("mirror_phone_camera"); icon.name: "camera-video"; enabled: amirrorBackend.selectedOnline || amirrorBackend.cameraMode; Accessible.name: amirrorBackend.trKey("mirror_phone_camera"); onClicked: amirrorBackend.toggleCameraMode() }
+                        Controls.Button { text: amirrorBackend.cameraFacing === "front" ? amirrorBackend.trKey("mirror_camera_front") : amirrorBackend.trKey("mirror_camera_back"); icon.name: "camera-rotate"; enabled: amirrorBackend.cameraMode; Accessible.name: amirrorBackend.trKey("mirror_flip_camera"); onClicked: amirrorBackend.flipCamera() }
+                        Controls.Button { text: amirrorBackend.cameraTorch ? amirrorBackend.trKey("mirror_torch_on") : amirrorBackend.trKey("mirror_torch_off"); icon.name: "flashlight-on"; enabled: amirrorBackend.canToggleTorch; Accessible.name: amirrorBackend.trKey("mirror_torch"); onClicked: amirrorBackend.toggleCameraTorch() }
+                        Controls.Button { text: amirrorBackend.flexDisplay ? amirrorBackend.trKey("mirror_flex_on") : amirrorBackend.trKey("mirror_flex_vd"); icon.name: "video-display"; enabled: amirrorBackend.selectedOnline; Accessible.name: amirrorBackend.trKey("mirror_flex_vd"); onClicked: amirrorBackend.toggleFlexDisplay() }
+                        Controls.Button { text: amirrorBackend.isRecording ? amirrorBackend.trKey("mirror_stop_rec") : amirrorBackend.trKey("mirror_record"); icon.name: amirrorBackend.isRecording ? "media-playback-stop" : "media-record"; enabled: amirrorBackend.mirrorActive || amirrorBackend.isRecording; Accessible.name: amirrorBackend.trKey("mirror_record"); onClicked: amirrorBackend.toggleRecording() }
+                        Controls.Button { text: amirrorBackend.trKey("mirror_screenshot"); icon.name: "camera-photo"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: amirrorBackend.trKey("action_screenshot"); onClicked: amirrorBackend.saveScreenshot() }
+                        Controls.Button { text: amirrorBackend.trKey("mirror_copy_shot"); icon.name: "edit-copy"; enabled: videoSurface.hasFrame || videoSwSurface.hasFrame; Accessible.name: amirrorBackend.trKey("mirror_copy_screenshot"); onClicked: amirrorBackend.copyScreenshot() }
                     }
 
                     Controls.Label {
@@ -813,7 +813,7 @@ Kirigami.ScrollablePage {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
                         color: amirrorBackend.darkScheme ? SpinaTokens.darkForegroundSecondary : SpinaTokens.lightForegroundSecondary
-                        text: "Left-click touch • Right-click Back • Middle-click Home"
+                        text: amirrorBackend.trKey("hub_hint_mouse")
                     }
 
                     Controls.Label {

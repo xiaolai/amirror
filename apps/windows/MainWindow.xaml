@@ -3,6 +3,7 @@
     x:Class="Amirror.Windows.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:services="using:Amirror.Windows.Services"
     Title="aMirror">
     <Window.SystemBackdrop>
         <MicaBackdrop Kind="BaseAlt" />
@@ -35,12 +36,12 @@
                 <AutoSuggestBox
                     x:Name="SearchBox"
                     Width="{StaticResource DSInputWidthWide}"
-                    PlaceholderText="Filter devices"
+                    PlaceholderText="{x:Bind services:SpinaStrings.Get('hub_filter_devices')}"
                     QueryIcon="Find"
                     Text="{x:Bind ViewModel.SearchQuery, Mode=TwoWay}"
                     TextChanged="SearchBox_TextChanged"
                     AutomationProperties.AutomationId="TitleBarSearchBox"
-                    AutomationProperties.Name="Filter devices by name, serial, or transport" />
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('hub_filter_devices')}" />
             </TitleBar.Content>
         </TitleBar>
 
@@ -59,10 +60,10 @@
                 <NavigationViewItem
                     x:Name="NavDevicesItem"
                     Tag="devices"
-                    Content="Devices"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_devices')}"
                     AccessKey="D"
                     AutomationProperties.AutomationId="NavDevicesItem"
-                    AutomationProperties.Name="Devices">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('nav_devices')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8EA;" />
                     </NavigationViewItem.Icon>
@@ -70,10 +71,10 @@
                 <NavigationViewItem
                     x:Name="NavAppsItem"
                     Tag="apps"
-                    Content="Apps"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_apps')}"
                     AccessKey="A"
                     AutomationProperties.AutomationId="NavAppsItem"
-                    AutomationProperties.Name="Apps">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('nav_apps')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE71D;" />
                     </NavigationViewItem.Icon>
@@ -81,10 +82,10 @@
                 <NavigationViewItem
                     x:Name="NavFilesItem"
                     Tag="files"
-                    Content="Files"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_files')}"
                     AccessKey="F"
                     AutomationProperties.AutomationId="NavFilesItem"
-                    AutomationProperties.Name="Files">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('nav_files')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8B7;" />
                     </NavigationViewItem.Icon>
@@ -95,12 +96,12 @@
                 <NavigationViewItem
                     x:Name="NavInspectorItem"
                     Tag="inspector"
-                    Content="Inspector"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_inspector')}"
                     SelectsOnInvoked="False"
                     AccessKey="I"
-                    ToolTipService.ToolTip="Toggle Inspector (Ctrl+I)"
+                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('inspector_title')}"
                     AutomationProperties.AutomationId="ToggleInspectorNavItem"
-                    AutomationProperties.Name="Toggle Inspector panel">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('inspector_title')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE946;" />
                     </NavigationViewItem.Icon>
@@ -108,10 +109,10 @@
                 <NavigationViewItem
                     x:Name="NavHelpItem"
                     Tag="help"
-                    Content="Help &amp; Troubleshooting"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_help_troubleshooting')}"
                     AccessKey="H"
                     AutomationProperties.AutomationId="NavHelpItem"
-                    AutomationProperties.Name="Help and Troubleshooting">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('nav_help_troubleshooting')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE897;" />
                     </NavigationViewItem.Icon>
@@ -119,10 +120,10 @@
                 <NavigationViewItem
                     x:Name="NavSettingsItem"
                     Tag="settings"
-                    Content="Settings"
+                    Content="{x:Bind services:SpinaStrings.Get('nav_settings')}"
                     AccessKey="S"
                     AutomationProperties.AutomationId="NavSettingsItem"
-                    AutomationProperties.Name="Settings">
+                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('nav_settings')}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>
@@ -143,21 +144,21 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel Padding="{StaticResource DSPaddingLg}" Spacing="{StaticResource DSSpaceMd}">
                             <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="Inspector" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_title')}" Style="{StaticResource SubtitleTextBlockStyle}" />
                                 <Button
                                     Grid.Column="1"
                                     Click="OnInspectorToggleClick"
                                     Padding="{StaticResource DSPaddingXs}"
                                     AutomationProperties.AutomationId="CloseInspectorButton"
-                                    AutomationProperties.Name="Close Inspector"
-                                    ToolTipService.ToolTip="Close Inspector">
+                                    AutomationProperties.Name="{x:Bind services:SpinaStrings.Get('inspector_close')}"
+                                    ToolTipService.ToolTip="{x:Bind services:SpinaStrings.Get('inspector_close')}">
                                     <FontIcon Glyph="&#xE711;" FontSize="{StaticResource DSFontSizeCaptionIcon}" />
                                 </Button>
                             </Grid>
 
                             <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
                                 <StackPanel Spacing="{StaticResource DSSpaceSmTight}">
-                                    <TextBlock Text="Runtime" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_runtime')}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock Text="{x:Bind ViewModel.CoreStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
                                     <TextBlock Text="{x:Bind ViewModel.CodecStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                     <TextBlock Text="{x:Bind ViewModel.AudioStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
@@ -166,21 +167,21 @@
 
                             <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
                                 <StackPanel Spacing="{StaticResource DSSpaceSmTight}">
-                                    <TextBlock Text="Active Preferences" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_active_prefs')}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Quality" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_quality')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.VideoQuality, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Frame Rate" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_frame_rate')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.TargetFps, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Clipboard" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_clipboard')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.ClipboardDisplayLabel, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Direct HID" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_direct_hid')}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.DirectHidKeyMode, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                                     </Grid>
                                 </StackPanel>
@@ -190,12 +191,12 @@
                                 IsOpen="{x:Bind ViewModel.ShowClipboardAgentWarning, Mode=OneWay}"
                                 IsClosable="False"
                                 Severity="Warning"
-                                Title="Privacy Guard"
-                                Message="ClipboardAgent absent: stock scrcpy auto-sync stays paused." />
+                                Title="{x:Bind services:SpinaStrings.Get('inspector_privacy_guard')}"
+                                Message="{x:Bind services:SpinaStrings.Get('inspector_privacy_paused')}" />
 
                             <Border Style="{StaticResource SectionCardStyle}" Padding="{StaticResource DSPaddingMd}">
                                 <StackPanel Spacing="{StaticResource DSSpaceXs}">
-                                    <TextBlock Text="Updates" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind services:SpinaStrings.Get('inspector_updates')}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock Text="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>

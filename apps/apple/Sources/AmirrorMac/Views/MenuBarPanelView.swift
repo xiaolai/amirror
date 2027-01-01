@@ -6,11 +6,11 @@ struct MenuBarPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleDesignTokens.space12) {
             HStack {
-                Text("aMirror")
+                Text(SpinaStrings.tr("app_name"))
                     .font(.headline)
                 Spacer()
                 let readyCount = state.devices.filter(\.online).count
-                Text(readyCount == 0 ? "Idle" : "\(readyCount) ready")
+                Text(readyCount == 0 ? SpinaStrings.tr("status_idle") : "\(readyCount) \(SpinaStrings.tr("status_ready"))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -42,7 +42,7 @@ struct MenuBarPanelView: View {
             }
             VStack(alignment: .leading, spacing: AppleDesignTokens.space8) {
                 HStack(spacing: AppleDesignTokens.space8) {
-                    Button("Open Hub") {
+                    Button(SpinaStrings.tr("menu_open_hub")) {
                         state.openHubWindow()
                     }
                     .adaptiveGlassButton()
@@ -65,8 +65,8 @@ struct MenuBarPanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("Connect via Wi-Fi (⇧⌘W)")
-                    .accessibilityLabel("Connect Wi-Fi")
+                    .help("\(SpinaStrings.tr("wifi_title")) (⇧⌘W)")
+                    .accessibilityLabel(SpinaStrings.tr("wifi_title"))
 
                     Spacer(minLength: 0)
 
@@ -81,7 +81,7 @@ struct MenuBarPanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("Refresh devices")
+                    .help(SpinaStrings.tr("action_refresh"))
                     .accessibilityLabel(SpinaStrings.tr("action_refresh"))
                 }
 
@@ -111,8 +111,8 @@ struct MenuBarPanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("Check for Updates…")
-                    .accessibilityLabel("Check for Updates")
+                    .help(SpinaStrings.tr("menu_check_updates"))
+                    .accessibilityLabel(SpinaStrings.tr("menu_check_updates"))
 
                     Spacer(minLength: 0)
 
@@ -128,8 +128,8 @@ struct MenuBarPanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("Quit aMirror (⌘Q)")
-                    .accessibilityLabel("Quit aMirror")
+                    .help("\(SpinaStrings.tr("menu_quit_app")) (⌘Q)")
+                    .accessibilityLabel(SpinaStrings.tr("menu_quit_app"))
                 }
             }
         }
@@ -149,9 +149,9 @@ struct MenuBarPanelView: View {
             .secondary
         }
         let statusText: String = if isRecording {
-            "Recording"
+            SpinaStrings.tr("status_recording")
         } else if isActive {
-            "Mirroring"
+            SpinaStrings.tr("status_mirroring")
         } else {
             device.transportLabel
         }
@@ -231,8 +231,8 @@ struct MenuBarPanelView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help(isRecording ? "Stop Recording" : "Record Screen")
-                .accessibilityLabel(isRecording ? "Stop Recording \(device.displayName)" : "Record \(device.displayName)")
+                .help(SpinaStrings.tr(isRecording ? "mirror_stop_recording" : "mirror_record_screen"))
+                .accessibilityLabel("\(SpinaStrings.tr(isRecording ? "mirror_stop_recording" : "mirror_record")) \(device.displayName)")
             }
         }
     }

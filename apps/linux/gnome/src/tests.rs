@@ -775,6 +775,13 @@ fn spina_i18n_and_tokens_load_from_generated_artifacts() {
         spina_i18n::tr_locale("status_unauthorized_hint", false),
         "Device detected (unauthorized) — tap Allow USB debugging on your phone, then click Refresh."
     );
+    assert_eq!(spina_i18n::tr_locale("menu_preferences", true), "偏好设置");
+    assert_eq!(spina_i18n::tr_locale("settings_quality_low_bw", true), "低带宽");
+    assert_eq!(spina_i18n::tr_locale("wifi_pair_device", true), "配对设备");
+    assert_eq!(spina_i18n::tr_locale("mirror_screenshot", true), "截屏");
+    assert_eq!(spina_i18n::tr_locale("settings_reset_title", true), "确定重置所有设置？");
+    assert!(spina_i18n::tr_locale("help_body_summary", true).contains('\n'));
+    assert!(spina_i18n::tr_locale("help_body_summary", true).contains("受限制的设置"));
 }
 
 #[test]
